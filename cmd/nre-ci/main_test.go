@@ -17,7 +17,6 @@ import (
 	"strings"
 	"testing"
 
-	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 	"github.com/sakullla/sakullla-plugins/internal/ci/performance"
 	"github.com/sakullla/sakullla-plugins/internal/pluginmanifest"
 	"github.com/sakullla/sakullla-plugins/internal/sdklock"
@@ -119,44 +118,6 @@ func TestNRECIMainReproducibleHelperProcess(t *testing.T) {
 		os.Exit(2)
 	}
 	os.Exit(0)
-}
-
-func TestReleaseReproducibilityKeepsIsolatedStrategy(t *testing.T) {
-	parsed, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	isolatedCalls, inPlaceCalls := 0, 0
-	for _, declaration := range parsed.Decls {
-		function, ok := declaration.(*ast.FuncDecl)
-		if !ok || function.Name.Name != "checkRelease" {
-			continue
-		}
-		ast.Inspect(function.Body, func(node ast.Node) bool {
-			call, ok := node.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			selector, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			owner, ok := selector.X.(*ast.Ident)
-			if !ok || owner.Name != "common" {
-				return true
-			}
-			switch selector.Sel.Name {
-			case "CheckReproducible":
-				isolatedCalls++
-			case "CheckReproducibleInPlace":
-				inPlaceCalls++
-			}
-			return true
-		})
-	}
-	if isolatedCalls != 1 || inPlaceCalls != 0 {
-		t.Fatalf("release reproducibility strategies: isolated=%d in-place=%d, want isolated=1 in-place=0", isolatedCalls, inPlaceCalls)
-	}
 }
 
 func TestOfficialReleasePluginIDsOmitPolicyPlugins(t *testing.T) {
@@ -585,8 +546,8 @@ func TestReleaseManifestUsesGeneratedArtifactMetadataWithoutRewritingSource(t *t
 	if err := os.WriteFile(artifact, []byte("workflow artifact"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	signature := pluginmanifest.Signature{Algorithm: pluginsdk.OfficialSignatureAlgorithmV2, KeyID: "test-release-key", File: "signature.json"}
-	metadata, err := releaseManifest(source, "reverse-l4", pluginArtifactSpec{kind: artifactRPCService}, artifact, &signature)
+	trust := testReleaseTrust(t)
+	metadata, err := releaseManifest(source, "reverse-l4", pluginArtifactSpec{kind: artifactRPCService}, artifact, &trust)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -603,8 +564,8 @@ func TestReleaseManifestUsesGeneratedArtifactMetadataWithoutRewritingSource(t *t
 	if err := pluginmanifest.ValidateSource(generated, filepath.Dir(source), "reverse-l4", artifact); err != nil {
 		t.Fatalf("generated manifest does not bind workflow artifact: %v", err)
 	}
-	if generated.Signature != signature {
-		t.Fatalf("generated manifest signer = %+v, want %+v", generated.Signature, signature)
+	if want := trust.ManifestSignature(); generated.Signature != want {
+		t.Fatalf("generated manifest signer = %+v, want %+v", generated.Signature, want)
 	}
 }
 
@@ -627,8 +588,8 @@ func TestReleaseManifestKeepsWAFNativeAndWASMArtifacts(t *testing.T) {
 	if err := os.WriteFile(wasm, []byte("wasm"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	signature := pluginmanifest.Signature{Algorithm: pluginsdk.OfficialSignatureAlgorithmV2, KeyID: "test-release-key", File: "signature.json"}
-	metadata, err := releaseManifest(source, "waf", pluginArtifactSpec{kind: artifactRPCService, packageName: "sakullla-waf", artifactName: "waf"}, artifact, &signature)
+	trust := testReleaseTrust(t)
+	metadata, err := releaseManifest(source, "waf", pluginArtifactSpec{kind: artifactRPCService, packageName: "sakullla-waf", artifactName: "waf"}, artifact, &trust)
 	if err != nil {
 		t.Fatal(err)
 	}

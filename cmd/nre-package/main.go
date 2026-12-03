@@ -2,16 +2,16 @@ package main
 
 import (
 	"context"
-	"crypto/mldsa"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
-	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 	"github.com/sakullla/sakullla-plugins/internal/buildkit"
+	"github.com/sakullla/sakullla-plugins/internal/ci/release"
 	"github.com/sakullla/sakullla-plugins/internal/pluginmanifest"
 )
 
@@ -31,16 +31,16 @@ func run(ctx context.Context, args []string) error {
 	goVersion := flags.String("go-version", "1.27.4", "required Go version")
 	rustVersion := flags.String("rust-version", "1.100.1", "required Rust version")
 	protocVersion := flags.String("protoc-version", "36.2", "required protoc version")
-	manifest := flags.String("manifest", "", "path to canonical plugin.yaml")
+	manifest := flags.String("manifest", "", "path to the source plugin.yaml")
 	artifact := flags.String("artifact", "", "path to the built artifact")
+	var additionalArtifacts artifactFlags
+	flags.Var(&additionalArtifacts, "additional-artifact", "secondary artifact as PACKAGE_PATH=BUILT_FILE (repeatable)")
 	notices := flags.String("notices", "LICENSE", "comma-separated NOTICE/license files")
 	output := flags.String("output", "", "new output package directory")
-	signerCommand := flags.String("signer-command", "", "external signer provider executable")
-	var signerArgs stringFlags
-	flags.Var(&signerArgs, "signer-arg", "external signer provider argument (repeatable)")
-	signerIdentity := flags.String("signer-identity", "", "expected external signer identity")
-	publicKeyFile := flags.String("public-key-file", "", "file containing the pinned lowercase-hex raw ML-DSA-65 public key")
-	validatorCommand := flags.String("validator-command", "", "pinned validator executable")
+	signerSpec := flags.String("signer", "", "signer provider descriptor as env:NAME")
+	trustPath := flags.String("official-trust-lock", "", "host-compatible official market lock with a pinned ML-DSA-65 public key")
+	isolatedSigner := flags.Bool("isolated-signer", false, "allow a test identity for a locally verified package")
+	validatorCommand := flags.String("validator-command", "", "optional validator executable run after official trust validation")
 	var validatorArgs stringFlags
 	flags.Var(&validatorArgs, "validator-arg", "pinned validator argument (repeatable)")
 	if err := flags.Parse(args); err != nil {
@@ -49,14 +49,17 @@ func run(ctx context.Context, args []string) error {
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected positional arguments: %v", flags.Args())
 	}
-	if *signerCommand == "" || *signerIdentity == "" || *publicKeyFile == "" || *validatorCommand == "" {
-		return fmt.Errorf("--signer-command, --signer-identity, --public-key-file, and --validator-command are required")
+	if *manifest == "" || *artifact == "" || *output == "" || *signerSpec == "" || *trustPath == "" {
+		return fmt.Errorf("--manifest, --artifact, --output, --signer env:NAME, and --official-trust-lock are required")
 	}
-	keyWire, err := os.ReadFile(*publicKeyFile)
+	if *validatorCommand == "" && len(validatorArgs) != 0 {
+		return fmt.Errorf("--validator-arg requires --validator-command")
+	}
+	trust, err := release.LoadSignerTrust(*trustPath, *isolatedSigner)
 	if err != nil {
 		return err
 	}
-	publicKey, err := buildkit.ParseOfficialPublicKeyHex(keyWire)
+	signer, err := release.LoadProvider(*signerSpec, trust)
 	if err != nil {
 		return err
 	}
@@ -74,24 +77,46 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	destination, mode, err := pluginmanifest.ArtifactDestination(declared)
+	sourceRoot := filepath.Dir(*manifest)
+	bound, wire, err := release.RenderPackageManifest(declared, sourceRoot, declared.ID, *artifact, additionalArtifacts, trust)
 	if err != nil {
 		return err
 	}
+	destination, mode, err := pluginmanifest.ArtifactDestination(bound)
+	if err != nil {
+		return err
+	}
+	extraFiles := pluginmanifest.ExtraFiles(bound, sourceRoot)
+	for _, entry := range bound.Artifacts {
+		if entry.Path == destination {
+			continue
+		}
+		source := additionalArtifacts[entry.Path]
+		if source == "" {
+			return fmt.Errorf("secondary artifact %q requires --additional-artifact", entry.Path)
+		}
+		extraFiles[entry.Path] = source
+	}
+	rendered, err := os.CreateTemp("", "nre-package-manifest-*.yaml")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(rendered.Name())
+	_, writeErr := rendered.Write(wire)
+	if err := errors.Join(writeErr, rendered.Close()); err != nil {
+		return err
+	}
 	result, err := buildkit.BuildPackage(ctx, buildkit.PackageRequest{
-		ManifestPath:        *manifest,
+		ManifestPath:        rendered.Name(),
 		ArtifactPath:        *artifact,
 		ArtifactDestination: destination,
 		ArtifactMode:        mode,
-		ExtraFiles:          pluginmanifest.ExtraFiles(declared, filepath.Dir(*manifest)),
+		ExtraFiles:          extraFiles,
 		NoticePaths:         splitList(*notices),
 		OutputDir:           *output,
-		Signer: buildkit.CommandSigner{
-			Command: *signerCommand, Args: signerArgs, Identity: *signerIdentity, Purpose: pluginsdk.OfficialSignaturePurposePackage,
-		},
+		Signer:              signer,
 		Validator: packageValidator{
-			identity: *signerIdentity,
-			key:      publicKey,
+			trust:    trust,
 			external: buildkit.CommandValidator{Command: *validatorCommand, Args: validatorArgs},
 		},
 	})
@@ -107,16 +132,39 @@ func run(ctx context.Context, args []string) error {
 }
 
 type packageValidator struct {
-	identity string
-	key      *mldsa.PublicKey
+	trust    release.SignerTrust
 	external buildkit.CommandValidator
 }
 
 func (validator packageValidator) Validate(ctx context.Context, packageDir string) error {
-	if err := buildkit.VerifyPackageEnvelopeV2(packageDir, validator.identity, validator.key); err != nil {
+	if err := release.ValidateSignedPackage(packageDir, validator.trust); err != nil {
 		return err
 	}
+	if validator.external.Command == "" {
+		return nil
+	}
 	return validator.external.Validate(ctx, packageDir)
+}
+
+type artifactFlags map[string]string
+
+func (values artifactFlags) String() string {
+	return fmt.Sprint(map[string]string(values))
+}
+
+func (values *artifactFlags) Set(value string) error {
+	destination, source, ok := strings.Cut(value, "=")
+	if !ok || destination == "" || source == "" {
+		return fmt.Errorf("expected PACKAGE_PATH=BUILT_FILE")
+	}
+	if _, exists := (*values)[destination]; exists {
+		return fmt.Errorf("secondary artifact %q is already specified", destination)
+	}
+	if *values == nil {
+		*values = make(artifactFlags)
+	}
+	(*values)[destination] = source
+	return nil
 }
 
 type stringFlags []string

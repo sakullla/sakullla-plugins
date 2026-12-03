@@ -49,8 +49,11 @@ isolated directory and add `post_quantum_signer` with a local identity such as
 `test-release-key`. The key generator writes `public-key.hex`. Decode that
 hex and encode the raw bytes as canonical base64 for `public_key`. Load
 `private-key.pkcs8.base64` into the provider's key environment variable.
-Keep the private directory outside the source tree. Publish from a clean
-source checkout so the provenance names the exact source commit.
+Keep the private directory outside the source tree. The release command fixes
+the current Git HEAD, builds from detached checkouts of that commit, and
+records it in provenance. Commit source changes before release. With
+`--verify-reproducible`, two detached checkouts build independently. The
+command compares the candidate trees and promotes one of the matching builds.
 
 This is a multi-plugin repository. The release candidate retains each signed
 package under `packages/<id>/<version>` as build evidence and also emits one
