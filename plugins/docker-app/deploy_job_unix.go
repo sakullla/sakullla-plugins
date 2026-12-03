@@ -8,13 +8,15 @@ import (
 )
 
 func detachProcess(command *exec.Cmd) {
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// The Agent provides a Docker proxy CLI and forbids setpgid in its sandbox.
+	if !agentExecutionFace() {
+		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
 }
 
-func stopProcess(command *exec.Cmd) {
-	if command == nil || command.Process == nil {
-		return
+func stopProcess(command *exec.Cmd) error {
+	if command.SysProcAttr != nil && command.SysProcAttr.Setpgid {
+		return syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
 	}
-	_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-	_ = command.Process.Kill()
+	return command.Process.Kill()
 }

@@ -44,10 +44,10 @@ type DeploySupervisor interface {
 	CancelDeploy(context.Context, App) error
 }
 
-type deployProcessStarter func(dir string, output io.Writer) (wait func() error, stop func(), err error)
+type deployProcessStarter func(dir string, output io.Writer) (wait func() error, stop func() error, err error)
 
 type activeDeploy struct {
-	stop     func()
+	stop     func() error
 	cancel   bool
 	finished chan struct{}
 }
@@ -95,7 +95,7 @@ func deployPhaseMessage(phase string) string {
 	case deployPhaseFailed:
 		return "部署失败。"
 	case deployPhaseCancelled:
-		return "已停止这次部署。节点上未完成的拉取已中止。"
+		return "部署命令已停止。"
 	default:
 		return "正在准备应用工作区。"
 	}
@@ -139,6 +139,11 @@ func deployTerminal(phase string) bool {
 }
 
 func (controller *Controller) startComposeDeploy(root string, request composeCallRequest) ([]byte, error) {
+	controller.deployMu.Lock()
+	defer controller.deployMu.Unlock()
+	if controller.deployRuns[request.AppID] != nil {
+		return controller.deployProgressJSON(root, request.AppID)
+	}
 	previous := existingWorkspaceImages(root, request.AppID)
 	workspace, err := PrepareAppWorkspace(root, request.AppID, request.Compose)
 	if err != nil {
@@ -152,11 +157,6 @@ func (controller *Controller) startComposeDeploy(root string, request composeCal
 	current := composeImageRefs(request.Compose)
 	recordUsedImages(root, request.AppID, append(previous, current...))
 
-	controller.deployMu.Lock()
-	defer controller.deployMu.Unlock()
-	if progress, ok := controller.currentDeployLocked(request.AppID, workspace.Dir); ok && !deployTerminal(progress.Phase) {
-		return json.Marshal(progress)
-	}
 	logFile, err := os.Create(filepath.Join(workspace.Dir, deployLogName))
 	if err != nil {
 		return nil, err
@@ -190,12 +190,9 @@ func (controller *Controller) finishComposeDeploy(run *activeDeploy, wait func()
 	_ = logFile.Close()
 	controller.deployMu.Lock()
 	cancelled := run.cancel
-	if currentRun, ok := controller.deployRunMap()[appID]; ok && currentRun == run {
-		delete(controller.deployRuns, appID)
-	}
 	controller.deployMu.Unlock()
 	status := deployStatusFile{Phase: deployPhaseSucceeded}
-	if cancelled {
+	if cancelled && err != nil {
 		status.Phase = deployPhaseCancelled
 	} else if err != nil {
 		status.Phase = deployPhaseFailed
@@ -208,46 +205,46 @@ func (controller *Controller) finishComposeDeploy(run *activeDeploy, wait func()
 		controller.reclaimUnusedImages(context.Background(), root, "", staleImageRefs(previous, current), retained)
 		rewriteUsedImages(root, appID, current)
 	}
+	controller.deployMu.Lock()
+	defer controller.deployMu.Unlock()
 	_ = writeDeployStatus(dir, status)
+	delete(controller.deployRuns, appID)
 	close(run.finished)
 }
 
 func (controller *Controller) composeDeployStatus(root string, request composeCallRequest) ([]byte, error) {
-	dir, err := AppWorkDir(root, request.AppID)
-	if err != nil {
-		return nil, err
-	}
 	controller.deployMu.Lock()
 	defer controller.deployMu.Unlock()
-	return json.Marshal(controller.readDeployProgress(request.AppID, dir))
+	return controller.deployProgressJSON(root, request.AppID)
 }
 
-func (controller *Controller) cancelComposeDeploy(root string, request composeCallRequest) ([]byte, error) {
-	dir, err := AppWorkDir(root, request.AppID)
+func (controller *Controller) deployProgressJSON(root, appID string) ([]byte, error) {
+	dir, err := AppWorkDir(root, appID)
 	if err != nil {
 		return nil, err
 	}
+	return json.Marshal(controller.readDeployProgress(appID, dir))
+}
+
+func (controller *Controller) cancelComposeDeploy(ctx context.Context, root string, request composeCallRequest) ([]byte, error) {
 	controller.deployMu.Lock()
-	defer controller.deployMu.Unlock()
-	if run := controller.deployRunMap()[request.AppID]; run != nil && !run.cancel {
+	run := controller.deployRuns[request.AppID]
+	if run != nil && !run.cancel {
+		if err := run.stop(); err != nil {
+			controller.deployMu.Unlock()
+			return nil, err
+		}
 		run.cancel = true
-		if run.stop != nil {
-			run.stop()
+	}
+	controller.deployMu.Unlock()
+	if run != nil {
+		select {
+		case <-run.finished:
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
-	progress := controller.readDeployProgress(request.AppID, dir)
-	if !deployTerminal(progress.Phase) {
-		_ = writeDeployStatus(dir, deployStatusFile{Phase: deployPhaseCancelled})
-		progress = controller.readDeployProgress(request.AppID, dir)
-	}
-	return json.Marshal(progress)
-}
-
-func (controller *Controller) currentDeployLocked(appID, dir string) (DeployProgress, bool) {
-	if _, err := os.Stat(filepath.Join(dir, deployStatusName)); err != nil {
-		return DeployProgress{}, false
-	}
-	return controller.readDeployProgress(appID, dir), true
+	return controller.composeDeployStatus(root, request)
 }
 
 func (controller *Controller) readDeployProgress(appID, dir string) DeployProgress {
@@ -311,7 +308,7 @@ func tailDeployLog(path string) string {
 	return text
 }
 
-func defaultDeployStarter(dir string, output io.Writer) (func() error, func(), error) {
+func defaultDeployStarter(dir string, output io.Writer) (func() error, func() error, error) {
 	command := exec.Command("docker", "compose", "up", "-d")
 	command.Dir = dir
 	command.Stdout = output
@@ -320,5 +317,5 @@ func defaultDeployStarter(dir string, output io.Writer) (func() error, func(), e
 	if err := command.Start(); err != nil {
 		return nil, nil, err
 	}
-	return command.Wait, func() { stopProcess(command) }, nil
+	return command.Wait, func() error { return stopProcess(command) }, nil
 }

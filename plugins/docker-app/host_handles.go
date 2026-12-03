@@ -181,8 +181,14 @@ func (runtime *hostCapabilityRuntime) DeployStatus(ctx context.Context, app App)
 }
 
 func (runtime *hostCapabilityRuntime) CancelDeploy(ctx context.Context, app App) error {
-	_, err := runtime.deployCall(ctx, app, "deploy-cancel")
-	return err
+	progress, err := runtime.deployCall(ctx, app, "deploy-cancel")
+	if err != nil {
+		return err
+	}
+	if progress.Phase != deployPhaseCancelled {
+		return ErrOperationFailed
+	}
+	return nil
 }
 
 func (runtime *hostCapabilityRuntime) deployCall(ctx context.Context, app App, action string) (DeployProgress, error) {

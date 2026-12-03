@@ -530,7 +530,7 @@ func (controller *Controller) serveDeployCancel(writer http.ResponseWriter, requ
 		return
 	}
 	if err := controller.uiDeploy.CancelDeploy(request.Context(), app); err != nil {
-		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "deploy")})
+		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: "节点未确认停止部署，请查看部署进度。"})
 		return
 	}
 	controller.mu.Lock()

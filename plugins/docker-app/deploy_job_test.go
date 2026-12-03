@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -18,13 +19,13 @@ func TestComposeDeployStreamsLogUntilComplete(t *testing.T) {
 		return nil, nil
 	}), nil)
 	release := make(chan struct{})
-	controller.deployStarter = func(_ string, output io.Writer) (func() error, func(), error) {
+	controller.deployStarter = func(_ string, output io.Writer) (func() error, func() error, error) {
 		_, _ = io.WriteString(output, "Image halo Pulling\npassword=open-secret\n")
 		return func() error {
 			<-release
 			_, _ = io.WriteString(output, "Container halo Started\n")
 			return nil
-		}, func() {}, nil
+		}, func() error { return nil }, nil
 	}
 	raw, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, []byte(`{"action":"deploy-start","app_id":"halo","compose":"services:\n  halo:\n    image: nginx:1.27\n"}`))
 	if err != nil {
@@ -58,6 +59,37 @@ func TestComposeDeployStreamsLogUntilComplete(t *testing.T) {
 	if !strings.Contains(progress.Logs, "Started") {
 		t.Fatalf("finished log=%q", progress.Logs)
 	}
+}
+
+func TestDeployDeniedStopKeepsRunning(t *testing.T) {
+	root := t.TempDir()
+	controller := newCallController(t, root, nil, nil)
+	release := make(chan struct{})
+	controller.deployStarter = func(string, io.Writer) (func() error, func() error, error) {
+		return func() error { <-release; return nil }, func() error { return os.ErrPermission }, nil
+	}
+	request := composeCallRequest{AppID: "shione", Compose: "services:\n  shione:\n    image: example:latest\n"}
+	if _, err := controller.startComposeDeploy(root, request); err != nil {
+		t.Fatal(err)
+	}
+	controller.deployMu.Lock()
+	finished := controller.deployRuns[request.AppID].finished
+	controller.deployMu.Unlock()
+	if _, err := controller.cancelComposeDeploy(t.Context(), root, request); err != os.ErrPermission {
+		t.Errorf("cancel returned %v, want permission error", err)
+	}
+	assertPhase := func(want string) {
+		t.Helper()
+		data, err := controller.composeDeployStatus(root, request)
+		var progress DeployProgress
+		if err != nil || json.Unmarshal(data, &progress) != nil || progress.Phase != want {
+			t.Errorf("status = %s, %v; want %s", data, err, want)
+		}
+	}
+	assertPhase(deployPhasePulling)
+	close(release)
+	<-finished
+	assertPhase(deployPhaseSucceeded)
 }
 
 func TestDeployJobStaysPendingUntilComposeFinishes(t *testing.T) {

@@ -271,7 +271,7 @@ func (controller *Controller) callCompose(ctx context.Context, payload []byte) (
 	case "deploy-status":
 		return controller.composeDeployStatus(root, request)
 	case "deploy-cancel":
-		return controller.cancelComposeDeploy(root, request)
+		return controller.cancelComposeDeploy(ctx, root, request)
 	case "inspect":
 		dir, err := controller.prepareComposeCallWorkspace(root, request)
 		if err != nil {

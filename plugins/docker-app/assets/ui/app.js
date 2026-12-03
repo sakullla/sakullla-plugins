@@ -5306,7 +5306,7 @@ const renderDeployProgress = (deploy) => {
   deployProgressLog.textContent = deploy.logs || "还没有日志。镜像开始拉取后，进度会出现在这里。";
   if (nearEnd && shell) shell.scrollTop = shell.scrollHeight;
   deployProgressHide.hidden = terminal;
-  deployProgressCancel.hidden = terminal;
+  deployProgressCancel.hidden = terminal || !deployWatch?.accepted;
   deployProgressClose.hidden = !terminal;
 };
 const stopDeployWatch = () => {
@@ -5318,7 +5318,7 @@ const showDeployDialog = () => {
   if (!deployProgress) return;
   if (!deployProgress.open) deployProgress.showModal();
   if (statusNode) delete statusNode.dataset.deploy;
-  if (deployWatch && !deployTerminalPhase(deployWatch.phase) && !deployPollTimer) {
+  if (deployWatch?.accepted && !deployTerminalPhase(deployWatch.phase) && !deployPollTimer) {
     deployFailures = 0;
     deployPollTimer = setTimeout(pollDeploy, 300);
   }
@@ -5458,6 +5458,7 @@ const submitCompose = async (form, updating) => {
     renderDeployProgress({ phase: "preparing", message: "正在连接节点…", logs: "等待部署日志…" });
     showDeployDialog();
     const started = await sendPluginJSON("api/deploy-jobs", payload);
+    deployWatch.accepted = true;
     const deploy = started.deploy || { phase: "succeeded", message: "部署完成。", logs: started.error || "" };
     deployWatch.phase = deploy.phase;
     renderDeployProgress(deploy);
