@@ -59,6 +59,9 @@ type Signature = pluginsdk.Signature
 type Migration = pluginsdk.Migration
 type Cleanup = pluginsdk.CleanupPolicy
 
+// Load decodes a single document against the pinned SDK manifest types.
+// The SDK Permission hook takes a v3 YAML node, so decoding uses v3
+// until the SDK lock points to a version compatible with the v4 decoder.
 func Load(filename string) (Manifest, error) {
 	data, err := os.ReadFile(filename)
 	if err != nil {

@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 var marketDigestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)

@@ -25,5 +25,5 @@ on Windows its Linux integration tier runs in the pinned Docker image.
 against the required cache. It then enables performance sampling in that same
 combined Host/IP/SS workload. The wrapper requires and emits the workload's 20
 raw latency samples, throughput, p95, p99 and actual plugin-process RSS; the Host
-test enforces its RSS bound. Docker tests use the pinned Go 1.27.0 trixie image
+test enforces its RSS bound. Docker tests use the pinned Go 1.27.4 trixie image
 and privileged sandbox support required by the real Host process fixture.
