@@ -57,6 +57,16 @@
       "license": "MIT"
     },
     {
+      "name": "github.com/quic-go/qpack",
+      "version": "v0.6.0",
+      "license": "MIT"
+    },
+    {
+      "name": "github.com/quic-go/quic-go",
+      "version": "v0.66.0",
+      "license": "MIT"
+    },
+    {
       "name": "github.com/rs/xid",
       "version": "v1.6.0",
       "license": "MIT"

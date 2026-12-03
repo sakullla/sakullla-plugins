@@ -550,6 +550,112 @@ func TestAnyTLSRoutesTCPAndUoT(t *testing.T) {
 	}
 }
 
+func TestAnyTLSClientTLSCompatibility(t *testing.T) {
+	const hostname = "anytls.example"
+	const password = "interop-password"
+	const target = "example.com:443"
+	for _, curve := range []tls.CurveID{tls.X25519MLKEM768, tls.X25519} {
+		t.Run(curve.String(), func(t *testing.T) {
+			cert, roots := testAnyTLSCertificate(t)
+			listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+				Certificates:     []tls.Certificate{cert},
+				CurvePreferences: []tls.CurveID{curve},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			go func() {
+				for {
+					conn, err := listener.Accept()
+					if err != nil {
+						return
+					}
+					go func() {
+						defer conn.Close()
+						_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+						user, err := readAnyTLSClientHello(conn, []anytlsIdentity{{id: "interop", hash: anytlsPasswordHash([]byte(password))}})
+						if err != nil || user != "interop" {
+							return
+						}
+						var session *anytlsSession
+						session = newServerAnyTLSSession(conn, defaultAnyTLSPaddingScheme, func(stream *anytlsStream) {
+							defer stream.Close()
+							if got, err := readSocksAddr(stream); err != nil || got != target {
+								return
+							}
+							if err := session.handshakeSuccess(stream); err != nil {
+								return
+							}
+							_, _ = io.Copy(stream, stream)
+						})
+						session.recvLoop()
+					}()
+				}
+			}()
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			dial := func(name string, roots *x509.CertPool) (*tls.Conn, error) {
+				raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", listener.Addr().String())
+				if err != nil {
+					return nil, err
+				}
+				return handshakeAnyTLSClient(ctx, raw, name, roots)
+			}
+			tlsConn, err := dial(hostname, roots)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tlsConn.Close()
+			state := tlsConn.ConnectionState()
+			if state.Version != tls.VersionTLS13 || state.CurveID != curve || state.ServerName != hostname ||
+				state.PeerCertificates[0].SignatureAlgorithm != x509.ECDSAWithSHA256 {
+				t.Fatalf("negotiated version=%#x curve=%s SNI=%q certificate=%s",
+					state.Version, state.CurveID, state.ServerName, state.PeerCertificates[0].SignatureAlgorithm)
+			}
+			t.Logf("TLS 1.3, %s, %s, SNI %s", state.CurveID, state.PeerCertificates[0].SignatureAlgorithm, state.ServerName)
+			session, err := startClientAnyTLSSession(tlsConn, []byte(password), defaultAnyTLSPaddingScheme, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			stream, err := session.openStream()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.Close()
+			_ = stream.SetDeadline(time.Now().Add(time.Second))
+			address, err := encodeSocksAddr(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := stream.Write(append(address, "ping"...)); err != nil {
+				t.Fatal(err)
+			}
+			reply := make([]byte, len("ping"))
+			if _, err := io.ReadFull(stream, reply); err != nil || string(reply) != "ping" {
+				t.Fatalf("AnyTLS stream reply = %q, %v", reply, err)
+			}
+			wrongName, err := dial("wrong.example", roots)
+			if wrongName != nil {
+				_ = wrongName.Close()
+			}
+			var hostnameErr x509.HostnameError
+			if !errors.As(err, &hostnameErr) {
+				t.Fatalf("wrong hostname error = %v", err)
+			}
+			untrusted, err := dial(hostname, x509.NewCertPool())
+			if untrusted != nil {
+				_ = untrusted.Close()
+			}
+			var authorityErr x509.UnknownAuthorityError
+			if !errors.As(err, &authorityErr) {
+				t.Fatalf("untrusted authority error = %v", err)
+			}
+		})
+	}
+}
+
 func isTimeout(err error) bool {
 	if err == nil {
 		return false

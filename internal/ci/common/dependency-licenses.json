@@ -12,6 +12,8 @@
     "github.com/minio/md5-simd": "Apache-2.0",
     "github.com/minio/minio-go/v7": "Apache-2.0",
     "github.com/philhofer/fwd": "MIT",
+    "github.com/quic-go/qpack": "MIT",
+    "github.com/quic-go/quic-go": "MIT",
     "github.com/rs/xid": "MIT",
     "github.com/sakullla/nginx-reverse-emby/plugin-sdk": "GPL-3.0-only",
     "github.com/santhosh-tekuri/jsonschema/v6": "Apache-2.0",

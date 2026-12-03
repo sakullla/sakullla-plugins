@@ -135,6 +135,26 @@
       "copyrightText": "NOASSERTION"
     },
     {
+      "SPDXID": "SPDXRef-Package-quic-go-qpack",
+      "name": "github.com/quic-go/qpack",
+      "versionInfo": "v0.6.0",
+      "downloadLocation": "https://github.com/quic-go/qpack",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "SPDXID": "SPDXRef-Package-quic-go-quic-go",
+      "name": "github.com/quic-go/quic-go",
+      "versionInfo": "v0.66.0",
+      "downloadLocation": "https://github.com/quic-go/quic-go",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION"
+    },
+    {
       "SPDXID": "SPDXRef-Package-rs-xid",
       "name": "github.com/rs/xid",
       "versionInfo": "v1.6.0",
@@ -370,6 +390,16 @@
       "spdxElementId": "SPDXRef-Package-sakullla-plugins",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-philhofer-fwd"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-sakullla-plugins",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-quic-go-qpack"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-sakullla-plugins",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-quic-go-quic-go"
     },
     {
       "spdxElementId": "SPDXRef-Package-sakullla-plugins",

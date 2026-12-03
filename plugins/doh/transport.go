@@ -2,23 +2,24 @@ package doh
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/ed25519"
-	"crypto/hkdf"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	quic "github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 )
 
 type transportKind int
@@ -34,16 +35,11 @@ const (
 )
 
 const (
-	quicVersionV1         = 0x00000001
-	quicInitialMinSize    = 1200
-	quicMaxDatagram       = 65535
 	dnsCryptMinPad        = 256
 	dnsCryptPadAlign      = 64
 	dnsCryptCertMagic     = 0x444e5343
 	dnsCryptResolverMagic = "r6fnvWj8"
 )
-
-var quicInitialSaltV1 = []byte{0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17, 0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a}
 
 type transportSpec struct {
 	kind     transportKind
@@ -99,7 +95,7 @@ func (resolver *upstreamResolver) Resolve(ctx context.Context, request ResolveRe
 			return (&tls.Dialer{Config: resolver.clientTLS(spec.sni, nil)}).DialContext(ctx, "tcp", spec.address)
 		}, request.DNSMessage, limit)
 	case transportH3:
-		return exchangeHTTP3(ctx, spec, request.DNSMessage, limit, resolver.clientTLS(spec.sni, []string{"h3"}))
+		return exchangeHTTP3(ctx, spec, request.DNSMessage, limit, resolver.clientTLS(spec.sni, []string{http3.NextProtoH3}))
 	case transportQUIC:
 		return exchangeDoQ(ctx, spec, request.DNSMessage, limit, resolver.clientTLS(spec.sni, []string{"doq"}))
 	case transportDNSCrypt:
@@ -404,1083 +400,102 @@ func readDNSMessage(reader io.Reader, limit int) ([]byte, error) {
 	return body, nil
 }
 
+// Start with QUIC's minimum UDP payload to accommodate IPv6's minimum
+// path MTU. quic-go fragments CRYPTO data and discovers larger path MTUs.
+const quicInitialPacketSize = 1200
+
+func dialDNSQUIC(ctx context.Context, address string, tlsConfig *tls.Config, config *quic.Config) (*quic.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	addresses, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	portNumber, err := net.DefaultResolver.LookupPort(ctx, "udp", port)
+	if err != nil {
+		return nil, err
+	}
+	remote := net.UDPAddr{IP: addresses[0].IP, Zone: addresses[0].Zone, Port: portNumber}
+	return quic.DialAddr(ctx, remote.String(), tlsConfig, config)
+}
+
 func exchangeHTTP3(ctx context.Context, spec transportSpec, query []byte, limit int, tlsConfig *tls.Config) ([]byte, error) {
-	conn, err := dialQUIC(ctx, spec.address, tlsConfig)
+	_, port, err := net.SplitHostPort(spec.address)
 	if err != nil {
-		return nil, err
+		return nil, ErrInvalidRequest
 	}
-	defer conn.close()
-	if err := conn.handshake(ctx); err != nil {
-		return nil, err
+	endpoint := url.URL{Scheme: "https", Host: net.JoinHostPort(spec.sni, port), Path: dohPath(spec.path)}
+	transport := &http3.Transport{
+		TLSClientConfig: tlsConfig,
+		QUICConfig:      &quic.Config{InitialPacketSize: quicInitialPacketSize},
+		Dial: func(ctx context.Context, _ string, tlsConfig *tls.Config, config *quic.Config) (*quic.Conn, error) {
+			return dialDNSQUIC(ctx, spec.address, tlsConfig, config)
+		},
 	}
-	if err := conn.writeStream(2, append([]byte{0x00}, http3Settings()...), false); err != nil {
-		return nil, err
-	}
-	request := append(http3HeadersFrame(spec.sni, spec.path), http3DataFrame(query)...)
-	if err := conn.writeStream(0, request, true); err != nil {
-		return nil, err
-	}
-	body, err := conn.readStream(ctx, 0)
+	defer transport.Close()
+	resolver := httpUpstreamResolver{client: &http.Client{
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}}
+	body, err := resolver.Resolve(ctx, ResolveRequest{Endpoint: endpoint.String(), DNSMessage: query, MaxBytes: limit})
 	if err != nil {
-		return nil, err
+		if errors.Is(err, ErrResponseTooLarge) || errors.Is(err, ErrUpstreamFailed) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrUpstreamFailed, err)
 	}
-	return parseHTTP3DNS(body, limit)
+	if len(body) == 0 {
+		return nil, ErrResponseTooLarge
+	}
+	return body, nil
 }
 
 func exchangeDoQ(ctx context.Context, spec transportSpec, query []byte, limit int, tlsConfig *tls.Config) ([]byte, error) {
-	conn, err := dialQUIC(ctx, spec.address, tlsConfig)
+	if len(query) == 0 || len(query) > MaxDNSResponseBytes {
+		return nil, ErrRequestTooLarge
+	}
+	conn, err := dialDNSQUIC(ctx, spec.address, tlsConfig, &quic.Config{InitialPacketSize: quicInitialPacketSize})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrUpstreamFailed, err)
 	}
-	defer conn.close()
-	if err := conn.handshake(ctx); err != nil {
-		return nil, err
+	defer conn.CloseWithError(0, "")
+	stream, err := conn.OpenStreamSync(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUpstreamFailed, err)
 	}
+	const requestCancelled = 0x3 // RFC 9250 DOQ_REQUEST_CANCELLED
+	stop := context.AfterFunc(ctx, func() {
+		stream.CancelRead(requestCancelled)
+		stream.CancelWrite(requestCancelled)
+	})
+	defer stop()
+
 	outbound := append([]byte(nil), query...)
 	if len(outbound) >= 2 {
 		outbound[0], outbound[1] = 0, 0
 	}
-	framed := make([]byte, 2+len(outbound))
-	binary.BigEndian.PutUint16(framed[:2], uint16(len(outbound)))
-	copy(framed[2:], outbound)
-	if err := conn.writeStream(0, framed, true); err != nil {
+	if err := writeDNSMessage(stream, outbound); err != nil {
 		return nil, err
 	}
-	body, err := conn.readStream(ctx, 0)
-	if err != nil || len(body) < 2 {
+	if err := stream.Close(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUpstreamFailed, err)
+	}
+	response, err := readDNSMessage(stream, limit)
+	if err != nil {
+		return nil, err
+	}
+	var trailing [1]byte
+	if n, err := stream.Read(trailing[:]); n != 0 || err != io.EOF {
 		return nil, ErrUpstreamFailed
 	}
-	length := int(binary.BigEndian.Uint16(body[:2]))
-	if length == 0 || length > limit || len(body) < 2+length {
-		return nil, ErrResponseTooLarge
-	}
-	response := append([]byte(nil), body[2:2+length]...)
 	if len(response) >= 2 && len(query) >= 2 {
 		response[0], response[1] = query[0], query[1]
 	}
 	return response, nil
-}
-
-func http3Settings() []byte {
-	return http3Frame(0x04, nil)
-}
-
-func http3DataFrame(payload []byte) []byte {
-	return http3Frame(0x00, payload)
-}
-
-func http3HeadersFrame(authority, path string) []byte {
-	if path == "" {
-		path = DNSQueryPath
-	}
-	var qpack []byte
-	qpack = append(qpack, 0x00, 0x00) // required insert count + delta base
-	qpack = append(qpack, 0xc0|20)    // :method POST
-	qpack = append(qpack, 0xc0|23)    // :scheme https
-	qpack = append(qpack, qpackLiteralNameRef(1, path)...)
-	qpack = append(qpack, qpackLiteralNameRef(0, authority)...)
-	qpack = append(qpack, qpackLiteralPair("content-type", dnsMediaType)...)
-	qpack = append(qpack, qpackLiteralPair("accept", dnsMediaType)...)
-	return http3Frame(0x01, qpack)
-}
-
-func qpackLiteralNameRef(index int, value string) []byte {
-	out := []byte{0x50 | byte(index)}
-	out = append(out, byte(len(value)))
-	return append(out, value...)
-}
-
-func qpackLiteralPair(name, value string) []byte {
-	out := []byte{0x20 | byte(len(name))}
-	out = append(out, name...)
-	out = append(out, byte(len(value)))
-	return append(out, value...)
-}
-
-func http3Frame(kind uint64, payload []byte) []byte {
-	out := append(appendVarint(nil, kind), appendVarint(nil, uint64(len(payload)))...)
-	return append(out, payload...)
-}
-
-func parseHTTP3DNS(payload []byte, limit int) ([]byte, error) {
-	for offset := 0; offset < len(payload); {
-		kind, next, err := readVarint(payload, offset)
-		if err != nil {
-			return nil, ErrUpstreamFailed
-		}
-		length, next, err := readVarint(payload, next)
-		if err != nil || next+int(length) > len(payload) {
-			return nil, ErrUpstreamFailed
-		}
-		if kind == 0x00 {
-			if int(length) == 0 || int(length) > limit {
-				return nil, ErrResponseTooLarge
-			}
-			return append([]byte(nil), payload[next:next+int(length)]...), nil
-		}
-		offset = next + int(length)
-	}
-	return nil, ErrUpstreamFailed
-}
-
-type quicSpace int
-
-const (
-	spaceInitial quicSpace = iota
-	spaceHandshake
-	spaceApplication
-)
-
-type quicKeys struct {
-	key []byte
-	iv  []byte
-	hp  []byte
-}
-
-type quicStream struct {
-	inbound []byte
-	fin     bool
-}
-
-type quicConn struct {
-	udp           net.Conn
-	tls           *tls.QUICConn
-	client        bool
-	dcid          []byte
-	scid          []byte
-	peerCID       []byte
-	keys          [3]quicKeys
-	readKeys      [3]quicKeys
-	writePN       [3]uint64
-	largestRecv   [3]int64
-	cryptoIn      [3][]byte
-	cryptoOut     [3][]byte
-	cryptoWrite   [3]uint64
-	cryptoRead    [3]uint64
-	streams       map[uint64]*quicStream
-	handshakeDone bool
-	ackPending    [3]bool
-	onPacket      func()
-	coalesce      bool
-}
-
-func dialQUIC(ctx context.Context, address string, tlsConfig *tls.Config) (*quicConn, error) {
-	udp, err := (&net.Dialer{}).DialContext(ctx, "udp", address)
-	if err != nil {
-		return nil, ErrUpstreamFailed
-	}
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = udp.SetDeadline(deadline)
-	}
-	dcid := make([]byte, 8)
-	scid := make([]byte, 8)
-	if _, err := rand.Read(dcid); err != nil || func() error { _, err := rand.Read(scid); return err }() != nil {
-		_ = udp.Close()
-		return nil, ErrUpstreamFailed
-	}
-	if tlsConfig == nil {
-		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS13}
-	}
-	tlsConfig = tlsConfig.Clone()
-	tlsConfig.MinVersion = tls.VersionTLS13
-	conn := &quicConn{
-		udp:     udp,
-		tls:     tls.QUICClient(&tls.QUICConfig{TLSConfig: tlsConfig}),
-		client:  true,
-		dcid:    dcid,
-		scid:    scid,
-		peerCID: dcid,
-		streams: map[uint64]*quicStream{},
-	}
-	conn.largestRecv = [3]int64{-1, -1, -1}
-	conn.installInitial(dcid)
-	conn.tls.SetTransportParameters(encodeTransportParams(scid))
-	if err := conn.tls.Start(ctx); err != nil {
-		conn.close()
-		return nil, quicFail(err)
-	}
-	return conn, nil
-}
-
-func acceptQUIC(ctx context.Context, udp net.PacketConn, first []byte, addr net.Addr, tlsConfig *tls.Config) (*quicConn, error) {
-	dcid, scid, rest, err := peekLongHeaderCIDs(first)
-	if err != nil {
-		return nil, err
-	}
-	_ = rest
-	serverCID := make([]byte, 8)
-	if _, err := rand.Read(serverCID); err != nil {
-		return nil, ErrUpstreamFailed
-	}
-	if tlsConfig == nil {
-		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS13}
-	}
-	tlsConfig = tlsConfig.Clone()
-	tlsConfig.MinVersion = tls.VersionTLS13
-	connected := &packetConn{PacketConn: udp, remote: addr}
-	conn := &quicConn{
-		udp:     connected,
-		tls:     tls.QUICServer(&tls.QUICConfig{TLSConfig: tlsConfig}),
-		dcid:    scid,
-		scid:    serverCID,
-		peerCID: scid,
-		streams: map[uint64]*quicStream{},
-	}
-	conn.largestRecv = [3]int64{-1, -1, -1}
-	conn.installInitial(dcid)
-	conn.tls.SetTransportParameters(encodeTransportParams(serverCID))
-	if err := conn.tls.Start(ctx); err != nil {
-		return nil, quicFail(err)
-	}
-	if err := conn.handleDatagram(first); err != nil {
-		return nil, quicFail(err)
-	}
-	return conn, nil
-}
-
-type packetConn struct {
-	net.PacketConn
-	remote net.Addr
-}
-
-func (conn *packetConn) Read(buffer []byte) (int, error) {
-	read, addr, err := conn.PacketConn.ReadFrom(buffer)
-	if err == nil && addr != nil {
-		conn.remote = addr
-	}
-	return read, err
-}
-
-func (conn *packetConn) Write(buffer []byte) (int, error) {
-	return conn.PacketConn.WriteTo(buffer, conn.remote)
-}
-
-func (conn *packetConn) RemoteAddr() net.Addr { return conn.remote }
-func (conn *packetConn) SetDeadline(t time.Time) error {
-	return conn.PacketConn.SetDeadline(t)
-}
-
-func (conn *quicConn) close() {
-	if conn.tls != nil {
-		_ = conn.tls.Close()
-	}
-	if conn.udp != nil {
-		_ = conn.udp.Close()
-	}
-}
-
-func (conn *quicConn) installInitial(destCID []byte) {
-	secret, _ := hkdf.Extract(sha256.New, destCID, quicInitialSaltV1)
-	client, _ := quicExpandSecret(secret, "client in")
-	server, _ := quicExpandSecret(secret, "server in")
-	write, read := client, server
-	if !conn.client {
-		write, read = server, client
-	}
-	conn.keys[spaceInitial] = deriveQUICKeys(write, 16)
-	conn.readKeySet(spaceInitial, deriveQUICKeys(read, 16))
-}
-
-func (conn *quicConn) readKeySet(space quicSpace, keys quicKeys) {
-	conn.readKeys[space] = keys
-}
-
-func deriveQUICKeys(secret []byte, keyLen int) quicKeys {
-	return quicKeys{
-		key: mustExpand(secret, "quic key", keyLen),
-		iv:  mustExpand(secret, "quic iv", 12),
-		hp:  mustExpand(secret, "quic hp", 16),
-	}
-}
-
-func quicExpandSecret(secret []byte, label string) ([]byte, error) {
-	return tlsExpandLabel(secret, label, nil, 32)
-}
-
-func mustExpand(secret []byte, label string, length int) []byte {
-	out, err := tlsExpandLabel(secret, label, nil, length)
-	if err != nil {
-		return make([]byte, length)
-	}
-	return out
-}
-
-func tlsExpandLabel(secret []byte, label string, context []byte, length int) ([]byte, error) {
-	full := "tls13 " + label
-	info := make([]byte, 0, 4+len(full)+len(context))
-	info = binary.BigEndian.AppendUint16(info, uint16(length))
-	info = append(info, byte(len(full)))
-	info = append(info, full...)
-	info = append(info, byte(len(context)))
-	info = append(info, context...)
-	return hkdf.Expand(sha256.New, secret, string(info), length)
-}
-
-func encodeTransportParams(scid []byte) []byte {
-	var out []byte
-	out = appendTransportParam(out, 0x01, appendVarint(nil, 30_000))
-	out = appendTransportParam(out, 0x03, appendVarint(nil, 1472))
-	out = appendTransportParam(out, 0x04, appendVarint(nil, 1<<20))
-	out = appendTransportParam(out, 0x05, appendVarint(nil, 1<<20))
-	out = appendTransportParam(out, 0x06, appendVarint(nil, 1<<20))
-	out = appendTransportParam(out, 0x07, appendVarint(nil, 1<<20))
-	out = appendTransportParam(out, 0x08, appendVarint(nil, 16))
-	out = appendTransportParam(out, 0x09, appendVarint(nil, 16))
-	out = appendTransportParam(out, 0x0f, scid)
-	return out
-}
-
-func appendTransportParam(dst []byte, id uint64, value []byte) []byte {
-	dst = appendVarint(dst, id)
-	dst = appendVarint(dst, uint64(len(value)))
-	return append(dst, value...)
-}
-
-func quicFail(err error) error {
-	if err == nil {
-		return ErrUpstreamFailed
-	}
-	return fmt.Errorf("%w: %v", ErrUpstreamFailed, err)
-}
-
-func (conn *quicConn) handshake(ctx context.Context) error {
-	if err := conn.drainTLS(); err != nil {
-		return quicFail(err)
-	}
-	if err := conn.flush(ctx); err != nil {
-		return quicFail(err)
-	}
-	for !conn.handshakeDone {
-		if err := ctx.Err(); err != nil {
-			return quicFail(err)
-		}
-		if err := conn.receive(ctx); err != nil {
-			return quicFail(err)
-		}
-		if err := conn.drainTLS(); err != nil {
-			return quicFail(err)
-		}
-		if err := conn.flush(ctx); err != nil {
-			return quicFail(err)
-		}
-	}
-	return nil
-}
-
-func (conn *quicConn) drainTLS() error {
-	if conn.tls == nil {
-		return nil
-	}
-	for {
-		event := conn.tls.NextEvent()
-		switch event.Kind {
-		case tls.QUICNoEvent:
-			return nil
-		case tls.QUICSetReadSecret:
-			space, keys, err := keysFromSecret(event.Suite, event.Data)
-			if err != nil {
-				return err
-			}
-			if event.Level == tls.QUICEncryptionLevelHandshake {
-				conn.readKeySet(spaceHandshake, keys)
-			} else if event.Level == tls.QUICEncryptionLevelApplication {
-				conn.readKeySet(spaceApplication, keys)
-			}
-			_ = space
-		case tls.QUICSetWriteSecret:
-			keys, err := suiteKeys(event.Suite, event.Data)
-			if err != nil {
-				return err
-			}
-			switch event.Level {
-			case tls.QUICEncryptionLevelHandshake:
-				conn.keys[spaceHandshake] = keys
-			case tls.QUICEncryptionLevelApplication:
-				conn.keys[spaceApplication] = keys
-			}
-		case tls.QUICWriteData:
-			space := spaceFromLevel(event.Level)
-			conn.cryptoOut[space] = append(conn.cryptoOut[space], event.Data...)
-		case tls.QUICHandshakeDone:
-			conn.handshakeDone = true
-		case tls.QUICTransportParameters, tls.QUICStoreSession, tls.QUICResumeSession, tls.QUICRejectedEarlyData:
-		case tls.QUICErrorEvent:
-			return quicFail(event.Err)
-		default:
-		}
-	}
-}
-
-func spaceFromLevel(level tls.QUICEncryptionLevel) quicSpace {
-	switch level {
-	case tls.QUICEncryptionLevelHandshake:
-		return spaceHandshake
-	case tls.QUICEncryptionLevelApplication:
-		return spaceApplication
-	default:
-		return spaceInitial
-	}
-}
-
-func keysFromSecret(suite uint16, secret []byte) (quicSpace, quicKeys, error) {
-	keys, err := suiteKeys(suite, secret)
-	return 0, keys, err
-}
-
-func suiteKeys(suite uint16, secret []byte) (quicKeys, error) {
-	switch suite {
-	case tls.TLS_AES_128_GCM_SHA256:
-		return deriveQUICKeys(secret, 16), nil
-	case tls.TLS_AES_256_GCM_SHA384:
-		return deriveQUICKeys(secret, 32), nil
-	default:
-		return quicKeys{}, ErrUpstreamFailed
-	}
-}
-
-func (conn *quicConn) flush(ctx context.Context) error {
-	_ = ctx
-	var datagram []byte
-	var coalescedACKs [3]bool
-	for _, space := range []quicSpace{spaceInitial, spaceHandshake, spaceApplication} {
-		if len(conn.cryptoOut[space]) == 0 && !conn.ackPending[space] {
-			continue
-		}
-		frames := []byte{}
-		if conn.ackPending[space] && conn.largestRecv[space] >= 0 {
-			frames = append(frames, encodeACK(uint64(conn.largestRecv[space]))...)
-		}
-		if len(conn.cryptoOut[space]) > 0 {
-			frames = append(frames, 0x06)
-			frames = appendVarint(frames, conn.cryptoWrite[space])
-			frames = appendVarint(frames, uint64(len(conn.cryptoOut[space])))
-			frames = append(frames, conn.cryptoOut[space]...)
-			conn.cryptoWrite[space] += uint64(len(conn.cryptoOut[space]))
-			conn.cryptoOut[space] = nil
-		}
-		if len(frames) == 0 {
-			continue
-		}
-		packet, err := conn.encodePacket(space, frames, space == spaceInitial)
-		if err != nil {
-			return err
-		}
-		if conn.coalesce {
-			datagram = append(datagram, packet...)
-			coalescedACKs[space] = conn.ackPending[space]
-			continue
-		}
-		if _, err := conn.udp.Write(packet); err != nil {
-			return ErrUpstreamFailed
-		}
-		conn.ackPending[space] = false
-	}
-	if len(datagram) > 0 {
-		if _, err := conn.udp.Write(datagram); err != nil {
-			return ErrUpstreamFailed
-		}
-		for space, sent := range coalescedACKs {
-			if sent {
-				conn.ackPending[space] = false
-			}
-		}
-	}
-	return nil
-}
-
-func (conn *quicConn) sendPacket(space quicSpace, frames []byte, padInitial bool) error {
-	packet, err := conn.encodePacket(space, frames, padInitial)
-	if err != nil {
-		return err
-	}
-	if _, err := conn.udp.Write(packet); err != nil {
-		return ErrUpstreamFailed
-	}
-	return nil
-}
-
-func (conn *quicConn) encodePacket(space quicSpace, frames []byte, padInitial bool) ([]byte, error) {
-	keys := conn.keys[space]
-	if len(keys.key) == 0 {
-		return nil, ErrUpstreamFailed
-	}
-	pn := conn.writePN[space]
-	conn.writePN[space]++
-	header := encodeLongHeader(space, conn.peerCID, conn.scid, pn, 0)
-	if space == spaceApplication {
-		header = encodeShortHeader(conn.peerCID, pn)
-	}
-	payload := append([]byte(nil), frames...)
-	if padInitial {
-		need := quicInitialMinSize - (len(header) + 4 + len(payload) + 16)
-		if need > 0 {
-			payload = append(payload, make([]byte, need)...)
-		}
-	}
-	return sealQUICPacket(header, payload, pn, keys)
-}
-
-func (conn *quicConn) writeStream(id uint64, data []byte, fin bool) error {
-	frame := []byte{0x0a}
-	if fin {
-		frame[0] = 0x0b
-	}
-	frame = appendVarint(frame, id)
-	frame = appendVarint(frame, uint64(len(data)))
-	frame = append(frame, data...)
-	return conn.sendPacket(spaceApplication, frame, false)
-}
-
-func (conn *quicConn) readStream(ctx context.Context, id uint64) ([]byte, error) {
-	for {
-		if stream := conn.streams[id]; stream != nil && stream.fin && len(stream.inbound) > 0 {
-			return append([]byte(nil), stream.inbound...), nil
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, ErrUpstreamFailed
-		}
-		if err := conn.receive(ctx); err != nil {
-			return nil, err
-		}
-		_ = conn.drainTLS()
-		_ = conn.flush(ctx)
-	}
-}
-
-func (conn *quicConn) receive(ctx context.Context) error {
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.udp.SetDeadline(deadline)
-	} else {
-		_ = conn.udp.SetDeadline(time.Now().Add(2 * time.Second))
-	}
-	buffer := make([]byte, quicMaxDatagram)
-	read, err := conn.udp.Read(buffer)
-	if err != nil || read == 0 {
-		return ErrUpstreamFailed
-	}
-	return conn.handleDatagram(buffer[:read])
-}
-
-func (conn *quicConn) handleDatagram(datagram []byte) error {
-	offset := 0
-	for offset < len(datagram) {
-		consumed, err := conn.handlePacket(datagram[offset:])
-		if err != nil || consumed == 0 {
-			return ErrUpstreamFailed
-		}
-		offset += consumed
-		if conn.onPacket != nil {
-			conn.onPacket()
-		}
-		if err := conn.drainTLS(); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (conn *quicConn) handlePacket(packet []byte) (int, error) {
-	if len(packet) < 5 {
-		return 0, ErrUpstreamFailed
-	}
-	space := spaceApplication
-	if packet[0]&0x80 != 0 {
-		_, _, rest, err := peekLongHeaderCIDs(packet)
-		if err != nil {
-			return 0, err
-		}
-		space = longHeaderSpace(packet[0])
-		_ = rest
-	}
-	readKeys := conn.readKeys[space]
-	header, payload, consumed, pn, err := unprotectQUICPacket(packet, space, readKeys, conn.scid)
-	if err != nil {
-		return 0, quicFail(fmt.Errorf("unprotect space=%d first=%x len=%d: %v", space, packet[0], len(packet), err))
-	}
-	if space != spaceApplication {
-		if dcid, scid, _, peekErr := peekLongHeaderCIDs(header); peekErr == nil && len(scid) > 0 && conn.client {
-			conn.peerCID = append([]byte(nil), scid...)
-			_ = dcid
-		}
-	}
-	if int64(pn) > conn.largestRecv[space] {
-		conn.largestRecv[space] = int64(pn)
-	}
-	if err := conn.handleFrames(space, payload); err != nil {
-		return 0, err
-	}
-	return consumed, nil
-}
-
-func longHeaderSpace(first byte) quicSpace {
-	switch (first >> 4) & 0x03 {
-	case 0:
-		return spaceInitial
-	case 2:
-		return spaceHandshake
-	default:
-		return spaceApplication
-	}
-}
-
-func (conn *quicConn) handleFrames(space quicSpace, payload []byte) error {
-	offset := 0
-	for offset < len(payload) {
-		kind := payload[offset]
-		offset++
-		switch {
-		case kind == 0x00:
-			continue
-		case kind == 0x01:
-			conn.ackPending[space] = true
-			continue
-		case kind == 0x02 || kind == 0x03:
-			_, next, err := readVarint(payload, offset)
-			if err != nil {
-				return err
-			}
-			_, next, err = readVarint(payload, next)
-			if err != nil {
-				return err
-			}
-			count, next, err := readVarint(payload, next)
-			if err != nil {
-				return err
-			}
-			_, next, err = readVarint(payload, next)
-			if err != nil {
-				return err
-			}
-			for i := uint64(0); i < count; i++ {
-				_, next, err = readVarint(payload, next)
-				if err != nil {
-					return err
-				}
-				_, next, err = readVarint(payload, next)
-				if err != nil {
-					return err
-				}
-			}
-			if kind == 0x03 {
-				_, next, err = readVarint(payload, next)
-				if err != nil {
-					return err
-				}
-				_, next, err = readVarint(payload, next)
-				if err != nil {
-					return err
-				}
-			}
-			offset = next
-		case kind == 0x06:
-			cryptoOff, next, err := readVarint(payload, offset)
-			if err != nil {
-				return err
-			}
-			length, next, err := readVarint(payload, next)
-			if err != nil || next+int(length) > len(payload) {
-				return ErrUpstreamFailed
-			}
-			data := payload[next : next+int(length)]
-			offset = next + int(length)
-			needed := int(cryptoOff) + len(data)
-			if len(conn.cryptoIn[space]) < needed {
-				grown := make([]byte, needed)
-				copy(grown, conn.cryptoIn[space])
-				conn.cryptoIn[space] = grown
-			}
-			copy(conn.cryptoIn[space][cryptoOff:], data)
-			level := tls.QUICEncryptionLevelInitial
-			if space == spaceHandshake {
-				level = tls.QUICEncryptionLevelHandshake
-			} else if space == spaceApplication {
-				level = tls.QUICEncryptionLevelApplication
-			}
-			for int(conn.cryptoRead[space]) < len(conn.cryptoIn[space]) {
-				next := conn.cryptoIn[space][conn.cryptoRead[space]:]
-				if err := conn.tls.HandleData(level, next); err != nil {
-					return quicFail(err)
-				}
-				conn.cryptoRead[space] += uint64(len(next))
-			}
-			conn.ackPending[space] = true
-		case kind >= 0x08 && kind <= 0x0f:
-			offBit := kind&0x04 != 0
-			lenBit := kind&0x02 != 0
-			fin := kind&0x01 != 0
-			id, next, err := readVarint(payload, offset)
-			if err != nil {
-				return err
-			}
-			streamOff := uint64(0)
-			if offBit {
-				streamOff, next, err = readVarint(payload, next)
-				if err != nil {
-					return err
-				}
-			}
-			var data []byte
-			if lenBit {
-				length, n, readErr := readVarint(payload, next)
-				if readErr != nil || n+int(length) > len(payload) {
-					return ErrUpstreamFailed
-				}
-				data = payload[n : n+int(length)]
-				offset = n + int(length)
-			} else {
-				data = payload[next:]
-				offset = len(payload)
-			}
-			stream := conn.streams[id]
-			if stream == nil {
-				stream = &quicStream{}
-				conn.streams[id] = stream
-			}
-			if streamOff == 0 {
-				stream.inbound = append(stream.inbound, data...)
-			} else {
-				needed := int(streamOff) + len(data)
-				if len(stream.inbound) < needed {
-					grown := make([]byte, needed)
-					copy(grown, stream.inbound)
-					stream.inbound = grown
-				}
-				copy(stream.inbound[streamOff:], data)
-			}
-			if fin {
-				stream.fin = true
-			}
-			conn.ackPending[space] = true
-		case kind == 0x1c || kind == 0x1d:
-			return ErrUpstreamFailed
-		default:
-			next, err := skipQUICFrame(kind, payload, offset)
-			if err != nil {
-				return err
-			}
-			offset = next
-			conn.ackPending[space] = true
-		}
-	}
-	return nil
-}
-
-func skipQUICFrame(kind byte, payload []byte, offset int) (int, error) {
-	switch kind {
-	case 0x04:
-		return skipVarints(payload, offset, 3)
-	case 0x05, 0x11, 0x15:
-		return skipVarints(payload, offset, 2)
-	case 0x07, 0x30:
-		length, next, err := readVarint(payload, offset)
-		if err != nil || next+int(length) > len(payload) {
-			return 0, ErrUpstreamFailed
-		}
-		return next + int(length), nil
-	case 0x10, 0x12, 0x13, 0x14, 0x16, 0x17, 0x19:
-		return skipVarints(payload, offset, 1)
-	case 0x18:
-		_, next, err := readVarint(payload, offset)
-		if err != nil {
-			return 0, err
-		}
-		_, next, err = readVarint(payload, next)
-		if err != nil || next >= len(payload) {
-			return 0, ErrUpstreamFailed
-		}
-		cidLen := int(payload[next])
-		next++
-		if next+cidLen+16 > len(payload) {
-			return 0, ErrUpstreamFailed
-		}
-		return next + cidLen + 16, nil
-	case 0x1a, 0x1b:
-		if offset+8 > len(payload) {
-			return 0, ErrUpstreamFailed
-		}
-		return offset + 8, nil
-	case 0x1e:
-		return offset, nil
-	case 0x31:
-		return len(payload), nil
-	default:
-		return 0, ErrUpstreamFailed
-	}
-}
-
-func skipVarints(payload []byte, offset int, count int) (int, error) {
-	next := offset
-	for i := 0; i < count; i++ {
-		_, after, err := readVarint(payload, next)
-		if err != nil {
-			return 0, err
-		}
-		next = after
-	}
-	return next, nil
-}
-
-func encodeACK(largest uint64) []byte {
-	out := []byte{0x02}
-	out = appendVarint(out, largest)
-	out = appendVarint(out, 0)
-	out = appendVarint(out, 0)
-	out = appendVarint(out, largest)
-	return out
-}
-
-func encodeLongHeader(space quicSpace, dcid, scid []byte, pn uint64, length int) []byte {
-	first := byte(0xc0 | 0x03)
-	switch space {
-	case spaceHandshake:
-		first = 0xe0 | 0x03
-	case spaceApplication:
-		return encodeShortHeader(dcid, pn)
-	}
-	out := []byte{first, 0, 0, 0, 1, byte(len(dcid))}
-	out = append(out, dcid...)
-	out = append(out, byte(len(scid)))
-	out = append(out, scid...)
-	if space == spaceInitial {
-		out = appendVarint(out, 0)
-	}
-	if length == 0 {
-		length = 4
-	}
-	out = appendVarint2(out, uint64(length))
-	return out
-}
-
-func encodeShortHeader(dcid []byte, pn uint64) []byte {
-	out := []byte{0x43}
-	return append(out, dcid...)
-}
-
-func sealQUICPacket(header, payload []byte, pn uint64, keys quicKeys) ([]byte, error) {
-	pnBytes := []byte{byte(pn >> 24), byte(pn >> 16), byte(pn >> 8), byte(pn)}
-	fullHeader := append(append([]byte(nil), header...), pnBytes...)
-	if header[0]&0x80 != 0 {
-		// patch Length to cover PN + ciphertext
-		fullHeader = patchLongLength(header, 4+len(payload)+16)
-		fullHeader = append(fullHeader, pnBytes...)
-	}
-	nonce := aeadNonce(keys.iv, pn)
-	aead, err := aesGCM(keys.key)
-	if err != nil {
-		return nil, err
-	}
-	ciphertext := aead.Seal(nil, nonce, payload, fullHeader)
-	packet := append(fullHeader, ciphertext...)
-	return protectHeader(packet, len(fullHeader)-4, keys.hp), nil
-}
-
-func patchLongLength(header []byte, payloadLen int) []byte {
-	dcid, scid, rest, err := peekLongHeaderCIDs(header)
-	if err != nil {
-		return header
-	}
-	_ = dcid
-	_ = scid
-	offset := len(header) - len(rest)
-	if (header[0]>>4)&0x03 == 0 {
-		_, next, readErr := readVarint(header, offset)
-		if readErr != nil {
-			return header
-		}
-		offset = next
-	}
-	out := append([]byte(nil), header[:offset]...)
-	out = appendVarint2(out, uint64(payloadLen))
-	return out
-}
-
-func unprotectQUICPacket(packet []byte, space quicSpace, keys quicKeys, shortCID []byte) ([]byte, []byte, int, uint64, error) {
-	if len(keys.key) == 0 || len(packet) < 20 {
-		return nil, nil, 0, 0, ErrUpstreamFailed
-	}
-	pnOffset, remainder, err := headerPNOffset(packet, space, shortCID)
-	if err != nil {
-		return nil, nil, 0, 0, err
-	}
-	unprotected := unprotectHeader(append([]byte(nil), packet...), pnOffset, keys.hp)
-	pnLen := int(unprotected[0]&0x03) + 1
-	if pnOffset+pnLen > len(unprotected) {
-		return nil, nil, 0, 0, ErrUpstreamFailed
-	}
-	var pn uint64
-	for i := 0; i < pnLen; i++ {
-		pn = pn<<8 | uint64(unprotected[pnOffset+i])
-	}
-	header := unprotected[:pnOffset+pnLen]
-	end := len(unprotected)
-	if space != spaceApplication {
-		end = pnOffset + remainder
-		if remainder < pnLen+16 || end > len(unprotected) {
-			return nil, nil, 0, 0, ErrUpstreamFailed
-		}
-	}
-	aead, err := aesGCM(keys.key)
-	if err != nil {
-		return nil, nil, 0, 0, err
-	}
-	body, err := aead.Open(nil, aeadNonce(keys.iv, pn), unprotected[pnOffset+pnLen:end], header)
-	if err != nil {
-		return nil, nil, 0, 0, ErrUpstreamFailed
-	}
-	return header, body, end, pn, nil
-}
-
-func headerPNOffset(packet []byte, space quicSpace, shortCID []byte) (int, int, error) {
-	if packet[0]&0x80 == 0 {
-		return 1 + len(shortCID), len(packet) - (1 + len(shortCID)), nil
-	}
-	_, _, rest, err := peekLongHeaderCIDs(packet)
-	if err != nil {
-		return 0, 0, err
-	}
-	offset := len(packet) - len(rest)
-	if space == spaceInitial {
-		_, offset, err = readVarint(packet, offset)
-		if err != nil {
-			return 0, 0, err
-		}
-	}
-	length, offset, err := readVarint(packet, offset)
-	if err != nil {
-		return 0, 0, err
-	}
-	return offset, int(length), nil
-}
-
-func protectHeader(packet []byte, pnOffset int, hp []byte) []byte {
-	sample := packet[pnOffset+4 : pnOffset+20]
-	mask := aesECB(hp, sample)
-	out := append([]byte(nil), packet...)
-	pnLen := int(out[0]&0x03) + 1
-	if out[0]&0x80 != 0 {
-		out[0] ^= mask[0] & 0x0f
-	} else {
-		out[0] ^= mask[0] & 0x1f
-	}
-	for i := 0; i < pnLen && pnOffset+i < len(out); i++ {
-		out[pnOffset+i] ^= mask[1+i]
-	}
-	return out
-}
-
-func unprotectHeader(packet []byte, pnOffset int, hp []byte) []byte {
-	sample := packet[pnOffset+4 : pnOffset+20]
-	mask := aesECB(hp, sample)
-	out := append([]byte(nil), packet...)
-	if out[0]&0x80 != 0 {
-		out[0] ^= mask[0] & 0x0f
-	} else {
-		out[0] ^= mask[0] & 0x1f
-	}
-	pnLen := int(out[0]&0x03) + 1
-	for i := 0; i < pnLen; i++ {
-		out[pnOffset+i] ^= mask[1+i]
-	}
-	return out
-}
-
-func aesECB(key, sample []byte) []byte {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return make([]byte, 16)
-	}
-	out := make([]byte, 16)
-	block.Encrypt(out, sample[:16])
-	return out
-}
-
-func aesGCM(key []byte) (cipher.AEAD, error) {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	return cipher.NewGCM(block)
-}
-
-func aeadNonce(iv []byte, pn uint64) []byte {
-	nonce := append([]byte(nil), iv...)
-	for i := 0; i < 8; i++ {
-		nonce[len(nonce)-1-i] ^= byte(pn >> (8 * i))
-	}
-	return nonce
-}
-
-func peekLongHeaderCIDs(packet []byte) (dcid, scid, rest []byte, err error) {
-	if len(packet) < 6 || packet[0]&0x80 == 0 {
-		return nil, nil, nil, ErrInvalidRequest
-	}
-	offset := 5
-	if offset >= len(packet) {
-		return nil, nil, nil, ErrInvalidRequest
-	}
-	dcidLen := int(packet[offset])
-	offset++
-	if offset+dcidLen >= len(packet) {
-		return nil, nil, nil, ErrInvalidRequest
-	}
-	dcid = packet[offset : offset+dcidLen]
-	offset += dcidLen
-	scidLen := int(packet[offset])
-	offset++
-	if offset+scidLen > len(packet) {
-		return nil, nil, nil, ErrInvalidRequest
-	}
-	scid = packet[offset : offset+scidLen]
-	offset += scidLen
-	return dcid, scid, packet[offset:], nil
-}
-
-func appendVarint2(dst []byte, value uint64) []byte {
-	return append(dst, byte(0x40|value>>8), byte(value))
-}
-
-func appendVarint(dst []byte, value uint64) []byte {
-	switch {
-	case value <= 63:
-		return append(dst, byte(value))
-	case value <= 16383:
-		return append(dst, byte(0x40|value>>8), byte(value))
-	case value <= 1073741823:
-		return append(dst, byte(0x80|value>>24), byte(value>>16), byte(value>>8), byte(value))
-	default:
-		return append(dst, byte(0xc0|value>>56), byte(value>>48), byte(value>>40), byte(value>>32), byte(value>>24), byte(value>>16), byte(value>>8), byte(value))
-	}
-}
-
-func readVarint(data []byte, offset int) (uint64, int, error) {
-	if offset >= len(data) {
-		return 0, 0, ErrInvalidRequest
-	}
-	first := data[offset]
-	switch first >> 6 {
-	case 0:
-		return uint64(first & 0x3f), offset + 1, nil
-	case 1:
-		if offset+2 > len(data) {
-			return 0, 0, ErrInvalidRequest
-		}
-		return uint64(first&0x3f)<<8 | uint64(data[offset+1]), offset + 2, nil
-	case 2:
-		if offset+4 > len(data) {
-			return 0, 0, ErrInvalidRequest
-		}
-		return uint64(first&0x3f)<<24 | uint64(data[offset+1])<<16 | uint64(data[offset+2])<<8 | uint64(data[offset+3]), offset + 4, nil
-	default:
-		if offset+8 > len(data) {
-			return 0, 0, ErrInvalidRequest
-		}
-		var value uint64
-		value = uint64(first&0x3f) << 56
-		for i := 1; i < 8; i++ {
-			value |= uint64(data[offset+i]) << uint((7-i)*8)
-		}
-		return value, offset + 8, nil
-	}
 }
 
 func exchangeDNSCrypt(ctx context.Context, spec transportSpec, query []byte, limit int) ([]byte, error) {
