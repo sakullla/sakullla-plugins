@@ -3,9 +3,8 @@ package release
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 	"github.com/sakullla/sakullla-plugins/internal/buildkit"
 )
 
@@ -25,7 +25,7 @@ func TestPackageMarketProvenanceIsDeterministicAndTamperEvident(t *testing.T) {
 	secondPackage := writePackage(t, root, "alpha")
 	first := filepath.Join(root, "candidate-one")
 	second := filepath.Join(root, "candidate-two")
-	input := fixtureInput(first, legal, []Package{firstPackage, secondPackage})
+	input := fixtureInput(t, first, legal, []Package{firstPackage, secondPackage})
 	result, err := Assemble(input)
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +46,7 @@ func TestPackageMarketProvenanceIsDeterministicAndTamperEvident(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(first, "packages", "alpha", "0.1.0", "artifacts", "linux-amd64", "alpha"), []byte("tampered"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := Verify(first); err == nil || !strings.Contains(err.Error(), "digest mismatch") {
+	if err := Verify(first, input.Trust); err == nil || !strings.Contains(err.Error(), "digest mismatch") {
 		t.Fatalf("tampered package was accepted: %v", err)
 	}
 }
@@ -57,7 +57,7 @@ func TestPublishedIndexGitBlobsPreserveExactSignedBytes(t *testing.T) {
 	}
 	root := t.TempDir()
 	candidate := filepath.Join(root, "candidate")
-	if _, err := Assemble(fixtureInput(candidate, writeLegal(t, root), []Package{writePackage(t, root, "exact-bytes")})); err != nil {
+	if _, err := Assemble(fixtureInput(t, candidate, writeLegal(t, root), []Package{writePackage(t, root, "exact-bytes")})); err != nil {
 		t.Fatal(err)
 	}
 	attributes, err := os.ReadFile(filepath.Join(candidate, ".gitattributes"))
@@ -93,7 +93,7 @@ func TestOfficialLockEvidenceBindsSDKCommitABIAndMarket(t *testing.T) {
 	root := t.TempDir()
 	legal := writeLegal(t, root)
 	candidate := filepath.Join(root, "candidate")
-	result, err := Assemble(fixtureInput(candidate, legal, []Package{writePackage(t, root, "plugin")}))
+	result, err := Assemble(fixtureInput(t, candidate, legal, []Package{writePackage(t, root, "plugin")}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestReleaseCandidateIncludesRepositoryGuideWhenProvided(t *testing.T) {
 	if err := os.WriteFile(guide, []byte("# Repository Guidelines\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	input := fixtureInput(filepath.Join(root, "candidate"), legal, []Package{writePackage(t, root, "plugin")})
+	input := fixtureInput(t, filepath.Join(root, "candidate"), legal, []Package{writePackage(t, root, "plugin")})
 	input.GuidePath = guide
 	if _, err := Assemble(input); err != nil {
 		t.Fatal(err)
@@ -127,7 +127,8 @@ func TestProvenanceSignatureCoversExactPersistedBytesAsRawDigest(t *testing.T) {
 	root := t.TempDir()
 	legal := writeLegal(t, root)
 	candidate := filepath.Join(root, "candidate")
-	if _, err := Assemble(fixtureInput(candidate, legal, []Package{writePackage(t, root, "plugin")})); err != nil {
+	input := fixtureInput(t, candidate, legal, []Package{writePackage(t, root, "plugin")})
+	if _, err := Assemble(input); err != nil {
 		t.Fatal(err)
 	}
 	provenanceBytes, err := os.ReadFile(filepath.Join(candidate, "provenance.json"))
@@ -138,27 +139,22 @@ func TestProvenanceSignatureCoversExactPersistedBytesAsRawDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var document provenanceSignature
+	var document pluginsdk.OfficialSignatureEnvelope
 	if err := json.Unmarshal(signatureBytes, &document); err != nil {
 		t.Fatal(err)
 	}
 	digest := sha256.Sum256(provenanceBytes)
-	if document.SchemaVersion != 1 || document.Algorithm != "ed25519" || document.Identity != "sakullla-official-root-2026" ||
-		document.PayloadSHA256 != hex.EncodeToString(digest[:]) {
+	if document.SchemaVersion != 2 || document.Algorithm != pluginsdk.OfficialSignatureAlgorithmV2 || document.Identity != fixtureSignerIdentity ||
+		document.Purpose != pluginsdk.OfficialSignaturePurposeProvenance || document.PayloadSHA256 != hex.EncodeToString(digest[:]) {
 		t.Fatalf("invalid provenance signature document: %#v", document)
 	}
-	signature, err := base64.StdEncoding.Strict().DecodeString(document.Signature)
-	if err != nil {
-		t.Fatal(err)
-	}
-	privateKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x31}, ed25519.SeedSize))
-	if !ed25519.Verify(privateKey.Public().(ed25519.PublicKey), digest[:], signature) {
-		t.Fatal("signature does not cover the raw 32-byte provenance digest")
+	if err := pluginsdk.VerifyOfficialSignatureV2(document, fixtureSignerIdentity, pluginsdk.OfficialSignaturePurposeProvenance, digest, input.Trust.PublicKey); err != nil {
+		t.Fatalf("signature does not cover the exact provenance digest: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(candidate, "provenance.json"), append(provenanceBytes, ' '), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := Verify(candidate); err == nil || !strings.Contains(err.Error(), "payload digest mismatch") {
+	if err := Verify(candidate, input.Trust); err == nil || !strings.Contains(err.Error(), "digest differs") {
 		t.Fatalf("exact-byte provenance tampering was accepted: %v", err)
 	}
 }
@@ -169,7 +165,7 @@ func TestNoticeAndSBOMAreRequired(t *testing.T) {
 	if err := os.WriteFile(legal.sbom, []byte("not-json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Assemble(fixtureInput(filepath.Join(root, "candidate"), legal, []Package{writePackage(t, root, "plugin")}))
+	_, err := Assemble(fixtureInput(t, filepath.Join(root, "candidate"), legal, []Package{writePackage(t, root, "plugin")}))
 	if err == nil || !strings.Contains(err.Error(), "SBOM") {
 		t.Fatalf("invalid SBOM was accepted: %v", err)
 	}
@@ -196,7 +192,7 @@ func TestOfficialCandidateFailurePreservesExistingOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	legal := writeLegal(t, root)
-	_, err := Assemble(fixtureInput(output, legal, []Package{writePackage(t, root, "plugin")}))
+	_, err := Assemble(fixtureInput(t, output, legal, []Package{writePackage(t, root, "plugin")}))
 	if err == nil {
 		t.Fatal("existing candidate was replaced")
 	}
@@ -209,18 +205,63 @@ func TestOfficialMarketPromotionRejectsTamperedCandidate(t *testing.T) {
 	root := t.TempDir()
 	legal := writeLegal(t, root)
 	candidate := filepath.Join(root, "candidate")
-	if _, err := Assemble(fixtureInput(candidate, legal, []Package{writePackage(t, root, "plugin")})); err != nil {
+	input := fixtureInput(t, candidate, legal, []Package{writePackage(t, root, "plugin")})
+	if _, err := Assemble(input); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(candidate, "market.yaml"), []byte("tampered\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	market := filepath.Join(root, "market.yaml")
-	if err := PromoteMarket(candidate, market); err == nil {
+	if err := PromoteMarket(candidate, market, input.Trust); err == nil {
 		t.Fatal("tampered candidate was promoted")
 	}
 	if _, err := os.Stat(market); !os.IsNotExist(err) {
 		t.Fatalf("market was written after failed verification: %v", err)
+	}
+}
+
+func TestCandidateRejectsAnySignatureOutsideThePinnedKeyAndPurpose(t *testing.T) {
+	root := t.TempDir()
+	legal := writeLegal(t, root)
+	pkg := writePackage(t, root, "known")
+	for _, test := range []struct {
+		name   string
+		pkg    Package
+		signer buildkit.Signer
+		want   string
+	}{
+		{
+			name: "package signed by another key",
+			pkg:  writePackageWithKey(t, root, "other", fixturePrivateKey(t, 0x32)),
+			want: "verify release package",
+		},
+		{
+			name:   "provenance signed by another key",
+			pkg:    pkg,
+			signer: candidateFixtureSigner{key: fixturePrivateKey(t, 0x32), purpose: pluginsdk.OfficialSignaturePurposeProvenance},
+			want:   "verify release provenance signature",
+		},
+		{
+			name:   "signature for a package reused for provenance",
+			pkg:    pkg,
+			signer: candidateFixtureSigner{key: fixturePrivateKey(t, 0x31), purpose: pluginsdk.OfficialSignaturePurposePackage},
+			want:   "wrong algorithm, identity, or purpose",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "candidate")
+			input := fixtureInput(t, output, legal, []Package{test.pkg})
+			if test.signer != nil {
+				input.Signer = test.signer
+			}
+			if _, err := Assemble(input); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("release with wrong authority = %v, want %q", err, test.want)
+			}
+			if _, err := os.Stat(output); !os.IsNotExist(err) {
+				t.Fatalf("failed candidate was promoted: %v", err)
+			}
+		})
 	}
 }
 
@@ -242,6 +283,11 @@ func writeLegal(t *testing.T, root string) legalPaths {
 }
 
 func writePackage(t *testing.T, root, id string) Package {
+	t.Helper()
+	return writePackageWithKey(t, root, id, fixturePrivateKey(t, 0x31))
+}
+
+func writePackageWithKey(t *testing.T, root, id string, key *mldsa.PrivateKey) Package {
 	t.Helper()
 	source := filepath.Join(root, "source-"+id)
 	if err := os.Mkdir(source, 0o755); err != nil {
@@ -268,9 +314,9 @@ permissions: [{name: secret.use}]
 config_schema: config.schema.json
 resource_budget: {timeout_ms: 1000, memory_bytes: 65536, concurrency: 1, input_bytes: 1, output_bytes: 1, cpu_millis: 1, restarts: 0}
 failure_policy: {on_error: fail-closed, on_budget: fail-closed, restart: on-failure, core_fallback: preserve}
-signature: {algorithm: ed25519, key_id: sakullla-official-root-2026, file: signature.json}
+signature: {algorithm: ml-dsa-65, key_id: %s, file: signature.json}
 cleanup: {instances: delete, config: delete, owned_data: delete, grants: delete, shared_refs: retain, audit_events: retain}
-`, id, id, id, hex.EncodeToString(digest[:]), len(artifactData))
+`, id, id, id, hex.EncodeToString(digest[:]), len(artifactData), fixtureSignerIdentity)
 	if err := os.WriteFile(manifest, []byte(manifestData), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -283,37 +329,57 @@ cleanup: {instances: delete, config: delete, owned_data: delete, grants: delete,
 		t.Fatal(err)
 	}
 	directory := filepath.Join(root, "package-"+id)
-	seed := bytes.Repeat([]byte{0x31}, ed25519.SeedSize)
-	signer := candidateFixtureSigner{key: ed25519.NewKeyFromSeed(seed)}
+	signer := candidateFixtureSigner{key: key, purpose: pluginsdk.OfficialSignaturePurposePackage}
 	result, err := buildkit.BuildPackage(context.Background(), buildkit.PackageRequest{
 		ManifestPath: manifest, ArtifactPath: artifact, ArtifactDestination: "artifacts/linux-amd64/" + id, ArtifactMode: "executable",
 		ExtraFiles: map[string]string{"config.schema.json": config}, NoticePaths: []string{license}, OutputDir: directory,
-		Signer: signer, Validator: candidateFixtureValidator{publicKey: signer.key.Public().(ed25519.PublicKey)},
+		Signer: signer, Validator: candidateFixtureValidator{publicKey: key.Public().(*mldsa.PublicKey)},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Package{ID: id, Version: "0.1.0", Runtime: "rpc-service", ABI: "nre:rpc/v1", Directory: directory, PackageSHA256: result.PackageDigest, SignerIdentity: "sakullla-official-root-2026"}
+	return Package{ID: id, Version: "0.1.0", Runtime: "rpc-service", ABI: "nre:rpc/v1", Directory: directory, PackageSHA256: result.PackageDigest, SignerIdentity: fixtureSignerIdentity}
 }
 
-type candidateFixtureSigner struct{ key ed25519.PrivateKey }
+const fixtureSignerIdentity = "test-release-key"
+
+func fixturePrivateKey(t *testing.T, fill byte) *mldsa.PrivateKey {
+	t.Helper()
+	key, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), bytes.Repeat([]byte{fill}, mldsa.PrivateKeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+type candidateFixtureSigner struct {
+	key     *mldsa.PrivateKey
+	purpose string
+}
 
 func (signer candidateFixtureSigner) Sign(_ context.Context, digest []byte) (buildkit.Signature, error) {
-	return buildkit.Signature{Algorithm: "ed25519", Identity: "sakullla-official-root-2026", Value: ed25519.Sign(signer.key, digest)}, nil
+	message, options, err := pluginsdk.OfficialSignatureV2Input(fixtureSignerIdentity, signer.purpose, [32]byte(digest))
+	if err != nil {
+		return buildkit.Signature{}, err
+	}
+	value, err := signer.key.SignDeterministic(message, options)
+	return buildkit.Signature{Algorithm: pluginsdk.OfficialSignatureAlgorithmV2, Identity: fixtureSignerIdentity, Purpose: signer.purpose, Value: value}, err
 }
 
-type candidateFixtureValidator struct{ publicKey ed25519.PublicKey }
+type candidateFixtureValidator struct{ publicKey *mldsa.PublicKey }
 
 func (validator candidateFixtureValidator) Validate(_ context.Context, packageDir string) error {
-	return buildkit.VerifyPackageEnvelope(packageDir, "sakullla-official-root-2026", validator.publicKey)
+	return buildkit.VerifyPackageEnvelopeV2(packageDir, fixtureSignerIdentity, validator.publicKey)
 }
 
-func fixtureInput(output string, legal legalPaths, packages []Package) Input {
-	signer := candidateFixtureSigner{key: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x31}, ed25519.SeedSize))}
+func fixtureInput(t *testing.T, output string, legal legalPaths, packages []Package) Input {
+	t.Helper()
+	key := fixturePrivateKey(t, 0x31)
+	signer := candidateFixtureSigner{key: key, purpose: pluginsdk.OfficialSignaturePurposeProvenance}
 	return Input{
 		OutputDir: output, RepositoryCommit: strings.Repeat("a", 40), SDKRepositoryCommit: strings.Repeat("b", 40),
-		SDKDescriptorSHA256: strings.Repeat("c", 64), SDKABIs: []string{"nre:rpc/v1", "nre:policy/v1"}, SignerIdentity: "sakullla-official-root-2026",
-		Signer: signer, SignerPublicKey: signer.key.Public().(ed25519.PublicKey),
+		SDKDescriptorSHA256: strings.Repeat("c", 64), SDKABIs: []string{"nre:rpc/v1", "nre:policy/v1"},
+		Signer: signer, Trust: SignerTrust{Identity: fixtureSignerIdentity, PublicKey: key.Public().(*mldsa.PublicKey)},
 		NoticePath: legal.notice, ThirdPartyLicensesPath: legal.thirdParty, SBOMPath: legal.sbom, Packages: packages,
 	}
 }

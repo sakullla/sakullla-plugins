@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 )
 
 type PackageRequest struct {
@@ -39,14 +41,6 @@ type packageFileManifest struct {
 	SchemaVersion int          `json:"schema_version"`
 	PayloadSHA256 string       `json:"payload_sha256"`
 	Files         []FileRecord `json:"files"`
-}
-
-type signatureDocument struct {
-	SchemaVersion int    `json:"schema_version"`
-	Algorithm     string `json:"algorithm"`
-	Identity      string `json:"identity"`
-	PayloadSHA256 string `json:"payload_sha256"`
-	Signature     string `json:"signature"`
 }
 
 type spdxDocument struct {
@@ -201,9 +195,12 @@ func BuildPackage(ctx context.Context, request PackageRequest) (PackageResult, e
 	if signature.Identity == "" || signature.Algorithm == "" || len(signature.Value) == 0 {
 		return PackageResult{}, fmt.Errorf("signer returned an incomplete signature")
 	}
-	signatureFile := signatureDocument{
-		SchemaVersion: 1, Algorithm: signature.Algorithm, Identity: signature.Identity,
-		PayloadSHA256: payloadDigest, Signature: base64.StdEncoding.EncodeToString(signature.Value),
+	if err := verifyPackageSignerManifest(temporary, signature.Algorithm, signature.Identity); err != nil {
+		return PackageResult{}, err
+	}
+	signatureFile, err := packageSignatureEnvelope(signature, [sha256.Size]byte(digestBytes))
+	if err != nil {
+		return PackageResult{}, err
 	}
 	if err := writeCanonicalJSON(filepath.Join(temporary, "signature.json"), signatureFile); err != nil {
 		return PackageResult{}, err
@@ -222,6 +219,22 @@ func BuildPackage(ctx context.Context, request PackageRequest) (PackageResult, e
 	return PackageResult{
 		OutputDir: request.OutputDir, PayloadDigest: payloadDigest,
 		PackageDigest: packageDigest, SignerIdentity: signature.Identity,
+	}, nil
+}
+
+func packageSignatureEnvelope(signature Signature, digest [sha256.Size]byte) (pluginsdk.OfficialSignatureEnvelope, error) {
+	if signature.Algorithm == pluginsdk.OfficialSignatureAlgorithmV2 {
+		if signature.Purpose != pluginsdk.OfficialSignaturePurposePackage {
+			return pluginsdk.OfficialSignatureEnvelope{}, fmt.Errorf("ML-DSA-65 signature purpose must be package")
+		}
+		return pluginsdk.NewOfficialSignatureV2(signature.Identity, signature.Purpose, digest, signature.Value)
+	}
+	if signature.Purpose != "" {
+		return pluginsdk.OfficialSignatureEnvelope{}, fmt.Errorf("version 1 package signature does not support a purpose")
+	}
+	return pluginsdk.OfficialSignatureEnvelope{
+		SchemaVersion: 1, Algorithm: signature.Algorithm, Identity: signature.Identity,
+		PayloadSHA256: hex.EncodeToString(digest[:]), Signature: base64.StdEncoding.EncodeToString(signature.Value),
 	}, nil
 }
 

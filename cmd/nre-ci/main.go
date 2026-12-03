@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -272,11 +270,11 @@ var officialReleaseOmittedIDs = map[string]struct{}{
 }
 
 func buildAll(ctx context.Context, args []string, verify sdkVerifier) (sdklock.Lock, []verifiedPlugin, error) {
-	return buildAllWithManifests(ctx, args, verify, false, nil)
+	return buildAllWithManifests(ctx, args, verify, nil, nil)
 }
 
-func buildAllForRelease(ctx context.Context, args []string, verify sdkVerifier) (sdklock.Lock, []verifiedPlugin, error) {
-	return buildAllWithManifests(ctx, args, verify, true, officialReleaseOmittedIDs)
+func buildAllForRelease(ctx context.Context, args []string, verify sdkVerifier, signature pluginmanifest.Signature) (sdklock.Lock, []verifiedPlugin, error) {
+	return buildAllWithManifests(ctx, args, verify, &signature, officialReleaseOmittedIDs)
 }
 
 func filterPluginIDs(ids []string, omitted map[string]struct{}) ([]string, error) {
@@ -296,7 +294,7 @@ func filterPluginIDs(ids []string, omitted map[string]struct{}) ([]string, error
 	return ids, nil
 }
 
-func buildAllWithManifests(ctx context.Context, args []string, verify sdkVerifier, bindBuiltArtifacts bool, omitIDs map[string]struct{}) (sdklock.Lock, []verifiedPlugin, error) {
+func buildAllWithManifests(ctx context.Context, args []string, verify sdkVerifier, releaseSignature *pluginmanifest.Signature, omitIDs map[string]struct{}) (sdklock.Lock, []verifiedPlugin, error) {
 	flags := flag.NewFlagSet("all", flag.ContinueOnError)
 	lockPath := flags.String("sdk-lock", "sdk.lock.json", "canonical SDK lock")
 	if err := flags.Parse(args); err != nil {
@@ -358,7 +356,7 @@ func buildAllWithManifests(ctx context.Context, args []string, verify sdkVerifie
 			return sdklock.Lock{}, nil, err
 		}
 		manifest := filepath.Join(root, "plugins", id, "plugin.yaml")
-		metadata, err := releaseManifest(manifest, id, spec, artifact, bindBuiltArtifacts)
+		metadata, err := releaseManifest(manifest, id, spec, artifact, releaseSignature)
 		if err != nil {
 			return sdklock.Lock{}, nil, err
 		}
@@ -372,17 +370,31 @@ func checkRelease(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("release", flag.ContinueOnError)
 	verifyReproducible := flags.Bool("verify-reproducible", false, "rebuild the candidate in two isolated source copies")
 	signerSpec := flags.String("signer", "", "external official signer provider, as env:NAME")
+	trustPath := flags.String("official-trust-lock", "", "host-compatible official market lock with a pinned ML-DSA-65 public key")
+	isolatedSigner := flags.Bool("isolated-signer", false, "allow a test identity for a locally verified candidate")
 	lockPath := flags.String("sdk-lock", "sdk.lock.json", "canonical SDK lock")
 	output := flags.String("output", filepath.ToSlash(filepath.Join("dist", "release-candidate")), "candidate output directory")
 	commit := flags.String("commit", "", "full repository commit for isolated rebuilds")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || *signerSpec == "" {
-		return fmt.Errorf("release requires --signer env:NAME and no positional arguments")
+	if flags.NArg() != 0 || *signerSpec == "" || *trustPath == "" {
+		return fmt.Errorf("release requires --signer env:NAME, --official-trust-lock FILE, and no positional arguments")
 	}
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		return fmt.Errorf("official release requires a linux-amd64 build host")
+	}
+	absoluteTrustPath, err := filepath.Abs(*trustPath)
+	if err != nil {
+		return err
+	}
+	trust, err := cirelease.LoadSignerTrust(absoluteTrustPath, *isolatedSigner)
+	if err != nil {
+		return err
+	}
+	signer, err := cirelease.LoadProvider(*signerSpec, trust)
+	if err != nil {
+		return err
 	}
 	absoluteLock, err := filepath.Abs(*lockPath)
 	if err != nil {
@@ -403,16 +415,16 @@ func checkRelease(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		reproArgs := []string{"run", "./cmd/nre-ci", "release", "--signer", *signerSpec, "--sdk-lock", filepath.ToSlash(relativeLock), "--output", *output, "--commit", repositoryCommit}
+		reproArgs := []string{"run", "./cmd/nre-ci", "release", "--signer", *signerSpec, "--official-trust-lock", absoluteTrustPath,
+			"--sdk-lock", filepath.ToSlash(relativeLock), "--output", *output, "--commit", repositoryCommit}
+		if *isolatedSigner {
+			reproArgs = append(reproArgs, "--isolated-signer")
+		}
 		if err := common.CheckReproducible(ctx, root, *output, "go", reproArgs); err != nil {
 			return err
 		}
 	}
-	lock, plugins, err := buildAllForRelease(ctx, []string{"--sdk-lock", absoluteLock}, sdklock.Verify)
-	if err != nil {
-		return err
-	}
-	signer, validator, err := cirelease.LoadProvider(*signerSpec)
+	lock, plugins, err := buildAllForRelease(ctx, []string{"--sdk-lock", absoluteLock}, sdklock.Verify, trust.ManifestSignature())
 	if err != nil {
 		return err
 	}
@@ -432,7 +444,7 @@ func checkRelease(ctx context.Context, args []string) error {
 			ManifestPath: plugin.manifest, ArtifactPath: plugin.artifact, ArtifactDestination: plugin.entry,
 			ArtifactMode: plugin.artifactMode, ExtraFiles: plugin.extraFiles,
 			NoticePaths: []string{filepath.Join(root, "NOTICE"), filepath.Join(root, "THIRD_PARTY_LICENSES.json")},
-			OutputDir:   packageDirectory, Signer: signer, Validator: strictPackageValidator{envelope: validator},
+			OutputDir:   packageDirectory, Signer: signer, Validator: strictPackageValidator{trust: trust},
 		})
 		if err != nil {
 			return fmt.Errorf("package %s: %w", plugin.id, err)
@@ -442,17 +454,19 @@ func checkRelease(ctx context.Context, args []string) error {
 			Directory: packageDirectory, PackageSHA256: result.PackageDigest, SignerIdentity: result.SignerIdentity,
 		})
 	}
+	provenanceSigner := signer
+	provenanceSigner.Purpose = pluginsdk.OfficialSignaturePurposeProvenance
 	result, err := cirelease.AssembleContext(ctx, cirelease.Input{
 		OutputDir: absoluteOutput, RepositoryCommit: repositoryCommit,
 		SDKRepositoryCommit: lock.Repository.Commit, SDKDescriptorSHA256: lock.Artifacts.DescriptorSetSHA256,
-		SDKABIs: []string{pluginsdk.PolicyABIV1, pluginsdk.RPCABIV1}, SignerIdentity: signer.Identity, Signer: signer, SignerPublicKey: officialReleasePublicKey(filepath.Join(root, "release", "official-ed25519-public-key.hex")),
+		SDKABIs: []string{pluginsdk.PolicyABIV1, pluginsdk.RPCABIV1}, Signer: provenanceSigner, Trust: trust,
 		NoticePath: filepath.Join(root, "NOTICE"), ThirdPartyLicensesPath: filepath.Join(root, "THIRD_PARTY_LICENSES.json"),
 		SBOMPath: filepath.Join(root, "SBOM.spdx.json"), GuidePath: filepath.Join(root, "AGENTS.md"), Packages: packages,
 	})
 	if err != nil {
 		return err
 	}
-	if err := cirelease.PromoteMarket(result.OutputDir, filepath.Join(root, "market.yaml")); err != nil {
+	if err := cirelease.PromoteMarket(result.OutputDir, filepath.Join(root, "market.yaml"), trust); err != nil {
 		return err
 	}
 	encoded, err := json.MarshalIndent(result.Provenance, "", "  ")
@@ -463,18 +477,6 @@ func checkRelease(ctx context.Context, args []string) error {
 	return nil
 }
 
-func officialReleasePublicKey(name string) ed25519.PublicKey {
-	data, err := os.ReadFile(name)
-	if err != nil {
-		return nil
-	}
-	decoded, err := hex.DecodeString(strings.TrimSpace(string(data)))
-	if err != nil || len(decoded) != ed25519.PublicKeySize {
-		return nil
-	}
-	return ed25519.PublicKey(decoded)
-}
-
 func makeReleaseStaging(absoluteOutput string) (string, error) {
 	parent := filepath.Dir(absoluteOutput)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
@@ -483,13 +485,17 @@ func makeReleaseStaging(absoluteOutput string) (string, error) {
 	return os.MkdirTemp(parent, ".release-packages-")
 }
 
-func releaseManifest(path, expectedID string, spec pluginArtifactSpec, artifactFile string, bindBuiltArtifact bool) (verifiedPlugin, error) {
+func releaseManifest(path, expectedID string, spec pluginArtifactSpec, artifactFile string, releaseSignature *pluginmanifest.Signature) (verifiedPlugin, error) {
 	manifest, err := pluginmanifest.Load(path)
 	if err != nil {
 		return verifiedPlugin{}, err
 	}
 	manifestPath := path
-	if bindBuiltArtifact {
+	if releaseSignature != nil {
+		if err := pluginmanifest.ValidateSourceContract(manifest, filepath.Dir(path), expectedID); err != nil {
+			return verifiedPlugin{}, fmt.Errorf("validate release template %s: %w", path, err)
+		}
+		manifest.Signature = *releaseSignature
 		additionalArtifacts := map[string]string{}
 		if spec.kind == artifactRPCService && spec.packageName != "" {
 			wasmFile := filepath.Join(filepath.Dir(artifactFile), "plugin.wasm")
@@ -546,9 +552,9 @@ func releaseManifest(path, expectedID string, spec pluginArtifactSpec, artifactF
 	}, nil
 }
 
-type strictPackageValidator struct{ envelope buildkit.Validator }
+type strictPackageValidator struct{ trust cirelease.SignerTrust }
 
-func (validator strictPackageValidator) Validate(ctx context.Context, packageDir string) error {
+func (validator strictPackageValidator) Validate(_ context.Context, packageDir string) error {
 	manifest, err := pluginmanifest.Load(filepath.Join(packageDir, "plugin.yaml"))
 	if err != nil {
 		return err
@@ -556,7 +562,10 @@ func (validator strictPackageValidator) Validate(ctx context.Context, packageDir
 	if err := pluginmanifest.ValidatePackageTree(packageDir, manifest); err != nil {
 		return err
 	}
-	return validator.envelope.Validate(ctx, packageDir)
+	if manifest.Signature != validator.trust.ManifestSignature() {
+		return fmt.Errorf("package manifest signer differs from the official trust lock")
+	}
+	return buildkit.VerifyPackageEnvelopeV2(packageDir, validator.trust.Identity, validator.trust.PublicKey)
 }
 
 func checkPerformance(ctx context.Context, args []string) error {

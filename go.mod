@@ -29,7 +29,7 @@ require (
 	github.com/klauspost/compress v1.20.5
 	github.com/minio/minio-go/v7 v7.4.1
 	github.com/quic-go/quic-go v0.66.0
-	github.com/sakullla/nginx-reverse-emby/plugin-sdk v0.13.6
+	github.com/sakullla/nginx-reverse-emby/plugin-sdk v0.14.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/tetratelabs/wazero v1.12.0
 	go.yaml.in/yaml/v4 v4.0.0

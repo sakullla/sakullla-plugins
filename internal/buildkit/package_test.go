@@ -4,10 +4,16 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/mldsa"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 )
 
 type deterministicSigner struct{}
@@ -23,6 +29,21 @@ type ed25519Signer struct {
 
 func (signer ed25519Signer) Sign(_ context.Context, digest []byte) (Signature, error) {
 	return Signature{Algorithm: "ed25519", Identity: signer.identity, Value: ed25519.Sign(signer.key, digest)}, nil
+}
+
+type mldsaFixtureSigner struct {
+	identity string
+	purpose  string
+	key      *mldsa.PrivateKey
+}
+
+func (signer mldsaFixtureSigner) Sign(_ context.Context, digest []byte) (Signature, error) {
+	message, opts, err := pluginsdk.OfficialSignatureV2Input(signer.identity, signer.purpose, [sha256.Size]byte(digest))
+	if err != nil {
+		return Signature{}, err
+	}
+	value, err := signer.key.SignDeterministic(message, opts)
+	return Signature{Algorithm: pluginsdk.OfficialSignatureAlgorithmV2, Identity: signer.identity, Purpose: signer.purpose, Value: value}, err
 }
 
 type inspectingValidator struct {
@@ -124,6 +145,108 @@ func TestPackageEnvelopeVerifiesEd25519AndRejectsTamper(t *testing.T) {
 	}
 	if err := VerifyPackageEnvelope(output, identity, publicKey); err == nil {
 		t.Fatal("tampered package passed envelope verification")
+	}
+}
+
+func TestPackageMLDSASignatureIsReproduciblePurposeBoundAndPinned(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	const identity = "sakullla-interop-key"
+	const purpose = pluginsdk.OfficialSignaturePurposePackage
+	manifestWire := "schema_version: 1\nid: fixture\nsignature:\n  algorithm: ml-dsa-65\n  key_id: " + identity + "\n  file: signature.json\n"
+	manifest := writeFixture(t, root, "source/plugin.yaml", manifestWire)
+	artifact := writeFixture(t, root, "source/plugin.wasm", "deterministic wasm bytes")
+	license := writeFixture(t, root, "source/LICENSE", "fixture license\n")
+	key, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), bytes.Repeat([]byte{0x4f}, mldsa.PrivateKeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	validator := validatorFunc(func(_ context.Context, packageDir string) error {
+		return VerifyPackageEnvelopeV2(packageDir, identity, key.PublicKey())
+	})
+	request := PackageRequest{
+		ManifestPath: manifest, ArtifactPath: artifact, NoticePaths: []string{license},
+		Signer: mldsaFixtureSigner{identity, purpose, key}, Validator: validator,
+	}
+	build := func(name string) PackageResult {
+		t.Helper()
+		request.OutputDir = filepath.Join(root, name)
+		result, err := BuildPackage(t.Context(), request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	first, second := build("first"), build("second")
+	if first.PackageDigest != second.PackageDigest || first.PayloadDigest != second.PayloadDigest {
+		t.Fatal("rebuilding with the same key produced a different package")
+	}
+	wrongKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPackageEnvelopeV2(first.OutputDir, identity, wrongKey.PublicKey()); err == nil {
+		t.Fatal("package verified against the wrong pinned key")
+	}
+	if err := VerifyPackageEnvelopeV2(first.OutputDir, "different-key", key.PublicKey()); err == nil {
+		t.Fatal("package verified against the wrong pinned identity")
+	}
+	signaturePath := filepath.Join(first.OutputDir, "signature.json")
+	original, err := os.ReadFile(signaturePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digestBytes, err := hex.DecodeString(first.PayloadDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := [sha256.Size]byte(digestBytes)
+	provenance := mldsaFixtureSigner{identity, pluginsdk.OfficialSignaturePurposeProvenance, key}
+	signature, err := provenance.Sign(t.Context(), digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	relabelled, err := pluginsdk.NewOfficialSignatureV2(identity, purpose, digest, signature.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCanonicalJSON(signaturePath, relabelled); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPackageEnvelopeV2(first.OutputDir, identity, key.PublicKey()); err == nil {
+		t.Fatal("accepted a provenance signature relabelled as a package signature")
+	}
+	duplicate := strings.Replace(string(original), "{", `{"purpose":"provenance",`, 1)
+	if err := os.WriteFile(signaturePath, []byte(duplicate), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyPackageEnvelopeV2(first.OutputDir, identity, key.PublicKey()); err == nil {
+		t.Fatal("accepted an envelope with duplicate purpose")
+	}
+
+	for _, test := range []struct {
+		name     string
+		manifest string
+		signer   Signer
+	}{
+		{"mismatched-algorithm", strings.Replace(manifestWire, "ml-dsa-65", "ed25519", 1), request.Signer},
+		{"mismatched-identity", strings.Replace(manifestWire, identity, "different-key", 1), request.Signer},
+		{"mismatched-file", strings.Replace(manifestWire, "signature.json", "other.json", 1), request.Signer},
+		{"wrong-purpose", manifestWire, provenance},
+		{"legacy-signer", manifestWire, ed25519Signer{identity, ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			invalid := request
+			invalid.ManifestPath = writeFixture(t, root, test.name+"/plugin.yaml", test.manifest)
+			invalid.Signer = test.signer
+			invalid.OutputDir = filepath.Join(root, test.name+"-output")
+			if _, err := BuildPackage(t.Context(), invalid); err == nil {
+				t.Fatal("made a package with incompatible signer metadata")
+			}
+			if _, err := os.Stat(invalid.OutputDir); !os.IsNotExist(err) {
+				t.Fatal("failed packaging published an output directory")
+			}
+		})
 	}
 }
 

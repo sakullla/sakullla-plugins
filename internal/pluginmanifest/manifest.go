@@ -338,8 +338,24 @@ func Validate(manifest Manifest, expectedID string) error {
 	if manifest.Runtime.Kind == RuntimeRPCService && !oneOf(failure.Restart, "never", "on-failure") {
 		return errors.New("rpc-service failure_policy.restart must be never or on-failure")
 	}
-	if manifest.Signature != (Signature{Algorithm: "ed25519", KeyID: OfficialKeyID, File: "signature.json"}) {
-		return errors.New("signature must declare ed25519, sakullla-official-root-2026, and signature.json")
+	signature := manifest.Signature
+	if signature.File != "signature.json" {
+		return errors.New("signature must declare signature.json")
+	}
+	switch signature.Algorithm {
+	case "ed25519":
+		if signature.KeyID != OfficialKeyID {
+			return errors.New("ed25519 signature must declare the legacy official signer")
+		}
+	case pluginsdk.OfficialSignatureAlgorithmV2:
+		if signature.KeyID == OfficialKeyID {
+			return errors.New("ML-DSA-65 signature requires a distinct signer")
+		}
+		if _, _, err := pluginsdk.OfficialSignatureV2Input(signature.KeyID, pluginsdk.OfficialSignaturePurposePackage, [32]byte{}); err != nil {
+			return fmt.Errorf("ML-DSA-65 manifest signer: %w", err)
+		}
+	default:
+		return errors.New("signature must declare ed25519 or ml-dsa-65")
 	}
 	cleanup := manifest.Cleanup
 	if !oneOf(cleanup.Instances, "delete", "retain") || cleanup.Config != cleanup.Instances || cleanup.OwnedData != cleanup.Instances || cleanup.Grants != cleanup.Instances || cleanup.SharedRefs != "retain" || cleanup.AuditEvents != "retain" {

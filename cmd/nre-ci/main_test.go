@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 	"github.com/sakullla/sakullla-plugins/internal/ci/performance"
 	"github.com/sakullla/sakullla-plugins/internal/pluginmanifest"
 	"github.com/sakullla/sakullla-plugins/internal/sdklock"
@@ -584,7 +585,8 @@ func TestReleaseManifestUsesGeneratedArtifactMetadataWithoutRewritingSource(t *t
 	if err := os.WriteFile(artifact, []byte("workflow artifact"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	metadata, err := releaseManifest(source, "reverse-l4", pluginArtifactSpec{kind: artifactRPCService}, artifact, true)
+	signature := pluginmanifest.Signature{Algorithm: pluginsdk.OfficialSignatureAlgorithmV2, KeyID: "test-release-key", File: "signature.json"}
+	metadata, err := releaseManifest(source, "reverse-l4", pluginArtifactSpec{kind: artifactRPCService}, artifact, &signature)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -600,6 +602,9 @@ func TestReleaseManifestUsesGeneratedArtifactMetadataWithoutRewritingSource(t *t
 	}
 	if err := pluginmanifest.ValidateSource(generated, filepath.Dir(source), "reverse-l4", artifact); err != nil {
 		t.Fatalf("generated manifest does not bind workflow artifact: %v", err)
+	}
+	if generated.Signature != signature {
+		t.Fatalf("generated manifest signer = %+v, want %+v", generated.Signature, signature)
 	}
 }
 
@@ -622,7 +627,8 @@ func TestReleaseManifestKeepsWAFNativeAndWASMArtifacts(t *testing.T) {
 	if err := os.WriteFile(wasm, []byte("wasm"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	metadata, err := releaseManifest(source, "waf", pluginArtifactSpec{kind: artifactRPCService, packageName: "sakullla-waf", artifactName: "waf"}, artifact, true)
+	signature := pluginmanifest.Signature{Algorithm: pluginsdk.OfficialSignatureAlgorithmV2, KeyID: "test-release-key", File: "signature.json"}
+	metadata, err := releaseManifest(source, "waf", pluginArtifactSpec{kind: artifactRPCService, packageName: "sakullla-waf", artifactName: "waf"}, artifact, &signature)
 	if err != nil {
 		t.Fatal(err)
 	}

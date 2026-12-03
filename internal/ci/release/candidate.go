@@ -4,11 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
 	"io/fs"
@@ -18,6 +17,7 @@ import (
 	"sort"
 	"strings"
 
+	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 	"github.com/sakullla/sakullla-plugins/internal/buildkit"
 	"github.com/sakullla/sakullla-plugins/internal/ci/common"
 	"github.com/sakullla/sakullla-plugins/internal/pluginmanifest"
@@ -41,22 +41,13 @@ type Input struct {
 	SDKRepositoryCommit    string
 	SDKDescriptorSHA256    string
 	SDKABIs                []string
-	SignerIdentity         string
 	Signer                 buildkit.Signer
-	SignerPublicKey        ed25519.PublicKey
+	Trust                  SignerTrust
 	NoticePath             string
 	ThirdPartyLicensesPath string
 	SBOMPath               string
 	GuidePath              string
 	Packages               []Package
-}
-
-type provenanceSignature struct {
-	SchemaVersion int    `json:"schema_version"`
-	Algorithm     string `json:"algorithm"`
-	Identity      string `json:"identity"`
-	PayloadSHA256 string `json:"payload_sha256"`
-	Signature     string `json:"signature"`
 }
 
 type packageEvidence struct {
@@ -120,7 +111,10 @@ func AssembleContext(ctx context.Context, input Input) (Result, error) {
 		!fullOID.MatchString(input.SDKRepositoryCommit) || !isSHA256(input.SDKDescriptorSHA256) {
 		return Result{}, fmt.Errorf("release candidate requires output, full repository OIDs, and SDK descriptor digest")
 	}
-	if input.SignerIdentity == "" || input.Signer == nil || len(input.SignerPublicKey) != ed25519.PublicKeySize || len(input.SDKABIs) == 0 || len(input.Packages) == 0 {
+	if err := input.Trust.validate(); err != nil {
+		return Result{}, err
+	}
+	if input.Signer == nil || len(input.SDKABIs) == 0 || len(input.Packages) == 0 {
 		return Result{}, fmt.Errorf("release candidate requires signer, SDK ABIs, and packages")
 	}
 	if _, err := os.Lstat(input.OutputDir); !os.IsNotExist(err) {
@@ -154,7 +148,7 @@ func AssembleContext(ctx context.Context, input Input) (Result, error) {
 	var evidence []packageEvidence
 	for _, pkg := range packages {
 		key := pkg.ID + "\x00" + pkg.Version
-		if seen[key] || pkg.SignerIdentity != input.SignerIdentity || !isSHA256(pkg.PackageSHA256) {
+		if seen[key] || pkg.SignerIdentity != input.Trust.Identity || !isSHA256(pkg.PackageSHA256) {
 			return Result{}, fmt.Errorf("package %s@%s has duplicate, signer, or digest mismatch", pkg.ID, pkg.Version)
 		}
 		seen[key] = true
@@ -166,7 +160,8 @@ func AssembleContext(ctx context.Context, input Input) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
-		if manifest.ID != pkg.ID || manifest.Version != pkg.Version || manifest.Runtime.Kind != pkg.Runtime || manifest.Runtime.ABI != pkg.ABI || manifest.Signature.KeyID != pkg.SignerIdentity {
+		if manifest.ID != pkg.ID || manifest.Version != pkg.Version || manifest.Runtime.Kind != pkg.Runtime || manifest.Runtime.ABI != pkg.ABI ||
+			manifest.Signature != input.Trust.ManifestSignature() {
 			return Result{}, fmt.Errorf("package %s@%s differs from its signed plugin contract", pkg.ID, pkg.Version)
 		}
 		artifacts := make([]buildkit.MarketArtifact, 0, len(manifest.Artifacts))
@@ -202,7 +197,7 @@ func AssembleContext(ctx context.Context, input Input) (Result, error) {
 	provenance := Provenance{
 		SchemaVersion: 2, RepositoryCommit: input.RepositoryCommit, MarketSHA256: marketDigest,
 		SDKRepositoryCommit: input.SDKRepositoryCommit, SDKDescriptorSHA256: input.SDKDescriptorSHA256,
-		SDKABIs: abis, SignerIdentity: input.SignerIdentity, Packages: evidence,
+		SDKABIs: abis, SignerIdentity: input.Trust.Identity, Packages: evidence,
 	}
 
 	for _, item := range []struct{ source, destination string }{
@@ -241,15 +236,13 @@ func AssembleContext(ctx context.Context, input Input) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("sign release provenance: %w", err)
 	}
-	if signature.Algorithm != "ed25519" || signature.Identity != input.SignerIdentity || len(signature.Value) != ed25519.SignatureSize {
-		return Result{}, fmt.Errorf("provenance signer returned an invalid Ed25519 signature")
+	if signature.Algorithm != pluginsdk.OfficialSignatureAlgorithmV2 || signature.Identity != input.Trust.Identity ||
+		signature.Purpose != pluginsdk.OfficialSignaturePurposeProvenance {
+		return Result{}, fmt.Errorf("provenance signer returned the wrong algorithm, identity, or purpose")
 	}
-	if !ed25519.Verify(input.SignerPublicKey, provenanceDigest[:], signature.Value) {
-		return Result{}, fmt.Errorf("provenance signer returned a signature that does not verify with the official public key")
-	}
-	signatureDocument := provenanceSignature{
-		SchemaVersion: 1, Algorithm: signature.Algorithm, Identity: signature.Identity,
-		PayloadSHA256: hex.EncodeToString(provenanceDigest[:]), Signature: base64.StdEncoding.EncodeToString(signature.Value),
+	signatureDocument, err := pluginsdk.NewOfficialSignatureV2(signature.Identity, signature.Purpose, provenanceDigest, signature.Value)
+	if err != nil {
+		return Result{}, fmt.Errorf("encode release provenance signature: %w", err)
 	}
 	signatureBytes, err := canonicalJSON(signatureDocument)
 	if err != nil {
@@ -258,7 +251,7 @@ func AssembleContext(ctx context.Context, input Input) (Result, error) {
 	if err := os.WriteFile(filepath.Join(temporary, "provenance.signature.json"), signatureBytes, 0o644); err != nil {
 		return Result{}, err
 	}
-	if err := Verify(temporary); err != nil {
+	if err := Verify(temporary, input.Trust); err != nil {
 		return Result{}, err
 	}
 	if err := os.Rename(temporary, input.OutputDir); err != nil {
@@ -267,7 +260,10 @@ func AssembleContext(ctx context.Context, input Input) (Result, error) {
 	return Result{OutputDir: input.OutputDir, MarketSHA256: marketDigest, Provenance: provenance}, nil
 }
 
-func Verify(candidate string) error {
+func Verify(candidate string, trust SignerTrust) error {
+	if err := trust.validate(); err != nil {
+		return err
+	}
 	data, err := os.ReadFile(filepath.Join(candidate, "provenance.json"))
 	if err != nil {
 		return err
@@ -292,10 +288,10 @@ func Verify(candidate string) error {
 	}
 	if provenance.SchemaVersion != 2 || !fullOID.MatchString(provenance.RepositoryCommit) ||
 		!fullOID.MatchString(provenance.SDKRepositoryCommit) || !isSHA256(provenance.SDKDescriptorSHA256) ||
-		provenance.SignerIdentity == "" || len(provenance.SDKABIs) == 0 || len(provenance.Packages) == 0 {
+		provenance.SignerIdentity != trust.Identity || len(provenance.SDKABIs) == 0 || len(provenance.Packages) == 0 {
 		return fmt.Errorf("release provenance is incomplete")
 	}
-	if err := verifyProvenanceSignature(candidate, data, provenance.SignerIdentity); err != nil {
+	if err := verifyProvenanceSignature(candidate, data, trust); err != nil {
 		return err
 	}
 	marketABIs := strings.Split(marketDocument.SDKABI, ",")
@@ -316,10 +312,12 @@ func Verify(candidate string) error {
 		if err != nil || actual != pkg.PackageSHA256 {
 			return fmt.Errorf("release package %s@%s digest mismatch", pkg.ID, pkg.Version)
 		}
-		entry, ok := marketPackages[pkg.ID+"\x00"+pkg.Version]
+		key := pkg.ID + "\x00" + pkg.Version
+		entry, ok := marketPackages[key]
 		if !ok || entry.PackageSHA256 != pkg.PackageSHA256 || entry.PackageURL != pkg.PackageURL || entry.BlobSHA256 != pkg.BlobSHA256 || entry.BlobSize != pkg.BlobSize || entry.BlobFormat != pkg.BlobFormat || entry.SignerIdentity != provenance.SignerIdentity {
 			return fmt.Errorf("release market entry %s@%s differs from package evidence", pkg.ID, pkg.Version)
 		}
+		delete(marketPackages, key)
 		blobPath := filepath.Join(candidate, "blobs", PackageBlobName(pkg.ID, pkg.Version, pkg.BlobSHA256))
 		blobData, err := os.ReadFile(blobPath)
 		if err != nil || int64(len(blobData)) != pkg.BlobSize || digest(blobData) != pkg.BlobSHA256 {
@@ -333,8 +331,12 @@ func Verify(candidate string) error {
 		if err := pluginmanifest.ValidatePackageTree(packageRoot, manifest); err != nil {
 			return err
 		}
-		if manifest.ID != entry.ID || manifest.Version != entry.Version || manifest.Runtime.Kind != entry.Runtime || manifest.Runtime.ABI != entry.ABI || manifest.Signature.KeyID != entry.SignerIdentity {
+		if manifest.ID != entry.ID || manifest.Version != entry.Version || manifest.Runtime.Kind != entry.Runtime || manifest.Runtime.ABI != entry.ABI ||
+			manifest.Signature != trust.ManifestSignature() {
 			return fmt.Errorf("release market entry %s@%s differs from signed plugin contract", pkg.ID, pkg.Version)
+		}
+		if err := buildkit.VerifyPackageEnvelopeV2(packageRoot, trust.Identity, trust.PublicKey); err != nil {
+			return fmt.Errorf("verify release package %s@%s signature: %w", pkg.ID, pkg.Version, err)
 		}
 	}
 	return validateLegalInputs(Input{
@@ -352,35 +354,24 @@ func PackageBlobURL(repositoryCommit, blobName string) string {
 	return "https://github.com/sakullla/sakullla-plugins/releases/download/official-" + repositoryCommit + "/" + blobName
 }
 
-func verifyProvenanceSignature(candidate string, provenanceBytes []byte, identity string) error {
+func verifyProvenanceSignature(candidate string, provenanceBytes []byte, trust SignerTrust) error {
 	data, err := os.ReadFile(filepath.Join(candidate, "provenance.signature.json"))
 	if err != nil {
 		return err
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	var document provenanceSignature
-	if err := decoder.Decode(&document); err != nil {
+	var document pluginsdk.OfficialSignatureEnvelope
+	if err := jsonv2.Unmarshal(data, &document, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return fmt.Errorf("decode provenance signature: %w", err)
 	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		return fmt.Errorf("provenance signature contains trailing JSON")
-	}
 	digest := sha256.Sum256(provenanceBytes)
-	if document.SchemaVersion != 1 || document.Algorithm != "ed25519" || document.Identity != identity ||
-		document.PayloadSHA256 != hex.EncodeToString(digest[:]) {
-		return fmt.Errorf("provenance signature identity, algorithm, or payload digest mismatch")
-	}
-	signature, err := base64.StdEncoding.Strict().DecodeString(document.Signature)
-	if err != nil || len(signature) != ed25519.SignatureSize {
-		return fmt.Errorf("provenance signature is not canonical Ed25519 base64")
+	if err := pluginsdk.VerifyOfficialSignatureV2(document, trust.Identity, pluginsdk.OfficialSignaturePurposeProvenance, digest, trust.PublicKey); err != nil {
+		return fmt.Errorf("verify release provenance signature: %w", err)
 	}
 	return nil
 }
 
-func PromoteMarket(candidate, destination string) error {
-	if err := Verify(candidate); err != nil {
+func PromoteMarket(candidate, destination string, trust SignerTrust) error {
+	if err := Verify(candidate, trust); err != nil {
 		return err
 	}
 	market, err := os.ReadFile(filepath.Join(candidate, "market.yaml"))

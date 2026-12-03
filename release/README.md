@@ -6,14 +6,19 @@ atomically promotes the deterministic `market.yaml` projection at repository
 root. Failed SDK, package, validator, signer, provenance, or reproducibility
 checks leave an existing candidate and market unchanged.
 
-The repository workflow builds `cmd/nre-signing-provider` and routes both
-signing and envelope verification through it. Configure the protected GitHub
-Actions secret `NRE_OFFICIAL_ED25519_PRIVATE_KEY` with the single-line base64
-PKCS#8 value produced by:
+Deploy the compatible host before provisioning the production signer. Supply
+the same trusted public `official-market.lock` to the host and the protected
+GitHub Actions `official-release` environment. The lock tracks the
+`official-market` branch and carries `post_quantum_signer.key_id` and
+`post_quantum_signer.public_key`. The latter is the canonical base64 encoding of
+the raw ML-DSA-65 public key. Save the policy in the
+`NRE_OFFICIAL_MARKET_LOCK` environment variable for the release workflow.
 
-```text
-go run ./cmd/nre-signing-provider keygen --output <private-directory>
-```
+The repository workflow builds `cmd/nre-signing-provider`. Store the matching
+ML-DSA-65 private key in the protected Actions secret
+`NRE_OFFICIAL_MLDSA65_PRIVATE_KEY` as a single-line base64 PKCS#8 value. For a
+local isolated identity, generate a key with
+`go run ./cmd/nre-signing-provider keygen --output <private-directory>`.
 
 `--signer env:NRE_OFFICIAL_SIGNER` reads a JSON provider descriptor from the
 named environment variable. The workflow creates the equivalent of:
@@ -21,22 +26,31 @@ named environment variable. The workflow creates the equivalent of:
 ```json
 {
   "command": "/runner-temp/nre-signing-provider",
-  "args": ["sign", "--key-env", "NRE_OFFICIAL_ED25519_PRIVATE_KEY"],
-  "identity": "sakullla-official-root-2026",
-  "validator_command": "/runner-temp/nre-signing-provider",
-  "validator_args": ["verify", "--public-key-file", "release/official-ed25519-public-key.hex", "--identity", "sakullla-official-root-2026"]
+  "args": ["sign", "--key-env", "NRE_OFFICIAL_MLDSA65_PRIVATE_KEY"]
 }
 ```
 
-The descriptor contains executable routing and public identity only. Private
-key material is not a supported field. The PKCS#8 secret remains in its
-separate environment variable and is never emitted by the provider. Replacing
-the repository-owned provider with an HSM command later does not change the
-release protocol.
+The descriptor routes signing to the provider. The verified public policy
+supplies the identity. The command signs the prepared digest with separate SDK
+contexts for packages and provenance. Release verification reads the public
+key from the trusted lock and authenticates both envelope types. A missing
+policy, wrong key, wrong identity, or wrong purpose stops candidate generation.
 
-The validator uses the committed `release/official-ed25519-public-key.hex`
-rather than deriving trust from the private secret. A missing or mismatched
-secret therefore fails the release instead of silently changing the root.
+Run Linux amd64 candidate verification with the prepared policy and provider.
+
+```sh
+go run ./cmd/nre-ci release --verify-reproducible \
+  --signer env:NRE_OFFICIAL_SIGNER --official-trust-lock /path/to/official-market.lock
+```
+
+For a local test candidate, use an isolated trust lock and provider key and
+add `--isolated-signer`. Copy the host's base `official-market.lock` into the
+isolated directory and add `post_quantum_signer` with a local identity such as
+`test-release-key`. The key generator writes `public-key.hex`. Decode that
+hex and encode the raw bytes as canonical base64 for `public_key`. Load
+`private-key.pkcs8.base64` into the provider's key environment variable.
+Keep the private directory outside the source tree. Publish from a clean
+source checkout so the provenance names the exact source commit.
 
 This is a multi-plugin repository. The release candidate retains each signed
 package under `packages/<id>/<version>` as build evidence and also emits one
@@ -45,12 +59,11 @@ the object's immutable GitHub Release URL, raw SHA-256, byte length, format,
 and the existing signed package-tree digest. Consumers refresh only the small
 signed index and fetch one object on demand before revalidating the package.
 
-Every push to `main` runs the complete reproducible release gate, publishes the
-content-addressed package objects to the immutable `official-<source-commit>`
-GitHub Release, and only then force-publishes the thin verified index to the
-generated `official-market` branch. Consumers track that branch; its
-provenance retains the immutable source `main` commit. The release workflow is
-not triggered by updates to `official-market`, so publication cannot recurse.
+On `main`, after the protected trust policy and signer are provisioned, the
+workflow runs the reproducible release gate, publishes the content-addressed
+package objects to the immutable `official-<source-commit>` GitHub Release,
+and then publishes the verified thin index to `official-market`. The index
+provenance retains the immutable source `main` commit.
 
 The published index carries `* -text` in `.gitattributes`; the workflow also
 disables `core.autocrlf` and compares every staged worktree object with the
@@ -59,12 +72,10 @@ contract: Git publication must not rewrite LF to CRLF (or vice versa).
 
 The candidate root contains `provenance.signature.json`. Candidate assembly
 finishes and persists `provenance.json`, hashes those exact bytes with SHA-256,
-and asks the official signer to sign the decoded 32-byte digest. The detached
-signature document is written afterward and is not included in the provenance
-digest.
+and asks the official signer for the purpose-bound ML-DSA-65 signature over
+the 32-byte digest. The detached signature is written after hashing.
 
-Release builds bind each candidate package manifest to the artifact produced
-inside the controlled build by replacing its artifact SHA-256 and size in a
-generated manifest copy. Source `plugin.yaml` files are not rewritten, so a
-developer does not need to build release artifacts locally just to refresh
-their metadata before GitHub Actions performs the authoritative build.
+Release builds bind each candidate manifest to the artifact produced inside
+the controlled build by writing artifact SHA-256, size, and the signer
+declaration into the packaged copy of `plugin.yaml`. Increase the plugin
+version when changing the contents of a previously published package.
