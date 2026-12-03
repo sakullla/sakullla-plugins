@@ -918,6 +918,20 @@ const paintCodeEditor = (textarea) => {
   layer.innerHTML = `${lang(textarea.value)}\n`;
   layer.scrollTop = textarea.scrollTop;
   layer.scrollLeft = textarea.scrollLeft;
+  const gutter = wrap.querySelector(".code-editor__gutter");
+  const lineCount = textarea.value ? textarea.value.split("\n").length : 1;
+  if (gutter) {
+    if (Number(gutter.dataset.lines) !== lineCount) {
+      gutter.textContent = Array.from({ length: lineCount }, (_, index) => index + 1).join("\n");
+      gutter.dataset.lines = String(lineCount);
+    }
+    gutter.scrollTop = textarea.scrollTop;
+  }
+  const card = wrap.closest(".editor-card");
+  const meta = card ? card.querySelector("[data-editor-lines]") : null;
+  if (meta) {
+    meta.textContent = textarea.value.trim() ? `${lineCount} 行` : "";
+  }
 };
 
 const CODE_INDENT = "  ";
@@ -1020,6 +1034,8 @@ const activeDrafts = () => [
 const updateDraftIndicators = () => {
   document.querySelector("#create-dirty").hidden = !createDraft.dirty;
   document.querySelector("#compose-dirty").hidden = !composeDraft.dirty;
+  const revert = document.querySelector("#compose-revert");
+  if (revert) revert.hidden = !composeDraft.dirty;
 };
 const confirmDiscardDrafts = async (ids = ["create", "compose", "file"], { discard = true } = {}) => {
   const dirty = activeDrafts().filter((item) => ids.includes(item.id) && item.active && item.draft?.dirty);
@@ -1039,9 +1055,30 @@ const confirmLeaveEditor = () => confirmDiscardDrafts();
   const changed = () => {
     (form === createForm ? createDraft : composeDraft).touch();
     updateDraftIndicators();
+    if (form === createForm) {
+      updateCreateSummary();
+      updateCreateIDHint();
+    }
   };
   form.addEventListener("input", changed);
   form.addEventListener("change", changed);
+  form.querySelectorAll("[data-editor-copy]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const target = form.querySelector(`textarea[name="${button.dataset.editorCopy}"]`);
+      if (!target || !target.value) {
+        showStatus("当前内容为空，无需复制。", true);
+        return;
+      }
+      copyText(target.value).then(() => flashCopied(button)).catch((error) => showStatus(error.message, true));
+    });
+  });
+});
+document.querySelector("#compose-revert")?.addEventListener("click", async () => {
+  if (busy || !composeDraft.dirty) return;
+  if (await confirmDiscardDrafts(["compose"])) {
+    showFormFeedback(composeForm, "已还原到上次保存的 Compose 配置。", "info");
+    showStatus("已还原未保存的 Compose 更改。", false);
+  }
 });
 window.addEventListener("beforeunload", (event) => {
   if (!activeDrafts().some((item) => item.active && item.draft?.dirty)) return;
@@ -1066,6 +1103,7 @@ const applyCreateTemplate = async (name) => {
   paintCodeEditor(composeInput);
   markCreateTemplate(name);
   updateDraftIndicators();
+  updateCreateSummary();
   composeInput.focus();
 };
 
@@ -1091,6 +1129,8 @@ const openCreate = async () => {
   markCreateTemplate("blank");
   createDraft.capture();
   updateDraftIndicators();
+  updateCreateSummary();
+  updateCreateIDHint();
   document.querySelector("#create-context").textContent = `目标节点：${agentDisplayName(selectedAgent())}`;
   showFormFeedback(createForm, "");
   clearFormFieldFeedback(createForm);
@@ -1130,11 +1170,86 @@ const syncListPanel = () => {
   if (detailPanel) detailPanel.hidden = !inDetail;
   if (detailIdle) detailIdle.hidden = inDetail || !selectedAgentID || hasApps;
   if (workspaceNode) workspaceNode.dataset.view = inDetail ? "detail" : "list";
+  const catalogSearch = document.querySelector("#app-search");
+  if (catalogSearch) {
+    catalogSearch.placeholder = inDetail ? "搜索应用、服务或镜像" : "搜索应用、服务、镜像或域名";
+  }
   if (workspaceHead) workspaceHead.hidden = false;
   if (inventoryChipsNode) inventoryChipsNode.hidden = !hasApps;
   const canOperate = selectedAgentID && engineReady && agentOnline;
   if (deployToggle) deployToggle.hidden = !canOperate;
   if (diskCleanup) diskCleanup.hidden = !canOperate;
+};
+
+const parseComposeServices = (compose) => {
+  const services = [];
+  const lines = String(compose || "").split(/\r?\n/);
+  let inServices = false;
+  let baseIndent = -1;
+  for (const raw of lines) {
+    if (!raw.trim() || /^\s*#/.test(raw)) continue;
+    const indent = raw.match(/^\s*/)[0].length;
+    if (!inServices) {
+      if (indent === 0 && /^services\s*:/.test(raw.trim())) inServices = true;
+      continue;
+    }
+    if (indent === 0) break;
+    const match = raw.match(/^(\s+)([A-Za-z0-9._-]+)\s*:/);
+    if (!match) continue;
+    if (baseIndent === -1) baseIndent = match[1].length;
+    if (match[1].length === baseIndent) services.push(match[2]);
+  }
+  return services;
+};
+
+const updateCreateSummary = () => {
+  const summary = document.querySelector("#create-compose-summary");
+  if (!summary || !composeInput) return;
+  const source = composeInput.value || "";
+  if (!source.trim()) {
+    summary.hidden = true;
+    summary.replaceChildren();
+    return;
+  }
+  const services = parseComposeServices(source);
+  const ports = parsePublishedPorts(source);
+  const volumes = parseComposeVolumes(source);
+  if (!services.length && !ports.length && !volumes.length) {
+    summary.hidden = true;
+    summary.replaceChildren();
+    return;
+  }
+  summary.replaceChildren();
+  const label = document.createElement("span");
+  label.className = "compose-summary__label";
+  label.textContent = "配置识别";
+  summary.append(label);
+  if (services.length) {
+    const item = chip(`服务 ${services.slice(0, 3).join("、")}${services.length > 3 ? ` +${services.length - 3}` : ""}`);
+    item.dataset.tone = "primary";
+    summary.append(item);
+  }
+  if (ports.length) {
+    summary.append(chip(`端口 ${ports.slice(0, 4).map((port) => `:${port}`).join(" ")}${ports.length > 4 ? ` +${ports.length - 4}` : ""}`));
+  }
+  if (volumes.length) {
+    summary.append(chip(`数据卷 ${volumes.length} 个`));
+  }
+  summary.hidden = false;
+};
+
+const updateCreateIDHint = () => {
+  const hint = document.querySelector("#create-id-hint");
+  if (!hint || !idInput) return;
+  const value = idInput.value.trim();
+  const existing = value && lastApps.some((item) => item && item.id === value);
+  if (existing) {
+    hint.textContent = `当前节点已存在应用 ${value}，提交后会更新该应用配置`;
+    hint.dataset.tone = "warning";
+  } else {
+    hint.textContent = "小写字母、数字和连字符，例如 media-server";
+    delete hint.dataset.tone;
+  }
 };
 
 const parsePublishedPorts = (compose) => {
@@ -1257,6 +1372,23 @@ const copyText = async (text) => {
   showStatus("已复制。", false);
 };
 
+const flashCopied = (button) => {
+  if (!button) return;
+  const use = button.querySelector("svg use");
+  const prevHref = use ? use.getAttribute("href") : "";
+  const label = button.querySelector("span");
+  const prevText = label ? label.textContent : "";
+  button.dataset.copied = "true";
+  if (use) use.setAttribute("href", "#i-check");
+  if (label && prevText === "复制") label.textContent = "已复制";
+  clearTimeout(button._copyTimer);
+  button._copyTimer = setTimeout(() => {
+    delete button.dataset.copied;
+    if (use && prevHref) use.setAttribute("href", prevHref);
+    if (label && prevText) label.textContent = prevText;
+  }, 1500);
+};
+
 const copyIconButton = (value, label, className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm") => {
   const button = document.createElement("button");
   button.type = "button";
@@ -1266,7 +1398,7 @@ const copyIconButton = (value, label, className = "ui-btn ui-btn--ghost ui-btn--
   button.append(iconNode("copy"));
   button.addEventListener("click", (event) => {
     event.stopPropagation();
-    copyText(value).catch((error) => showStatus(error.message, true));
+    copyText(value).then(() => flashCopied(button)).catch((error) => showStatus(error.message, true));
   });
   return button;
 };
@@ -1405,6 +1537,8 @@ const mountAppFiles = () => {
   const upBtn = section.querySelector("#files-up");
   const listEl = section.querySelector("#files-list") || section.querySelector(".files-list");
   const emptyEl = section.querySelector(".files-empty");
+  const filterInput = section.querySelector("#files-filter");
+  const filterEmptyEl = section.querySelector(".files-filter-empty");
   const mkdirBtn = section.querySelector("#files-mkdir");
   const mkdirDialog = section.querySelector("#files-mkdir-dialog");
   const mkdirForm = section.querySelector("#files-mkdir-form");
@@ -1422,11 +1556,42 @@ const mountAppFiles = () => {
   const editor = section.querySelector("#files-editor") || section.querySelector(".files-editor");
   const editorName = section.querySelector("#files-editor-name");
   const dirtyMark = section.querySelector("#files-dirty") || section.querySelector(".files-dirty");
+  const editorCopyBtn = section.querySelector("#files-editor-copy");
+  const editorMeta = section.querySelector("#files-editor-meta");
   const closeBtn = section.querySelector("#files-editor-close");
   const editorInput = editor ? editor.querySelector("textarea") : null;
   const saveBtn = section.querySelector("#files-save");
   const binaryHint = section.querySelector("[data-files-binary]");
   if (editorInput) mountCodeEditor(editorInput);
+
+  const applyFilesFilter = () => {
+    if (!listEl) return;
+    const query = (filterInput ? filterInput.value : "").trim().toLocaleLowerCase();
+    const items = Array.from(listEl.querySelectorAll("li"));
+    let shown = 0;
+    items.forEach((item) => {
+      const name = (item.dataset.name || item.dataset.path || "").toLocaleLowerCase();
+      const visible = !query || name.includes(query);
+      item.hidden = !visible;
+      if (visible) shown += 1;
+    });
+    if (filterEmptyEl) filterEmptyEl.hidden = !items.length || shown > 0;
+  };
+
+  const syncEditorMeta = () => {
+    if (!editorMeta || !editorInput) return;
+    const text = editorInput.value || "";
+    const lines = text ? text.split("\n").length : 1;
+    const bytes = new TextEncoder().encode(text).length;
+    editorMeta.textContent = `${lines} 行 · ${formatFileSize(bytes)} · Ctrl / ⌘ + S 保存`;
+  };
+
+  const fileKindFor = (entry) => {
+    if (entry.dir) return "dir";
+    const lower = String(entry.name || entry.path || "").toLowerCase();
+    if (/\.(ya?ml|json|toml|ini|conf|env)$/.test(lower) || lower === ".env" || lower.includes(".env.")) return "config";
+    return "file";
+  };
 
   let app = null;
   let currentPath = ".";
@@ -1473,7 +1638,7 @@ const mountAppFiles = () => {
     if (selectedLabel) {
       selectedLabel.textContent = hasTarget
         ? `已选择 ${selectedName || selectedPath}`
-        : "请选择一个文件或目录后再编辑、下载或删除。";
+        : "请选择文件或目录（双击文件可直接编辑）";
     }
   };
 
@@ -1539,6 +1704,7 @@ const mountAppFiles = () => {
       editorInput.value = content;
       setEditorLang(name);
       paintCodeEditor(editorInput);
+      syncEditorMeta();
       editorInput.focus();
     }
     if (saveBtn) saveBtn.hidden = false;
@@ -1629,6 +1795,15 @@ const mountAppFiles = () => {
   // after the shared draft guard has handled unsaved input; cancelling leaves
   // both the editor and the row selection on the file that is still being
   // edited, so the next save still targets that file.
+  const editEntry = async (path, name, owner, binding) => {
+    if (busy || !bindingCurrent(owner, binding)) return;
+    const previous = {path:selectedPath,name:selectedName,dir:selectedDir,owner:selectedOwner,binding:selectedBinding};
+    selectEntry(path, name, false, owner, binding);
+    if (await openFile(path, name)) return;
+    if (filesEditorOpen && editorPath) selectEntry(editorPath, editorLabel, false, owner, binding);
+    else selectEntry(previous.path, previous.name, previous.dir, previous.owner, previous.binding);
+  };
+
   const openEntry = async (path, name, owner, binding) => {
     if (busy || !bindingCurrent(owner, binding)) return;
     if (!filesEditorOpen || editorPath === path) {
@@ -1678,6 +1853,8 @@ const mountAppFiles = () => {
         else paintSelection();
       }
       renderBreadcrumb();
+      if (filterInput) filterInput.value = "";
+      if (filterEmptyEl) filterEmptyEl.hidden = true;
       if (listEl) { listEl.replaceChildren(); listEl.dataset.stale = "false"; }
       let listed = 0;
       entries.forEach((entry) => {
@@ -1686,13 +1863,14 @@ const mountAppFiles = () => {
         listed += 1;
         const item = document.createElement("li");
         item.dataset.path = entryPath;
+        item.dataset.name = entry.name || entryPath;
         item.dataset.kind = entry.dir ? "dir" : "file";
         item.setAttribute("aria-selected", selectedPath === entryPath ? "true" : "false");
         const nameWrap = document.createElement("div");
         nameWrap.className = "files-list-name";
         const kind = document.createElement("span");
         kind.className = "files-kind";
-        kind.dataset.kind = entry.dir ? "dir" : "file";
+        kind.dataset.kind = fileKindFor(entry);
         kind.append(iconNode(entry.dir ? "folder" : "file"));
         const open = document.createElement("button");
         open.type = "button";
@@ -1705,18 +1883,36 @@ const mountAppFiles = () => {
           if (entry.dir) requestList(entryPath);
           else openEntry(entryPath, entry.name || entryPath, snapshot.owner, snapshot.binding);
         });
+        open.addEventListener("dblclick", (event) => {
+          event.stopPropagation();
+          if (entry.dir || busy || !snapshotCurrent(snapshot)) return;
+          editEntry(entryPath, entry.name || entryPath, snapshot.owner, snapshot.binding);
+        });
         nameWrap.append(kind, open);
         item.append(nameWrap);
         if (!entry.dir && entry.size != null) {
+          const meta = document.createElement("span");
+          meta.className = "files-row-meta";
+          if (Number(entry.size) > MAX_WORKSPACE_FILE_BYTES) {
+            const badge = document.createElement("span");
+            badge.className = "files-badge";
+            badge.textContent = "超过 1MiB";
+            meta.append(badge);
+          }
           const size = document.createElement("span");
           size.className = "files-size";
           size.textContent = formatFileSize(entry.size);
-          item.append(size);
+          meta.append(size);
+          item.append(meta);
         }
         item.addEventListener("click", () => {
           if (!snapshotCurrent(snapshot)) return;
           if (entry.dir) selectEntry(entryPath, entry.name || entryPath, true, snapshot.owner, snapshot.binding);
           else openEntry(entryPath, entry.name || entryPath, snapshot.owner, snapshot.binding);
+        });
+        item.addEventListener("dblclick", () => {
+          if (entry.dir || busy || !snapshotCurrent(snapshot)) return;
+          editEntry(entryPath, entry.name || entryPath, snapshot.owner, snapshot.binding);
         });
         if (listEl) listEl.append(item);
       });
@@ -1866,18 +2062,7 @@ const mountAppFiles = () => {
   }
   if (uploadBtn && uploadInput) {
     let uploadContext = null;
-    uploadBtn.addEventListener("click", () => {
-      if (busy || !bindingCurrent()) return;
-      fileReadSequence += 1;
-      fileListSequence += 1;
-      uploadContext = {navigation:navigationSnapshot(),app,path:currentPath,owner:boundOwner,binding:bindingVersion};
-      uploadInput.click();
-    });
-    uploadInput.addEventListener("change", async () => {
-      const file = uploadInput.files && uploadInput.files[0];
-      uploadInput.value = "";
-      const context = uploadContext;
-      uploadContext = null;
+    const uploadWorkspaceFile = async (file, context) => {
       if (!file || busy || !context || !bindingCurrent(context.owner, context.binding) || context.path !== currentPath || !navigationCurrent(context.navigation)) return;
       const next = joinWorkspacePath(context.path, file.name);
       if (!next) { fileError(workspacePathError); return; }
@@ -1893,6 +2078,67 @@ const mountAppFiles = () => {
         if (await loadList(context.path) === false) showStatus("文件已上传，但目录刷新失败。", true, "partial");
       } catch (error) { fileError(error.message); }
       finally { setBusy(false); }
+    };
+    uploadBtn.addEventListener("click", () => {
+      if (busy || !bindingCurrent()) return;
+      fileReadSequence += 1;
+      fileListSequence += 1;
+      uploadContext = {navigation:navigationSnapshot(),app,path:currentPath,owner:boundOwner,binding:bindingVersion};
+      uploadInput.click();
+    });
+    uploadInput.addEventListener("change", async () => {
+      const file = uploadInput.files && uploadInput.files[0];
+      uploadInput.value = "";
+      const context = uploadContext;
+      uploadContext = null;
+      await uploadWorkspaceFile(file, context);
+    });
+    if (browser) {
+      let dragDepth = 0;
+      const clearDrag = () => { dragDepth = 0; delete browser.dataset.drag; };
+      browser.addEventListener("dragenter", (event) => {
+        if (busy || !bindingCurrent() || !event.dataTransfer?.types?.includes("Files")) return;
+        event.preventDefault();
+        dragDepth += 1;
+        browser.dataset.drag = "true";
+      });
+      browser.addEventListener("dragover", (event) => {
+        if (busy || !bindingCurrent() || !event.dataTransfer?.types?.includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+      });
+      browser.addEventListener("dragleave", () => {
+        if (dragDepth <= 0) return;
+        dragDepth -= 1;
+        if (dragDepth === 0) delete browser.dataset.drag;
+      });
+      browser.addEventListener("drop", async (event) => {
+        event.preventDefault();
+        clearDrag();
+        if (busy || !bindingCurrent()) return;
+        const file = event.dataTransfer?.files?.[0];
+        if (!file) return;
+        await uploadWorkspaceFile(file, {navigation:navigationSnapshot(),app,path:currentPath,owner:boundOwner,binding:bindingVersion});
+      });
+    }
+  }
+  if (filterInput) {
+    filterInput.addEventListener("input", applyFilesFilter);
+    filterInput.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && filterInput.value) {
+        event.stopPropagation();
+        filterInput.value = "";
+        applyFilesFilter();
+      }
+    });
+  }
+  if (editorCopyBtn) {
+    editorCopyBtn.addEventListener("click", () => {
+      if (!editorInput || !editorInput.value) {
+        showStatus("当前文件内容为空。", true);
+        return;
+      }
+      copyText(editorInput.value).then(() => flashCopied(editorCopyBtn)).catch((error) => showStatus(error.message, true));
     });
   }
   if (downloadBtn) {
@@ -1971,6 +2217,7 @@ const mountAppFiles = () => {
       fileDraft.touch();
       setDirty(fileDraft.dirty);
       paintCodeEditor(editorInput);
+      syncEditorMeta();
     });
   }
 
@@ -1992,6 +2239,9 @@ const mountAppFiles = () => {
     if (listEl) { listEl.replaceChildren(); delete listEl.dataset.stale; }
     if (breadcrumb) breadcrumb.replaceChildren();
     if (emptyEl) emptyEl.hidden = true;
+    if (filterInput) filterInput.value = "";
+    if (filterEmptyEl) filterEmptyEl.hidden = true;
+    if (browser) delete browser.dataset.drag;
     setFilesStatus("");
     closeNamedDialog(mkdirDialog);
     closeNamedDialog(newDialog);
@@ -2113,6 +2363,7 @@ const askServiceUpdate = async (app, options = {}) => {
       empty.textContent = "没有可更新的服务镜像。";
       updateServices.append(empty);
     }
+    syncUpdateSummary(!!options.policyOnly);
   }
   return new Promise((resolve) => {
     const onClose = () => {
@@ -2340,6 +2591,29 @@ const renderUpdateServiceRow = (service, options = {}) => {
   row.append(head, body);
   return row;
 };
+
+const syncUpdateSummary = (policyOnly = false) => {
+  const summary = document.querySelector("#update-summary");
+  if (!summary) return;
+  const payload = collectUpdatePayload() || {};
+  const parts = [];
+  if (payload.services?.length) parts.push(`更新 ${payload.services.length} 个服务`);
+  const policyCount = (payload.ignore?.length || 0) + (payload.locks ? Object.keys(payload.locks).length : 0);
+  if (policyCount) parts.push(`调整 ${policyCount} 项策略`);
+  if (parts.length) {
+    summary.textContent = `将${parts.join("，")}`;
+    summary.hidden = false;
+  } else {
+    summary.textContent = policyOnly ? "调整锁定范围或忽略项后保存" : "尚未选择更新或策略变更";
+    summary.hidden = false;
+  }
+};
+
+if (updateForm) {
+  updateForm.addEventListener("change", () => {
+    syncUpdateSummary(updateDialog?.dataset.mode === "policy");
+  });
+}
 
 const collectUpdatePayload = () => {
   if (!updateServices) return null;
@@ -2752,7 +3026,7 @@ const renderOverview = (app) => {
   railColumn.className = "overview-column overview-column--rail";
   sheet.append(mainColumn, railColumn);
 
-  const addBlock = (title, column, icon) => {
+  const addBlock = (title, column, icon, headerAction = null) => {
     const block = document.createElement("section");
     block.className = "overview-block";
     const heading = document.createElement("h3");
@@ -2764,7 +3038,14 @@ const renderOverview = (app) => {
     heading.append(headingIcon, headingText);
     const grid = document.createElement("dl");
     grid.className = "overview-grid";
-    block.append(heading, grid);
+    if (headerAction) {
+      const headRow = document.createElement("div");
+      headRow.className = "overview-block__head";
+      headRow.append(heading, headerAction);
+      block.append(headRow, grid);
+    } else {
+      block.append(heading, grid);
+    }
     column.append(block);
     return block;
   };
@@ -2864,13 +3145,17 @@ const renderOverview = (app) => {
       identity.className = "overview-service__identity";
       const name = document.createElement("strong");
       name.textContent = service.name;
+      const imageRow = document.createElement("div");
+      imageRow.className = "overview-service__image-row";
       const imageNameNode = document.createElement("span");
       imageNameNode.className = "overview-mono";
       imageNameNode.textContent = service.image || service.tag || "未解析镜像";
-      identity.append(name, imageNameNode);
-      head.append(serviceMark, identity);
+      imageNameNode.title = service.image || service.tag || "";
+      imageRow.append(imageNameNode);
       const serviceImage = service.image || service.tag || "";
-      if (serviceImage) head.append(copyIconButton(serviceImage, `镜像 ${service.name}`, "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm overview-service-copy"));
+      if (serviceImage) imageRow.append(copyIconButton(serviceImage, `镜像 ${service.name}`, "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm overview-service-copy"));
+      identity.append(name, imageRow);
+      head.append(serviceMark, identity);
       const status = serviceImageStatus(service);
       if (status.text) {
         const flag = document.createElement("p");
@@ -2902,16 +3187,22 @@ const renderOverview = (app) => {
         ignoreLine.textContent = `忽略：${ignored.join("、")}`;
         tools.append(ignoreLine);
       }
-      const candidateTags = (service.candidates || []).map((candidate) => candidate.tag).filter(Boolean);
+      const candidateTags = (service.candidates || []).filter((candidate) => candidate && candidate.tag);
       if (candidateTags.length) {
         const candidates = document.createElement("p");
         candidates.className = "service-candidates";
         const label = document.createElement("span");
         label.textContent = "候选：";
         candidates.append(label);
-        candidateTags.slice(0, 3).forEach((tag) => {
+        candidateTags.slice(0, 3).forEach((candidate) => {
           const code = document.createElement("code");
-          code.textContent = tag;
+          code.textContent = candidate.tag;
+          if (candidate.major) {
+            code.dataset.major = "true";
+            code.title = "主版本升级，请留意兼容性";
+          } else if (candidate.digest) {
+            code.title = "同名 tag 有新镜像内容";
+          }
           candidates.append(code);
         });
         if (candidateTags.length > 3) {
@@ -2923,6 +3214,20 @@ const renderOverview = (app) => {
       }
       const serviceActions = document.createElement("div");
       serviceActions.className = "overview-service-actions";
+      if (services.includes(service.name)) {
+        const viewLogs = actionButton({ id: "service-logs" }, "ui-btn ui-btn--ghost ui-btn--sm", "日志");
+        viewLogs.prepend(iconNode("terminal"));
+        viewLogs.dataset.service = service.name;
+        viewLogs.addEventListener("click", async () => {
+          if (busy) return;
+          if (logsService) {
+            fillLogServices(app);
+            logsService.value = service.name;
+          }
+          await setDetailSection("logs");
+        });
+        serviceActions.append(viewLogs);
+      }
       const manage = actionButton({ id: "service-policy" }, "ui-btn ui-btn--secondary ui-btn--sm", "管理版本策略");
       manage.dataset.service = service.name;
       manage.addEventListener("click", () => saveServicePolicy(app, service.name));
@@ -2975,7 +3280,12 @@ const renderOverview = (app) => {
   addRow(rows(run), "自动更新", app.auto_update === true ? "已开启" : "默认关闭");
   if (hasUpdate) addRow(rows(run), "更新", "镜像有新版本");
 
-  const net = addBlock("HTTP 入口", railColumn, "globe");
+  const manageHTTP = document.createElement("button");
+  manageHTTP.type = "button";
+  manageHTTP.className = "ui-btn ui-btn--ghost ui-btn--sm overview-block__action";
+  manageHTTP.textContent = "管理入口";
+  manageHTTP.addEventListener("click", () => { if (!busy) setDetailSection("http"); });
+  const net = addBlock("HTTP 入口", railColumn, "globe", manageHTTP);
   if (app.rules_error) addRow(rows(net), "读取状态", app.rules_error);
   if (rules.length) {
     const list = document.createElement("div");
@@ -3004,6 +3314,9 @@ const renderOverview = (app) => {
         span.textContent = domain ? `${domain}${rule.enabled === false ? "（已停用）" : ""}` : "未命名入口";
         entry.append(span);
       }
+      if (openURL || domain) {
+        entry.append(copyIconButton(openURL || domain, "入口地址", "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm overview-rule__copy"));
+      }
       list.append(entry);
     });
     addRow(rows(net), "域名", "", { node: list, wide: true });
@@ -3011,7 +3324,12 @@ const renderOverview = (app) => {
     addRow(rows(net), "域名", "未配置 HTTP 入口");
   }
 
-  const store = addBlock("存储", railColumn, "database");
+  const manageFiles = document.createElement("button");
+  manageFiles.type = "button";
+  manageFiles.className = "ui-btn ui-btn--ghost ui-btn--sm overview-block__action";
+  manageFiles.textContent = "查看工作区";
+  manageFiles.addEventListener("click", () => { if (!busy) setDetailSection("files"); });
+  const store = addBlock("存储", railColumn, "database", manageFiles);
   if (volumes.length) {
     const list = document.createElement("ul");
     list.className = "overview-mounts";
@@ -3277,9 +3595,26 @@ const renderHTTP = (app) => {
     submit.prepend(iconNode("plus"));
     const fields = document.createElement("div");
     fields.className = "http-form-fields";
-    fields.append(portField, domainField, submit);
+    const preview = document.createElement("p");
+    preview.className = "http-preview";
+    preview.id = "http-rule-preview";
+    preview.hidden = true;
+    const syncHTTPPreview = () => {
+      const value = domain.value.trim();
+      if (!value || ingressDomainProblem(value)) {
+        preview.hidden = true;
+        preview.textContent = "";
+        return;
+      }
+      const url = /^https?:\/\//i.test(value) ? value : `https://${value}`;
+      preview.textContent = `将绑定：${url} → 发布端口 ${portSelect.value}`;
+      preview.hidden = false;
+    };
+    fields.append(portField, domainField, submit, preview);
     form.append(formCopy, fields);
-    domain.addEventListener("input", () => clearFieldFeedback(domain));
+    domain.addEventListener("input", () => { clearFieldFeedback(domain); syncHTTPPreview(); });
+    portSelect.addEventListener("change", syncHTTPPreview);
+    syncHTTPPreview();
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       if (busy) return;
@@ -3300,9 +3635,16 @@ const renderHTTP = (app) => {
     });
     httpPanel.append(form);
   } else {
-    const hint = document.createElement("p");
+    const hint = document.createElement("div");
     hint.className = "hint http-no-ports";
-    hint.textContent = "没有发布端口，暂不能添加入口。";
+    const copy = document.createElement("span");
+    copy.textContent = "没有发布端口，暂不能添加入口。";
+    const gotoCompose = document.createElement("button");
+    gotoCompose.type = "button";
+    gotoCompose.className = "ui-btn ui-btn--secondary ui-btn--sm";
+    gotoCompose.textContent = "前往 Compose 配置";
+    gotoCompose.addEventListener("click", () => { if (!busy) setDetailSection("compose"); });
+    hint.append(copy, gotoCompose);
     httpPanel.append(hint);
   }
 };
@@ -3686,13 +4028,22 @@ const renderBackup = (app) => {
   settingsForm.id = "backup-settings-form";
   const settingsHead = document.createElement("div");
   settingsHead.className = "backup-settings-head";
+  const settingsHeadCopy = document.createElement("div");
   const settingsTitle = document.createElement("p");
   settingsTitle.className = "backup-form-title";
   settingsTitle.textContent = "备份目的地设置";
   const settingsHint = document.createElement("p");
   settingsHint.className = "hint";
   settingsHint.textContent = "设置写入实例配置并由宿主注入生效；凭证保存在宿主受管 secret 存储，配置中只保留引用。";
-  settingsHead.append(settingsTitle, settingsHint);
+  settingsHeadCopy.append(settingsTitle, settingsHint);
+  const statusPills = document.createElement("div");
+  statusPills.className = "backup-status-pills";
+  const s3Pill = chip(settings.s3_configured ? "S3 已配置" : "S3 未配置");
+  s3Pill.dataset.state = settings.s3_configured ? "on" : "off";
+  const nodePill = chip(settings.node_enabled ? "节点传输已开启" : "节点传输未开启");
+  nodePill.dataset.state = settings.node_enabled ? "on" : "off";
+  statusPills.append(s3Pill, nodePill);
+  settingsHead.append(settingsHeadCopy, statusPills);
   settingsForm.append(settingsHead);
   const settingsFields = document.createElement("div");
   settingsFields.className = "backup-settings-fields";
@@ -3793,10 +4144,77 @@ const stopLogPolling = () => {
   }
 };
 
+const logsLiveBadge = document.querySelector("#logs-live-badge");
+const logsCountNode = document.querySelector("#logs-count");
+const logsFilterInput = document.querySelector("#logs-filter");
+const logsFilterEmpty = document.querySelector("#logs-filter-empty");
+const logsWrapBtn = document.querySelector("#logs-wrap");
+const logsJumpBottom = document.querySelector("#logs-jump-bottom");
+const logsLevelBtns = Array.from(document.querySelectorAll(".logs-level-btn"));
+let logsLevelFilter = "all";
+let logsWrapEnabled = true;
+
+const syncLogsLiveBadge = () => {
+  if (!logsLiveBadge) return;
+  const label = logsLiveBadge.querySelector("span");
+  if (logsView?.dataset.error === "true") {
+    logsLiveBadge.dataset.state = "error";
+    if (label) label.textContent = "读取异常";
+  } else if (logsPaused) {
+    logsLiveBadge.dataset.state = "paused";
+    if (label) label.textContent = "已暂停";
+  } else {
+    logsLiveBadge.dataset.state = "live";
+    if (label) label.textContent = "实时";
+  }
+};
+
+const applyLogsFilter = () => {
+  if (!logsView) return;
+  const rows = Array.from(logsView.querySelectorAll(".log-line"));
+  const query = (logsFilterInput ? logsFilterInput.value : "").trim().toLocaleLowerCase();
+  const level = logsLevelFilter || "all";
+  let matched = 0;
+  let errors = 0;
+  let warns = 0;
+  rows.forEach((row) => {
+    const rowLevel = row.dataset.level || "";
+    if (rowLevel === "error") errors += 1;
+    if (rowLevel === "warn") warns += 1;
+    const levelMatch = level === "all" || rowLevel === level;
+    const textMatch = !query || (row.textContent || "").toLocaleLowerCase().includes(query);
+    const keep = levelMatch && textMatch;
+    row.dataset.filtered = keep ? "false" : "true";
+    if (keep) matched += 1;
+  });
+  logsLevelBtns.forEach((button) => {
+    const kind = button.dataset.logLevel;
+    button.setAttribute("aria-pressed", String(kind === level));
+    if (kind === "error") button.textContent = errors ? `错误 ${errors}` : "错误";
+    else if (kind === "warn") button.textContent = warns ? `警告 ${warns}` : "警告";
+  });
+  if (logsCountNode) {
+    if (!rows.length) {
+      logsCountNode.hidden = true;
+      logsCountNode.textContent = "";
+    } else if (query || level !== "all") {
+      logsCountNode.hidden = false;
+      logsCountNode.textContent = `匹配 ${matched} / ${rows.length} 行`;
+    } else {
+      logsCountNode.hidden = false;
+      logsCountNode.textContent = `${rows.length} 行`;
+    }
+  }
+  if (logsFilterEmpty) {
+    logsFilterEmpty.hidden = !rows.length || matched > 0;
+  }
+};
+
 const setLogsState = (text, isError) => {
   if (!logsStatus) return;
   logsStatus.textContent = text;
   logsStatus.dataset.error = isError ? "true" : "false";
+  syncLogsLiveBadge();
 };
 
 // R7: following the newest line is explicit. The toggle and the scroll
@@ -3805,6 +4223,10 @@ const syncLogsFollow = () => {
   if (!logsFollow) return;
   logsFollow.setAttribute("aria-pressed", String(logsFollowing));
   logsFollow.textContent = logsFollowing ? "跟随最新" : "已暂停跟随";
+  if (logsJumpBottom) {
+    const hasRows = Boolean(logsView && logsView.querySelector(".log-line"));
+    logsJumpBottom.hidden = logsFollowing || !hasRows;
+  }
 };
 
 const scrollLogsToEnd = ({ smooth = false } = {}) => {
@@ -3921,6 +4343,8 @@ const paintLogsView = () => {
     frag.append(row);
   });
   logsView.replaceChildren(frag);
+  applyLogsFilter();
+  syncLogsFollow();
 };
 
 const resetLogsTerminal = () => {
@@ -3928,10 +4352,15 @@ const resetLogsTerminal = () => {
   logsLoaded = false;
   logsSnapshotKey = "";
   logsFollowing = true;
+  logsLevelFilter = "all";
+  if (logsFilterInput) logsFilterInput.value = "";
+  if (logsFilterEmpty) logsFilterEmpty.hidden = true;
+  if (logsCountNode) { logsCountNode.hidden = true; logsCountNode.textContent = ""; }
   syncLogsFollow();
   if (logsView) { logsView.textContent = ""; logsView.dataset.error = "false"; }
   if (logsEmpty) logsEmpty.hidden = true;
   if (logsShell) logsShell.scrollTop = 0;
+  applyLogsFilter();
   setLogsState("", false);
 };
 const logsContextCurrent = () => detailApp && view === "detail" && detailSection === "logs";
@@ -4375,12 +4804,31 @@ const syncSearchClear = () => {
   if (searchClear) searchClear.hidden = !(searchInput && searchInput.value);
 };
 searchInput?.addEventListener("input", () => { syncSearchClear(); applyInventoryFilter(); });
+searchInput?.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || event.isComposing) return;
+  event.stopPropagation();
+  if (searchInput.value) {
+    searchInput.value = "";
+    syncSearchClear();
+    applyInventoryFilter();
+  } else {
+    searchInput.blur();
+  }
+});
 searchClear?.addEventListener("click", () => {
   if (!searchInput) return;
   searchInput.value = "";
   syncSearchClear();
   applyInventoryFilter();
   searchInput.focus();
+});
+document.querySelector("#app-filter-reset")?.addEventListener("click", () => {
+  if (searchInput) searchInput.value = "";
+  const filterSelect = document.querySelector("#app-filter");
+  if (filterSelect) filterSelect.value = "all";
+  syncSearchClear();
+  applyInventoryFilter();
+  searchInput?.focus();
 });
 document.querySelector("#app-filter")?.addEventListener("change", applyInventoryFilter);
 document.querySelector("#empty-deploy")?.addEventListener("click", () => { if (!busy) deployToggle?.click(); });
@@ -5167,20 +5615,52 @@ if (logsShell) {
   });
 }
 
-if (logsCopy) {
-  logsCopy.addEventListener("click", async () => {
-    const text = logsSnapshotText();
-    if (!text) {
-      showStatus("当前没有可复制的日志。", true);
-      return;
+    if (logsCopy) {
+      logsCopy.addEventListener("click", async () => {
+        const text = logsSnapshotText();
+        if (!text) {
+          showStatus("当前没有可复制的日志。", true);
+          return;
+        }
+        try {
+          await copyText(text);
+          flashCopied(logsCopy);
+        } catch (error) {
+          showStatus(error.message, true);
+        }
+      });
     }
-    try {
-      await copyText(text);
-    } catch (error) {
-      showStatus(error.message, true);
+    if (logsFilterInput) {
+      logsFilterInput.addEventListener("input", applyLogsFilter);
+      logsFilterInput.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && logsFilterInput.value) {
+          event.stopPropagation();
+          logsFilterInput.value = "";
+          applyLogsFilter();
+        }
+      });
     }
-  });
-}
+    logsLevelBtns.forEach((button) => {
+      button.addEventListener("click", () => {
+        logsLevelFilter = button.dataset.logLevel || "all";
+        applyLogsFilter();
+      });
+    });
+    if (logsWrapBtn) {
+      logsWrapBtn.addEventListener("click", () => {
+        logsWrapEnabled = !logsWrapEnabled;
+        logsWrapBtn.setAttribute("aria-pressed", String(logsWrapEnabled));
+        if (logsView) logsView.dataset.wrap = logsWrapEnabled ? "true" : "false";
+      });
+    }
+    if (logsJumpBottom) {
+      logsJumpBottom.addEventListener("click", () => {
+        logsScrollingByReader = false;
+        logsFollowing = true;
+        syncLogsFollow();
+        scrollLogsToEnd({ smooth: true });
+      });
+    }
 
 if (logsDownload) {
   logsDownload.addEventListener("click", () => {
@@ -5212,6 +5692,7 @@ if (copyScript) {
   copyScript.addEventListener("click", async () => {
     try {
       await copyText(engineScript ? engineScript.textContent : "");
+      flashCopied(copyScript);
     } catch (error) {
       showStatus(error.message, true);
     }
@@ -5222,6 +5703,7 @@ if (copyDaemon) {
   copyDaemon.addEventListener("click", async () => {
     try {
       await copyText(daemonNode ? daemonNode.textContent : "");
+      flashCopied(copyDaemon);
     } catch (error) {
       showStatus(error.message, true);
     }
@@ -5281,6 +5763,8 @@ const deployProgressTitle = document.querySelector("#deploy-progress-title");
 const deployProgressPhase = document.querySelector("#deploy-progress-phase");
 const deployProgressMeta = document.querySelector("#deploy-progress-meta");
 const deployProgressLog = document.querySelector("#deploy-progress-log");
+const deployProgressBar = document.querySelector("#deploy-progress-bar");
+const deployProgressCopy = document.querySelector("#deploy-progress-copy");
 const deployProgressHide = document.querySelector("#deploy-progress-hide");
 const deployProgressCancel = document.querySelector("#deploy-progress-cancel");
 const deployProgressClose = document.querySelector("#deploy-progress-close");
@@ -5298,6 +5782,7 @@ const deployElapsed = () => {
 const renderDeployProgress = (deploy) => {
   if (!deployProgress || !deploy) return;
   const terminal = deployTerminalPhase(deploy.phase);
+  if (deployProgressBar) deployProgressBar.dataset.phase = deploy.phase || "running";
   deployProgressTitle.textContent = deploy.phase === "succeeded" ? "部署完成" : deploy.phase === "failed" ? "部署失败" : deploy.phase === "cancelled" ? "部署已停止" : `正在部署 ${deployWatch?.id || ""}`.trim();
   deployProgressPhase.textContent = deploy.error || deploy.message || "";
   deployProgressMeta.textContent = deployElapsed();
@@ -5399,6 +5884,11 @@ if (deployProgress) {
   });
   deployProgressHide?.addEventListener("click", hideDeployDialog);
   deployProgressClose?.addEventListener("click", () => deployProgress.close());
+  deployProgressCopy?.addEventListener("click", () => {
+    const text = deployProgressLog?.textContent || "";
+    if (!text) return;
+    copyText(text).then(() => flashCopied(deployProgressCopy)).catch((error) => showStatus(error.message, true));
+  });
   deployProgressCancel?.addEventListener("click", async () => {
     if (!deployWatch) return;
     deployProgressCancel.disabled = true;
@@ -5406,7 +5896,8 @@ if (deployProgress) {
       const payload = await sendPluginJSON("api/deploy-jobs", { action: "cancel", id: deployWatch.id, agent_id: deployWatch.agent_id });
       await finishDeployWatch(payload.deploy || { phase: "cancelled", message: "已停止这次部署。" }, deployWatch.updating);
     } catch (error) {
-      if (deployProgressPhase) deployProgressPhase.textContent = error.message;
+      if (deployProgressBar) deployProgressBar.dataset.phase = "failed";
+    if (deployProgressPhase) deployProgressPhase.textContent = error.message;
     } finally {
       deployProgressCancel.disabled = false;
     }
@@ -5470,6 +5961,7 @@ const submitCompose = async (form, updating) => {
   } catch (error) {
     showFormFeedback(form, error.message);
     showStatus(error.message, true);
+    if (deployProgressBar) deployProgressBar.dataset.phase = "failed";
     if (deployProgressPhase) deployProgressPhase.textContent = error.message;
     if (deployProgressHide) deployProgressHide.hidden = true;
     if (deployProgressCancel) deployProgressCancel.hidden = true;
