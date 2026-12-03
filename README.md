@@ -10,7 +10,8 @@ through a pinned public SDK contract.
 - Go is pinned by `go.mod` (`1.27.4`).
 - Rust is pinned by `rust-toolchain.toml` (`1.100.1`) and the workspace discovers
   policy guests through `plugins/*`.
-- CI pins protoc to `32.0` before running generated-code checks.
+- The optional `nre-package --build-command` checks for protoc `36.2` by default.
+  The `--protoc-version` flag sets the exact version for that check.
 
 The repository tools create task-specific temporary caches; they do not read a
 sibling main-product checkout. Build outputs, private keys, runtime data, and

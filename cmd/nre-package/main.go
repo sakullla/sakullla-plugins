@@ -26,7 +26,7 @@ func run(ctx context.Context, args []string) error {
 	flags.Var(&buildArgs, "build-arg", "artifact builder argument (repeatable)")
 	goVersion := flags.String("go-version", "1.27.4", "required Go version")
 	rustVersion := flags.String("rust-version", "1.100.1", "required Rust version")
-	protocVersion := flags.String("protoc-version", "32.0", "required protoc version")
+	protocVersion := flags.String("protoc-version", "36.2", "required protoc version")
 	manifest := flags.String("manifest", "", "path to canonical plugin.yaml")
 	artifact := flags.String("artifact", "", "path to the built artifact")
 	notices := flags.String("notices", "LICENSE", "comma-separated NOTICE/license files")
