@@ -200,6 +200,44 @@ func TestRegistryTagListFollowsAlphabeticalPages(t *testing.T) {
 	}
 }
 
+func TestGHCRTagListUsesAnonymousPullToken(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			if r.URL.Query().Get("service") != "ghcr.io" || r.URL.Query().Get("scope") != "repository:example/worker:pull" {
+				t.Errorf("token request has unexpected query: %s", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"token":"fixture-token"}`))
+		case "/v2/example/worker/tags/list":
+			if r.Header.Get("Authorization") != "Bearer fixture-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if r.URL.Query().Get("last") == "" {
+				w.Header().Set("Link", `<?n=20&last=latest>; rel="next"`)
+				_, _ = w.Write([]byte(`{"tags":["latest"]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"tags":["v1.2.3"]}`))
+		default:
+			t.Errorf("unexpected endpoint: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	previousURL, previousClient := registryTagListURL, imageTagHTTPClient
+	registryTagListURL = func(_, repository string) string {
+		return server.URL + "/v2/" + repository + "/tags/list"
+	}
+	imageTagHTTPClient = server.Client()
+	t.Cleanup(func() { registryTagListURL, imageTagHTTPClient = previousURL, previousClient })
+	controller := newCallController(t, t.TempDir(), nil, nil)
+	tags, err := controller.dockerImageTags(context.Background(), "ghcr.io/example/worker:latest")
+	if err != nil || strings.Join(tags, ",") != "latest,v1.2.3" {
+		t.Fatalf("GHCR tags=%v error=%v", tags, err)
+	}
+}
+
 func TestRegistryTagListStopsAfterTwentyTags(t *testing.T) {
 	var pages int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"embed"
@@ -167,6 +168,7 @@ type appAPIResponse struct {
 	App          *appView             `json:"app,omitempty"`
 	Logs         string               `json:"logs,omitempty"`
 	Deploy       *DeployProgress      `json:"deploy,omitempty"`
+	UpdateJob    string               `json:"update_job,omitempty"`
 	Error        string               `json:"error,omitempty"`
 	Engine       *engineAPIView       `json:"engine,omitempty"`
 	Rules        []HostHTTPRule       `json:"rules,omitempty"`
@@ -581,6 +583,10 @@ type deployAcceptance struct {
 }
 
 func (controller *Controller) acceptDeployBody(writer http.ResponseWriter, request *http.Request, body appWriteRequest) (deployAcceptance, bool) {
+	if controller.imageUpdateRunning(body.ID) {
+		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "正在更新镜像，请等待当前操作完成。"})
+		return deployAcceptance{}, false
+	}
 	agentID := strings.TrimSpace(body.AgentID)
 	if !validAgentID(agentID) {
 		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "agent_id is required"})
@@ -669,6 +675,14 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 	app, ok := controller.appByID(appID)
 	if !ok {
 		writeAppJSON(writer, http.StatusNotFound, appAPIResponse{Error: "app is unknown"})
+		return
+	}
+	if action == "update" && request.URL.Query().Get("job") != "" {
+		controller.serveImageUpdateStatus(writer, appID, request.URL.Query().Get("job"))
+		return
+	}
+	if action != "get" && action != "logs" && action != "files" && controller.imageUpdateRunning(appID) {
+		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "正在更新镜像，请等待当前操作完成。"})
 		return
 	}
 	if action == "backup-run" || action == "backup-delete" || action == "backup-restore" {
@@ -777,6 +791,10 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		body, err := decodeAppWrite(request)
 		if err != nil {
 			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrInvalidCompose.Error()})
+			return
+		}
+		if len(body.Services) > 0 && request.URL.Query().Get("async") == "1" {
+			controller.startImageUpdate(writer, request, app, body)
 			return
 		}
 		if err := controller.applyManualServiceUpdate(request.Context(), writer, app, body); err != nil {
@@ -1019,7 +1037,7 @@ func (controller *Controller) applyManualServiceUpdate(ctx context.Context, writ
 		}
 	}
 	if !composeChanged && !policyChanged && !digestRequested {
-		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(ctx, app.AgentID))
+		controller.writeImageUpdateSuccess(ctx, writer, app.AgentID)
 		return nil
 	}
 	if composeChanged {
@@ -1042,10 +1060,14 @@ func (controller *Controller) applyManualServiceUpdate(ctx context.Context, writ
 			return err
 		}
 		controller.pinComposeSaveObservation(app.ID)
+		executor := controller.uiApply
+		if isBackgroundImageUpdate(ctx) && controller.uiDeploy != nil {
+			executor = AppApplyExecutorFunc(controller.applyImageUpdateCompose)
+		}
 		next, err := DeployComposeAppForAgent(ctx, controller.Apps(), ComposeDeploySpec{
 			AppID: app.ID, AgentID: app.AgentID, Generation: app.Generation, Compose: nextCompose,
 			WorkDirRoot: controller.uiWorkDirRoot, Env: app.Env, Confirm: body.Confirm,
-		}, report, controller.uiApply, controller.uiAuditor)
+		}, report, executor, controller.uiAuditor)
 		if err != nil {
 			controller.allowImageObservation(app.ID)
 			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "update")})
@@ -1079,7 +1101,7 @@ func (controller *Controller) applyManualServiceUpdate(ctx context.Context, writ
 			return err
 		}
 		controller.publishHTTPBackendOffers(ctx)
-		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(ctx, app.AgentID))
+		controller.writeImageUpdateSuccess(ctx, writer, app.AgentID)
 		return nil
 	}
 	if policyChanged {
@@ -1103,11 +1125,15 @@ func (controller *Controller) applyManualServiceUpdate(ctx context.Context, writ
 			app = current
 		}
 		if !digestRequested {
-			writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(ctx, app.AgentID))
+			controller.writeImageUpdateSuccess(ctx, writer, app.AgentID)
 			return nil
 		}
 	}
-	if err := controller.uiRollout.ConfirmUpdate(ctx, app); err != nil {
+	rollout := controller.uiRollout
+	if isBackgroundImageUpdate(ctx) {
+		rollout.LeaseDuration = max(rollout.leaseDuration(), imageUpdateTimeout+time.Minute)
+	}
+	if err := rollout.ConfirmUpdate(ctx, app); err != nil {
 		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "update")})
 		return err
 	}
@@ -1119,8 +1145,16 @@ func (controller *Controller) applyManualServiceUpdate(ctx context.Context, writ
 		return err
 	}
 	controller.publishHTTPBackendOffers(ctx)
-	writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(ctx, app.AgentID))
+	controller.writeImageUpdateSuccess(ctx, writer, app.AgentID)
 	return nil
+}
+
+func (controller *Controller) writeImageUpdateSuccess(ctx context.Context, writer http.ResponseWriter, agentID string) {
+	if isBackgroundImageUpdate(ctx) {
+		writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true})
+		return
+	}
+	writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(ctx, agentID))
 }
 
 func mapsEqualString(left, right map[string]string) bool {
@@ -1370,6 +1404,7 @@ func (controller *Controller) clearAppRuntime(ctx context.Context, appID string)
 	controller.appRuntime = next
 	delete(controller.imageCache, appID)
 	delete(controller.imageRefresh, appID)
+	delete(controller.imageUpdateJobs, appID)
 	controller.imageObserveToken[appID]++
 	controller.mu.Unlock()
 	return nil
@@ -1948,11 +1983,6 @@ func (controller *Controller) observeImageInBackground(app App, token, epoch uin
 	defer func() { <-controller.imageSlots }()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	observed, err := controller.uiImageObserver.ObserveImage(ctx, app)
-	observeOK := err == nil
-	if !observeOK {
-		observed = UpdateObservation{}
-	}
 	controller.mu.Lock()
 	live, ok := controller.snapshotObservationLocked(app, token, epoch)
 	if !ok {
@@ -1975,12 +2005,32 @@ func (controller *Controller) observeImageInBackground(app App, token, epoch uin
 		controller.mu.Unlock()
 		return
 	}
-	listed, listedEntries, failed := controller.listAppImageTags(ctx, live)
+	var (
+		observed      UpdateObservation
+		observeOK     bool
+		listed        map[string][]string
+		listedEntries map[string][]ImageTagEntry
+		failed        []string
+		extraDigests  map[string]cachedImageDigest
+		checks        sync.WaitGroup
+	)
+	checks.Go(func() {
+		result, err := controller.uiImageObserver.ObserveImage(ctx, live)
+		if err == nil {
+			observed, observeOK = result, true
+		}
+	})
+	checks.Go(func() {
+		listed, listedEntries, failed = controller.listAppImageTags(ctx, live)
+		listedEntries = controller.resolveFloatingReleaseDigests(ctx, live, listedEntries)
+	})
+	checks.Go(func() {
+		extraDigests = controller.observeFloatingServiceDigests(ctx, live)
+	})
+	checks.Wait()
 	if tags := tagsByServiceName(live, listed); len(tags) > 0 {
 		observed.TagsByService = tags
 	}
-	extraDigests := controller.observeFloatingServiceDigests(ctx, live)
-	listedEntries = controller.resolveFloatingReleaseDigests(ctx, live, listedEntries)
 	unlock := controller.lockImageUpdate(app.ID)
 	defer unlock()
 	var view UpdateView

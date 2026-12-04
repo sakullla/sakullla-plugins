@@ -28,6 +28,7 @@ export const createOperationsState = () => {
   const state = { reset() {
     Object.assign(this, {
       apps:seedApps(), calls:[], applied:[], listError:false, actionError:"", deleteMode:"", riskDigests:[], previewError:false,
+      asyncUpdates:false, pendingImageUpdate:null, imageUpdatePolls:0,
       cleanupPreview:{preview:true,empty:false,status:"success",images:"闲置镜像 120 MB",builder_cache:"构建缓存 80 MB"},
       cleanupResult:{accepted:true,status:"success",images_status:"success",builder_cache_status:"success",images:"已释放 120 MB",builder_cache:"已释放 80 MB"},
       backupSettings:backupSettings(), backups:seedBackups(), backupError:false, backupActionError:"", backupSettingsError:"",
@@ -63,7 +64,7 @@ export async function handleOperationsRequest({url,request,json,state,record}) {
   if (request.method !== "POST" || !url.pathname.startsWith("/api/")) return false;
   let raw = "";
   for await (const chunk of request) raw += chunk;
-  const body = raw ? JSON.parse(raw) : {};
+  let body = raw ? JSON.parse(raw) : {};
   if (url.pathname === "/api/disk-cleanup") {
     state.calls.push({id:"node-a",action:"disk-cleanup",body});
     json(state.cleanupResult === null ? {accepted:true} : {cleanup:state.cleanupResult});
@@ -85,8 +86,22 @@ export async function handleOperationsRequest({url,request,json,state,record}) {
   const id = decodeURIComponent(encoded || "");
   const app = state.apps.find((app) => app.id === id);
   record.action = action;
-  state.calls.push({id,action,body});
   if (!app) { json({error:"应用已不存在。"},404); return true; }
+  const job = action === "update" && url.searchParams.get("job");
+  if (job) {
+    if (job !== state.pendingImageUpdate?.id) { json({error:"更新任务不存在。"},404); return true; }
+    state.imageUpdatePolls += 1;
+    if (state.imageUpdatePolls === 1) { json({update_job:job},202); return true; }
+    body = state.pendingImageUpdate.body;
+    state.pendingImageUpdate = null;
+  } else {
+    state.calls.push({id,action,body});
+    if (action === "update" && state.asyncUpdates && body.services?.length && url.searchParams.get("async") === "1") {
+      state.pendingImageUpdate = {id:"fixture-update",body};
+      json({update_job:state.pendingImageUpdate.id},202);
+      return true;
+    }
+  }
   if (state.actionError) { json({error:state.actionError},500); return true; }
   if (action === "backup-run") {
     if (state.backupActionError) { json({error:state.backupActionError},500); return true; }

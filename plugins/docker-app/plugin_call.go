@@ -227,6 +227,9 @@ func (controller *Controller) callCompose(ctx context.Context, payload []byte) (
 			return nil, composeCallFailure(action, output, err)
 		}
 		if action == "remove" {
+			controller.deployMu.Lock()
+			delete(controller.pullJobs, request.AppID)
+			controller.deployMu.Unlock()
 			_ = removeAppWorkspace(dir)
 			_ = os.Remove(publishedImagesFile(dir))
 			removeUsedImagesFile(root, request.AppID)
@@ -272,6 +275,10 @@ func (controller *Controller) callCompose(ctx context.Context, payload []byte) (
 		return controller.composeDeployStatus(root, request)
 	case "deploy-cancel":
 		return controller.cancelComposeDeploy(ctx, root, request)
+	case "pull-start":
+		return controller.startComposePull(root, request)
+	case "pull-status":
+		return controller.composePullStatus(request)
 	case "inspect":
 		dir, err := controller.prepareComposeCallWorkspace(root, request)
 		if err != nil {
@@ -302,7 +309,7 @@ func (controller *Controller) composeActionWorkspace(root string, request compos
 
 func composeRestageAction(action string) bool {
 	switch strings.TrimSpace(action) {
-	case "apply", "pull", "start-instance", "inspect", "remove":
+	case "apply", "pull", "pull-start", "start-instance", "inspect", "remove":
 		return true
 	default:
 		return false
@@ -1013,13 +1020,13 @@ func (controller *Controller) dockerImageTags(ctx context.Context, image string)
 }
 
 func (controller *Controller) dockerImageTagEntries(ctx context.Context, image string) ([]ImageTagEntry, error) {
+	ctx, cancel := context.WithTimeout(ctx, registryLookupTimeout)
+	defer cancel()
 	registry, repository := splitDockerRepository(image)
 	if repository == "" {
 		return nil, errors.New(imageObserveRequiredMessage)
 	}
 	if registry == "docker.io" {
-		ctx, cancel := context.WithTimeout(ctx, registryLookupTimeout)
-		defer cancel()
 		mirrors, err := controller.dockerRegistryMirrors(ctx)
 		if err != nil {
 			return nil, err
@@ -1100,6 +1107,9 @@ func listRegistryTagEntries(ctx context.Context, registry, repository string) ([
 		query.Set("n", strconv.Itoa(maxListedTags))
 	}
 	endpoint.RawQuery = query.Encode()
+	if registry == "ghcr.io" {
+		return listGHCRTagPages(ctx, endpoint, repository)
+	}
 	return listMirrorTagPages(ctx, endpoint, false)
 }
 

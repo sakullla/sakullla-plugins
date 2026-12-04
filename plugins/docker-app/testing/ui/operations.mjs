@@ -92,6 +92,7 @@ export async function runOperations({page,test,navigate,hold,state,capture,event
   await test("floating digest candidates are selectable from app and individual service updates", async () => {
     for (const entry of ["update", "service"]) {
       state.reset();
+      state.asyncUpdates = true;
       state.apps[0].service_images[1] = {name:"db", image:"example/worker:latest", tag:"latest", update:true, default_tag:"latest", candidates:[{tag:"latest",digest:true}]};
       await navigate("?agent_id=node-a"); await page.click('[data-id="alpha"] [data-action="detail"]'); await page.waitVisible("#app-detail");
       if (entry === "update") await update();
@@ -101,8 +102,9 @@ export async function runOperations({page,test,navigate,hold,state,capture,event
       assert.equal(await page.evaluate(`document.querySelector('input[name="update-db"]').checked`), true);
       await page.click('select[name="target-db"]'); await page.key("Escape");
       assert.equal(await page.evaluate(`document.querySelector('select[name="target-db"]').value`), "latest");
-      await close(true,"update"); await status("succeeded"); await idle();
+      await close(true,"update"); await status("running"); await status("succeeded"); await idle();
       assert.deepEqual(state.applied[0].body.services,[{name:"db",tag:"latest"}]);
+      assert.equal(state.imageUpdatePolls, 2);
     }
   });
 

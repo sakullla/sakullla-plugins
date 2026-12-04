@@ -141,6 +141,9 @@ func deployTerminal(phase string) bool {
 func (controller *Controller) startComposeDeploy(root string, request composeCallRequest) ([]byte, error) {
 	controller.deployMu.Lock()
 	defer controller.deployMu.Unlock()
+	if pull := controller.pullJobs[request.AppID]; pull != nil && !pull.finished() {
+		return nil, ErrReconcilePending
+	}
 	if controller.deployRuns[request.AppID] != nil {
 		return controller.deployProgressJSON(root, request.AppID)
 	}

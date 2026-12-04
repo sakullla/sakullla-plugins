@@ -136,8 +136,10 @@ type Controller struct {
 	uiDeploy           DeploySupervisor
 	deployMu           sync.Mutex
 	deployRuns         map[string]*activeDeploy
+	pullJobs           map[string]*composePullJob
 	deployStarter      deployProcessStarter
 	pendingDeploys     map[string]pendingDeploy
+	imageUpdateJobs    map[string]*imageUpdateJob
 }
 
 func (controller *Controller) lockImageUpdate(appID string) func() {

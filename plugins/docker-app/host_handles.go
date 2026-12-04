@@ -7,6 +7,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"time"
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 )
@@ -567,6 +568,27 @@ type hostRolloutRuntime struct {
 }
 
 func (rollout hostRolloutRuntime) Pull(ctx context.Context, fence uint64, app App) error {
+	if isBackgroundImageUpdate(ctx) {
+		var progress struct {
+			Finished bool `json:"finished"`
+		}
+		if err := rollout.runtime.composeApp(ctx, app, map[string]any{"action": "pull-start", "fence": fence, "image": app.Image}, &progress); err != nil {
+			return err
+		}
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for !progress.Finished {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ticker.C:
+			}
+			if err := rollout.runtime.composeApp(ctx, app, map[string]any{"action": "pull-status", "fence": fence}, &progress); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	return rollout.runtime.composeApp(ctx, app, map[string]any{"action": "pull", "fence": fence, "image": app.Image}, nil)
 }
 

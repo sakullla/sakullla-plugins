@@ -59,14 +59,34 @@ func mirrorEndpoint(base *url.URL, path string) *url.URL {
 }
 
 func fetchRegistryDocument(ctx context.Context, endpoint *url.URL, accept string) ([]byte, http.Header, error) {
+	return fetchRegistryDocumentWithToken(ctx, endpoint, accept, "")
+}
+
+type registryHTTPStatus int
+
+func (status registryHTTPStatus) Error() string {
+	return fmt.Sprintf("registry lookup failed: %d", status)
+}
+
+func fetchRegistryDocumentWithToken(ctx context.Context, endpoint *url.URL, accept, token string) ([]byte, http.Header, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return nil, nil, err
 	}
 	request.Header.Set("Accept", accept)
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
 	client := imageTagHTTPClient
 	if client == nil {
 		client = http.DefaultClient
+	}
+	if token != "" {
+		scoped := *client
+		scoped.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		client = &scoped
 	}
 	response, err := client.Do(request)
 	if err != nil {
@@ -74,7 +94,7 @@ func fetchRegistryDocument(ctx context.Context, endpoint *url.URL, accept string
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, nil, fmt.Errorf("registry lookup failed: %d", response.StatusCode)
+		return nil, nil, registryHTTPStatus(response.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, MaxConfigBytes+1))
 	if err != nil || len(data) > MaxConfigBytes {
@@ -101,6 +121,10 @@ func listMirrorTagEntries(ctx context.Context, mirror *url.URL, repository strin
 }
 
 func listMirrorTagPages(ctx context.Context, endpoint *url.URL, catalog bool) ([]ImageTagEntry, error) {
+	return listTagPages(ctx, endpoint, catalog, fetchRegistryDocument)
+}
+
+func listTagPages(ctx context.Context, endpoint *url.URL, catalog bool, fetch func(context.Context, *url.URL, string) ([]byte, http.Header, error)) ([]ImageTagEntry, error) {
 	seenPages, seenTags := map[string]bool{}, map[string]bool{}
 	entries := make([]ImageTagEntry, 0, 32)
 	for len(entries) < maxListedTags && len(seenPages) < maxListedTags {
@@ -108,7 +132,7 @@ func listMirrorTagPages(ctx context.Context, endpoint *url.URL, catalog bool) ([
 			return nil, errors.New("registry tag pagination repeated a page")
 		}
 		seenPages[endpoint.String()] = true
-		data, headers, err := fetchRegistryDocument(ctx, endpoint, "application/json")
+		data, headers, err := fetch(ctx, endpoint, "application/json")
 		if err != nil {
 			// A later page can time out or be refused after earlier tags were
 			// read. Keep those tags. An alphabetical page whose maximum is
@@ -188,6 +212,30 @@ func listMirrorTagPages(ctx context.Context, endpoint *url.URL, catalog bool) ([
 		endpoint = next
 	}
 	return entries, nil
+}
+
+func listGHCRTagPages(ctx context.Context, endpoint *url.URL, repository string) ([]ImageTagEntry, error) {
+	var token string
+	return listTagPages(ctx, endpoint, false, func(ctx context.Context, page *url.URL, accept string) ([]byte, http.Header, error) {
+		data, headers, err := fetchRegistryDocumentWithToken(ctx, page, accept, token)
+		if err != registryHTTPStatus(http.StatusUnauthorized) || token != "" {
+			return data, headers, err
+		}
+		tokenURL := &url.URL{Scheme: endpoint.Scheme, Host: endpoint.Host, Path: "/token"}
+		tokenURL.RawQuery = url.Values{"service": {"ghcr.io"}, "scope": {"repository:" + repository + ":pull"}}.Encode()
+		payload, _, err := fetchRegistryDocument(ctx, tokenURL, "application/json")
+		if err != nil {
+			return nil, nil, err
+		}
+		var credentials struct {
+			Token string `json:"token"`
+		}
+		if json.Unmarshal(payload, &credentials) != nil || strings.TrimSpace(credentials.Token) == "" {
+			return nil, nil, errors.New("registry token response is invalid")
+		}
+		token = credentials.Token
+		return fetchRegistryDocumentWithToken(ctx, page, accept, token)
+	})
 }
 
 // registryTagResult is one entry of a Docker Hub tag catalog page.

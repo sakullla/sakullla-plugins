@@ -304,6 +304,7 @@ const sendPluginJSON = async (path, body) => {
     throw Object.assign(new Error(payload.error || payload.message || "保存失败"), {
       status: response.status,
       preview: payload.preview,
+      hasMessage: Boolean(payload.error || payload.message),
     });
   }
   return payload;
@@ -1272,7 +1273,23 @@ const copyIconButton = (value, label, className = "ui-btn ui-btn--ghost ui-btn--
 };
 
 const postAppAction = async (app, action, body = {}) => {
-  const payload = await sendPluginJSON(`api/apps/${encodeURIComponent(app.id)}/${action}`, body);
+  const path = `api/apps/${encodeURIComponent(app.id)}/${action}`;
+  const updateImages = action === "update" && body.services?.length > 0;
+  let payload = await sendPluginJSON(updateImages ? `${path}?async=1` : path, body);
+  if (updateImages && payload.update_job) {
+    const statusPath = `${path}?job=${encodeURIComponent(payload.update_job)}`;
+    const deadline = Date.now() + 210_000;
+    showStatus(`正在更新应用 ${app.id} 的镜像…`, false);
+    while (payload.update_job && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      try {
+        payload = await sendPluginJSON(statusPath, {});
+      } catch (error) {
+        if (!(error instanceof TypeError) && (error.hasMessage || ![502, 503, 504].includes(error.status))) throw error;
+      }
+    }
+    if (payload.update_job) throw new Error("暂未收到镜像更新结果，请刷新应用详情查看状态。");
+  }
   closeCreate();
   if (action === "delete" && selectedAppID === app.id) await leaveDetail({ force: true });
   try {

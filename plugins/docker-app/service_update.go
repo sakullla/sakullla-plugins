@@ -135,10 +135,8 @@ func projectServiceView(app App, service ServiceImage, listing serviceTagListing
 
 	_, _, semver := ParseSemverTag(service.Image)
 	if !semver {
-		// Digest inspection can fail after the release line is already known,
-		// as it does for a secondary latest service. An empty catalog still
-		// has nothing to show, so that case stays a temporary listing failure.
-		if digest.Failed && release.Latest == "" {
+		// A readable release can still be offered when digest inspection fails.
+		if (digest.Failed && release.Latest == "") || (!listing.Known && listing.Failed && !digest.Available && !digest.Current) {
 			view.Listing = serviceListingFailed
 			view.Message = serviceListingFailedMessage
 			return view

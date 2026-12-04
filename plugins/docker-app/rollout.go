@@ -697,7 +697,20 @@ func (r Rollout) publish(ctx context.Context, app App, digest string) error {
 	r.progress(app, PhasePulling)
 	runtimeApp := pinnedRuntimeApp(app, digest)
 	if err = r.Executor.Pull(ctx, record.Value.FencingToken, runtimeApp); err != nil {
-		return r.rollback(record, prior.Value, existed, "", false, err)
+		if !isBackgroundImageUpdate(ctx) {
+			return r.rollback(record, prior.Value, existed, "", false, err)
+		}
+		// The background pull only downloads images. No candidate container
+		// or route needs cleanup, even if the node is now unreachable.
+		cleanup, cancel := r.cleanupContext()
+		defer cancel()
+		if !existed {
+			return r.fail(errors.Join(err, r.Store.DeleteCAS(cleanup, app.ID, record.Version, record.Value.FencingToken)))
+		}
+		restored := prior.Value
+		restored.Lease, restored.LeaseUntil = "", time.Time{}
+		_, persistErr := r.Store.CompareAndSwap(cleanup, app.ID, record.Version, record.Value.FencingToken, restored)
+		return r.fail(errors.Join(err, persistErr))
 	}
 	if err = r.requireObservationPersist(ctx); err != nil {
 		return r.abandonStalePublish(ctx, record)
