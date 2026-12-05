@@ -24,7 +24,7 @@ import (
 
 const (
 	PluginID       = "accelerator-sources"
-	PluginVersion  = "0.1.20"
+	PluginVersion  = "0.1.21"
 	ProviderID     = "default"
 	MaxConfigBytes = 4096
 	maxSources     = 32
