@@ -117,10 +117,6 @@
           </li>
         </ol>
         <p id="mapping-id-display" class="mapping-id" hidden></p>
-        <p id="catalog-loading" class="ui-loading map-dialog-loading" role="status" hidden>
-          <span class="ui-spinner" aria-hidden="true"></span>
-          <span>正在加载节点…</span>
-        </p>
 
         <section id="wizard-step-1" class="form-stage" data-wizard-step="1" aria-labelledby="entry-stage-title">
           <div class="form-stage-head">
@@ -140,7 +136,10 @@
               </select>
             </div>
             <div class="ui-field ui-field--full">
-              <span class="ui-label" id="entry-agent-label">入口节点</span>
+              <div class="map-agent-heading">
+                <span class="ui-label" id="entry-agent-label">入口节点</span>
+                <span id="catalog-loading" role="status" hidden>正在加载节点…</span>
+              </div>
               <input type="hidden" name="entry_agent_id" value="" autocomplete="off">
               <div class="agent-search-select" data-agent-picker="entry" aria-labelledby="entry-agent-label"></div>
             </div>

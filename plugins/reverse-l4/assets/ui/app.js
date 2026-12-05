@@ -56,6 +56,10 @@ let busyButtonAria = null;
 let editingID = "";
 let wizardStep = 1;
 let catalogReady = false;
+const catalogMaxAge = 30_000;
+let catalogsLoadedAt = -Infinity;
+let catalogRequest = null;
+let openFormRequest = null;
 let agentsCache = [];
 let listenersCache = [];
 let pendingConfirm = null;
@@ -966,15 +970,14 @@ const isFormDirty = () => Boolean(
 );
 
 const showCatalogLoading = (loading) => {
-  const active = Boolean(loading);
-  if (catalogLoadingNode) catalogLoadingNode.hidden = !active;
-  if (!mappingDialog) return;
-  if (active) mappingDialog.setAttribute("aria-busy", "true");
-  else mappingDialog.removeAttribute("aria-busy");
+  if (catalogLoadingNode) catalogLoadingNode.hidden = !loading;
 };
 
 const syncFormControls = () => {
   const ready = catalogReady && canWrite;
+  entryPicker.setDisabled(busy || !ready);
+  exitPicker.setDisabled(busy || !ready);
+  listenerPickers.forEach((picker) => picker.setDisabled(busy || !ready));
   if (formSubmit) formSubmit.disabled = busy || !ready;
   if (wizardNext) wizardNext.disabled = busy || !ready;
   if (wizardBack) wizardBack.disabled = busy;
@@ -1022,7 +1025,6 @@ const setBusy = (next, options = {}) => {
     pendingFormFocus = null;
     if (target && target.focus) target.focus();
   }
-  if (options.focus && options.focus.focus) options.focus.focus();
 };
 
 const addRelayHop = (selected) => {
@@ -1085,9 +1087,7 @@ const relaySelection = () => {
   return { hops, error: "" };
 };
 
-const loadCatalogs = async () => {
-  catalogReady = false;
-  syncFormControls();
+const fetchCatalogs = async () => {
   const [agentsPayload, listenersPayload] = await Promise.all([
     panelJSON("/panel-api/agents"),
     panelJSON("/panel-api/relay-listeners"),
@@ -1102,9 +1102,16 @@ const loadCatalogs = async () => {
   const nextListeners = listenersPayload.listeners.filter((listener) => listenerID(listener) > 0);
   agentsCache = nextAgents;
   listenersCache = nextListeners;
-  catalogReady = true;
-  listenerPickers.forEach((picker) => picker.refresh());
-  syncFormControls();
+  catalogsLoadedAt = Date.now();
+};
+
+const catalogsFresh = () => Date.now() - catalogsLoadedAt < catalogMaxAge;
+
+const loadCatalogs = () => {
+  if (!catalogRequest) {
+    catalogRequest = fetchCatalogs().finally(() => { catalogRequest = null; });
+  }
+  return catalogRequest;
 };
 
 const portNumber = (node) => {
@@ -1187,6 +1194,7 @@ const applyStep = (step, options = {}) => {
 };
 
 const resetWizard = () => {
+  openFormRequest = null;
   editingID = "";
   if (formNode) formNode.reset();
   closeAllAgentPickers();
@@ -1208,26 +1216,28 @@ const resetWizard = () => {
 };
 
 const openForm = async (mapping, trigger) => {
+  if (busy || mappingDialog.open) return;
   if (!canWrite) {
     showStatus("当前账号没有写权限，无法新建或编辑映射。", true);
     return;
   }
   formTrigger = trigger || document.activeElement || null;
+  const request = Symbol();
+  openFormRequest = request;
   editingID = mapping ? String(mapping.id || "") : "";
   if (formTitle) formTitle.textContent = editingID ? "编辑映射" : "新建映射";
   if (formDesc) {
     formDesc.textContent = editingID
-      ? `映射 ID ${editingID} 创建后不可更改；保存后按新配置重建通道。`
+      ? "保存后按新配置重建通道。"
       : "按公网入口、反向通道、出口内网服务三步填写。";
   }
   if (formNode) formNode.reset();
   clearFieldErrors();
   showWizardError("");
   showCatalogError("");
-  fillAgentPickers("", "");
-  if (relayHops) relayHops.replaceChildren();
-  listenerPickers.slice().forEach((picker) => picker.close());
-  listenerPickers.splice(0, listenerPickers.length);
+  catalogReady = catalogsFresh();
+  fillAgentPickers(mapping?.entry_agent_id, mapping?.exit_agent_id);
+  renderRelayHops(mapping?.relay_chain);
   if (mappingIDDisplay) {
     mappingIDDisplay.hidden = !editingID;
     mappingIDDisplay.textContent = editingID ? `映射 ID ${editingID}（创建后不可更改）` : "";
@@ -1240,31 +1250,34 @@ const openForm = async (mapping, trigger) => {
     if (fieldNodes.backendHost) fieldNodes.backendHost.value = mapping.backend_host || "";
     if (fieldNodes.backendPort) fieldNodes.backendPort.value = mapping.backend_port || "";
   }
-  catalogReady = false;
   applyStep(1, { clear: true });
-  showCatalogLoading(true);
+  markFormClean();
+  showCatalogLoading(!catalogReady);
   if (mappingDialog && !mappingDialog.open) mappingDialog.showModal();
+  fieldNodes.name?.focus();
   try {
-    await loadCatalogs();
-    fillAgentPickers(mapping ? mapping.entry_agent_id : "", mapping ? mapping.exit_agent_id : "");
-    renderRelayHops(mapping ? mapping.relay_chain : []);
+    if (!catalogReady) {
+      await loadCatalogs();
+      if (openFormRequest !== request || !mappingDialog.open) return;
+      catalogReady = true;
+      entryPicker.refresh();
+      exitPicker.refresh();
+      listenerPickers.forEach((picker) => picker.refresh());
+    }
     if (!editingID && agentsCache.length === 0) {
       showCatalogError("暂无可用节点，无法创建映射。");
     }
   } catch (error) {
+    if (openFormRequest !== request || !mappingDialog.open) return;
     if (error && error.denied) setWriteAllowed(false);
     catalogReady = false;
-    agentsCache = [];
-    listenersCache = [];
-    fillAgentPickers(mapping ? mapping.entry_agent_id : "", mapping ? mapping.exit_agent_id : "");
-    renderRelayHops([]);
-    showCatalogError(`${errorCopy(error)} 暂时不能手动填写节点 ID 创建映射。`);
+    showCatalogError(`${errorCopy(error)} 关闭后重新打开可重试。`);
   } finally {
-    showCatalogLoading(false);
-    markFormClean();
-    syncFormControls();
+    if (openFormRequest === request) {
+      showCatalogLoading(false);
+      syncFormControls();
+    }
   }
-  if (fieldNodes.name && mappingDialog && mappingDialog.open) fieldNodes.name.focus();
 };
 
 const formFocusTarget = () => {
@@ -1447,17 +1460,7 @@ const renderMapping = (mapping) => {
 
   const actions = document.createElement("div");
   actions.className = "map-actions";
-  const editButton = actionButton("编辑", "ui-btn--ghost", async () => {
-    if (busy || !canWrite) return;
-    setBusy(true);
-    try {
-      await openForm(mapping, editButton);
-    } catch (error) {
-      handleWriteError(error);
-    } finally {
-      setBusy(false, { focus: fieldNodes.name });
-    }
-  });
+  const editButton = actionButton("编辑", "ui-btn--ghost", () => openForm(mapping, editButton));
   const toggleButton = actionButton(
     mapping.enabled ? "停用" : "启用",
     mapping.enabled ? "ui-btn--danger-soft" : "ui-btn--ghost",
@@ -1667,17 +1670,7 @@ if (mappingDialog) {
 
 [createToggle, createEmpty].forEach((button) => {
   if (!button) return;
-  button.addEventListener("click", async () => {
-    if (busy || !canWrite) return;
-    setBusy(true);
-    try {
-      await openForm(null, button);
-    } catch (error) {
-      handleWriteError(error);
-    } finally {
-      setBusy(false, { focus: fieldNodes.name });
-    }
-  });
+  button.addEventListener("click", () => openForm(null, button));
 });
 
 if (formCancel) formCancel.addEventListener("click", () => void requestFormClose());
