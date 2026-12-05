@@ -10,20 +10,39 @@ import (
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 )
 
-func TestActivateRestoresPersistedListensWithoutPanelView(t *testing.T) {
-	host := &uiListenHost{online: true, node: NodeAddresses{DDNS: "ss.example.com"}}
-	state := &uiMemoryListenState{found: true, listens: []ListenRule{{
-		ID: "listen-1", AgentID: "agent-1", Port: 43816, Method: "aes-256-gcm",
-		Users: []User{{ID: "user-1", SecretRef: "user-secret", SecretVersion: "v1", Enabled: true}},
-	}}}
-	startManagedListenController(t, host, state)
+type delayedListenHost struct{ uiListenHost }
 
-	host.mu.Lock()
-	applied := append([]listenApplyRequest(nil), host.apply...)
-	host.mu.Unlock()
-	if len(applied) != 1 || len(applied[0].Listens) != 1 || applied[0].Listens[0].Port != 43816 {
-		t.Fatalf("activate apply = %+v", applied)
+func (h *delayedListenHost) Call(ctx context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+	if decodePluginCallRequestFromCall(call).Name == pluginCallListenReport {
+		select {
+		case <-time.After(2 * time.Second):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
+	return h.uiListenHost.Call(ctx, call, target)
+}
+
+func TestActivateRestoresPersistedListensWithoutPanelView(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		host := &delayedListenHost{uiListenHost{online: true, node: NodeAddresses{DDNS: "ss.example.com"}}}
+		state := &uiMemoryListenState{found: true, listens: []ListenRule{{
+			ID: "listen-1", AgentID: "agent-1", Port: 43816, Method: "aes-256-gcm",
+			Users: []User{{ID: "user-1", SecretRef: "user-secret", SecretVersion: "v1", Enabled: true}},
+		}}}
+		start := time.Now()
+		startManagedListenController(t, host, state)
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("activation waited %v for Agent reconciliation", elapsed)
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		host.mu.Lock()
+		defer host.mu.Unlock()
+		if len(host.apply) != 1 || len(host.apply[0].Listens) != 1 || host.apply[0].Listens[0].Port != 43816 {
+			t.Fatalf("initial apply = %+v", host.apply)
+		}
+	})
 }
 
 func TestReconcilerReappliesAfterAgentDropsListens(t *testing.T) {
@@ -67,7 +86,7 @@ func TestReconcilerReappliesAfterAgentDropsListens(t *testing.T) {
 	})
 }
 
-func startManagedListenController(t *testing.T, host *uiListenHost, state ListenCatalogStore) *Controller {
+func startManagedListenController(t *testing.T, host hostRuntimeCaller, state ListenCatalogStore) *Controller {
 	t.Helper()
 	managed := newHostCapabilityRuntime(&managedRuntimeFake{})
 	controller, err := NewController(ControllerConfig{

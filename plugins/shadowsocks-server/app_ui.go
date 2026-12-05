@@ -1557,16 +1557,30 @@ func (c *Controller) projectListens(ctx context.Context, agentID string) ([]list
 // without telling this process; the panel list path is not the only trigger.
 const listenReconcileInterval = 15 * time.Second
 
-func (c *Controller) startListenReconciler() {
+func (c *Controller) startListenReconciler(restore bool) {
 	if c == nil || c.listenHost == nil {
 		return
 	}
 	c.stopListenReconciler()
 	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	c.mu.Lock()
-	c.reconcileStop = cancel
+	c.reconcileStop = func() {
+		cancel()
+		<-done
+	}
 	c.mu.Unlock()
-	go c.reconcileListensUntilStopped(ctx)
+	go func() {
+		defer close(done)
+		if restore {
+			c.directoryMu.Lock()
+			if ctx.Err() == nil && c.confirmDirectory(ctx) == nil {
+				c.reconcileStoredListens(ctx)
+			}
+			c.directoryMu.Unlock()
+		}
+		c.reconcileListensUntilStopped(ctx)
+	}()
 }
 
 func (c *Controller) stopListenReconciler() {

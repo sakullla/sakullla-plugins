@@ -367,12 +367,10 @@ func (c *Controller) activate(ctx context.Context, generation *rpcplugin.Generat
 			return rpcplugin.ErrRevoked
 		}
 		if c.managedRuntime != nil {
-			// Managed listens are applied on the Agent by plugin.call. Push the
-			// saved set when this control-plane process starts, then keep
-			// checking so an Agent restart rebinds without opening the panel.
+			// Agent RPCs may outlast activation. Restore saved listens on the
+			// reconciler so a slow Agent cannot prevent the panel from starting.
 			if c.listenHost != nil {
-				c.reconcileStoredListens(ctx)
-				c.startListenReconciler()
+				c.startListenReconciler(len(configuration.Listeners) != 0)
 			}
 			return nil
 		}
