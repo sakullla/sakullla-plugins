@@ -232,4 +232,17 @@ func TestParseConfigurationBackupS3RepositoriesAndRejectsLegacyNode(t *testing.T
 	if err := validateBackupSettings(BackupSettings{S3Repositories: tooMany}); !errors.Is(err, ErrBoundExceeded) {
 		t.Fatalf("exceeding MaxBackupRepositories err = %v, want ErrBoundExceeded", err)
 	}
+
+	// Uppercase URL schemes normalize to lowercase so host config.schema.json accepts them.
+	upper := []byte(`{"apps":[],"backup":{"s3_repositories":[
+		{"id":"r-https","name":"HTTPS","endpoint":"HTTPS://s3.example.test/","bucket":"backups"},
+		{"id":"r-http","name":"HTTP","endpoint":"HTTP://192.168.1.10:9000/","bucket":"backups"}
+	]}}`)
+	cfgUpper, err := ParseConfiguration(upper)
+	if err != nil {
+		t.Fatalf("ParseConfiguration uppercase scheme failed: %v", err)
+	}
+	if cfgUpper.Backup.S3Repositories[0].Endpoint != "https://s3.example.test" || cfgUpper.Backup.S3Repositories[1].Endpoint != "http://192.168.1.10:9000" {
+		t.Fatalf("normalized uppercase schemes = %#v", cfgUpper.Backup.S3Repositories)
+	}
 }

@@ -1237,3 +1237,50 @@ func TestHostCapabilityRuntimeTestAndSyncS3Repository(t *testing.T) {
 		t.Fatalf("second sync = %#v syncCalls=%d", second, syncCalls)
 	}
 }
+
+type cancelOnSidecarGetTransport struct {
+	base   *stubS3Transport
+	cancel context.CancelFunc
+}
+
+func (transport *cancelOnSidecarGetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, backupSidecarSuffix) {
+		transport.cancel()
+		return nil, context.DeadlineExceeded
+	}
+	return transport.base.RoundTrip(req)
+}
+
+func TestCallBackupS3SyncFailsWithTimeoutOnContextDeadline(t *testing.T) {
+	root := t.TempDir()
+	source := &fakeScopedSecretSource{material: []byte(testBackupS3Material)}
+	controller := newBackupS3Controller(t, source, root)
+
+	artifactKey := "docker-app/media-20261022T080910Z.tar.zst"
+	base := &stubS3Transport{
+		stored: map[string][]byte{
+			artifactKey:                         []byte("payload"),
+			backupSidecarObjectKey(artifactKey): []byte(`{"version":1}`),
+		},
+		uploadParts: map[int][]byte{},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	previous := backupS3HTTPTransport
+	backupS3HTTPTransport = &cancelOnSidecarGetTransport{base: base, cancel: cancel}
+	defer func() { backupS3HTTPTransport = previous }()
+
+	raw, err := json.Marshal(map[string]any{
+		"action": backupS3ActionSync, "agent_id": "agent-1", "repository_id": "primary",
+		"endpoint": testBackupS3Endpoint, "bucket": testBackupS3Bucket, "prefix": testBackupS3Prefix,
+		"credentials_secret": testBackupS3CredentialsReferenceJSON,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = controller.Call(ctx, "generation-1", pluginCallBackupS3Name, raw)
+	if err == nil || err.Error() != "backup-s3 sync failed: operation timed out" {
+		t.Fatalf("sync timeout err = %v want timeout failure", err)
+	}
+}

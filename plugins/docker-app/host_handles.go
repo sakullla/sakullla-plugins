@@ -759,7 +759,115 @@ func (runtime *hostCapabilityRuntime) pluginCall(ctx context.Context, agentID, n
 	if err != nil {
 		return ErrTypedHandlesUnavailable
 	}
+	if isBackupPluginCallName(name) {
+		return callHostBackupPlugin(ctx, runtime.client, name, request, result)
+	}
 	return callHost(ctx, runtime.client, pluginsdk.HostRuntimePluginCall, request, result)
+}
+
+func isBackupPluginCallName(name string) bool {
+	switch name {
+	case pluginCallBackupS3Name, pluginCallBackupPackName, pluginCallBackupRestoreName:
+		return true
+	default:
+		return false
+	}
+}
+
+var (
+	closedBackupS3Stages = []string{
+		s3StageUnconfigured,
+		s3StageMissingCredential,
+		s3StageInvalidCredential,
+		s3StageCredentialUnread,
+		s3StageCredentialRejected,
+		s3StageInvalidEndpoint,
+		s3StageInvalidConfig,
+		s3StageAccessDenied,
+		s3StageEndpointUnreachable,
+		s3StagePartFailed,
+		s3StageObjectMissing,
+		s3StageBucketMissing,
+		s3StageChecksum,
+		s3StageLocalFile,
+		s3StageUnavailable,
+		s3StageTimeout,
+		s3StageFailed,
+	}
+	closedBackupRestoreFaceStages = []string{
+		backupRestoreFaceStageCorrupt,
+		backupRestoreFaceStageChecksum,
+		backupRestoreFaceStageWorkspace,
+		backupRestoreFaceStageVolume,
+		backupRestoreFaceStageInvalid,
+		backupRestoreFaceStageRetrieve,
+	}
+	closedBackupPackStages = []string{
+		backupPackStageArchiveMissing,
+		backupPackStageArtifactFailed,
+		backupPackStageUnavailable,
+		backupPackStageInvalid,
+	}
+)
+
+// closedBackupPluginCallError extracts a plugin-owned closed failure stage
+// from a backup-s3, backup-pack, or backup-restore RPC error. Only fixed
+// plugin-owned stage constants are emitted: arbitrary host/endpoint text is
+// never copied and secret-bearing error strings cannot leak or unwrap.
+func closedBackupPluginCallError(name string, err error) error {
+	if err == nil {
+		return nil
+	}
+	text := err.Error()
+	if (name == pluginCallBackupS3Name || name == pluginCallBackupRestoreName) && strings.Contains(text, "backup-s3 ") {
+		for _, stage := range closedBackupS3Stages {
+			if strings.Contains(text, stage) {
+				return &SafeError{Class: ErrTypedHandlesUnavailable, Message: "backup-s3 failed: " + stage}
+			}
+		}
+	}
+	if name == pluginCallBackupRestoreName && strings.Contains(text, "backup-restore ") {
+		for _, stage := range closedBackupRestoreFaceStages {
+			if strings.Contains(text, stage) {
+				return &SafeError{Class: ErrTypedHandlesUnavailable, Message: "backup-restore failed: " + stage}
+			}
+		}
+	}
+	if name == pluginCallBackupPackName && strings.Contains(text, "backup pack ") {
+		for _, stage := range closedBackupPackStages {
+			if strings.Contains(text, stage) {
+				return &SafeError{Class: ErrTypedHandlesUnavailable, Message: "backup pack failed: " + stage}
+			}
+		}
+	}
+	return nil
+}
+
+func callHostBackupPlugin(ctx context.Context, client hostRuntimeCaller, name string, payload any, result any) error {
+	if client == nil {
+		return ErrTypedHandlesUnavailable
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil || localDockerEngineTarget(encoded) {
+		return ErrTypedHandlesUnavailable
+	}
+	var raw json.RawMessage
+	if err := client.Call(ctx, pluginsdk.HostRuntimeCall{Operation: pluginsdk.HostRuntimePluginCall, Payload: encoded}, &raw); err != nil {
+		if staged := closedBackupPluginCallError(name, err); staged != nil {
+			return staged
+		}
+		return safeFailure(ErrTypedHandlesUnavailable, err)
+	}
+	if localDockerEngineTarget(raw) {
+		return ErrTypedHandlesUnavailable
+	}
+	if result == nil || len(raw) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, result); err != nil {
+		return ErrTypedHandlesUnavailable
+	}
+	return nil
 }
 
 func bindProductionHostCapabilities(config ControllerConfig) ControllerConfig {

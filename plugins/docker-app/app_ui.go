@@ -2620,8 +2620,10 @@ func (controller *Controller) serveBackupAPI(writer http.ResponseWriter, request
 		controller.serveBackupRepositories(writer, request)
 		return
 	case "/api/backup/repositories/test":
-		controller.serveBackupRepositoryTest(writer, request)
-		return
+		if request.Method != http.MethodDelete {
+			controller.serveBackupRepositoryTest(writer, request)
+			return
+		}
 	case "/api/backup/run":
 		controller.serveBackupRun(writer, request)
 		return
@@ -2724,18 +2726,22 @@ func (controller *Controller) serveBackupRepositories(writer http.ResponseWriter
 	}
 	accessKey := strings.TrimSpace(body.AccessKeyID)
 	secretKey := strings.TrimSpace(body.SecretAccessKey)
+	createdNewSecret := false
+	createdSecretRef := ""
 	switch {
 	case accessKey != "" || secretKey != "":
 		if !boundedText(accessKey, 128) || !boundedText(secretKey, 256) {
 			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "请同时填写有效的 Access Key 和 Secret Key"})
 			return
 		}
-		reference, secretErr := controller.storeBackupS3Credentials(request.Context(), backupS3RepoSecretID(repo.ID), accessKey, secretKey, existing.CredentialsSecret)
+		reference, isNew, secretErr := controller.storeBackupS3RepoCredentials(request.Context(), repo.ID, accessKey, secretKey, existing.CredentialsSecret)
 		if secretErr != nil {
 			writeAppJSON(writer, appStatus(secretErr), appAPIResponse{Error: publicAppActionError(secretErr, "backup-settings")})
 			return
 		}
 		repo.CredentialsSecret = reference
+		createdNewSecret = isNew
+		createdSecretRef = reference
 	case existingIndex < 0 || !repo.CredentialsConfigured():
 		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "新建 S3 仓库必须填写 Access Key 和 Secret Key"})
 		return
@@ -2755,15 +2761,24 @@ func (controller *Controller) serveBackupRepositories(writer http.ResponseWriter
 	}
 	next := applyDefaultBackupRepository(nextRepos, repo.ID, repo.IsDefault)
 	if err := validateBackupSettings(next); err != nil {
+		if createdNewSecret {
+			controller.revokeBackupS3Credentials(request.Context(), createdSecretRef)
+		}
 		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: backupValidationErrorMessage(err)})
 		return
 	}
 	document, mergeErr := mergeBackupSettingsConfig(controller.retainedConfigDocument(), next)
 	if mergeErr != nil {
+		if createdNewSecret {
+			controller.revokeBackupS3Credentials(request.Context(), createdSecretRef)
+		}
 		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: publicAppActionError(mergeErr, "backup-settings")})
 		return
 	}
 	if err := controller.uiBackup.StoreInstanceConfig(withHostOperationKey(request.Context(), request.Header.Get(appOperationHeader)), document); err != nil {
+		if createdNewSecret {
+			controller.revokeBackupS3Credentials(request.Context(), createdSecretRef)
+		}
 		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "backup-settings")})
 		return
 	}
@@ -2836,9 +2851,11 @@ func (controller *Controller) serveBackupRepositoryDelete(writer http.ResponseWr
 	}
 	settings := controller.BackupSettingsSnapshot()
 	remaining := make([]BackupS3Repository, 0, len(settings.S3Repositories))
+	var deletedRepo BackupS3Repository
 	found := false
 	for _, repo := range settings.S3Repositories {
 		if repo.ID == repoID {
+			deletedRepo = repo
 			found = true
 			continue
 		}
@@ -2859,6 +2876,7 @@ func (controller *Controller) serveBackupRepositoryDelete(writer http.ResponseWr
 		return
 	}
 	controller.setBackupSettings(next)
+	controller.revokeBackupS3Credentials(request.Context(), deletedRepo.CredentialsSecret)
 	center := controller.projectBackupCenter(request.Context())
 	writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true, BackupCenter: &center})
 }
@@ -2936,11 +2954,17 @@ func (controller *Controller) serveBackupRepositoryTest(writer http.ResponseWrit
 			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "请同时填写有效的 Access Key 和 Secret Key"})
 			return
 		}
-		probeRef, secretErr := controller.storeBackupS3ProbeCredentials(request.Context(), accessKey, secretKey)
+		probeID, idErr := backupS3NewProbeSecretID()
+		if idErr != nil {
+			writeAppJSON(writer, http.StatusInternalServerError, appAPIResponse{Error: publicAppActionError(ErrOperationFailed, "backup-test")})
+			return
+		}
+		probeRef, secretErr := controller.storeBackupS3Credentials(request.Context(), probeID, accessKey, secretKey, "")
 		if secretErr != nil {
 			writeAppJSON(writer, appStatus(secretErr), appAPIResponse{Error: publicAppActionError(secretErr, "backup-test")})
 			return
 		}
+		defer controller.revokeBackupS3Credentials(request.Context(), probeRef)
 		repo.CredentialsSecret = probeRef
 	} else if !repo.CredentialsConfigured() {
 		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: publicAppActionError(ErrBackupS3CredentialsMissing, "backup-test")})
@@ -3271,22 +3295,54 @@ func (controller *Controller) storeBackupS3Credentials(ctx context.Context, secr
 	return string(persisted), nil
 }
 
-// storeBackupS3ProbeCredentials stores transient credentials under the fixed
-// probe secret ID (backup-s3-probe) for pre-save connection testing. The
-// returned reference stays in memory only and is never written to instance
-// config or state, ensuring plaintext credentials never cross plugin.call.
-func (controller *Controller) storeBackupS3ProbeCredentials(ctx context.Context, accessKey, secretKey string) (string, error) {
-	controller.mu.Lock()
-	existing := controller.backupProbeSecretRef
-	controller.mu.Unlock()
-	ref, err := controller.storeBackupS3Credentials(ctx, backupS3ProbeSecretID, accessKey, secretKey, existing)
-	if err != nil {
-		return "", err
+// storeBackupS3RepoCredentials rotates an existing repository secret in place
+// (using the existing ScopedSecretReference ID and Version) or allocates a
+// fresh unique secret ID for a newly created repository.
+func (controller *Controller) storeBackupS3RepoCredentials(ctx context.Context, repoID, accessKey, secretKey, existing string) (string, bool, error) {
+	if controller.backupSecrets == nil {
+		return "", false, ErrTypedHandlesUnavailable
 	}
-	controller.mu.Lock()
-	controller.backupProbeSecretRef = ref
-	controller.mu.Unlock()
-	return ref, nil
+	instanceID, err := pluginsdk.PluginInstanceIDFromEnvironment()
+	if err != nil {
+		return "", false, ErrTypedHandlesUnavailable
+	}
+	if current, ok := decodeBackupS3Reference(existing); ok && current.InstanceID == instanceID {
+		ref, err := controller.storeBackupS3Credentials(ctx, current.ID, accessKey, secretKey, existing)
+		return ref, false, err
+	}
+	secretID, err := backupS3NewRepoSecretID(repoID)
+	if err != nil {
+		return "", false, ErrOperationFailed
+	}
+	ref, err := controller.storeBackupS3Credentials(ctx, secretID, accessKey, secretKey, "")
+	return ref, err == nil, err
+}
+
+// revokeBackupS3Credentials best-effort revokes one scoped secret reference
+// (used for transient pre-save test probes, deleted repositories, and failed
+// repository saves). Cleanup failures never mask the primary operation result.
+func (controller *Controller) revokeBackupS3Credentials(ctx context.Context, rawReference string) {
+	if controller == nil || controller.backupSecrets == nil || strings.TrimSpace(rawReference) == "" {
+		return
+	}
+	reference, ok := decodeBackupS3Reference(rawReference)
+	if !ok {
+		return
+	}
+	request := pluginsdk.ScopedSecretRequest{
+		Action:    pluginsdk.ScopedSecretRevoke,
+		Reference: reference,
+		Binding:   pluginsdk.ManagedBinding{InstanceID: reference.InstanceID, Generation: controller.backupS3Generation(), EntryID: reference.InstanceID},
+	}
+	if request.Validate() != nil {
+		return
+	}
+	revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	response, _ := controller.backupSecrets.ScopedSecret(revokeCtx, request)
+	if response.Material != nil {
+		response.Material.Close()
+	}
 }
 
 func (controller *Controller) serveComposePreview(writer http.ResponseWriter, request *http.Request) {
@@ -3373,31 +3429,56 @@ func appStatus(err error) int {
 }
 
 func backupErrorStatus(err error) int {
-	if status := appStatus(err); status != http.StatusInternalServerError {
-		return status
-	}
 	if err == nil {
 		return http.StatusOK
 	}
+	switch {
+	case errors.Is(err, ErrUnauthorized):
+		return http.StatusForbidden
+	case errors.Is(err, ErrDeleteUnconfirmed), errors.Is(err, ErrBackupRecordInvalid), errors.Is(err, ErrBoundExceeded), errors.Is(err, ErrInvalidCompose):
+		return http.StatusBadRequest
+	case errors.Is(err, ErrBackupRecordUnknown), errors.Is(err, ErrBackupRunAppUnknown), errors.Is(err, ErrBackupRepositoryNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, ErrAgentOffline), errors.Is(err, ErrAppAgentConflict), errors.Is(err, ErrBackupDestinationUnconfigured), errors.Is(err, ErrBackupRunBusy), errors.Is(err, ErrBackupS3Unconfigured), errors.Is(err, ErrBackupS3CredentialsMissing):
+		return http.StatusConflict
+	case errors.Is(err, ErrEngineNotReady):
+		return http.StatusServiceUnavailable
+	}
+	// Check closed plugin-owned backup stage strings BEFORE falling back to
+	// ErrTypedHandlesUnavailable -> 503, because hostCapabilityRuntime wraps
+	// closed agent backup errors with Class=ErrTypedHandlesUnavailable.
 	text := err.Error()
 	switch {
+	case strings.Contains(text, s3StageUnconfigured), strings.Contains(text, s3StageMissingCredential):
+		return http.StatusConflict
 	case strings.Contains(text, s3StageInvalidEndpoint), strings.Contains(text, s3StageInvalidConfig),
 		strings.Contains(text, backupRunStageNoteInvalid), strings.Contains(text, backupRunStageAppInvalid),
 		strings.Contains(text, backupRunStageConflict), strings.Contains(text, backupRunStageStagingSource),
 		strings.Contains(text, backupRunStageVolumeLimit), strings.Contains(text, backupRunStageVolumeInvalid),
-		strings.Contains(text, backupRunStageUnmanagedBind):
+		strings.Contains(text, backupRunStageUnmanagedBind), strings.Contains(text, backupPackStageInvalid),
+		strings.Contains(text, backupRestoreFaceStageInvalid):
 		return http.StatusBadRequest
+	case strings.Contains(text, s3StageUnavailable):
+		return http.StatusServiceUnavailable
 	case strings.Contains(text, s3StageCredentialRejected), strings.Contains(text, s3StageAccessDenied),
 		strings.Contains(text, s3StageBucketMissing), strings.Contains(text, s3StageObjectMissing),
 		strings.Contains(text, s3StageEndpointUnreachable), strings.Contains(text, s3StageTimeout),
 		strings.Contains(text, s3StagePartFailed), strings.Contains(text, s3StageChecksum),
-		strings.Contains(text, s3StageCredentialUnread), strings.Contains(text, s3StageInvalidCredential):
+		strings.Contains(text, s3StageCredentialUnread), strings.Contains(text, s3StageInvalidCredential),
+		strings.Contains(text, s3StageLocalFile), strings.Contains(text, s3StageFailed),
+		strings.Contains(text, backupRestoreFaceStageCorrupt), strings.Contains(text, backupRestoreFaceStageChecksum),
+		strings.Contains(text, backupRestoreFaceStageWorkspace), strings.Contains(text, backupRestoreFaceStageVolume),
+		strings.Contains(text, backupRestoreFaceStageRetrieve), strings.Contains(text, backupRestoreStageCorrupt),
+		strings.Contains(text, backupRestoreStageChecksum), strings.Contains(text, backupRestoreStageWorkspace),
+		strings.Contains(text, backupRestoreStageVolume), strings.Contains(text, backupRestoreStageRetrieve),
+		strings.Contains(text, backupRestoreStageApply), strings.Contains(text, backupRestoreStageStart),
+		strings.Contains(text, backupRestoreStageAdopt), strings.Contains(text, backupPackStageArchiveMissing),
+		strings.Contains(text, backupPackStageArtifactFailed), strings.Contains(text, backupPackStageUnavailable),
+		strings.Contains(text, backupDeleteStageDestination), strings.Contains(text, backupDeleteStageRecord),
+		strings.Contains(text, backupRunStageRecordStore):
 		return http.StatusBadGateway
-	case strings.Contains(text, s3StageUnavailable):
-		return http.StatusServiceUnavailable
-	default:
-		return http.StatusInternalServerError
 	}
+	return appStatus(err)
 }
 
 func publicAppError(err error) string {
@@ -3479,6 +3560,10 @@ func backupPublicMessage(err error, action string) string {
 	}
 	text := err.Error()
 	switch {
+	case strings.Contains(text, s3StageUnconfigured):
+		return "S3 备份仓库端点或 Bucket 未配置"
+	case strings.Contains(text, s3StageMissingCredential):
+		return "S3 备份仓库凭证未配置"
 	case strings.Contains(text, s3StageCredentialRejected):
 		return "S3 凭证被拒绝，请检查 Access Key 与 Secret Key"
 	case strings.Contains(text, s3StageAccessDenied):
@@ -3501,8 +3586,12 @@ func backupPublicMessage(err error, action string) string {
 		return "S3 备份产物校验和不匹配"
 	case strings.Contains(text, s3StageTimeout):
 		return "S3 操作超时，请检查节点网络与端点响应"
+	case strings.Contains(text, s3StageLocalFile):
+		return "目标节点应用工作区备份文件不可用"
 	case strings.Contains(text, s3StageUnavailable):
 		return "宿主凭证服务不可用，请确认插件宿主连接后重试"
+	case strings.Contains(text, "backup-s3 ") && strings.Contains(text, s3StageFailed):
+		return "S3 操作失败，请检查仓库配置与服务端状态"
 	case strings.Contains(text, backupRunStageNoteInvalid):
 		return "备份备注最多 160 个字符，不能包含控制字符"
 	case strings.Contains(text, backupRunStageConflict):
@@ -3515,6 +3604,14 @@ func backupPublicMessage(err error, action string) string {
 		return "Compose 卷定义不支持备份"
 	case strings.Contains(text, "volume archive"):
 		return "卷归档失败，请检查目标节点的 Docker 与命名卷状态"
+	case strings.Contains(text, backupPackStageArchiveMissing):
+		return "卷归档暂存文件缺失，备份打包失败"
+	case strings.Contains(text, backupPackStageArtifactFailed):
+		return "生成备份归档文件失败，请检查节点磁盘空间"
+	case strings.Contains(text, backupPackStageUnavailable):
+		return "目标节点应用工作区不可用，备份打包失败"
+	case strings.Contains(text, backupPackStageInvalid):
+		return "备份打包请求无效"
 	case strings.Contains(text, "backup run failed at pack"), strings.Contains(text, "backup pack failed"):
 		return "备份打包失败，请检查应用工作区与磁盘空间"
 	case strings.Contains(text, "backup run failed at metadata"):
@@ -3531,6 +3628,10 @@ func backupPublicMessage(err error, action string) string {
 		return "目标节点重建应用工作区失败"
 	case strings.Contains(text, backupRestoreStageVolume), strings.Contains(text, backupRestoreFaceStageVolume):
 		return "目标节点恢复命名卷失败"
+	case strings.Contains(text, backupRestoreFaceStageInvalid):
+		return "备份恢复请求无效"
+	case strings.Contains(text, backupRestoreStageRetrieve), strings.Contains(text, backupRestoreFaceStageRetrieve):
+		return "从 S3 获取备份产物失败，请检查仓库配置与对象是否存在"
 	case strings.Contains(text, backupRestoreStageApply):
 		return "目标节点应用 Compose 配置失败"
 	case strings.Contains(text, backupRestoreStageStart):

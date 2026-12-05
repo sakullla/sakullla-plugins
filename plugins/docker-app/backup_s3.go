@@ -3,6 +3,7 @@ package dockerapp
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -121,8 +122,33 @@ type ScopedSecretSource interface {
 	ScopedSecret(context.Context, pluginsdk.ScopedSecretRequest) (pluginsdk.ScopedSecretResponse, error)
 }
 
-func backupS3RepoSecretID(repoID string) string {
-	return backupS3SecretIDPrefix + strings.TrimSpace(repoID)
+func backupS3RandomHex(numBytes int) (string, error) {
+	buf := make([]byte, numBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+// backupS3NewRepoSecretID allocates a fresh unique scoped-secret ID for a new
+// S3 repository so deleted or failed-to-save repo IDs never collide with
+// existing Host scoped-secret records.
+func backupS3NewRepoSecretID(repoID string) (string, error) {
+	suffix, err := backupS3RandomHex(6)
+	if err != nil {
+		return "", err
+	}
+	return backupS3SecretIDPrefix + strings.TrimSpace(repoID) + "-" + suffix, nil
+}
+
+// backupS3NewProbeSecretID allocates a fresh unique scoped-secret ID for one
+// pre-save connection test so concurrent tests and restarts never collide.
+func backupS3NewProbeSecretID() (string, error) {
+	suffix, err := backupS3RandomHex(8)
+	if err != nil {
+		return "", err
+	}
+	return backupS3ProbeSecretID + "-" + suffix, nil
 }
 
 func backupSidecarObjectKey(artifactKey string) string {
@@ -626,6 +652,9 @@ func (controller *Controller) backupS3Sync(ctx context.Context, destination back
 		matchedArtifacts := make(map[string]struct{}, len(sidecarKeys))
 		core := minio.Core{Client: client}
 		for _, sidecarKey := range sidecarKeys {
+			if opCtx.Err() != nil {
+				return s3StageTimeout
+			}
 			artifactKey := strings.TrimSuffix(sidecarKey, backupSidecarSuffix)
 			artifactSize, hasArtifact := artifacts[artifactKey]
 			if !hasArtifact || !strings.HasSuffix(artifactKey, backupArtifactSuffix) {
@@ -641,8 +670,11 @@ func (controller *Controller) backupS3Sync(ctx context.Context, destination back
 				skipped++
 				continue
 			}
-			meta, ok := fetchBackupS3Sidecar(opCtx, core, destination.bucket, sidecarKey)
-			if !ok {
+			meta, fetchErr := fetchBackupS3Sidecar(opCtx, core, destination.bucket, sidecarKey)
+			if fetchErr != nil {
+				if errors.Is(fetchErr, context.DeadlineExceeded) || errors.Is(fetchErr, context.Canceled) || opCtx.Err() != nil {
+					return s3StageTimeout
+				}
 				skipped++
 				continue
 			}
@@ -680,21 +712,27 @@ func (controller *Controller) backupS3Sync(ctx context.Context, destination back
 	return json.Marshal(map[string]any{"records": records, "skipped": skipped})
 }
 
-func fetchBackupS3Sidecar(ctx context.Context, core minio.Core, bucket, key string) (BackupSidecarMeta, bool) {
+func fetchBackupS3Sidecar(ctx context.Context, core minio.Core, bucket, key string) (BackupSidecarMeta, error) {
+	if err := ctx.Err(); err != nil {
+		return BackupSidecarMeta{}, err
+	}
 	reader, _, _, err := core.GetObject(ctx, bucket, key, minio.GetObjectOptions{})
 	if err != nil {
-		return BackupSidecarMeta{}, false
+		return BackupSidecarMeta{}, err
 	}
 	defer reader.Close()
 	raw, err := io.ReadAll(io.LimitReader(reader, backupSidecarMaxBytes+1))
-	if err != nil || len(raw) == 0 || len(raw) > backupSidecarMaxBytes {
-		return BackupSidecarMeta{}, false
+	if err != nil {
+		return BackupSidecarMeta{}, err
+	}
+	if len(raw) == 0 || len(raw) > backupSidecarMaxBytes {
+		return BackupSidecarMeta{}, ErrBackupRecordInvalid
 	}
 	var meta BackupSidecarMeta
 	if err := json.Unmarshal(raw, &meta); err != nil {
-		return BackupSidecarMeta{}, false
+		return BackupSidecarMeta{}, ErrBackupRecordInvalid
 	}
-	return meta, true
+	return meta, nil
 }
 
 // withBackupS3Client resolves the destination credentials through the scoped

@@ -1148,3 +1148,134 @@ func copyHostResult(value, target any) error {
 	}
 	return json.Unmarshal(encoded, target)
 }
+
+func TestHostCapabilityRuntimePreservesClosedBackupStagesAcrossRPC(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name           string
+		rpcName        string
+		rawErr         error
+		action         string
+		wantStatus     int
+		wantMessageSub string
+	}{
+		{
+			name:           "s3 credentials rejected",
+			rpcName:        pluginCallBackupS3Name,
+			rawErr:         errors.New("plugin.call failed: backup-s3 test failed: credentials were rejected; echo SECRET_TOKEN"),
+			action:         "backup-test",
+			wantStatus:     502,
+			wantMessageSub: "S3 凭证被拒绝",
+		},
+		{
+			name:           "s3 credentials secret invalid not mangled",
+			rpcName:        pluginCallBackupS3Name,
+			rawErr:         errors.New("backup-s3 test failed: credentials secret is invalid"),
+			action:         "backup-test",
+			wantStatus:     502,
+			wantMessageSub: "S3 凭证读取失败",
+		},
+		{
+			name:           "s3 bucket missing",
+			rpcName:        pluginCallBackupS3Name,
+			rawErr:         errors.New("backup-s3 test failed: destination bucket was not found"),
+			action:         "backup-test",
+			wantStatus:     502,
+			wantMessageSub: "目标 Bucket 不存在",
+		},
+		{
+			name:           "s3 access denied",
+			rpcName:        pluginCallBackupS3Name,
+			rawErr:         errors.New("backup-s3 sync failed: access was denied"),
+			action:         "backup-sync",
+			wantStatus:     502,
+			wantMessageSub: "S3 访问被拒绝",
+		},
+		{
+			name:           "s3 endpoint unreachable",
+			rpcName:        pluginCallBackupS3Name,
+			rawErr:         errors.New("backup-s3 upload failed: endpoint is unreachable"),
+			action:         "backup-run",
+			wantStatus:     502,
+			wantMessageSub: "无法连接到 S3 端点",
+		},
+		{
+			name:           "s3 timeout",
+			rpcName:        pluginCallBackupS3Name,
+			rawErr:         errors.New("backup-s3 sync failed: operation timed out"),
+			action:         "backup-sync",
+			wantStatus:     502,
+			wantMessageSub: "S3 操作超时",
+		},
+		{
+			name:           "restore missing remote s3 object",
+			rpcName:        pluginCallBackupRestoreName,
+			rawErr:         errors.New("backup-restore failed: artifact could not be retrieved: backup-s3 download failed: object was not found"),
+			action:         "backup-restore",
+			wantStatus:     502,
+			wantMessageSub: "远端 S3 备份对象不存在",
+		},
+		{
+			name:           "restore corrupt artifact",
+			rpcName:        pluginCallBackupRestoreName,
+			rawErr:         errors.New("backup-restore failed: artifact is corrupt"),
+			action:         "backup-restore",
+			wantStatus:     502,
+			wantMessageSub: "备份归档文件已损坏",
+		},
+		{
+			name:           "restore checksum mismatch",
+			rpcName:        pluginCallBackupRestoreName,
+			rawErr:         errors.New("backup-restore failed: artifact does not match its record"),
+			action:         "backup-restore",
+			wantStatus:     502,
+			wantMessageSub: "备份产物校验失败",
+		},
+		{
+			name:           "restore volume failure",
+			rpcName:        pluginCallBackupRestoreName,
+			rawErr:         errors.New("backup-restore failed: volume could not be restored (appdata)"),
+			action:         "backup-restore",
+			wantStatus:     502,
+			wantMessageSub: "目标节点恢复命名卷失败",
+		},
+		{
+			name:           "pack artifact failure",
+			rpcName:        pluginCallBackupPackName,
+			rawErr:         errors.New("backup pack failed: artifact could not be created"),
+			action:         "backup-run",
+			wantStatus:     502,
+			wantMessageSub: "生成备份归档文件失败",
+		},
+		{
+			name:           "genuine transport unavailability keeps 503",
+			rpcName:        pluginCallBackupS3Name,
+			rawErr:         errors.New("agent tunnel disconnected unexpectedly"),
+			action:         "backup-test",
+			wantStatus:     503,
+			wantMessageSub: "S3 仓库连接测试失败",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime := newHostCapabilityRuntime(hostCallFunc(func(context.Context, pluginsdk.HostRuntimeCall, any) error {
+				return tc.rawErr
+			}))
+			err := runtime.pluginCall(context.Background(), "agent-1", tc.rpcName, map[string]any{"action": "test"}, nil)
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if strings.Contains(err.Error(), "SECRET_TOKEN") {
+				t.Fatalf("raw secret text leaked into error: %v", err)
+			}
+			if gotStatus := backupErrorStatus(err); gotStatus != tc.wantStatus {
+				t.Fatalf("backupErrorStatus(%v) = %d want %d", err, gotStatus, tc.wantStatus)
+			}
+			msg := publicAppActionError(err, tc.action)
+			if !strings.Contains(msg, tc.wantMessageSub) || strings.Contains(msg, "SECRET_TOKEN") {
+				t.Fatalf("publicAppActionError(%v, %q) = %q want substring %q", err, tc.action, msg, tc.wantMessageSub)
+			}
+		})
+	}
+}

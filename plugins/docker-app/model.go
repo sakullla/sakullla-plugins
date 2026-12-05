@@ -167,6 +167,11 @@ func (repo BackupS3Repository) Normalized() BackupS3Repository {
 	repo.ID = strings.TrimSpace(repo.ID)
 	repo.Name = strings.TrimSpace(repo.Name)
 	repo.Endpoint = strings.TrimRight(strings.TrimSpace(repo.Endpoint), "/")
+	if parsed, err := url.Parse(repo.Endpoint); err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") &&
+		parsed.Host != "" && parsed.Opaque == "" && parsed.User == nil && parsed.RawQuery == "" &&
+		parsed.Fragment == "" && strings.TrimSuffix(parsed.Path, "/") == "" {
+		repo.Endpoint = parsed.Scheme + "://" + parsed.Host
+	}
 	repo.Region = strings.TrimSpace(repo.Region)
 	repo.Bucket = strings.TrimSpace(repo.Bucket)
 	repo.Prefix = strings.Trim(strings.TrimSpace(repo.Prefix), "/")

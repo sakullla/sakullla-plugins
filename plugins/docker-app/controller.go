@@ -122,10 +122,9 @@ type Controller struct {
 	commandRunner      CommandRunner
 	callImages         ImageUpdateObserver
 	uiAppState         AppStateStore
-	backupSecrets        ScopedSecretSource
-	backupProbeSecretRef string
-	uiBackup             BackupRuntime
-	backupSettings       BackupSettings
+	backupSecrets  ScopedSecretSource
+	uiBackup       BackupRuntime
+	backupSettings BackupSettings
 	configDocument     []byte
 	appRuntime         map[string]bool
 	imageCache         map[string]cachedImageObservation
@@ -306,7 +305,6 @@ func (controller *Controller) prepare(ctx context.Context, generation *rpcplugin
 			controller.registryMirror = ""
 			controller.resourceGroupRef = ""
 			controller.backupSettings = BackupSettings{}
-			controller.backupProbeSecretRef = ""
 			controller.configDocument = nil
 			controller.commit = nil
 			controller.epoch = nil
@@ -378,7 +376,6 @@ func (controller *Controller) stop(context.Context, *rpcplugin.Generation) error
 	controller.registryMirror = ""
 	controller.resourceGroupRef = ""
 	controller.backupSettings = BackupSettings{}
-	controller.backupProbeSecretRef = ""
 	controller.configDocument = nil
 	controller.commit = nil
 	controller.epoch = nil
