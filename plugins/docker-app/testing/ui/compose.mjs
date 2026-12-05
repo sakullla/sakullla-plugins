@@ -28,6 +28,12 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await eventually(async () => !(await page.visible("#confirm-dialog")), "confirmation closed");
     await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
   };
+  const closeDeployProgress = async () => {
+    if (await page.visible("#deploy-progress-close")) {
+      await page.click("#deploy-progress-close");
+      await eventually(async () => !(await page.visible("#deploy-progress")), "deploy progress closed");
+    }
+  };
   const formState = async (form, expected) => eventually(
     () => page.evaluate(`document.querySelector(${JSON.stringify(form + " [data-form-feedback]")}).dataset.state === ${JSON.stringify(expected)}`),
     `${form} reports ${expected}`);
@@ -103,6 +109,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     assert.equal(await value('#create-form textarea[name="compose"]'), "invalid yaml");
     await fill('#create-form textarea[name="compose"]', 'services:\n  web:\n    image: nginx\n    environment:\n      VALUE: ${REQUIRED_VALUE:?required}\n');
     await page.click("#create-submit"); await eventually(() => text("#create-feedback").then((message) => message.includes("环境变量")), "required environment feedback");
+    await closeDeployProgress();
     assert.match(await value('#create-form textarea[name="compose"]'), /REQUIRED_VALUE/);
   });
 
@@ -112,6 +119,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await fill('#create-form input[name="id"]', "template-site");
     const saves = state.saveCount;
     await page.click("#create-submit"); await page.waitVisible('[data-id="template-site"]');
+    await closeDeployProgress();
     assert.equal(state.saveCount, saves + 1);
     assert.equal(state.lastSave.auto_update, false);
     assert.match(state.lastSave.compose, /nginx:1.27/);
@@ -126,6 +134,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await fill('#create-form textarea[name="env"]', env);
     state.saveError = "节点部署失败，请稍后重试。";
     await page.click("#create-submit"); await formState("#create-form", "failed");
+    await closeDeployProgress();
     assert.equal(await value('#create-form textarea[name="env"]'), env);
     assert.equal(await value('#create-form textarea[name="compose"]'), yaml);
     assert.equal(state.lastSave.agent_id, "node-a");
@@ -155,6 +164,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     state.listError = true;
     await confirm(true);
     await eventually(() => page.evaluate(`document.querySelector('#app-status').dataset.state === 'partial'`), "success with refresh failure");
+    await closeDeployProgress();
     assert.equal(state.saveCount, saves + 1);
     assert.match(await text("#app-status"), /已部署.*刷新失败/);
     assert.equal(await value('#create-form textarea[name="env"]'), "");
@@ -200,6 +210,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await fill('#compose-form textarea[name="compose"]', draftYAML);
     await page.key("s", {ctrl:true});
     await formState("#compose-form", "succeeded");
+    await closeDeployProgress();
     assert.equal(state.lastSave.compose, draftYAML);
   });
 
@@ -209,10 +220,12 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await fill('#compose-form textarea[name="env"]', "FIXTURE_VALUE=compose-memory-marker");
     state.saveError = "保存失败，请检查配置。";
     await page.click("#compose-submit"); await formState("#compose-form", "failed");
+    await closeDeployProgress();
     assert.equal(await value('#compose-form textarea[name="env"]'), "FIXTURE_VALUE=compose-memory-marker");
     state.saveError = ""; state.listError = true;
     const saves = state.saveCount;
     await page.click("#compose-submit"); await formState("#compose-form", "partial");
+    await closeDeployProgress();
     assert.equal(state.saveCount, saves + 1);
     assert.equal(await value('#compose-form textarea[name="env"]'), "FIXTURE_VALUE=compose-memory-marker");
     assert.equal(await page.visible("#compose-dirty"), false);
@@ -222,6 +235,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await page.click("#compose-submit"); await eventually(() => state.saveCount === saves + 2, "second save with blank env");
     assert.equal(state.lastSave.env, "", "blank env is forwarded for server-side reuse");
     await eventually(() => page.evaluate(`document.querySelector('#app-status').dataset.state === 'succeeded'`), "save success feedback");
+    await closeDeployProgress();
     assert.equal(await value('#compose-form textarea[name="env"]'), "FIXTURE_VALUE=compose-memory-marker", "detail refresh restores reused env");
     await page.click("#detail-back"); await page.waitVisible("#app-list");
     assert.equal(await page.visible("#confirm-dialog"), false, "successful baseline needs no discard confirmation");
@@ -256,9 +270,8 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
   await test("late file read cannot replace a newer file draft", async () => {
     await reset(); await detail();
     await page.click('#detail-nav [data-section="files"]'); await page.waitVisible('[data-path="config.txt"]');
-    await page.click('[data-path="config.txt"] .files-name');
     const pending = hold("/api/apps/alpha/files");
-    await page.click("#files-edit"); await eventually(() => pending.seen, "held old file read");
+    await page.click('[data-path="config.txt"] .files-name'); await eventually(() => pending.seen, "held old file read");
     await page.click("#files-new-text"); await page.waitVisible("#files-new-dialog");
     await fill("#files-new-name", "draft.txt");
     await page.click('#files-new-form button[type="submit"]'); await page.waitVisible("#files-editor");
@@ -285,7 +298,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
       const draftEnv = `FIXTURE_SAVE=${phase}-${outcome}-${oldPath}`;
       await fill('#compose-form textarea[name="env"]', draftEnv);
       const saves = state.saveCount;
-      const write = hold("/api/apps");
+      const write = hold("/api/deploy-jobs");
       const preview = phase === "preview" ? hold("/api/apps/preview") : null;
       state.risk = phase === "confirmation";
       state.saveError = outcome === "failure" ? "保存失败，请稍后重试。" : "";
@@ -299,6 +312,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
       if (outcome !== "cancel") await eventually(() => write.seen, "one save request reached server");
       write.release();
       await eventually(() => page.evaluate(`document.querySelector('#compose-submit').disabled === false`), "save controls restored");
+      await closeDeployProgress();
       assert.equal(state.saveCount, saves + (outcome === "cancel" ? 0 : 1));
       if (outcome === "success") {
         assert.equal(await value('#compose-form textarea[name="env"]'), draftEnv, `successful env restore with old ${oldPath} during ${phase}`);
@@ -323,12 +337,13 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await fill('#create-form textarea[name="compose"]', yaml);
     await fill('#create-form textarea[name="env"]', "FIXTURE_SAVE=deployment-memory");
     const saves = state.saveCount;
-    const deployment = hold("/api/apps");
+    const deployment = hold("/api/deploy-jobs");
     await page.click("#create-submit"); await eventually(() => deployment.seen, "deployment response held");
     oldList.release(); await delay(150);
     assert.ok(await page.visible("#create-form"));
     assert.equal(await page.evaluate(`document.querySelector('#create-submit').disabled`), true);
     deployment.release(); await page.waitVisible('[data-id="overlap-deploy"]');
+    await closeDeployProgress();
     await eventually(() => page.evaluate(`document.querySelector('#app-status').dataset.state === 'succeeded'`), "deployment success");
     assert.equal(state.saveCount, saves + 1);
     assert.equal(await value('#create-form textarea[name="env"]'), "");
@@ -336,7 +351,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
 
     await reset(); await detail();
     await page.click('#detail-nav [data-section="files"]'); await page.waitVisible('[data-path="config.txt"]');
-    await page.click('[data-path="config.txt"] .files-name'); await page.click("#files-edit"); await page.waitVisible("#files-editor");
+    await page.click('[data-path="config.txt"] .files-name'); await page.waitVisible("#files-editor");
     const oldDetail = hold("/api/apps/alpha");
     await page.click("#workspace-refresh"); await eventually(() => oldDetail.seen, "old detail held before file save");
     await fill("#files-editor textarea", "file saved during refresh\n");
@@ -356,7 +371,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
   await test("file editing uses the shared draft guard and failed saves retain input", async () => {
     await reset(); await detail();
     await page.click('#detail-nav [data-section="files"]'); await page.waitVisible('[data-path="config.txt"]');
-    await page.click('[data-path="config.txt"] .files-name'); await page.click("#files-edit"); await page.waitVisible("#files-editor");
+    await page.click('[data-path="config.txt"] .files-name'); await page.waitVisible("#files-editor");
     await fill("#files-editor textarea", "file draft\n");
     await page.click("#detail-back"); await confirm(false);
     assert.equal(await value("#files-editor textarea"), "file draft\n");

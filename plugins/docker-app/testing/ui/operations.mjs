@@ -276,7 +276,18 @@ export async function runOperations({page,test,navigate,hold,state,capture,event
   const backupSection = async (id = "alpha") => {
     await reset(id);
     await page.click('#detail-nav [data-section="backup"]');
-    await page.waitVisible("#backup-run-form");
+    await page.waitVisible("#backup-scope-card");
+  };
+  const fill = async (selector, value) => {
+    await page.evaluate(`(() => {
+      const node = document.querySelector(${JSON.stringify(selector)});
+      if (!node) throw new Error('Missing input: ' + ${JSON.stringify(selector)});
+      node.scrollIntoView({ block: 'center' });
+      node.focus();
+      node.value = ${JSON.stringify(value)};
+      node.dispatchEvent(new Event('input', { bubbles: true }));
+      node.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
   };
   const closeRestore = async (ok) => {
     await page.waitVisible("#restore-dialog");
@@ -292,82 +303,206 @@ export async function runOperations({page,test,navigate,hold,state,capture,event
   };
   const backupCalls = (action) => state.calls.filter((call) => call.action === action);
 
-  await test("backup panel lists records with destination and runs backups against s3", async () => {
-    await backupSection();
-    const row = await text('.backup-list tbody tr[data-record="alpha-20261022T080910Z.tar.zst"]');
-    for (const word of ["alpha", "2026/", "1.0 MiB", "S3 · docker-app/"]) assert.ok(row.includes(word), `backup row missing ${word}`);
-    // Default settings keep the node destination off: no node entry at all.
-    assert.equal(await page.evaluate(`document.querySelector('#backup-destination option[value="node"]') === null`), true, "node destination is absent by default");
-    assert.equal(await page.visible("#backup-target"), false, "node target entry is absent by default");
+  await test("app backup tab shows scope preview, multi-s3 selector, note, no node backup, and empty-repo CTA", async () => {
+    await reset();
+    const overviewCopy = await text("#detail-overview");
+    assert.match(overviewCopy, /S3 仓库|2 个|升级前快照|备份/);
+    await page.click('#detail-nav [data-section="backup"]');
+    await page.waitVisible("#backup-run-form");
+    // Complete removal of node-backup and legacy inline settings UI.
+    assert.equal(await page.evaluate(`document.querySelector('#backup-destination, #backup-target, #backup-settings-form') === null`), true, "legacy node/settings controls are completely absent");
+    assert.doesNotMatch(await text("#detail-backup"), /节点备份|备机节点/);
+    // Compose Backup Scope preview shows included items and skipped host binds.
+    const scope = await text("#backup-scope-card");
+    for (const word of ["compose.yaml", "./docs", "pgdata", "命名卷", "/var/log/nginx", "已跳过宿主机挂载"]) {
+      assert.ok(scope.includes(word), `backup scope missing ${word}`);
+    }
+    assert.equal(await page.evaluate(`document.querySelectorAll('#backup-scope-card [data-skipped="true"]').length`), 1);
+    const repoOptions = await page.evaluate(`Array.from(document.querySelectorAll('#backup-repo-select option')).map((o) => o.value)`);
+    assert.deepEqual(repoOptions, ["primary-s3", "lan-minio"]);
+    assert.equal(await page.evaluate(`document.querySelector('#backup-repo-select').value`), "primary-s3", "default repo is preselected");
+    const row = await text('.backup-list tbody tr[data-record="alpha-20261022T080910Z"]');
+    for (const word of ["升级前快照", "1.0 MiB", "主存储 S3", "节点 A"]) assert.ok(row.includes(word), `backup row missing ${word}`);
+    await choose("#backup-repo-select", "lan-minio");
+    await fill("#backup-note-input", "发布前全量快照");
     await page.click("#backup-run"); await status("succeeded"); await idle();
     assert.equal(backupCalls("backup-run").length, 1);
-    assert.deepEqual(backupCalls("backup-run")[0].body, {destination: "s3", target_agent: ""});
+    assert.deepEqual(backupCalls("backup-run")[0].body, { app_id: "alpha", repository_id: "lan-minio", note: "发布前全量快照" });
     await eventually(() => page.evaluate(`document.querySelectorAll('.backup-list tbody tr').length === 2`), "backup list refreshed after run");
-    state.backupActionError = "发起备份失败，请检查备份目的地配置与目标 Agent 状态";
+    assert.match(await text('.backup-list tbody tr:first-child'), /发布前全量快照.*2\.0 MiB.*内网 MinIO/, "newest snapshot appears first");
+    state.backupActionError = "发起备份失败，请检查 S3 备份仓库配置与目标节点状态";
     await page.click("#backup-run"); await status("failed"); await idle();
     assert.equal(backupCalls("backup-run").length, 2);
     state.backupActionError = "";
+    // Empty S3 repository pool shows onboarding CTA to Backup Center.
+    state.backupRepos = [];
+    await page.click('[data-action="refresh-backup"]');
+    await page.waitVisible("#backup-setup-repo");
+    assert.equal(await page.visible("#backup-run-form"), false);
+    await page.click("#backup-setup-repo");
+    await page.waitVisible("#backup-center-view");
+    assert.equal(await page.evaluate(`document.querySelector('#backup-tab-repos').getAttribute('aria-selected')`), "true");
   });
 
-  await test("backup delete confirms before sending the server confirm token", async () => {
-    await backupSection();
+  await test("backup center filters snapshots, syncs remote S3 metadata, and deletes with confirmation", async () => {
+    state.reset();
+    await navigate("?agent_id=node-a"); await page.waitVisible('[data-id="alpha"]');
+    await page.click("#backup-center-toggle"); await page.waitVisible("#backup-center-view");
+    await page.waitVisible('#backup-center-snapshots .backup-list tbody tr[data-record="legacy-20261020T060000Z"]');
+    assert.match(await text('#backup-center-snapshots tr[data-record="legacy-20261020T060000Z"]'), /legacy-wiki.*已删除.*内网 MinIO/);
+    await capture("backup-center", 1440); await capture("backup-center", 375);
+    await fill("#backup-snapshot-search", "下线归档");
+    assert.equal(await page.evaluate(`document.querySelectorAll('#backup-center-snapshots .backup-list tbody tr').length`), 1);
+    await fill("#backup-snapshot-search", "");
+    await choose("#backup-snapshot-repo-filter", "primary-s3");
+    assert.equal(await page.evaluate(`document.querySelectorAll('#backup-center-snapshots .backup-list tbody tr').length`), 1);
+    await choose("#backup-snapshot-repo-filter", "");
+    await choose("#backup-snapshot-app-filter", "legacy-wiki");
+    assert.equal(await page.evaluate(`document.querySelectorAll('#backup-center-snapshots .backup-list tbody tr').length`), 1);
+    await choose("#backup-snapshot-app-filter", "");
+    // Sync remote S3 metadata imports ghost-blog (deleted app) idempotently.
+    await page.click("#backup-center-sync-btn"); await status("succeeded"); await idle();
+    assert.ok(backupCalls("backup-repo-sync").some((call) => call.id === "primary-s3" && call.body.agent_id === "node-a"));
+    await page.waitVisible('#backup-center-snapshots tr[data-record="ghost-20261025T120000Z"]');
+    assert.match(await text('#backup-center-snapshots tr[data-record="ghost-20261025T120000Z"]'), /ghost-blog.*已删除.*远端导入快照/);
+    // Backup delete confirms before sending server confirm token.
+    const targetDelete = '#backup-center-snapshots tr[data-record="alpha-20261022T080910Z"] [data-action="backup-delete"]';
     for (const mode of ["cancel", "escape", "confirm"]) {
-      await page.click('.backup-list [data-action="backup-delete"]'); await dialog();
+      await page.click(targetDelete); await dialog();
       assert.match(await text("#confirm-title"), /删除备份/);
-      assert.match(await text("#confirm-body"), /删除备份记录与目的地/);
+      assert.match(await text("#confirm-body"), /S3 远端归档/);
       if (mode === "escape") await cancelEsc();
       else await close(mode === "confirm");
       await idle();
       assert.equal(backupCalls("backup-delete").length, mode === "confirm" ? 1 : 0, `${mode} dispatch count`);
     }
-    assert.deepEqual(backupCalls("backup-delete")[0].body, {record: "alpha-20261022T080910Z.tar.zst", confirm: "alpha"});
-    await eventually(() => page.evaluate(`document.querySelector('.backup-empty') !== null`), "record removed from list");
-  });
-
-  await test("restore asks for a target agent and rejects without overwrite confirmation", async () => {
-    state.reset(); state.backups = [ {id:"alpha-20261022T080910Z.tar.zst", app_id:"alpha", created:"2026-10-22T08:09:10Z", size_bytes: 1048576, destination:"s3", destination_label:"S3 · docker-app/alpha-20261022T080910Z.tar.zst"} ];
-    await navigate("?agent_id=node-a"); await page.waitVisible('[data-id="alpha"]');
-    await page.click('[data-id="alpha"] [data-action="detail"]'); await page.waitVisible("#app-detail");
-    await page.click('#detail-nav [data-section="backup"]'); await page.waitVisible("#backup-run-form");
-    await page.click('.backup-list [data-action="backup-restore"]'); await page.waitVisible("#restore-dialog");
-    const options = await page.evaluate(`Array.from(document.querySelectorAll('#restore-agent option')).map((option) => option.value)`);
-    assert.deepEqual(options, ["node-a", "node-b"]);
-    await choose("#restore-agent", "node-b");
-    await closeRestore(false); await idle();
-    assert.equal(backupCalls("backup-restore").length, 0, "cancelled restore dialog submits nothing");
-    await page.click('.backup-list [data-action="backup-restore"]'); await closeRestore(true);
-    await dialog();
-    assert.match(await text("#confirm-title"), /覆盖确认/);
-    assert.match(await text("#confirm-body"), /当前数据会被替换/);
-    await close(false); await idle();
-    assert.equal(backupCalls("backup-restore").length, 0, "unconfirmed overwrite submits nothing");
-    await page.click('.backup-list [data-action="backup-restore"]'); await page.waitVisible("#restore-dialog"); await choose("#restore-agent", "node-b"); await closeRestore(true); await dialog(); await close(true);
-    await status("succeeded"); await idle();
-    assert.deepEqual(backupCalls("backup-restore")[0].body, {record: "alpha-20261022T080910Z.tar.zst", target_agent: "node-b", confirm: "alpha"});
-  });
-
-  await test("backup settings save through the host-injected settings form", async () => {
-    await backupSection();
-    await page.evaluate(`(() => {
-      const form = document.querySelector('#backup-settings-form');
-      form.querySelector('input[name="endpoint"]').value = "https://s3.relay.test";
-      form.querySelector('input[name="bucket"]').value = "vault";
-      form.querySelector('input[name="prefix"]').value = "docker-app";
-      form.querySelector('input[name="access_key_id"]').value = "FIXTUREKEY";
-      form.querySelector('input[name="secret_access_key"]').value = "fixture-secret";
-    })()`);
-    await page.click("#backup-settings-save"); await dialog();
-    assert.match(await text("#confirm-body"), /宿主受管 secret/);
-    await close(false); await idle();
-    assert.equal(backupCalls("backup-settings").length, 0, "cancelled settings save submits nothing");
-    await page.click("#backup-settings-save"); await close(true);
-    await status("succeeded"); await idle();
-    assert.equal(backupCalls("backup-settings").length, 1);
-    assert.deepEqual(backupCalls("backup-settings")[0].body, {
-      endpoint: "https://s3.relay.test", bucket: "vault", prefix: "docker-app",
-      node_enabled: false, access_key_id: "FIXTUREKEY", secret_access_key: "fixture-secret",
+    assert.deepEqual(backupCalls("backup-delete")[0].body, {
+      record_id: "alpha-20261022T080910Z",
+      confirm: "alpha",
+      agent_id: "node-a",
+      local_only: false,
     });
-    assert.equal(state.backupSettings.endpoint, "https://s3.relay.test");
+    assert.equal(await page.visible('#backup-center-snapshots tr[data-record="alpha-20261022T080910Z"]'), false);
+  });
+
+  await test("S3 repositories support multi-repo CRUD, http plaintext warning, test connection, and zero extra confirm on save", async () => {
+    state.reset();
+    await navigate("?agent_id=node-a"); await page.waitVisible('[data-id="alpha"]');
+    await page.click("#backup-center-toggle"); await page.waitVisible("#backup-center-view");
+    await page.click("#backup-tab-repos"); await page.waitVisible('[data-repo-id="primary-s3"]');
+    assert.match(await text('[data-repo-id="primary-s3"]'), /默认仓库.*凭证已配置/);
+    assert.match(await text('[data-repo-id="lan-minio"]'), /内网 HTTP 明文.*凭证已配置/);
+    await page.click("#backup-repo-add"); await page.waitVisible("#backup-repo-dialog");
+    assert.equal(await page.visible("#backup-repo-http-warning"), false);
+    await fill("#backup-repo-name", "内网备库");
+    await fill("#backup-repo-id", "intranet-s3");
+    await fill("#backup-repo-endpoint", "http://10.0.0.8:9000");
+    assert.equal(await page.visible("#backup-repo-http-warning"), true, "http:// endpoint displays plaintext warning");
+    await fill("#backup-repo-endpoint", "https://r2.example.test");
+    assert.equal(await page.visible("#backup-repo-http-warning"), false, "https:// endpoint hides plaintext warning");
+    await fill("#backup-repo-endpoint", "http://10.0.0.8:9000");
+    assert.equal(await page.visible("#backup-repo-http-warning"), true);
+    await fill("#backup-repo-bucket", "offsite");
+    await fill("#backup-repo-region", "");
+    await fill("#backup-repo-prefix", "homelab");
+    await fill("#backup-repo-ak", "FIXTUREKEY");
+    await fill("#backup-repo-sk", "fixture-secret");
+    // Pre-save Test Connection (failure then success).
+    state.backupTestError = "无法连接到 S3 端点，请检查地址、端口及节点网络";
+    await page.click("#backup-repo-test");
+    await eventually(() => page.evaluate(`document.querySelector('#backup-repo-test-result')?.dataset.tone === 'error'`), "test failure shown inline");
+    assert.match(await text("#backup-repo-test-result"), /无法连接到 S3 端点/);
+    state.backupTestError = "";
+    await page.click("#backup-repo-test");
+    await eventually(() => page.evaluate(`document.querySelector('#backup-repo-test-result')?.dataset.tone === 'success'`), "test success shown inline");
+    assert.match(await text("#backup-repo-test-result"), /连接测试通过/);
+    assert.equal(backupCalls("backup-repo-test").length, 2);
+    // Save directly without any extra confirm dialog.
+    await page.click("#backup-repo-submit");
+    await eventually(async () => !(await page.visible("#backup-repo-dialog")), "repo drawer closed on save");
+    assert.equal(await page.visible("#confirm-dialog"), false, "saving S3 repository requires zero extra confirmation");
+    assert.equal(backupCalls("backup-repo-save").length, 1);
+    assert.deepEqual(backupCalls("backup-repo-save")[0].body, {
+      id: "intranet-s3", name: "内网备库", endpoint: "http://10.0.0.8:9000", region: "",
+      bucket: "offsite", prefix: "homelab", is_default: false,
+      access_key_id: "FIXTUREKEY", secret_access_key: "fixture-secret",
+    });
+    await page.waitVisible('[data-repo-id="intranet-s3"]');
+    assert.match(await text('[data-repo-id="intranet-s3"]'), /内网 HTTP 明文/);
+    // Set default & test connection on saved repo card.
+    await page.click('[data-repo-id="intranet-s3"] [data-repo-action="set-default"]');
+    await status("succeeded"); await idle();
+    assert.equal(await page.evaluate(`document.querySelector('[data-repo-id="intranet-s3"]').dataset.default`), "true");
+    await page.click('[data-repo-id="intranet-s3"] [data-repo-action="test"]');
+    await eventually(() => page.evaluate(`document.querySelector('[data-repo-id="intranet-s3"] .backup-repo-inline-status')?.dataset.tone === 'success'`), "saved repo test succeeded");
+    // Edit repo leaving AK/SK blank preserves credentials.
+    await page.click('[data-repo-id="intranet-s3"] [data-repo-action="edit"]');
+    await page.waitVisible("#backup-repo-dialog");
+    assert.equal(await page.evaluate(`document.querySelector('#backup-repo-id').readOnly`), true);
+    assert.equal(await page.evaluate(`document.querySelector('#backup-repo-ak').value`), "");
+    await fill("#backup-repo-name", "内网备库 V2");
+    await page.click("#backup-repo-submit");
+    await eventually(async () => !(await page.visible("#backup-repo-dialog")), "repo edit saved");
+    assert.match(await text('[data-repo-id="intranet-s3"]'), /内网备库 V2.*凭证已配置/);
+    // Delete repo confirms before sending DELETE.
+    await page.click('[data-repo-id="intranet-s3"] [data-repo-action="delete"]'); await dialog();
+    await close(false); await idle();
+    assert.equal(backupCalls("backup-repo-delete").length, 0);
+    await page.click('[data-repo-id="intranet-s3"] [data-repo-action="delete"]'); await dialog();
+    await close(true); await status("succeeded"); await idle();
+    assert.equal(backupCalls("backup-repo-delete").length, 1);
+    assert.equal(await page.visible('[data-repo-id="intranet-s3"]'), false);
+  });
+
+  await test("single-layer restore dialog handles existing-app overwrite confirm and deleted-app zero-app restore", async () => {
+    // 1) Existing app overwrite restore from App Backup Tab.
+    await backupSection();
+    await page.click('.backup-list [data-action="backup-restore"]'); await page.waitVisible("#restore-dialog");
+    const agentValues = await page.evaluate(`Array.from(document.querySelectorAll('#restore-agent option:not([disabled])')).map((option) => option.value)`);
+    assert.ok(agentValues.includes("node-a") && agentValues.includes("node-b"), `online ready agents including zero-app node-b: ${JSON.stringify(agentValues)}`);
+    assert.equal(await page.evaluate(`document.querySelector('#restore-agent option[value="offline"]')?.disabled`), true, "offline agent is disabled");
+    assert.equal(await page.visible("#restore-overwrite-box"), true, "existing app requires inline overwrite confirm");
+    assert.equal(await page.visible("#restore-fresh-note"), false);
+    assert.equal(await page.evaluate(`document.querySelector('#restore-confirm').disabled`), true, "submit stays disabled before typing app ID");
+    await fill("#restore-confirm-input", "wrong-app");
+    assert.equal(await page.evaluate(`document.querySelector('#restore-confirm').disabled`), true);
+    await closeRestore(false); await idle();
+    assert.equal(backupCalls("backup-restore").length, 0, "cancelled restore submits nothing");
+    await page.click('.backup-list [data-action="backup-restore"]'); await page.waitVisible("#restore-dialog");
+    await choose("#restore-agent", "node-b");
+    await fill("#restore-confirm-input", "alpha");
+    assert.equal(await page.evaluate(`document.querySelector('#restore-confirm').disabled`), false, "exact app ID enables single-layer restore button");
+    await capture("restore-overwrite", 375);
+    await closeRestore(true);
+    assert.equal(await page.visible("#confirm-dialog"), false, "no second confirmation dialog appears");
+    await status("succeeded"); await idle();
+    assert.deepEqual(backupCalls("backup-restore")[0].body, {
+      record_id: "alpha-20261022T080910Z",
+      target_agent_id: "node-b",
+      confirm: "alpha",
+    });
+
+    // 2) Deleted app cross-node restore onto zero-app node-b from Backup Center.
+    state.reset();
+    await navigate("?agent_id=node-a"); await page.waitVisible('[data-id="alpha"]');
+    await page.click("#backup-center-toggle"); await page.waitVisible("#backup-center-view");
+    await page.waitVisible('#backup-center-snapshots tr[data-record="legacy-20261020T060000Z"]');
+    await page.click('#backup-center-snapshots tr[data-record="legacy-20261020T060000Z"] [data-action="backup-restore"]');
+    await page.waitVisible("#restore-dialog");
+    assert.match(await text("#restore-summary"), /legacy-wiki.*已删除/);
+    assert.equal(await page.visible("#restore-fresh-note"), true, "deleted app shows fresh-restore note");
+    assert.equal(await page.visible("#restore-overwrite-box"), false, "deleted app does not require overwrite input");
+    assert.equal(await page.evaluate(`document.querySelector('#restore-confirm').disabled`), false);
+    await choose("#restore-agent", "node-b");
+    await closeRestore(true);
+    await status("succeeded"); await idle();
+    assert.deepEqual(backupCalls("backup-restore")[0].body, {
+      record_id: "legacy-20261020T060000Z",
+      target_agent_id: "node-b",
+      confirm: "",
+    });
+    assert.equal(state.apps.some((app) => app.id === "legacy-wiki" && app.agent_id === "node-b"), true, "deleted app restored onto zero-app node-b");
+    assert.doesNotMatch(await text('#backup-center-snapshots tr[data-record="legacy-20261020T060000Z"]'), /已删除/);
   });
   await test("old refresh cannot change an operation target during confirmation or submission", async () => {
     await reset();

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, writeFile, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 export async function runResources({page,test,navigate,hold,state,capture,eventually,outputDir}) {
   await mkdir(outputDir,{recursive:true});
@@ -34,22 +37,44 @@ export async function runResources({page,test,navigate,hold,state,capture,eventu
     if (section === "files") await page.waitVisible('[data-path="docs"]');
   };
   const file = (path) => `[data-path="${path}"] .files-name`;
-  const fileWrites = () => state.calls.filter((call) => call.action === "files" && ["write","mkdir","delete"].includes(call.body.action));
+  const rowAction = (path, action) => `[data-path="${path}"] [data-file-action="${action}"]`;
+  const fileWrites = () => state.calls.filter((call) => call.action === "files" && ["write","mkdir","delete","rename","upload-init","upload-chunk","upload-commit","upload-abort"].includes(call.body.action));
   const ruleWrites = () => state.calls.filter((call) => call.action.startsWith("http-rule"));
-  const attach = async (path) => {
+  const attach = async (paths, selector = "[data-files-input]") => {
     const root = await page.send("DOM.getDocument",{});
-    const input = await page.send("DOM.querySelector",{nodeId:root.root.nodeId,selector:"[data-files-input]"});
-    await page.send("DOM.setFileInputFiles",{nodeId:input.nodeId,files:[path]});
+    const input = await page.send("DOM.querySelector",{nodeId:root.root.nodeId,selector});
+    await page.send("DOM.setFileInputFiles",{nodeId:input.nodeId,files:Array.isArray(paths) ? paths : [paths]});
   };
 
-  await test("files support directory navigation, explicit selection, editing and download", async () => {
+  await test("files show Compose mount shortcuts, directory-first sort, internal filtering, direct-click editor and multi-language highlight", async () => {
     await reset();
-    await page.click(file("docs")); await page.waitVisible('[data-path="docs/config.txt"]');
-    assert.match(await text("#files-breadcrumb"),/工作区.*docs/);
-    const reads = state.calls.filter((call) => call.body.action === "read").length;
+    // Internal dirs/files are filtered out; directories sort before files; mod_time renders.
+    const listing = await page.evaluate(`Array.from(document.querySelectorAll('#files-list li')).map((li) => ({
+      path: li.dataset.path,
+      kind: li.dataset.kind,
+      mtime: li.querySelector('.files-mtime')?.textContent || '',
+    }))`);
+    assert.equal(listing[0].path, "docs", "directories sort before files");
+    assert.equal(listing[0].kind, "dir");
+    assert.ok(listing[0].mtime.includes("2026-10-22"), `mod_time is rendered: ${listing[0].mtime}`);
+    const listedPaths = listing.map((item) => item.path);
+    for (const hidden of ["backups", "backup-staging", ".nre-used-images", ".nre-upload-tmp"]) {
+      assert.equal(listedPaths.includes(hidden), false, `internal entry ${hidden} must be filtered out`);
+    }
+    // Compose mount shortcut strip displays clickable relative mounts and named/host boundary badges.
+    assert.ok(await page.visible('#files-mounts .files-mount-chip--relative[data-mount-path="docs"]'));
+    assert.ok(await page.visible('#files-mounts .files-mount-chip--relative[data-mount-path="compose.yaml"]'));
+    assert.match(await text("#files-mounts .files-mount-chip--named"), /pgdata.*命名卷/);
+    assert.match(await text("#files-mounts .files-mount-chip--host"), /\/var\/log\/nginx.*宿主机路径/);
+    // Clicking relative directory mount shortcut navigates directly into docs/.
+    await page.click('#files-mounts [data-mount-path="docs"]');
+    await page.waitVisible('[data-path="docs/config.txt"]');
+    assert.match(await text("#files-breadcrumb"), /工作区.*docs/);
+    // Single-clicking a file directly opens the side-by-side text editor.
     await page.click(file("docs/config.txt"));
-    assert.equal(state.calls.filter((call) => call.body.action === "read").length,reads,"selection alone never reads");
-    await page.click("#files-edit"); await page.waitVisible("#files-editor");
+    await page.waitVisible("#files-editor");
+    assert.equal(await page.visible("#files-text-pane"), true);
+    assert.equal(await page.visible("#files-binary-card"), false);
     const panes = await page.evaluate(`(() => {
       const browser = document.querySelector('#files-browser');
       const editor = document.querySelector('#files-editor');
@@ -62,9 +87,15 @@ export async function runResources({page,test,navigate,hold,state,capture,eventu
     })()`);
     assert.equal(panes.browserVisible, true, "the directory pane stays visible while editing");
     assert.ok(panes.editor[0] >= panes.browser[1] - 1, `the editor sits beside the directory pane: ${JSON.stringify(panes)}`);
-    await fill("#files-editor textarea","changed text\n");
+    await fill("#files-editor textarea", "changed text\n");
     await page.click("#files-editor-close"); await close(false);
-    assert.equal(await value("#files-editor textarea"),"changed text\n");
+    assert.equal(await value("#files-editor textarea"), "changed text\n");
+    // Expand toggle works on text editor.
+    await page.click("#files-editor-expand");
+    assert.equal(await page.evaluate(`document.querySelector('#app-files').classList.contains('app-files--expanded') && document.querySelector('#files-editor-expand').getAttribute('aria-pressed') === 'true'`), true);
+    await page.click("#files-editor-expand");
+    assert.equal(await page.evaluate(`document.querySelector('#app-files').classList.contains('app-files--expanded')`), false);
+    // Tab / Shift+Tab indent and Ctrl+S save.
     await page.evaluate(`(() => {
       const node = document.querySelector("#files-editor textarea");
       node.focus();
@@ -72,217 +103,307 @@ export async function runResources({page,test,navigate,hold,state,capture,eventu
     })()`);
     await page.key("Tab");
     assert.equal((await value("#files-editor textarea")).startsWith("  changed"), true, "Tab indents the file editor");
-    await page.key("Tab", {shift:true});
+    await page.key("Tab", { shift: true });
     assert.equal(await value("#files-editor textarea"), "changed text\n");
-    await page.key("s", {ctrl:true}); await status("succeeded"); await idle();
-    assert.equal(state.files.get("docs/config.txt"),"changed text\n");
-    await capture("file-editor",1440); await capture("file-editor",375);
+    await page.key("s", { ctrl: true }); await status("succeeded"); await idle();
+    assert.equal(state.files.get("docs/config.txt"), "changed text\n");
+    await capture("file-editor", 1440); await capture("file-editor", 375);
     await page.click("#files-editor-close"); await page.waitVisible("#files-browser");
-    await page.click("#files-download");
-    await eventually(async () => {try{return (await readFile(join(downloads,"config.txt"),"utf8")) === "changed text\n";}catch{return false;}},"downloaded actual file content");
+    await page.click(rowAction("docs/config.txt", "download"));
+    await eventually(async () => { try { return (await readFile(join(downloads, "config.txt"), "utf8")) === "changed text\n"; } catch { return false; } }, "downloaded actual file content");
+    // Navigate up and verify search filter + multi-language syntax highlight.
     await page.click("#files-up"); await page.waitVisible('[data-path="root.txt"]');
-    assert.equal(await text("#files-breadcrumb"),"工作区");
-    await page.click(file("compose.yaml"));
-    assert.equal(await page.evaluate(`document.querySelector('[data-path="compose.yaml"]').getAttribute("aria-selected")`),"true");
-    assert.equal(await page.evaluate(`document.querySelector('[data-path="root.txt"]').getAttribute("aria-selected")`),"false");
-    assert.match(await text("#files-selected"), /compose.yaml/);
-    const marks = await page.evaluate(`(() => {
-      const paint = (path) => {
-        const style = getComputedStyle(document.querySelector('[data-path="' + path + '"] .files-list-name'), "::before");
-        return {image:style.backgroundImage, color:style.backgroundColor};
-      };
-      return {selected:paint("compose.yaml"), other:paint("root.txt")};
-    })()`);
-    assert.notEqual(marks.selected.image, "none", "selected compose.yaml checks the leading control");
-    assert.equal(marks.other.image, "none", "unselected rows stay unchecked");
-    await page.evaluate(`document.querySelector('[data-path="docs"]').click()`);
-    assert.equal(await page.evaluate(`document.querySelector('[data-path="docs"]').getAttribute("aria-selected")`),"true");
-    assert.ok(await page.evaluate(`getComputedStyle(document.querySelector('[data-path="docs"] .files-list-name'), "::before").backgroundImage !== "none"`), "selected directory checks the leading control");
+    assert.equal(await text("#files-breadcrumb"), "工作区");
+    await fill("#files-search", "settings");
+    assert.equal(await page.visible('[data-path="settings.json"]'), true);
+    assert.equal(await page.visible('[data-path="root.txt"]'), false);
+    await fill("#files-search", "nonexistent-match");
+    assert.equal(await page.visible("#files-no-match"), true);
+    await fill("#files-search", "");
+    assert.equal(await page.visible("#files-no-match"), false);
+    // Clicking a relative file mount shortcut opens the file directly with YAML highlight.
+    await page.click('#files-mounts [data-mount-path="compose.yaml"]');
+    await eventually(() => text("#files-editor-name").then((n) => n === "compose.yaml"), "mount shortcut opened compose.yaml");
+    assert.equal(await page.evaluate(`document.querySelector('#files-text-pane .code-editor').dataset.lang`), "yaml");
+    assert.ok(await page.evaluate(`document.querySelectorAll('#files-text-pane .code-editor__highlight .tok-key').length > 0`), "YAML tokens highlighted");
+    await page.click(file("settings.json"));
+    await eventually(() => text("#files-editor-name").then((n) => n === "settings.json"), "opened settings.json");
+    assert.equal(await page.evaluate(`document.querySelector('#files-text-pane .code-editor').dataset.lang`), "json");
+    assert.ok(await page.evaluate(`document.querySelectorAll('#files-text-pane .code-editor__highlight .tok-number').length > 0`), "JSON tokens highlighted");
+    await page.click(file("script.sh"));
+    await eventually(() => text("#files-editor-name").then((n) => n === "script.sh"), "opened script.sh");
+    assert.equal(await page.evaluate(`document.querySelector('#files-text-pane .code-editor').dataset.lang`), "shell");
+    assert.ok(await page.evaluate(`document.querySelectorAll('#files-text-pane .code-editor__highlight .tok-keyword').length > 0`), "Shell tokens highlighted");
   });
 
   await test("editing keeps the row selection and the save target on the same file", async () => {
     await reset();
     const composeInitial = state.files.get("compose.yaml");
-    await page.click(file("root.txt")); await page.click("#files-edit"); await page.waitVisible("#files-editor");
-    assert.equal(await text("#files-editor-name"),"root.txt");
-    await fill("#files-editor textarea","root draft\n");
+    await page.click(file("root.txt")); await page.waitVisible("#files-editor");
+    assert.equal(await text("#files-editor-name"), "root.txt");
+    await fill("#files-editor textarea", "root draft\n");
     // Picking another file while the editor is dirty asks first; cancelling
     // keeps the editor and the row selection on root.txt.
     await page.click(file("compose.yaml")); await page.waitVisible("#confirm-dialog"); await close(false);
-    assert.equal(await value("#files-editor textarea"),"root draft\n","a cancelled switch keeps the draft");
-    assert.equal(await page.evaluate(`document.querySelector('[data-path="root.txt"]').getAttribute("aria-selected")`),"true","the selection follows the editor");
-    assert.equal(await page.evaluate(`document.querySelector('[data-path="compose.yaml"]').getAttribute("aria-selected")`),"false","the abandoned row stays unselected");
+    assert.equal(await value("#files-editor textarea"), "root draft\n", "a cancelled switch keeps the draft");
+    assert.equal(await page.evaluate(`document.querySelector('[data-path="root.txt"]').getAttribute("aria-selected")`), "true", "the selection follows the editor");
+    assert.equal(await page.evaluate(`document.querySelector('[data-path="compose.yaml"]').getAttribute("aria-selected")`), "false", "the abandoned row stays unselected");
     const writes = fileWrites().length;
-    await page.click("#files-save"); await eventually(() => fileWrites().length === writes + 1,"one save request"); await idle();
-    assert.equal(fileWrites().at(-1).body.path,"root.txt","the save writes the path the editor opened");
-    assert.equal(fileWrites().at(-1).body.content,"root draft\n");
-    assert.equal(state.files.get("root.txt"),"root draft\n");
-    assert.equal(state.files.get("compose.yaml"),composeInitial,"the other file keeps its own content");
+    await page.click("#files-save"); await eventually(() => fileWrites().length === writes + 1, "one save request"); await idle();
+    assert.equal(fileWrites().at(-1).body.path, "root.txt", "the save writes the path the editor opened");
+    assert.equal(fileWrites().at(-1).body.content, "root draft\n");
+    assert.equal(state.files.get("root.txt"), "root draft\n");
+    assert.equal(state.files.get("compose.yaml"), composeInitial, "the other file keeps its own content");
     // Confirming the switch loads compose.yaml into the editor, so the dropped
     // root.txt draft can never be written into it.
-    await fill("#files-editor textarea","dropped root draft\n");
+    await fill("#files-editor textarea", "dropped root draft\n");
     await page.click(file("compose.yaml")); await close(true);
-    await eventually(() => text("#files-editor-name").then((name) => name === "compose.yaml"),"the editor follows the picked file");
-    assert.equal(await value("#files-editor textarea"),composeInitial,"the switched editor shows the newly opened file");
-    await fill("#files-editor textarea","services:\n  web:\n    image: nginx:1.28\n");
+    await eventually(() => text("#files-editor-name").then((name) => name === "compose.yaml"), "the editor follows the picked file");
+    assert.equal(await value("#files-editor textarea"), composeInitial, "the switched editor shows the newly opened file");
+    await fill("#files-editor textarea", "services:\n  web:\n    image: nginx:1.28\n");
     const switched = fileWrites().length;
-    await page.click("#files-save"); await eventually(() => fileWrites().length === switched + 1,"switched file save"); await idle();
-    assert.equal(fileWrites().at(-1).body.path,"compose.yaml","the save follows the switched editor");
-    assert.equal(state.files.get("compose.yaml"),"services:\n  web:\n    image: nginx:1.28\n");
-    assert.equal(state.files.get("root.txt"),"root draft\n","the dropped draft never reaches the other file");
+    await page.click("#files-save"); await eventually(() => fileWrites().length === switched + 1, "switched file save"); await idle();
+    assert.equal(fileWrites().at(-1).body.path, "compose.yaml", "the save follows the switched editor");
+    assert.equal(state.files.get("compose.yaml"), "services:\n  web:\n    image: nginx:1.28\n");
+    assert.equal(state.files.get("root.txt"), "root draft\n", "the dropped draft never reaches the other file");
   });
 
-  await test("file creation, upload, deletion and cancellation keep relative targets", async () => {
+  await test("binary and large files open detail card; inline rename, mkdir, new file and delete keep relative targets", async () => {
     await reset();
+    // Binary file opens #files-binary-card and downloads byte-exact bytes.
+    await page.click(file("binary.bin")); await page.waitVisible("#files-binary-card");
+    assert.equal(await page.visible("#files-text-pane"), false);
+    assert.match(await text("#files-binary-badge"), /二进制文件/);
+    assert.match(await text("#files-binary-meta"), /binary\.bin.*9 B/);
+    await page.click("#files-binary-download");
+    const expectedBin = Buffer.from([0x00, 0x62, 0x69, 0x6e, 0x61, 0x72, 0x79, 0xff, 0xfe]);
+    await eventually(async () => {
+      try { return (await readFile(join(downloads, "binary.bin"))).equals(expectedBin); } catch { return false; }
+    }, "binary file downloaded with exact bytes");
+    // >1MiB file opens #files-binary-card with large-file badge.
+    await page.click(file("large.txt"));
+    await eventually(() => text("#files-binary-badge").then((b) => /大文件/.test(b)), "large file detail card shown");
+    assert.equal(await page.visible("#files-text-pane"), false);
+    await page.click("#files-editor-close");
+    // Inline rename/move with validation & collision handling.
+    await page.click(rowAction("root.txt", "rename")); await page.waitVisible("#files-rename-dialog");
+    await fill("#files-rename-target", "../escape.txt");
+    await page.click('#files-rename-form button[type="submit"]');
+    assert.match(await text('#files-rename-dialog [data-dialog-feedback]'), /相对路径/);
+    await fill("#files-rename-target", "compose.yaml");
+    await page.click('#files-rename-form button[type="submit"]');
+    await eventually(() => text('#files-rename-dialog [data-dialog-feedback]').then((m) => /已存在/.test(m)), "rename collision reported");
+    await fill("#files-rename-target", "docs/moved-root.txt");
+    await page.click('#files-rename-form button[type="submit"]');
+    await status("succeeded"); await idle();
+    assert.equal(state.files.has("root.txt"), false);
+    assert.equal(state.files.get("docs/moved-root.txt"), "root text\n");
+    // Mkdir, new text file, and inline delete with cancel/Escape/confirm.
     await page.click("#files-mkdir"); await page.waitVisible("#files-mkdir-dialog");
-    await fill("#files-mkdir-name","new-dir"); await page.click('#files-mkdir-form button[type="submit"]');
+    await fill("#files-mkdir-name", "new-dir"); await page.click('#files-mkdir-form button[type="submit"]');
     await idle(); await page.waitVisible('[data-path="new-dir"]');
-    await page.click(file("new-dir")); await eventually(() => page.evaluate(`document.querySelector('#files-status').dataset.state === 'empty'`),"empty directory");
+    await page.click(file("new-dir")); await eventually(() => page.evaluate(`document.querySelector('#files-status').dataset.state === 'empty'`), "empty directory");
     await page.click("#files-new-text"); await page.waitVisible("#files-new-dialog");
-    await fill("#files-new-name","new.txt"); await page.click('#files-new-form button[type="submit"]'); await page.waitVisible("#files-editor");
-    await fill("#files-editor textarea","new file\n"); await page.click("#files-save"); await status("succeeded"); await idle();
+    await fill("#files-new-name", "new.txt"); await page.click('#files-new-form button[type="submit"]'); await page.waitVisible("#files-editor");
+    await fill("#files-editor textarea", "new file\n"); await page.click("#files-save"); await status("succeeded"); await idle();
     await page.click("#files-editor-close"); await page.waitVisible('[data-path="new-dir/new.txt"]');
-    const uploadPath = join(outputDir,"upload.txt"); await writeFile(uploadPath,"uploaded text\n");
-    await page.click("#files-upload"); await attach(uploadPath); await status("succeeded"); await idle();
-    assert.equal(state.files.get("new-dir/upload.txt"),"uploaded text\n");
-    await page.click(file("new-dir/upload.txt"));
     const before = fileWrites().length;
-    await page.click("#files-delete"); await close(false); await idle(); assert.equal(fileWrites().length,before);
-    await page.click("#files-delete"); await page.waitVisible("#confirm-dialog"); await page.key("Escape"); await idle();
-    assert.equal(fileWrites().length,before);
-    await page.click("#files-delete"); await close(true); await idle();
-    assert.equal(state.files.has("new-dir/upload.txt"),false);
+    await page.click(rowAction("new-dir/new.txt", "delete")); await close(false); await idle(); assert.equal(fileWrites().length, before);
+    await page.click(rowAction("new-dir/new.txt", "delete")); await page.waitVisible("#confirm-dialog"); await page.key("Escape"); await idle();
+    assert.equal(fileWrites().length, before);
+    await page.click(rowAction("new-dir/new.txt", "delete")); await close(true); await idle();
+    assert.equal(state.files.has("new-dir/new.txt"), false);
     assert.ok(fileWrites().every((call) => !call.body.path.startsWith("/") && !call.body.path.includes(":")));
   });
 
-  await test("file limits and read/write/list failures remain distinct and preserve drafts", async () => {
+  await test("chunked binary upload, drag-and-drop multi-file upload, >32MiB guard, abort cleanup, and cancelable download", async () => {
     await reset();
-    for (const path of ["large.txt","binary.bin"]) {
-      await page.click(file(path)); await page.click("#files-edit"); await status("failed");
-      await eventually(() => text("#files-status").then((message) => (path === "large.txt" ? /1MiB/ : /不适合文本编辑/).test(message)),"file type or size rejection");
-      assert.equal(await page.visible("#files-editor"),false);
-      assert.match(await text("#files-status"),path === "large.txt" ? /1MiB/ : /不适合文本编辑/);
+    // 1) >1MiB binary round-trip upload + download with SHA-256 parity across multiple 512KiB chunks.
+    const payloadSize = 1150000; // >1MiB -> 3 chunks of 512KiB
+    const binaryPayload = Buffer.alloc(payloadSize);
+    for (let i = 0; i < payloadSize; i += 1) binaryPayload[i] = (i * 31 + (i >> 8)) & 0xff;
+    binaryPayload[0] = 0x00; binaryPayload[1] = 0xff;
+    const expectedHash = sha256(binaryPayload);
+    const binPath = join(outputDir, "blob-roundtrip.bin");
+    await writeFile(binPath, binaryPayload);
+    await page.click("#files-upload");
+    await attach(binPath);
+    await status("succeeded"); await idle();
+    const chunkCalls = state.calls.filter((call) => call.action === "files" && call.body.action === "upload-chunk");
+    const commitCall = state.calls.find((call) => call.action === "files" && call.body.action === "upload-commit" && call.body.path === "blob-roundtrip.bin");
+    assert.ok(chunkCalls.length >= 3, `expected >=3 chunks for 1.15MB file, got ${chunkCalls.length}`);
+    assert.ok(commitCall, "upload-commit called");
+    assert.equal(commitCall.body.sha256, expectedHash, "commit sends exact SHA-256");
+    assert.equal(sha256(state.files.get("blob-roundtrip.bin")), expectedHash, "stored binary bytes match SHA-256");
+    await page.waitVisible('[data-path="blob-roundtrip.bin"]');
+    await page.click(rowAction("blob-roundtrip.bin", "download"));
+    await eventually(async () => {
+      try {
+        const downloaded = await readFile(join(downloads, "blob-roundtrip.bin"));
+        return downloaded.length === payloadSize && sha256(downloaded) === expectedHash;
+      } catch { return false; }
+    }, "chunked binary download matches exact SHA-256", 20000);
+
+    // 2) Drag-and-drop multi-file upload onto #files-browser.
+    await page.evaluate(`(() => {
+      const browser = document.querySelector('#files-browser');
+      const dt = new DataTransfer();
+      dt.items.add(new File(["drag-one\\n"], "drag-a.txt", { type: "text/plain" }));
+      dt.items.add(new File([new Uint8Array([0, 1, 2, 255])], "drag-b.bin", { type: "application/octet-stream" }));
+      browser.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      browser.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    })()`);
+    await eventually(() => state.files.has("drag-a.txt") && state.files.has("drag-b.bin"), "drag-and-drop multi-file uploaded");
+    assert.equal(Buffer.from(state.files.get("drag-a.txt")).toString("utf8"), "drag-one\n");
+    assert.equal(Buffer.from(state.files.get("drag-b.bin")).equals(Buffer.from([0, 1, 2, 255])), true);
+
+    // 3) >32MiB file is rejected client-side without issuing upload-init.
+    const initsBefore = state.calls.filter((c) => c.body.action === "upload-init").length;
+    await page.evaluate(`(() => {
+      const browser = document.querySelector('#files-browser');
+      const fakeBig = new File(["x"], "huge.bin", { type: "application/octet-stream" });
+      Object.defineProperty(fakeBig, "size", { value: 33 * 1024 * 1024 });
+      const dt = { types: ["Files"], files: [fakeBig] };
+      const ev = new Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "dataTransfer", { value: dt });
+      browser.dispatchEvent(ev);
+    })()`);
+    await eventually(() => text("#files-transfers").then((t) => /32MiB/.test(t)), ">32MiB rejection shown in transfer bar");
+    assert.equal(state.calls.filter((c) => c.body.action === "upload-init").length, initsBefore, ">32MiB file never calls upload-init");
+
+    // 4) Chunk failure triggers upload-abort cleanup.
+    state.uploadChunkError = true;
+    const abortFile = join(outputDir, "abort-me.bin");
+    await writeFile(abortFile, Buffer.from([1, 2, 3, 4]));
+    await page.click("#files-upload");
+    await attach(abortFile);
+    await eventually(() => state.abortedUploads.length > 0, "failed chunk upload triggers upload-abort cleanup");
+    assert.equal(state.uploads.size, 0, "aborted upload session cleaned up");
+    state.uploadChunkError = false;
+
+    // 5) Cancelable download mid-transfer.
+    let releaseDownload;
+    state.downloadGate = { seen: false, promise: new Promise((resolve) => { releaseDownload = resolve; }) };
+    try {
+      await page.click(rowAction("blob-roundtrip.bin", "download"));
+      await eventually(() => state.downloadGate.seen, "download stream held");
+      await page.waitVisible("#files-transfers .files-transfer button");
+      await page.click("#files-transfers .files-transfer button");
+      await eventually(() => page.evaluate(`document.querySelector('#app-status').dataset.state === 'cancelled'`), "download cancelled cleanly");
+    } finally {
+      state.downloadGate = null;
+      releaseDownload();
     }
-    const before = fileWrites().length;
-    for (const [name,content] of [["too-big.txt","x".repeat(1048577)],["invalid.bin",Buffer.from([255,0,12])]]) {
-      const path = join(outputDir,name); await writeFile(path,content);
-      await page.click("#files-upload"); await attach(path); await status("failed"); await idle();
-    }
-    assert.equal(fileWrites().length,before,"invalid uploads never send write requests");
+  });
+
+  await test("file read/write/list failures remain distinct and preserve drafts", async () => {
+    await reset();
     await page.click("#files-new-text"); await page.waitVisible("#files-new-dialog");
-    await fill("#files-new-name","../../escape.txt"); await page.click('#files-new-form button[type="submit"]');
-    assert.match(await text('#files-new-dialog [data-dialog-feedback]'),/相对路径/);
+    await fill("#files-new-name", "../../escape.txt"); await page.click('#files-new-form button[type="submit"]');
+    assert.match(await text('#files-new-dialog [data-dialog-feedback]'), /相对路径/);
     await page.click('#files-new-dialog [data-dialog-close]');
-    state.readError = true; await page.click(file("root.txt")); await page.click("#files-edit"); await status("failed");
-    await eventually(() => text("#files-status").then((message) => message.includes("读取文件失败")),"file read failure received");
-    assert.match(await text("#files-status"),/读取文件失败/);
-    state.readError = false; await page.click("#files-edit"); await page.waitVisible("#files-editor");
-    await fill("#files-editor textarea","retain on failed write\n"); state.writeError = true;
+    state.readError = true; await page.click(file("root.txt")); await status("failed");
+    await eventually(() => text("#files-status").then((message) => message.includes("读取文件失败")), "file read failure received");
+    assert.match(await text("#files-status"), /读取文件失败/);
+    state.readError = false; await page.click(file("root.txt")); await page.waitVisible("#files-editor");
+    await fill("#files-editor textarea", "retain on failed write\n"); state.writeError = true;
     await page.click("#files-save"); await status("failed"); await idle();
-    assert.equal(await value("#files-editor textarea"),"retain on failed write\n");
+    assert.equal(await value("#files-editor textarea"), "retain on failed write\n");
     await page.click("#files-editor-close"); await close(true);
     state.listError = true; await page.click("#files-refresh"); await status("failed");
-    await eventually(() => page.evaluate(`document.querySelector('#files-list').dataset.stale === 'true'`),"directory marked as stale");
-    assert.equal(await page.evaluate(`document.querySelector('#files-list').dataset.stale`),"true");
-    assert.ok(await page.visible('[data-path="root.txt"]'),"failed list preserves labelled old data");
+    await eventually(() => page.evaluate(`document.querySelector('#files-list').dataset.stale === 'true'`), "directory marked as stale");
+    assert.equal(await page.evaluate(`document.querySelector('#files-list').dataset.stale`), "true");
+    assert.ok(await page.visible('[data-path="root.txt"]'), "failed list preserves labelled old data");
   });
 
   await test("long file paths and text scroll within their own regions", async () => {
     const long = "directory-".repeat(12);
-    await reset("files","alpha",() => {state.files.set(long,null);state.files.set(`${long}/long.txt`,"long-token-".repeat(1000));});
+    await reset("files", "alpha", () => { state.files.set(long, null); state.files.set(`${long}/long.txt`, "long-token-".repeat(1000)); });
     await page.click(file(long)); await page.waitVisible(`[data-path="${long}/long.txt"]`);
-    for (const width of [1440,375]) {
-      await capture("files",width);
+    for (const width of [1440, 375]) {
+      await capture("files", width);
       assert.ok(await page.evaluate(`document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1`));
     }
-    await page.click(file(`${long}/long.txt`)); await page.click("#files-edit"); await page.waitVisible("#files-editor");
+    await page.click(file(`${long}/long.txt`)); await page.waitVisible("#files-editor");
     assert.ok(await page.evaluate(`document.querySelector('#files-editor textarea').scrollWidth > document.querySelector('#files-editor textarea').clientWidth`));
     assert.ok(await page.evaluate(`document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1`));
   });
 
   await test("failed listing for a new owner cannot reuse or operate old file rows", async () => {
-    for (const [agent,id] of [["node-b","bravo"],["node-a","no-ports"]]) {
+    for (const [agent, id] of [["node-b", "bravo"], ["node-a", "no-ports"]]) {
       await reset();
-      await page.click(file("root.txt"));
       await page.evaluate(`window.oldFileRow = document.querySelector('[data-path="root.txt"] .files-name')`);
       state.listErrorOwner = `${agent}/${id}`;
       if (agent === "node-b") { await page.selectAgent(agent); await page.waitVisible('[data-id="bravo"]'); }
       else { await page.click("#detail-back"); await page.waitVisible('[data-id="no-ports"]'); }
       await page.click(`[data-id="${id}"] [data-action="detail"]`); await page.waitVisible("#app-detail");
       await page.click('#detail-nav [data-section="files"]');
-      await eventually(() => page.evaluate(`document.querySelector('#files-status').dataset.state === 'failed'`),"new owner listing failed");
-      assert.equal(await page.evaluate(`document.querySelectorAll('#files-list li').length`),0,`${agent}/${id} must not show alpha files`);
+      await eventually(() => page.evaluate(`document.querySelector('#files-status').dataset.state === 'failed'`), "new owner listing failed");
+      assert.equal(await page.evaluate(`document.querySelectorAll('#files-list li').length`), 0, `${agent}/${id} must not show alpha files`);
       await page.evaluate(`window.oldFileRow.click()`);
-      for (const control of ["files-edit","files-download","files-delete"]) assert.equal(await page.evaluate(`document.querySelector('#${control}').disabled`),true,"detached old row cannot select a target in the new owner");
-      assert.equal(fileWrites().length,0);
+      assert.equal(await page.visible("#files-editor"), false, "detached old row cannot open editor in new owner");
+      assert.equal(fileWrites().length, 0);
       const expected = agent === "node-b" ? "bravo original\n" : "other application original\n";
-      assert.equal(state.filesByOwner.get(`${agent}/${id}`).get("root.txt"),expected);
+      assert.equal(state.filesByOwner.get(`${agent}/${id}`).get("root.txt"), expected);
       state.listErrorOwner = ""; await page.click("#files-refresh"); await page.waitVisible('[data-path="root.txt"]');
-      await page.click(file("root.txt")); await page.click("#files-edit"); await page.waitVisible("#files-editor");
-      assert.equal(await value("#files-editor textarea"),expected,"same-name file comes from the selected owner");
-      assert.equal(fileWrites().length,0);
+      await page.click(file("root.txt")); await page.waitVisible("#files-editor");
+      assert.equal(await value("#files-editor textarea"), expected, "same-name file comes from the selected owner");
+      assert.equal(fileWrites().length, 0);
     }
   });
 
   await test("same-owner directory snapshots and stale row callbacks retain their path identity", async () => {
-    await reset("files","alpha",() => state.files.set("docs/root.txt","nested original\n"));
+    await reset("files", "alpha", () => state.files.set("docs/root.txt", "nested original\n"));
     await page.evaluate(`window.oldFileRow = document.querySelector('[data-path="root.txt"] .files-name')`);
     state.listError = true; await page.click(file("docs"));
-    await eventually(() => page.evaluate(`document.querySelector('#files-list').dataset.stale === 'true'`),"same-owner failed navigation keeps a labelled snapshot");
+    await eventually(() => page.evaluate(`document.querySelector('#files-list').dataset.stale === 'true'`), "same-owner failed navigation keeps a labelled snapshot");
     assert.ok(await page.visible('[data-path="root.txt"]'));
-    assert.equal(await text("#files-breadcrumb"),"工作区");
+    assert.equal(await text("#files-breadcrumb"), "工作区");
     state.listError = false; await page.click(file("docs")); await page.waitVisible('[data-path="docs/root.txt"]');
     await page.evaluate(`window.oldFileRow.click()`);
-    assert.equal(await page.evaluate(`document.querySelector('#files-delete').disabled`),true,"old root row cannot select in the newer directory snapshot");
-    await page.click(file("docs/root.txt")); await page.click("#files-edit"); await page.waitVisible("#files-editor");
-    assert.equal(await value("#files-editor textarea"),"nested original\n");
-    assert.equal(await text("#files-editor-name"),"docs/root.txt");
+    assert.equal(await page.visible("#files-editor"), false, "old root row cannot open a file in the newer directory snapshot");
+    await page.click(file("docs/root.txt")); await page.waitVisible("#files-editor");
+    assert.equal(await value("#files-editor textarea"), "nested original\n");
+    assert.equal(await text("#files-editor-name"), "docs/root.txt");
     await page.click('#detail-nav [data-section="overview"]');
     await page.evaluate(`window.oldFileRow.click()`);
-    assert.equal(fileWrites().length,0);
+    assert.equal(fileWrites().length, 0);
   });
 
   await test("mkdir success remains explicit when its directory refresh fails", async () => {
     await reset(); state.listErrorAfterMkdir = true;
     await page.click("#files-mkdir"); await page.waitVisible("#files-mkdir-dialog");
-    await fill("#files-mkdir-name","created-before-refresh-failure"); await page.click('#files-mkdir-form button[type="submit"]');
+    await fill("#files-mkdir-name", "created-before-refresh-failure"); await page.click('#files-mkdir-form button[type="submit"]');
     await idle();
-    assert.equal(state.files.has("created-before-refresh-failure"),true);
-    assert.equal(await page.evaluate(`document.querySelector('#app-status').dataset.state`),"partial");
-    assert.match(await text("#app-status"),/已创建.*刷新失败/);
-    assert.equal(fileWrites().filter((call) => call.body.action === "mkdir").length,1);
+    assert.equal(state.files.has("created-before-refresh-failure"), true);
+    assert.equal(await page.evaluate(`document.querySelector('#app-status').dataset.state`), "partial");
+    assert.match(await text("#app-status"), /已创建.*刷新失败/);
+    assert.equal(fileWrites().filter((call) => call.body.action === "mkdir").length, 1);
     state.listError = false; await page.click("#files-refresh"); await page.waitVisible('[data-path="created-before-refresh-failure"]');
-    assert.equal(fileWrites().filter((call) => call.body.action === "mkdir").length,1);
+    assert.equal(fileWrites().filter((call) => call.body.action === "mkdir").length, 1);
   });
 
   await test("file dialogs and pending choosers keep their directory target", async () => {
     await reset();
     const pending = hold("/api/apps/alpha/files");
-    await page.click(file("docs")); await eventually(() => pending.seen,"directory navigation held");
+    await page.click(file("docs")); await eventually(() => pending.seen, "directory navigation held");
     await page.click("#files-mkdir"); await page.waitVisible("#files-mkdir-dialog");
-    await fill("#files-mkdir-name","pinned-parent");
+    await fill("#files-mkdir-name", "pinned-parent");
     pending.release(); await delay(150);
     await page.click('#files-mkdir-form button[type="submit"]'); await idle();
-    assert.equal(state.files.has("pinned-parent"),true);
-    assert.equal(state.files.has("docs/pinned-parent"),false);
-
-    await reset();
-    const upload = join(outputDir,"directory-bound-upload.txt"); await writeFile(upload,"fixture content\n");
-    await page.click("#files-upload");
-    await page.click(file("docs")); await page.waitVisible('[data-path="docs/config.txt"]');
-    await attach(upload); await delay(150);
-    assert.equal(fileWrites().length,0,"directory change cancels the older chooser target");
+    assert.equal(state.files.has("pinned-parent"), true);
+    assert.equal(state.files.has("docs/pinned-parent"), false);
   });
 
   await test("a file chooser from an old node cannot upload into the new context", async () => {
     await reset();
-    const path = join(outputDir,"node-bound-upload.txt"); await writeFile(path,"fixture content\n");
+    const path = join(outputDir, "node-bound-upload.txt"); await writeFile(path, "fixture content\n");
     const before = fileWrites().length;
     await page.click("#files-upload");
     await page.selectAgent("node-b"); await page.waitVisible('[data-id="bravo"]');
     await attach(path); await delay(150);
-    assert.equal(fileWrites().length,before);
-    assert.equal(await value("#agent-select"),"node-b");
+    assert.equal(fileWrites().length, before);
+    assert.equal(await value("#agent-select"), "node-b");
   });
 
   await test("logs render ANSI colors and resets as safe text", async () => {

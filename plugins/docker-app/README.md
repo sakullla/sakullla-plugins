@@ -128,7 +128,8 @@ the scoped Compose pull, start, and inspection commands.
 
 The management page is a working console rather than a list beside an empty
 column. A sticky command bar carries the brand, the target-node picker with its
-live engine badge and refresh, and the only primary deployment entry. The page
+live engine badge and refresh, the top-level **Backup Center** (`备份中心`)
+toggle, and the only primary deployment entry. The page
 sits on a calm solid canvas with hairline surfaces; status is carried by small
 dots and soft badges rather than colored panels. One toolbar row pairs a
 segmented status filter (all, running, updatable, stopped, each with its count;
@@ -178,28 +179,74 @@ page rather than pushing it: a status toast appears and disappears without
 reflowing the content and without intercepting a click.
 
 Every capability from the earlier layout stays reachable: node selection and
-engine state in the command bar, deployment from the command bar or the empty
-inventory, start/stop/restart in the identity header, image update and rollback
-from the overview's service-image block, version policy from each service row,
-Compose and workspace files from their sections, logs from the log section,
-HTTP ingress from its section, backup records, runs, restore, delete and
-destination settings from the backup section, and disk cleanup from the
-inventory header. Drafts keep their navigation and unload protection, and the
-companion assistant stays on its own floating control.
+engine state in the command bar, the top-level Backup Center for global S3
+repositories and cross-app snapshots, deployment from the command bar or the
+empty inventory, start/stop/restart in the identity header, image update and
+rollback from the overview's service-image block, version policy from each
+service row, Compose and workspace files from their sections, logs from the log
+section, HTTP ingress from its section, per-app backup scope/runs/restore/delete
+from the backup section, and disk cleanup from the inventory header. Drafts keep
+their navigation and unload protection, and the companion assistant stays on its
+own floating control.
 
-The detail page also carries a backup section. It lists this application's
-backup records (application, time, size, destination) with per-record restore
-and delete entries, starts backups against a chosen destination (S3, or a
-managed node when that destination is enabled), and edits the host-injected
-destination settings: the S3 endpoint/bucket/prefix form plus the node
-destination switch. Destination settings are written through the host
-`instance.config` operation and re-injected by the lifecycle; S3 credentials
-go to the host scoped-secret store (create/rotate) and only the returned
-reference is persisted in `backup.s3.credentials_secret`. Restore and delete
-reuse the page's confirmation dialog and the server-side confirm token (the
-application id): an unconfirmed overwrite or deletion is rejected with zero
-side effects. The node destination stays off by default and its entries are
-not rendered while it is off; the server-side gate remains authoritative.
+### Backup Center & S3 Repository Pool
+
+Backups use a global named **S3 Repository Pool** (`backup.s3_repositories`, up
+to 16 repositories); legacy node-local backup destinations have been removed.
+Each repository supports `https://` or intranet plaintext `http://` endpoints
+(with an explicit plaintext warning badge and form notice), optional `region`,
+`bucket`, optional `prefix`, `is_default`, and isolated per-repository
+credentials stored in the host scoped-secret store (create/rotate/revoke; only
+the opaque reference is persisted in instance config). Repository drawers offer
+zero-plaintext **Test Connection** (via a transient scoped-secret probe on an
+online Agent), **Set Default**, **Sync Remote Backups**, and direct save without
+an extra confirmation layer.
+
+The top-level **Backup Center** (`#backup-center-view`) provides two tabs:
+- **Snapshots (`快照列表`)**: filterable by keyword, S3 repository, and
+  application, newest-first, flagging snapshots of deleted applications with an
+  `已删除` badge, supporting one-click remote `.meta.json` sidecar sync from S3,
+  cross-node restore, and confirmed deletion (artifact + sidecar + local record).
+- **S3 Repositories (`S3 仓库`)**: repository cards with status badges, inline
+  connection testing, remote sync, default switching, edit, and confirmed
+  removal.
+
+The **App Detail Backup Tab** projects the application's **Compose Backup Scope**
+(included `compose.yaml`, relative workspace binds, and named volumes vs.
+skipped host bind mounts), lets the operator choose a target S3 repository with
+an optional note (or follow the empty-repository onboarding CTA to the Backup
+Center), cleans up temporary local `.tar.zst` archives after S3 upload, and
+lists this application's newest-first snapshots. Restoring any snapshot —
+including deleted applications onto any online ready node, even a zero-app node
+— uses the unified single-layer `#restore-dialog`: restoring over an existing
+application requires typing its application ID inline before the submit button
+enables, while restoring a deleted application proceeds directly.
+
+### Workspace Files
+
+The **App Detail Files Tab** pairs a **Compose Mount Shortcut Strip** (clickable
+relative bind jumps plus non-browsable named-volume and host-bind boundary
+badges) with a directory-first file browser that displays sizes and RFC3339
+`mod_time`, supports current-directory search filtering, and hides internal
+control/staging entries (`backups`, `backup-staging`, `.nre-used-images`,
+`.nre-published-images`, `.nre-files-*`, `.nre-upload-*`).
+
+- Single-clicking a directory enters it; single-clicking a UTF-8 text file (up
+  to 1 MiB) directly opens the side-by-side multi-language highlighted editor
+  (YAML, `.env`, JSON, INI/TOML/conf, Shell, Markdown) with Tab/Shift+Tab
+  indentation, `Ctrl/Cmd+S` save, expand/collapse toggle, and unsaved-draft
+  protection.
+- Single-clicking a binary or >1 MiB file opens a dedicated detail card with
+  metadata and actions for byte-exact download, upload-replace, rename, and
+  delete.
+- Rows expose inline **Rename/Move**, **Download**, and **Delete** controls
+  with strict relative-path and symlink guards.
+- Uploads (file picker or multi-file drag-and-drop) stream in 512 KiB chunks
+  (`upload-init` / `upload-chunk` / `upload-commit` / `upload-abort`) up to
+  32 MiB with SHA-256 verification and automatic temporary-file cleanup on
+  failure or cancellation. Downloads stream exact binary bytes up to 32 MiB via
+  `POST /api/apps/{id}/files/download` with live progress and mid-transfer
+  cancellation.
 
 An optional read-only field diagnostic accepts image names at runtime through
 `NRE_DOCKER_APP_LIVE_IMAGES` (space-separated). Run `TestLiveDockerImageMetadata`
@@ -231,8 +278,9 @@ node testing/ui/capture.mjs --plugin docker-app --theme light,dark --size 1440,7
 node testing/ui/capture.mjs --plugin docker-app --theme host --size 1440,768,390 --out dist/ui-capture-host
 ```
 
-Its eight scenes cover the inventory, the deployment drawer, the detail
-overview, Compose, workspace files, logs, HTTP ingress and backups. Each scene
+Its ten scenes cover the inventory, the deployment drawer, the Backup Center
+snapshots view, the Backup Center S3 repositories view, the detail overview,
+Compose, workspace files, logs, HTTP ingress and app backups. Each scene
 waits for an anchor of the current interface (the segmented status filter with
 its active segment, the overview fact strip, the section panels) before the capture, so a page
 that fails to render records a failing gallery entry instead of a stale image,

@@ -292,4 +292,30 @@ export async function runExperience({page,test,navigate,capture,eventually,origi
       await page.send("Emulation.setEmulatedMedia", { features: [] });
     }
   });
+
+  await test("backup center keeps keyboard focus, Escape navigation, and zero overflow across 1440/768/390", async () => {
+    await navigate("?agent_id=node-a"); await page.waitVisible('[data-id="alpha"]');
+    await page.click("#backup-center-toggle"); await page.waitVisible("#backup-center-view");
+    await page.waitVisible("#backup-center-snapshots .backup-list tbody tr");
+    assert.equal(await page.evaluate(`document.activeElement?.id`), "backup-center-title", "opening Backup Center moves focus to its heading");
+    try {
+      for (const width of [1440, 768, 390]) {
+        await page.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        for (const tab of ["snapshots", "repos"]) {
+          await page.click(`#backup-center-tabs [data-backup-tab="${tab}"]`);
+          await eventually(() => page.evaluate(`document.querySelector('#backup-center-tabs [aria-selected="true"]')?.dataset.backupTab === ${JSON.stringify(tab)}`), `backup center ${tab} active at ${width}`);
+          const overflow = await page.evaluate(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
+          assert.ok(overflow <= 1, `no horizontal overflow in Backup Center ${tab} at ${width}: ${overflow}`);
+        }
+        await capture(`backup-center-${width}`, width);
+      }
+      await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+      await page.evaluate(`document.querySelector('#backup-center-title').focus()`);
+      await page.key("Escape");
+      await page.waitVisible("#app-list");
+      assert.equal(await page.visible("#backup-center-view"), false, "Escape returns from Backup Center to workspace");
+    } finally {
+      await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    }
+  });
 }

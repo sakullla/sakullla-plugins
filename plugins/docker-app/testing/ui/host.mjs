@@ -82,7 +82,7 @@ export async function runHost({Page,eventually,findBrowser,repo,assets}) {
     });
 
     const executable=await findBrowser();profile=await mkdtemp(join(tmpdir(),"nre-host-ui-"));
-    browser=spawn(executable,["--headless=new","--no-first-run","--no-default-browser-check","--remote-debugging-port=0",`--user-data-dir=${profile}`,"about:blank"],{stdio:"ignore",windowsHide:true});
+    browser=spawn(executable,["--headless=new",...(process.getuid?.()===0 ? ["--no-sandbox"] : []),"--no-first-run","--no-default-browser-check","--remote-debugging-port=0",`--user-data-dir=${profile}`,"about:blank"],{stdio:"ignore",windowsHide:true});
     browser.once("error",()=>{report.browser_start_failed=true;});
     let port,path;
     await eventually(async()=>{try{[port,path]=(await readFile(join(profile,"DevToolsActivePort"),"utf8")).trim().split("\n");return !!path;}catch{return false;}},"host browser debugger");
@@ -231,16 +231,15 @@ export async function runHost({Page,eventually,findBrowser,repo,assets}) {
       await page.click("#files-editor-close");await page.waitVisible("#files-browser");
       const downloadDir=await mkdtemp(join(output,"downloads-"));
       await root.send("Browser.setDownloadBehavior",{browserContextId:contextId,behavior:"allow",downloadPath:downloadDir});
-      await page.click("#files-download");
+      await page.click('[data-path="evidence/notes.txt"] [data-file-action="download"]');
       await eventually(async()=>{try{return await readFile(join(downloadDir,"notes.txt"),"utf8")==="Docker app UI host validation\n";}catch{return false;}},"actual Agent file downloaded",30000);
       const upload=join(output,"upload.txt");await writeFile(upload,"host upload evidence\n");
       await page.send("Page.setInterceptFileChooserDialog",{enabled:true});await page.click("#files-upload");
       const document=await page.send("DOM.getDocument",{});const input=await page.send("DOM.querySelector",{nodeId:document.root.nodeId,selector:"[data-files-input]"});
-      await page.send("DOM.setFileInputFiles",{nodeId:input.nodeId,files:[upload]});await outcome("已上传工作区文件");
+      await page.send("DOM.setFileInputFiles",{nodeId:input.nodeId,files:[upload]});await outcome("工作区文件");
       await page.waitVisible('[data-path="evidence/upload.txt"]');await variants("files","file-browser");
-      await page.click('[data-path="evidence/upload.txt"] .files-name');
-      await page.click("#files-delete");await confirm(false);await idle();assert.ok(await page.visible('[data-path="evidence/upload.txt"]'));
-      await page.click("#files-delete");await confirm(true);await outcome("已删除工作区文件");
+      await page.click('[data-path="evidence/upload.txt"] [data-file-action="delete"]');await confirm(false);await idle();assert.ok(await page.visible('[data-path="evidence/upload.txt"]'));
+      await page.click('[data-path="evidence/upload.txt"] [data-file-action="delete"]');await confirm(true);await outcome("已删除工作区文件");
       return {directory:"evidence",file:"evidence/notes.txt",download_verified:true,upload_and_delete_verified:true,delete_cancel_verified:true};
     });
     await scene("http",async()=>{

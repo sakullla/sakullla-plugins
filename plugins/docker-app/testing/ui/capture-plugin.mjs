@@ -50,6 +50,29 @@ export const scenes = [
     },
   },
   {
+    name: "backup-center",
+    title: "备份中心",
+    run: async (ui) => {
+      await openWorkspace(ui);
+      await ui.waitFor("#backup-center-toggle");
+      await ui.click("#backup-center-toggle");
+      await ui.waitFor("#backup-center-view");
+      await ui.waitFor("#backup-center-snapshots .backup-list tbody tr");
+    },
+  },
+  {
+    name: "backup-repos",
+    title: "S3 仓库",
+    run: async (ui) => {
+      await openWorkspace(ui);
+      await ui.waitFor("#backup-center-toggle");
+      await ui.click("#backup-center-toggle");
+      await ui.waitFor("#backup-tab-repos");
+      await ui.click("#backup-tab-repos");
+      await ui.waitFor("#backup-center-repos .backup-repo-card");
+    },
+  },
+  {
     name: "detail",
     title: "应用概览",
     run: async (ui) => {
@@ -69,6 +92,7 @@ export const scenes = [
     title: "工作区文件",
     run: async (ui) => {
       await openDetail(ui, "files");
+      await ui.waitFor("#files-mounts .files-mount-chip");
       await ui.waitFor("#files-list li");
     },
   },
@@ -93,6 +117,7 @@ export const scenes = [
     title: "备份",
     run: async (ui) => {
       await openDetail(ui, "backup");
+      await ui.waitFor("#backup-scope-card");
       await ui.waitFor("#backup-run-form");
       await ui.waitFor(".backup-list tbody tr");
     },
@@ -123,7 +148,7 @@ export async function startPreview({ root = moduleRoot } = {}) {
       if (url.pathname === "/api/engine") return json({ engine: engineFor(url.searchParams.get("agent_id")) });
       resources.apps = operations.apps;
       const record = {};
-      if (/\/(files|logs|http-rule|http-rule-delete)$/.test(url.pathname) && await handleResourcesRequest({ url, request, json, state: resources, record })) return;
+      if (/\/(files|files\/download|logs|http-rule|http-rule-delete)$/.test(url.pathname) && await handleResourcesRequest({ url, request, response, json, state: resources, record })) return;
       if (await handleOperationsRequest({ url, request, json, state: operations, record })) return;
       const name = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname.slice(1));
       if (!UI_ASSETS.includes(name) || request.method !== "GET") return json({ error: "Not found" }, 404);

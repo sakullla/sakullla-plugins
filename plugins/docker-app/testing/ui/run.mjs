@@ -17,7 +17,7 @@ import { runAll } from "./all.mjs";
 import { runHost } from "./host.mjs";
 import { runCompanion } from "./companion.mjs";
 import { createResourcesState, handleResourcesRequest } from "./fixtures/resources.mjs";
-import { createOperationsState, handleOperationsRequest } from "./fixtures/operations.mjs";
+import { createOperationsState, handleOperationsRequest, projectBackupCenter } from "./fixtures/operations.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../../../..");
@@ -153,8 +153,14 @@ const server = createServer(async (request, response) => {
       const id = record.agent;
       return id === "denied" ? json({ error: "无权访问" }, 403) : json({ engine: engineFor(id) });
     }
-    if (suite === "resources" && await handleResourcesRequest({url, request, json, state:resourcesState, record})) return;
+    if (suite === "resources" && await handleResourcesRequest({url, request, response, json, state:resourcesState, record})) return;
     if (suite === "operations" && await handleOperationsRequest({url, request, json, state:operationsState, record})) return;
+    if (suite === "experience" && url.pathname === "/api/backup/center" && request.method === "GET") {
+      return json({ backup_center: projectBackupCenter(operationsState) });
+    }
+    if (suite === "experience" && url.pathname.endsWith("/files") && request.method === "POST") {
+      return await handleResourcesRequest({url, request, response, json, state:resourcesState, record});
+    }
     if (suite === "compose" && request.method === "POST") {
       let raw = "";
       for await (const chunk of request) raw += chunk;
@@ -164,7 +170,7 @@ const server = createServer(async (request, response) => {
         if (composeState.previewError || !body.compose?.includes("services:")) return json({error: composeState.previewError || "Compose YAML 无效，请检查服务配置。"}, 422);
         return json({preview:{digest:"fixture-digest", items:composeState.risk ? [{kind:"privileged",target:"web"}] : []}});
       }
-      if (url.pathname === "/api/apps") {
+      if (url.pathname === "/api/apps" || url.pathname === "/api/deploy-jobs") {
         composeState.saveCount += 1;
         composeState.lastSave = body;
         if (composeState.saveError) return json({error:composeState.saveError}, 422);
@@ -174,16 +180,16 @@ const server = createServer(async (request, response) => {
           compose:body.compose, env:body.env || existing?.env || "", auto_update:body.auto_update,
         });
         apps = [...apps.filter((item) => item.id !== body.id), app];
-        return json({apps:[appSummary(app)]});
+        return json({apps:[appSummary(app)], deploy:{app_id:app.id, phase:"succeeded", message:"部署完成。", logs:"Compose 已应用。\n"}});
       }
       if (url.pathname.endsWith("/files")) {
         record.action = body.action;
         if (body.action === "list") return stateFileList();
         function stateFileList() {
           if (composeState.fileListError) return json({error:"目录读取失败。"},500);
-          return json({path:".",entries:[{name:"config.txt",path:"config.txt",dir:false,size:composeState.file.length}]});
+          return json({path:".",entries:[{name:"config.txt",path:"config.txt",dir:false,size:composeState.file.length,mod_time:"2026-10-22T08:09:10Z"}]});
         }
-        if (body.action === "read") return json({content:composeState.file});
+        if (body.action === "read") return json({path:body.path || "config.txt",content:composeState.file,size:composeState.file.length,mod_time:"2026-10-22T08:09:10Z"});
         if (composeState.fileError) return json({error:"文件保存失败。"},500);
         if (body.action === "write") { composeState.file = body.content; return json({accepted:true}); }
       }
@@ -204,8 +210,28 @@ const server = createServer(async (request, response) => {
     if (request.method === "POST" && url.pathname === "/api/apps/beta/delete") return json({ error: "应用删除失败，请重试。" }, 500);
     if (/^\/api\/apps\/[^/]+$/.test(url.pathname)) {
       if (suite === "compose" && composeState.detailError) return json({error:"详情读取失败。"}, 500);
-      const app = apps.find((app) => app.id === decodeURIComponent(url.pathname.split("/").pop()));
-      return json({ app }, app ? 200 : 404);
+      const id = decodeURIComponent(url.pathname.split("/").pop());
+      const app = apps.find((item) => item.id === id);
+      if (!app) return json({ app: null }, 404);
+      if (suite === "experience") {
+        const center = projectBackupCenter(operationsState);
+        const resApp = resourcesState.apps.find((item) => item.id === id);
+        return json({
+          app: {
+            ...app,
+            mounts: resApp?.mounts || [],
+            backup: {
+              repository_count: center.repositories.length,
+              default_repository_id: center.default_repository_id,
+              repositories: center.repositories,
+            },
+            backup_scope: operationsState.apps.find((item) => item.id === id)?.backup_scope || { compose: true, relative_binds: [], named_volumes: [], skipped_host_binds: [] },
+            backups: center.records.filter((rec) => rec.app_id === id),
+            backups_error: "",
+          },
+        });
+      }
+      return json({ app });
     }
     if (request.method !== "GET") return json({ error: "Unexpected mutation in workspace suite" }, 500);
     if (url.pathname === "/theme-frame.html" || url.pathname === "/theme-writer.html") {
@@ -236,7 +262,17 @@ try {
   const origin = `http://127.0.0.1:${server.address().port}`;
   const executable = await findBrowser();
   profile = await mkdtemp(join(tmpdir(), "nre-ui-browser-"));
-  browser = spawn(executable, ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore", windowsHide: true });
+  const browserArgs = [
+    "--headless=new",
+    ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []),
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-background-networking",
+    "--remote-debugging-port=0",
+    `--user-data-dir=${profile}`,
+    "about:blank",
+  ];
+  browser = spawn(executable, browserArgs, { stdio: "ignore", windowsHide: true });
   browser.on("error", (error) => { evidence.browser_error = error.message; });
   let port;
   await eventually(async () => { try { port = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]; return !!port; } catch { return false; } }, "browser debugging port");
@@ -923,7 +959,7 @@ try {
   evidence.assets_sha256 = hash.digest("hex");
 } catch (error) {
   if (page) {
-    evidence.failure_context = await page.evaluate(`({title:document.querySelector('#detail-title')?.textContent,section:document.querySelector('#detail-nav [aria-current="page"]')?.dataset.section,status:document.querySelector('#app-status')?.textContent,fileSelection:document.querySelector('#files-selected')?.textContent,fileEditorHidden:document.querySelector('#files-editor')?.hidden,focus:document.activeElement?.id})`).catch(() => null);
+    evidence.failure_context = await page.evaluate(`({title:document.querySelector('#detail-title')?.textContent,section:document.querySelector('#detail-nav [aria-current="page"]')?.dataset.section,status:document.querySelector('#app-status')?.textContent,fileSelection:document.querySelector('#files-editor-name')?.textContent,fileEditorHidden:document.querySelector('#files-editor')?.hidden,focus:document.activeElement?.id})`).catch(() => null);
     evidence.last_requests = requests.slice(-12);
   }
   evidence.status = "failed"; evidence.error = error.stack; process.exitCode = 1; console.error(error);

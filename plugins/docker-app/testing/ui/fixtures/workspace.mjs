@@ -17,9 +17,35 @@ export const makeApp = (id, agent = "node-a", overrides = {}) => ({
   ...overrides,
 });
 
+export const makeBackupRepo = (id = "primary-s3", overrides = {}) => {
+  const endpoint = overrides.endpoint ?? "https://s3.example.test";
+  return {
+    id,
+    name: id === "primary-s3" ? "主存储 S3" : id,
+    endpoint,
+    region: "us-east-1",
+    bucket: "backups",
+    prefix: "docker-app",
+    is_default: id === "primary-s3",
+    plaintext_http: String(endpoint).trim().toLowerCase().startsWith("http://"),
+    credentials_configured: true,
+    record_count: 0,
+    ...overrides,
+  };
+};
+
 export const makeBackupRecord = (id, app = "alpha", overrides = {}) => ({
-  id, app_id: app, created: "2026-10-22T08:09:10Z", size_bytes: 4096,
-  destination: "s3", destination_label: `S3 · docker-app/${id}`,
+  id,
+  app_id: app,
+  app_exists: true,
+  origin_agent_id: "node-a",
+  repository_id: "primary-s3",
+  repository_name: "主存储 S3",
+  repository_missing: false,
+  object_key: `docker-app/${app}/${id}.tar.zst`,
+  created: "2026-10-22T08:09:10Z",
+  size_bytes: 1048576,
+  note: "",
   ...overrides,
 });
 
