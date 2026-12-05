@@ -8,22 +8,24 @@ import (
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 )
 
-// Backup destination settings, hostInjected mode. The management page edits
-// the settings through the plugin API; credentials material goes to the Host
-// scoped-secret store (create/rotate) and only the returned
-// ScopedSecretReference is persisted inside the config overlay's
-// backup.s3.credentials_secret field. The rewritten overlay is committed
-// through the host instance.config operation, which re-injects it into the
-// plugin lifecycle (prepare) as the authoritative settings source.
+// Backup repository pool settings, hostInjected mode. The management page edits
+// named S3 repositories through the plugin API; credentials material goes to
+// the Host scoped-secret store (create/rotate per repository ID) and only the
+// returned ScopedSecretReference is persisted inside the config overlay's
+// backup.s3_repositories[].credentials_secret field. The rewritten overlay is
+// committed through the host instance.config operation, which re-injects it
+// into the plugin lifecycle (prepare) as the authoritative settings source.
 
 // BackupRuntime is the control-plane handle the management UI drives backup
 // operations through.
 type BackupRuntime interface {
 	ListBackups(context.Context) ([]BackupRecord, error)
-	RunBackup(ctx context.Context, appID string, settings BackupSettings, destination, targetAgentID string) (BackupRecord, error)
-	RestoreBackup(ctx context.Context, recordID, targetAgentID, confirm string, settings BackupSettings) (App, error)
-	DeleteBackup(ctx context.Context, recordID, confirm string, settings BackupSettings) error
-	ManagedBackupAgents(context.Context) ([]string, error)
+	GetBackup(ctx context.Context, recordID string) (BackupRecord, bool, error)
+	RunBackup(ctx context.Context, appID string, repo BackupS3Repository, note string) (BackupRecord, error)
+	RestoreBackup(ctx context.Context, recordID, targetAgentID, confirm, generation string, settings BackupSettings) (App, error)
+	DeleteBackup(ctx context.Context, recordID, confirm, agentID string, localOnly bool, settings BackupSettings) error
+	TestS3Repository(ctx context.Context, agentID string, repo BackupS3Repository) error
+	SyncS3Repository(ctx context.Context, agentID string, repo BackupS3Repository) (BackupSyncResult, error)
 	StoreInstanceConfig(ctx context.Context, config json.RawMessage) error
 }
 
@@ -63,7 +65,11 @@ func mergeBackupSettingsConfig(document []byte, settings BackupSettings) (json.R
 	if _, exists := overlay["apps"]; !exists {
 		overlay["apps"] = json.RawMessage("[]")
 	}
-	encoded, err := json.Marshal(settings)
+	normalized := normalizeBackupSettings(settings)
+	if normalized.S3Repositories == nil {
+		normalized.S3Repositories = []BackupS3Repository{}
+	}
+	encoded, err := json.Marshal(normalized)
 	if err != nil {
 		return nil, ErrOperationFailed
 	}

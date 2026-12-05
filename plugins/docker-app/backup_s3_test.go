@@ -81,6 +81,8 @@ type stubS3Transport struct {
 	failParts         map[int]bool
 	rejectCredentials bool
 	accessDenied      bool
+	headBucketDenied  bool
+	bucketMissing     bool
 	unreachable       bool
 	initiates         int
 	completes         int
@@ -89,6 +91,7 @@ type stubS3Transport struct {
 
 type stubS3Call struct {
 	Method        string
+	Scheme        string
 	Path          string
 	Query         url.Values
 	Body          []byte
@@ -103,7 +106,7 @@ func (stub *stubS3Transport) RoundTrip(request *http.Request) (*http.Response, e
 		body, _ = io.ReadAll(request.Body)
 	}
 	stub.calls = append(stub.calls, stubS3Call{
-		Method: request.Method, Path: request.URL.Path, Query: request.URL.Query(),
+		Method: request.Method, Scheme: request.URL.Scheme, Path: request.URL.Path, Query: request.URL.Query(),
 		Body: body, Authorization: request.Header.Get("Authorization"),
 	})
 	if stub.unreachable {
@@ -118,14 +121,29 @@ func (stub *stubS3Transport) RoundTrip(request *http.Request) (*http.Response, e
 	}
 	query := request.URL.Query()
 	if object == "" {
-		return stub.bucketResponse(query), nil
+		return stub.bucketResponse(request.Method, query), nil
 	}
 	return stub.objectResponse(request, bucket, object, query, body), nil
 }
 
-func (stub *stubS3Transport) bucketResponse(query url.Values) *http.Response {
-	if stub.refuse() {
-		return stub.errorResponse(stub.refuseStatus(), stub.refuseCode())
+func (stub *stubS3Transport) bucketResponse(method string, query url.Values) *http.Response {
+	if stub.rejectCredentials {
+		return stub.errorResponse(http.StatusForbidden, "InvalidAccessKeyId")
+	}
+	if stub.bucketMissing {
+		if method == http.MethodHead {
+			return stub.textResponse(http.StatusNotFound, "")
+		}
+		return stub.errorResponse(http.StatusNotFound, "NoSuchBucket")
+	}
+	if method == http.MethodHead {
+		if stub.headBucketDenied || stub.accessDenied {
+			return stub.errorResponse(http.StatusForbidden, "AccessDenied")
+		}
+		return stub.textResponse(http.StatusOK, "")
+	}
+	if stub.accessDenied {
+		return stub.errorResponse(http.StatusForbidden, "AccessDenied")
 	}
 	if query.Get("list-type") == "2" {
 		return stub.xmlResponse(http.StatusOK, stub.listResultXML(query.Get("prefix")))
@@ -438,14 +456,16 @@ func TestParseBackupS3DestinationValidation(t *testing.T) {
 	tests := []struct {
 		name        string
 		endpoint    string
+		region      string
 		bucket      string
 		prefix      string
 		credentials string
 		want        string
 	}{
-		{name: "http endpoint", endpoint: "http://s3.example.test", bucket: "backups", prefix: "p", credentials: testBackupS3CredentialsReferenceJSON, want: s3StageInvalidEndpoint},
+		{name: "ftp endpoint", endpoint: "ftp://s3.example.test", bucket: "backups", prefix: "p", credentials: testBackupS3CredentialsReferenceJSON, want: s3StageInvalidEndpoint},
 		{name: "endpoint with path", endpoint: "https://s3.example.test/base", bucket: "backups", prefix: "p", credentials: testBackupS3CredentialsReferenceJSON, want: s3StageInvalidEndpoint},
 		{name: "endpoint host missing", endpoint: "https://", bucket: "backups", prefix: "p", credentials: testBackupS3CredentialsReferenceJSON, want: s3StageInvalidEndpoint},
+		{name: "invalid region", endpoint: testBackupS3Endpoint, region: "bad region!", bucket: "backups", prefix: "p", credentials: testBackupS3CredentialsReferenceJSON, want: s3StageInvalidConfig},
 		{name: "uppercase bucket", endpoint: testBackupS3Endpoint, bucket: "Backups", prefix: "p", credentials: testBackupS3CredentialsReferenceJSON, want: s3StageInvalidConfig},
 		{name: "short bucket", endpoint: testBackupS3Endpoint, bucket: "ab", prefix: "p", credentials: testBackupS3CredentialsReferenceJSON, want: s3StageInvalidConfig},
 		{name: "prefix with space", endpoint: testBackupS3Endpoint, bucket: "backups", prefix: "a b", credentials: testBackupS3CredentialsReferenceJSON, want: s3StageInvalidConfig},
@@ -455,15 +475,19 @@ func TestParseBackupS3DestinationValidation(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, stage := parseBackupS3Destination(test.endpoint, test.bucket, test.prefix, test.credentials)
+			_, stage := parseBackupS3Destination(test.endpoint, test.region, test.bucket, test.prefix, test.credentials)
 			if stage != test.want {
 				t.Fatalf("stage = %q want %q", stage, test.want)
 			}
 		})
 	}
-	destination, stage := parseBackupS3Destination(testBackupS3Endpoint, testBackupS3Bucket, "", testBackupS3CredentialsReferenceJSON)
-	if stage != "" || destination.bucket != testBackupS3Bucket || destination.host != "s3.example.test" {
-		t.Fatalf("valid destination rejected: %#v stage=%q", destination, stage)
+	destination, stage := parseBackupS3Destination(testBackupS3Endpoint, "ap-east-1", testBackupS3Bucket, "/docker-app/", testBackupS3CredentialsReferenceJSON)
+	if stage != "" || !destination.secure || destination.region != "ap-east-1" || destination.bucket != testBackupS3Bucket || destination.host != "s3.example.test" || destination.prefix != "docker-app" {
+		t.Fatalf("valid https destination rejected: %#v stage=%q", destination, stage)
+	}
+	httpDest, stage := parseBackupS3Destination("http://192.168.1.10:9000/", "", testBackupS3Bucket, "", testBackupS3CredentialsReferenceJSON)
+	if stage != "" || httpDest.secure || httpDest.host != "192.168.1.10:9000" {
+		t.Fatalf("valid http destination rejected: %#v stage=%q", httpDest, stage)
 	}
 }
 
@@ -744,7 +768,7 @@ func TestCallBackupS3RequestValidation(t *testing.T) {
 		t.Fatalf("action err = %v", err)
 	}
 	payload, err := json.Marshal(map[string]any{
-		"action": backupS3ActionList, "agent_id": "agent-1", "app_id": "media",
+		"action": backupS3ActionUpload, "agent_id": "agent-1", "app_id": "bad id",
 		"endpoint": testBackupS3Endpoint, "bucket": testBackupS3Bucket,
 		"credentials_secret": testBackupS3CredentialsReferenceJSON,
 	})
@@ -754,9 +778,7 @@ func TestCallBackupS3RequestValidation(t *testing.T) {
 	if _, err := controller.Call(context.Background(), "generation-1", pluginCallBackupS3Name, []byte("{not-json")); err == nil || err.Error() != "backup-s3 payload is invalid" {
 		t.Fatalf("payload err = %v", err)
 	}
-	invalidApp := append([]byte(nil), payload...)
-	invalidApp = []byte(strings.Replace(string(invalidApp), `"app_id":"media"`, `"app_id":"bad id"`, 1))
-	if _, err := controller.Call(context.Background(), "generation-1", pluginCallBackupS3Name, invalidApp); err == nil || err.Error() != "backup-s3 app id is invalid" {
+	if _, err := controller.Call(context.Background(), "generation-1", pluginCallBackupS3Name, payload); err == nil || err.Error() != "backup-s3 app id is invalid" {
 		t.Fatalf("app id err = %v", err)
 	}
 	// An object name that escapes the destination prefix is rejected before
@@ -983,5 +1005,235 @@ func TestParseBackupS3Credentials(t *testing.T) {
 		if _, _, err := parseBackupS3Credentials([]byte(value)); err == nil {
 			t.Fatalf("%s accepted", name)
 		}
+	}
+}
+
+func TestCallBackupS3HTTPAndRegionPropagation(t *testing.T) {
+	root := t.TempDir()
+	source := &fakeScopedSecretSource{material: []byte(testBackupS3Material)}
+	controller := newBackupS3Controller(t, source, root)
+	stub := withBackupS3Stub(t, nil)
+
+	raw, err := callBackupS3Action(t, controller, backupS3ActionTest, map[string]any{
+		"app_id":   "",
+		"endpoint": "http://192.168.10.20:9000",
+		"region":   "ap-northeast-1",
+	})
+	if err != nil {
+		t.Fatalf("http test failed: %v", err)
+	}
+	var res struct {
+		OK     bool   `json:"ok"`
+		Secure bool   `json:"secure"`
+		Bucket string `json:"bucket"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil || !res.OK || res.Secure || res.Bucket != testBackupS3Bucket {
+		t.Fatalf("test result = %s err=%v", raw, err)
+	}
+	heads := stub.callsOf(http.MethodHead)
+	if len(heads) == 0 {
+		t.Fatalf("expected HEAD bucket call, got calls=%#v", stub.calls)
+	}
+	if heads[0].Scheme != "http" {
+		t.Fatalf("scheme = %q want http", heads[0].Scheme)
+	}
+	if !strings.Contains(heads[0].Authorization, "/ap-northeast-1/s3/aws4_request") {
+		t.Fatalf("region not propagated in SigV4 header: %q", heads[0].Authorization)
+	}
+}
+
+func TestCallBackupS3TestActionAndAccessDeniedFallback(t *testing.T) {
+	root := t.TempDir()
+	source := &fakeScopedSecretSource{material: []byte(testBackupS3Material)}
+	controller := newBackupS3Controller(t, source, root)
+
+	// HeadBucket AccessDenied falls back to prefix-scoped ListObjects and succeeds when ListObjects is permitted.
+	stub := withBackupS3Stub(t, func(s *stubS3Transport) { s.headBucketDenied = true })
+	raw, err := callBackupS3Action(t, controller, backupS3ActionTest, map[string]any{"app_id": ""})
+	if err != nil {
+		t.Fatalf("headBucketDenied fallback failed: %v", err)
+	}
+	if !strings.Contains(string(raw), `"ok":true`) {
+		t.Fatalf("fallback response = %s", raw)
+	}
+	if len(stub.callsOf(http.MethodHead)) == 0 || len(stub.callsOf(http.MethodGet)) == 0 {
+		t.Fatalf("expected HEAD then GET fallback, got %#v", stub.calls)
+	}
+
+	// Bucket missing fails with bucket-missing stage.
+	withBackupS3Stub(t, func(s *stubS3Transport) { s.bucketMissing = true })
+	if _, err := callBackupS3Action(t, controller, backupS3ActionTest, map[string]any{"app_id": ""}); err == nil ||
+		err.Error() != "backup-s3 test failed: destination bucket was not found" {
+		t.Fatalf("bucket missing err = %v", err)
+	}
+
+	// Full accessDenied fails with access-denied stage and leaks no credentials.
+	withBackupS3Stub(t, func(s *stubS3Transport) { s.accessDenied = true })
+	if _, err := callBackupS3Action(t, controller, backupS3ActionTest, map[string]any{"app_id": ""}); err == nil ||
+		err.Error() != "backup-s3 test failed: access was denied" ||
+		strings.Contains(err.Error(), testBackupS3SecretKey) {
+		t.Fatalf("access denied err = %v", err)
+	}
+
+	// Rejected credentials fail without leaking credentials.
+	withBackupS3Stub(t, func(s *stubS3Transport) { s.rejectCredentials = true })
+	if _, err := callBackupS3Action(t, controller, backupS3ActionTest, map[string]any{"app_id": ""}); err == nil ||
+		err.Error() != "backup-s3 test failed: credentials were rejected" ||
+		strings.Contains(err.Error(), testBackupS3SecretKey) {
+		t.Fatalf("reject creds err = %v", err)
+	}
+}
+
+func TestCallBackupS3PutMetaSyncAndDeleteMeta(t *testing.T) {
+	root := t.TempDir()
+	source := &fakeScopedSecretSource{material: []byte(testBackupS3Material)}
+	controller := newBackupS3Controller(t, source, root)
+	stub := withBackupS3Stub(t, nil)
+
+	artifactKey := "docker-app/media-20261022T080910Z.tar.zst"
+	artifactBytes := []byte("fake-zst-artifact-bytes")
+	digest := sha256.Sum256(artifactBytes)
+	digestHex := hex.EncodeToString(digest[:])
+
+	stub.mu.Lock()
+	stub.stored[artifactKey] = artifactBytes
+	// Add orphan artifact (no sidecar), orphan sidecar (no artifact), corrupt sidecar, and size-mismatched sidecar.
+	stub.stored["docker-app/orphan-20261022T080910Z.tar.zst"] = []byte("orphan")
+	stub.stored["docker-app/missing-art.tar.zst.meta.json"] = []byte(`{"version":1}`)
+	stub.stored["docker-app/corrupt.tar.zst"] = []byte("abc")
+	stub.stored["docker-app/corrupt.tar.zst.meta.json"] = []byte("{bad-json")
+	stub.stored["docker-app/mismatch.tar.zst"] = []byte("1234")
+	stub.stored["docker-app/mismatch.tar.zst.meta.json"] = []byte(fmt.Sprintf(
+		`{"version":1,"id":"mismatch.tar.zst","app_id":"media","origin_agent_id":"agent-1","created":"2026-10-22T08:09:10Z","size_bytes":999,"sha256":%q,"object_key":"docker-app/mismatch.tar.zst"}`,
+		digestHex,
+	))
+	stub.mu.Unlock()
+
+	// put-meta works without app_id and writes sidecar JSON.
+	meta := BackupSidecarMeta{
+		Version: 1, ID: "media-20261022T080910Z.tar.zst", AppID: "media", OriginAgentID: "agent-1",
+		Created: "2026-10-22T08:09:10Z", SizeBytes: int64(len(artifactBytes)), SHA256: digestHex,
+		Note: "升级前快照", ObjectKey: artifactKey,
+	}
+	if _, err := callBackupS3Action(t, controller, backupS3ActionPutMeta, map[string]any{
+		"app_id": "", "object_key": backupSidecarObjectKey(artifactKey), "meta": meta,
+	}); err != nil {
+		t.Fatalf("put-meta failed: %v", err)
+	}
+	if _, ok := stub.storedContent(backupSidecarObjectKey(artifactKey)); !ok {
+		t.Fatal("sidecar was not stored in S3")
+	}
+
+	// sync discovers the valid snapshot and skips the 4 bad/orphan entries.
+	raw, err := callBackupS3Action(t, controller, backupS3ActionSync, map[string]any{
+		"app_id": "", "repository_id": "primary",
+	})
+	if err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+	var syncRes struct {
+		Records []BackupRecord `json:"records"`
+		Skipped int            `json:"skipped"`
+	}
+	if err := json.Unmarshal(raw, &syncRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(syncRes.Records) != 1 || syncRes.Records[0].ID != meta.ID || syncRes.Records[0].Note != "升级前快照" || syncRes.Records[0].RepositoryID != "primary" {
+		t.Fatalf("sync records = %#v", syncRes.Records)
+	}
+	if syncRes.Skipped != 4 {
+		t.Fatalf("sync skipped = %d want 4", syncRes.Skipped)
+	}
+
+	// delete with delete_meta=true removes both artifact and sidecar without app_id.
+	if _, err := callBackupS3Action(t, controller, backupS3ActionDelete, map[string]any{
+		"app_id": "", "object_key": artifactKey, "delete_meta": true,
+	}); err != nil {
+		t.Fatalf("delete with meta failed: %v", err)
+	}
+	if _, exists := stub.storedContent(artifactKey); exists {
+		t.Fatal("artifact still stored after delete")
+	}
+	if _, exists := stub.storedContent(backupSidecarObjectKey(artifactKey)); exists {
+		t.Fatal("sidecar still stored after delete_meta=true")
+	}
+}
+
+func TestHostCapabilityRuntimeTestAndSyncS3Repository(t *testing.T) {
+	var stored backupStoreSnapshot
+	syncCalls := 0
+	testCalls := 0
+	client := hostCallFunc(func(_ context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+		switch call.Operation {
+		case "state.get":
+			if stored.Records == nil {
+				return copyHostResult(map[string]any{"found": false}, target)
+			}
+			return copyHostResult(map[string]any{"found": true, "value": stored}, target)
+		case "state.put":
+			var req struct {
+				Value json.RawMessage `json:"value"`
+			}
+			if err := json.Unmarshal(call.Payload, &req); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(req.Value, &stored); err != nil {
+				t.Fatal(err)
+			}
+			return copyHostResult(map[string]any{"stored": true}, target)
+		case pluginsdk.HostRuntimePluginCall:
+			req := decodePluginCallRequest(t, call)
+			payload := decodePluginCallInner(t, req)
+			if req.Name != pluginCallBackupS3Name {
+				t.Fatalf("unexpected plugin call %q", req.Name)
+			}
+			switch payload["action"] {
+			case backupS3ActionTest:
+				testCalls++
+				if payload["region"] != "us-east-1" || payload["endpoint"] != testBackupS3Endpoint {
+					t.Fatalf("test payload = %#v", payload)
+				}
+				return copyHostResult(map[string]any{"ok": true}, target)
+			case backupS3ActionSync:
+				syncCalls++
+				return copyHostResult(map[string]any{
+					"skipped": 2,
+					"records": []BackupRecord{{
+						ID: "media-20261022T080910Z.tar.zst", AppID: "media", OriginAgentID: "agent-9",
+						RepositoryID: "primary", ObjectKey: "docker-app/media-20261022T080910Z.tar.zst",
+						Created: "2026-10-22T08:09:10Z", SizeBytes: 4096, SHA256: backupRunTestSHA256, Note: "synced",
+					}},
+				}, target)
+			default:
+				t.Fatalf("unexpected backup-s3 action %v", payload["action"])
+			}
+		}
+		return nil
+	})
+	runtime := newHostCapabilityRuntime(client)
+	repo := backupRunTestRepo()
+
+	if err := runtime.TestS3Repository(context.Background(), "agent-1", repo); err != nil {
+		t.Fatalf("TestS3Repository err = %v", err)
+	}
+	if testCalls != 1 {
+		t.Fatalf("testCalls = %d", testCalls)
+	}
+
+	first, err := runtime.SyncS3Repository(context.Background(), "agent-1", repo)
+	if err != nil {
+		t.Fatalf("first SyncS3Repository err = %v", err)
+	}
+	if first.Added != 1 || first.Existing != 0 || first.Skipped != 2 || len(first.Records) != 1 {
+		t.Fatalf("first sync = %#v", first)
+	}
+
+	// Second sync is idempotent: Added=0, Existing=1, agent skipped count preserved.
+	second, err := runtime.SyncS3Repository(context.Background(), "agent-1", repo)
+	if err != nil {
+		t.Fatalf("second SyncS3Repository err = %v", err)
+	}
+	if second.Added != 0 || second.Existing != 1 || second.Skipped != 2 || syncCalls != 2 {
+		t.Fatalf("second sync = %#v syncCalls=%d", second, syncCalls)
 	}
 }

@@ -1,6 +1,7 @@
 package dockerapp
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -22,9 +24,9 @@ import (
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 )
 
-// Agent execution-face S3 backup destination I/O. The control plane persists
-// only a ScopedSecretReference string (backup.s3.credentials_secret); the
-// execution face resolves it through the scoped-secret Host transport and
+// Agent execution-face S3 backup repository I/O. The control plane persists
+// only a ScopedSecretReference string (backup.s3_repositories[].credentials_secret);
+// the execution face resolves it through the scoped-secret Host transport and
 // materializes credentials only inside ManagedSecretMaterial.WithBytes. The
 // transient copy is wiped when the callback returns, and no path forwards
 // endpoint free text, so credentials never reach config, state, logs, or call
@@ -35,15 +37,28 @@ const pluginCallBackupS3Name = "backup-s3"
 // backupSecretScope mirrors plugin.yaml's secret-scope:docker-app-backup grant.
 const backupSecretScope = "docker-app-backup"
 
-// backupS3SecretID names the scoped secret holding the S3 destination
-// credentials this plugin creates and rotates through the settings page.
-const backupS3SecretID = "backup-s3-credentials"
+const (
+	// backupS3SecretIDPrefix namespaces per-repository scoped secrets.
+	backupS3SecretIDPrefix = "backup-s3-"
+	// backupS3ProbeSecretID holds transient credentials during unsaved
+	// connection tests so plaintext credentials never cross plugin.call.
+	backupS3ProbeSecretID = "backup-s3-probe"
+)
+
+const (
+	backupSidecarSuffix   = ".meta.json"
+	backupSidecarVersion  = 1
+	backupSidecarMaxBytes = 16 << 10
+)
 
 const (
 	backupS3ActionUpload   = "upload"
 	backupS3ActionDownload = "download"
 	backupS3ActionDelete   = "delete"
 	backupS3ActionList     = "list"
+	backupS3ActionTest     = "test"
+	backupS3ActionPutMeta  = "put-meta"
+	backupS3ActionSync     = "sync"
 )
 
 // Failure stages. They are plugin-owned closed strings: server message bodies
@@ -81,6 +96,7 @@ var (
 const (
 	backupS3TransferTimeout = 15 * time.Minute
 	backupS3ControlTimeout  = 30 * time.Second
+	backupS3SyncTimeout     = 25 * time.Second
 	backupS3AbortTimeout    = 10 * time.Second
 	backupS3MaxListEntries  = 1024
 )
@@ -105,18 +121,65 @@ type ScopedSecretSource interface {
 	ScopedSecret(context.Context, pluginsdk.ScopedSecretRequest) (pluginsdk.ScopedSecretResponse, error)
 }
 
+func backupS3RepoSecretID(repoID string) string {
+	return backupS3SecretIDPrefix + strings.TrimSpace(repoID)
+}
+
+func backupSidecarObjectKey(artifactKey string) string {
+	return strings.TrimSpace(artifactKey) + backupSidecarSuffix
+}
+
+// BackupSidecarMeta is the lightweight self-describing metadata JSON written
+// alongside every uploaded .tar.zst artifact (<artifact_key>.meta.json) so S3
+// remote sync can rediscover snapshots independently of control-plane state.
+type BackupSidecarMeta struct {
+	Version       int    `json:"version"`
+	ID            string `json:"id"`
+	AppID         string `json:"app_id"`
+	OriginAgentID string `json:"origin_agent_id"`
+	Created       string `json:"created"`
+	SizeBytes     int64  `json:"size_bytes"`
+	SHA256        string `json:"sha256"`
+	Note          string `json:"note,omitempty"`
+	ObjectKey     string `json:"object_key"`
+}
+
+func (meta BackupSidecarMeta) Validate() error {
+	if meta.Version != backupSidecarVersion {
+		return ErrBackupRecordInvalid
+	}
+	if !boundedText(meta.ID, 160) || !validID(meta.AppID) || !validAgentID(meta.OriginAgentID) {
+		return ErrBackupRecordInvalid
+	}
+	if _, err := time.Parse(time.RFC3339, meta.Created); err != nil {
+		return ErrBackupRecordInvalid
+	}
+	if meta.SizeBytes <= 0 || !sha256Hex(meta.SHA256) {
+		return ErrBackupRecordInvalid
+	}
+	if !validBackupNote(meta.Note) || !safeBackupObjectKey(meta.ObjectKey) {
+		return ErrBackupRecordInvalid
+	}
+	return nil
+}
+
 type backupS3CallRequest struct {
-	Action            string `json:"action"`
-	AgentID           string `json:"agent_id"`
-	AppID             string `json:"app_id"`
-	WorkDir           string `json:"workdir"`
-	Endpoint          string `json:"endpoint"`
-	Bucket            string `json:"bucket"`
-	Prefix            string `json:"prefix"`
-	CredentialsSecret string `json:"credentials_secret"`
-	Object            string `json:"object"`
-	Path              string `json:"path"`
-	SHA256            string `json:"sha256"`
+	Action            string             `json:"action"`
+	AgentID           string             `json:"agent_id"`
+	AppID             string             `json:"app_id,omitempty"`
+	WorkDir           string             `json:"workdir,omitempty"`
+	RepositoryID      string             `json:"repository_id,omitempty"`
+	Endpoint          string             `json:"endpoint"`
+	Region            string             `json:"region,omitempty"`
+	Bucket            string             `json:"bucket"`
+	Prefix            string             `json:"prefix,omitempty"`
+	CredentialsSecret string             `json:"credentials_secret"`
+	Object            string             `json:"object,omitempty"`
+	ObjectKey         string             `json:"object_key,omitempty"`
+	DeleteMeta        bool               `json:"delete_meta,omitempty"`
+	Path              string             `json:"path,omitempty"`
+	SHA256            string             `json:"sha256,omitempty"`
+	Meta              *BackupSidecarMeta `json:"meta,omitempty"`
 }
 
 type backupS3ObjectEntry struct {
@@ -127,14 +190,18 @@ type backupS3ObjectEntry struct {
 
 type backupS3Destination struct {
 	host      string
+	secure    bool
+	region    string
 	bucket    string
 	prefix    string
 	reference pluginsdk.ScopedSecretReference
 }
 
-// callBackupS3 is the Agent execution-face entry for S3 destination I/O. The
+// callBackupS3 is the Agent execution-face entry for S3 repository I/O. The
 // request carries the destination parameters (only reference strings, never
 // material) and one operation; local file paths are workspace-relative.
+// Repository- and object-level operations (test, list, put-meta, delete, sync)
+// do not require AppID.
 func (controller *Controller) callBackupS3(ctx context.Context, payload []byte) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -143,16 +210,17 @@ func (controller *Controller) callBackupS3(ctx context.Context, payload []byte) 
 	if err := json.Unmarshal(payload, &request); err != nil {
 		return nil, errors.New("backup-s3 payload is invalid")
 	}
-	if !validID(request.AppID) {
-		return nil, errors.New("backup-s3 app id is invalid")
-	}
 	action := strings.TrimSpace(request.Action)
 	switch action {
-	case backupS3ActionUpload, backupS3ActionDownload, backupS3ActionDelete, backupS3ActionList:
+	case backupS3ActionUpload, backupS3ActionDownload:
+		if !validID(request.AppID) {
+			return nil, errors.New("backup-s3 app id is invalid")
+		}
+	case backupS3ActionDelete, backupS3ActionList, backupS3ActionTest, backupS3ActionPutMeta, backupS3ActionSync:
 	default:
 		return nil, fmt.Errorf("backup-s3 action %q is unknown", action)
 	}
-	destination, stage := parseBackupS3Destination(request.Endpoint, request.Bucket, request.Prefix, request.CredentialsSecret)
+	destination, stage := parseBackupS3Destination(request.Endpoint, request.Region, request.Bucket, request.Prefix, request.CredentialsSecret)
 	if stage != "" {
 		switch stage {
 		case s3StageUnconfigured:
@@ -170,6 +238,12 @@ func (controller *Controller) callBackupS3(ctx context.Context, payload []byte) 
 		return controller.backupS3Download(ctx, destination, request)
 	case backupS3ActionDelete:
 		return controller.backupS3Delete(ctx, destination, request)
+	case backupS3ActionTest:
+		return controller.backupS3Test(ctx, destination)
+	case backupS3ActionPutMeta:
+		return controller.backupS3PutMeta(ctx, destination, request)
+	case backupS3ActionSync:
+		return controller.backupS3Sync(ctx, destination, request)
 	default:
 		return controller.backupS3List(ctx, destination, request)
 	}
@@ -178,7 +252,7 @@ func (controller *Controller) callBackupS3(ctx context.Context, payload []byte) 
 // parseBackupS3Destination validates the destination wire fields. An empty
 // endpoint or bucket is the explicit "not configured" gate; an empty
 // credentials reference is the explicit "credentials missing" gate.
-func parseBackupS3Destination(endpoint, bucket, prefix, credentials string) (backupS3Destination, string) {
+func parseBackupS3Destination(endpoint, region, bucket, prefix, credentials string) (backupS3Destination, string) {
 	endpoint = strings.TrimSpace(endpoint)
 	bucket = strings.TrimSpace(bucket)
 	if endpoint == "" || bucket == "" {
@@ -187,35 +261,52 @@ func parseBackupS3Destination(endpoint, bucket, prefix, credentials string) (bac
 	if strings.TrimSpace(credentials) == "" {
 		return backupS3Destination{}, s3StageMissingCredential
 	}
-	host, ok := backupS3EndpointHost(endpoint)
+	host, secure, ok := backupS3EndpointHost(endpoint)
 	if !ok {
 		return backupS3Destination{}, s3StageInvalidEndpoint
 	}
-	prefix = strings.TrimSpace(prefix)
-	if !backupS3BucketPattern.MatchString(bucket) || (prefix != "" && !backupS3PrefixPattern.MatchString(prefix)) {
+	region = strings.TrimSpace(region)
+	if region != "" && !backupS3RegionPattern.MatchString(region) {
+		return backupS3Destination{}, s3StageInvalidConfig
+	}
+	prefix = strings.Trim(strings.TrimSpace(prefix), "/")
+	if !backupS3BucketPattern.MatchString(bucket) || validateBackupS3Prefix(prefix) != nil {
 		return backupS3Destination{}, s3StageInvalidConfig
 	}
 	reference, ok := decodeBackupS3Reference(credentials)
 	if !ok {
 		return backupS3Destination{}, s3StageInvalidCredential
 	}
-	return backupS3Destination{host: host, bucket: bucket, prefix: prefix, reference: reference}, ""
+	return backupS3Destination{
+		host: host, secure: secure, region: region,
+		bucket: bucket, prefix: prefix, reference: reference,
+	}, ""
 }
 
-// backupS3EndpointHost accepts https endpoints without user, query, fragment,
-// or base path; the returned host is the minio endpoint (host[:port]).
-func backupS3EndpointHost(endpoint string) (string, bool) {
+// backupS3EndpointHost accepts https:// and plaintext http:// endpoints without
+// user, query, fragment, or base path; the returned host is the minio endpoint
+// (host[:port]) and secure reflects the scheme.
+func backupS3EndpointHost(endpoint string) (string, bool, bool) {
 	parsed, err := url.Parse(endpoint)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
-		return "", false
+	if err != nil || parsed.Host == "" {
+		return "", false, false
+	}
+	var secure bool
+	switch parsed.Scheme {
+	case "https":
+		secure = true
+	case "http":
+		secure = false
+	default:
+		return "", false, false
 	}
 	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Opaque != "" {
-		return "", false
+		return "", false, false
 	}
-	if path := strings.TrimSuffix(parsed.Path, "/"); path != "" {
-		return "", false
+	if p := strings.TrimSuffix(parsed.Path, "/"); p != "" {
+		return "", false, false
 	}
-	return parsed.Host, true
+	return parsed.Host, secure, true
 }
 
 // decodeBackupS3Reference accepts a JSON-encoded ScopedSecretReference bound
@@ -229,6 +320,46 @@ func decodeBackupS3Reference(credentials string) (pluginsdk.ScopedSecretReferenc
 		return pluginsdk.ScopedSecretReference{}, false
 	}
 	return reference, true
+}
+
+func (controller *Controller) backupS3Test(ctx context.Context, destination backupS3Destination) ([]byte, error) {
+	listPrefix := destination.prefix
+	if listPrefix != "" {
+		listPrefix += "/"
+	}
+	stage := controller.withBackupS3Client(ctx, destination, backupS3ControlTimeout, func(opCtx context.Context, client *minio.Client) string {
+		exists, err := client.BucketExists(opCtx, destination.bucket)
+		if err == nil {
+			if !exists {
+				return s3StageBucketMissing
+			}
+			return ""
+		}
+		classified := classifyBackupS3Error(err)
+		if classified != s3StageAccessDenied {
+			return classified
+		}
+		// Some IAM policies deny HeadBucket while permitting prefix-scoped
+		// ListObjectsV2. Probe a single key under prefix before rejecting.
+		listCtx, cancel := context.WithCancel(opCtx)
+		defer cancel()
+		for object := range client.ListObjects(listCtx, destination.bucket, minio.ListObjectsOptions{Prefix: listPrefix, MaxKeys: 1}) {
+			if object.Err != nil {
+				return classifyBackupS3Error(object.Err)
+			}
+			cancel()
+			break
+		}
+		return ""
+	})
+	if stage != "" {
+		return nil, backupS3Failure(backupS3ActionTest, stage)
+	}
+	return json.Marshal(map[string]any{
+		"ok":     true,
+		"secure": destination.secure,
+		"bucket": destination.bucket,
+	})
 }
 
 func (controller *Controller) backupS3Upload(ctx context.Context, destination backupS3Destination, request backupS3CallRequest) ([]byte, error) {
@@ -249,8 +380,8 @@ func (controller *Controller) backupS3Upload(ctx context.Context, destination ba
 		return nil, backupS3Failure(backupS3ActionUpload, s3StageLocalFile)
 	}
 	defer file.Close()
-	stage := controller.withBackupS3Client(ctx, destination, backupS3TransferTimeout, func(client *minio.Client) string {
-		return backupS3PutObject(ctx, minio.Core{Client: client}, file, info.Size(), destination.bucket, key)
+	stage := controller.withBackupS3Client(ctx, destination, backupS3TransferTimeout, func(opCtx context.Context, client *minio.Client) string {
+		return backupS3PutObject(opCtx, minio.Core{Client: client}, file, info.Size(), destination.bucket, key)
 	})
 	if stage != "" {
 		return nil, backupS3Failure(backupS3ActionUpload, stage)
@@ -260,6 +391,34 @@ func (controller *Controller) backupS3Upload(ctx context.Context, destination ba
 		return nil, backupS3Failure(backupS3ActionUpload, s3StageFailed)
 	}
 	return json.Marshal(map[string]any{"accepted": true, "object": key, "size": size, "sha256": digest})
+}
+
+func (controller *Controller) backupS3PutMeta(ctx context.Context, destination backupS3Destination, request backupS3CallRequest) ([]byte, error) {
+	if request.Meta == nil || request.Meta.Validate() != nil {
+		return nil, backupS3Failure(backupS3ActionPutMeta, s3StageInvalidConfig)
+	}
+	key, ok := resolveBackupS3Key(destination.prefix, request.ObjectKey, request.Object)
+	if !ok {
+		key = backupSidecarObjectKey(request.Meta.ObjectKey)
+		ok = safeBackupObjectKey(key)
+	}
+	if !ok || !strings.HasSuffix(key, backupSidecarSuffix) {
+		return nil, backupS3Failure(backupS3ActionPutMeta, s3StageInvalidConfig)
+	}
+	encoded, err := json.Marshal(request.Meta)
+	if err != nil || len(encoded) > backupSidecarMaxBytes {
+		return nil, backupS3Failure(backupS3ActionPutMeta, s3StageInvalidConfig)
+	}
+	stage := controller.withBackupS3Client(ctx, destination, backupS3ControlTimeout, func(opCtx context.Context, client *minio.Client) string {
+		if _, err := client.PutObject(opCtx, destination.bucket, key, bytes.NewReader(encoded), int64(len(encoded)), minio.PutObjectOptions{ContentType: "application/json"}); err != nil {
+			return classifyBackupS3Error(err)
+		}
+		return ""
+	})
+	if stage != "" {
+		return nil, backupS3Failure(backupS3ActionPutMeta, stage)
+	}
+	return json.Marshal(map[string]any{"accepted": true, "object": key})
 }
 
 // backupS3PutObject stores one artifact. Files above the part size upload as
@@ -302,7 +461,7 @@ func backupS3PutObject(ctx context.Context, core minio.Core, file *os.File, size
 }
 
 func (controller *Controller) backupS3Download(ctx context.Context, destination backupS3Destination, request backupS3CallRequest) ([]byte, error) {
-	key, ok := backupS3ObjectKey(destination.prefix, request.Object)
+	key, ok := resolveBackupS3Key(destination.prefix, request.ObjectKey, request.Object)
 	if !ok {
 		return nil, backupS3Failure(backupS3ActionDownload, s3StageInvalidConfig)
 	}
@@ -316,8 +475,8 @@ func (controller *Controller) backupS3Download(ctx context.Context, destination 
 	}
 	var digest string
 	var size int64
-	stage := controller.withBackupS3Client(ctx, destination, backupS3TransferTimeout, func(client *minio.Client) string {
-		return backupS3FetchObject(ctx, minio.Core{Client: client}, destination.bucket, key, resolved, expected, &digest, &size)
+	stage := controller.withBackupS3Client(ctx, destination, backupS3TransferTimeout, func(opCtx context.Context, client *minio.Client) string {
+		return backupS3FetchObject(opCtx, minio.Core{Client: client}, destination.bucket, key, resolved, expected, &digest, &size)
 	})
 	if stage != "" {
 		return nil, backupS3Failure(backupS3ActionDownload, stage)
@@ -374,13 +533,25 @@ func backupS3FetchObject(ctx context.Context, core minio.Core, bucket, key, reso
 }
 
 func (controller *Controller) backupS3Delete(ctx context.Context, destination backupS3Destination, request backupS3CallRequest) ([]byte, error) {
-	key, ok := backupS3ObjectKey(destination.prefix, request.Object)
+	key, ok := resolveBackupS3Key(destination.prefix, request.ObjectKey, request.Object)
 	if !ok {
 		return nil, backupS3Failure(backupS3ActionDelete, s3StageInvalidConfig)
 	}
-	stage := controller.withBackupS3Client(ctx, destination, backupS3ControlTimeout, func(client *minio.Client) string {
-		if err := client.RemoveObject(ctx, destination.bucket, key, minio.RemoveObjectOptions{}); err != nil {
-			return classifyBackupS3Error(err)
+	stage := controller.withBackupS3Client(ctx, destination, backupS3ControlTimeout, func(opCtx context.Context, client *minio.Client) string {
+		if err := client.RemoveObject(opCtx, destination.bucket, key, minio.RemoveObjectOptions{}); err != nil {
+			classified := classifyBackupS3Error(err)
+			if classified != s3StageObjectMissing {
+				return classified
+			}
+		}
+		if request.DeleteMeta && !strings.HasSuffix(key, backupSidecarSuffix) {
+			metaKey := backupSidecarObjectKey(key)
+			if err := client.RemoveObject(opCtx, destination.bucket, metaKey, minio.RemoveObjectOptions{}); err != nil {
+				classified := classifyBackupS3Error(err)
+				if classified != s3StageObjectMissing {
+					return classified
+				}
+			}
 		}
 		return ""
 	})
@@ -390,14 +561,14 @@ func (controller *Controller) backupS3Delete(ctx context.Context, destination ba
 	return json.Marshal(map[string]any{"accepted": true, "object": key})
 }
 
-func (controller *Controller) backupS3List(ctx context.Context, destination backupS3Destination, request backupS3CallRequest) ([]byte, error) {
+func (controller *Controller) backupS3List(ctx context.Context, destination backupS3Destination, _ backupS3CallRequest) ([]byte, error) {
 	prefix := destination.prefix
 	if prefix != "" {
 		prefix += "/"
 	}
 	entries := []backupS3ObjectEntry{}
-	stage := controller.withBackupS3Client(ctx, destination, backupS3ControlTimeout, func(client *minio.Client) string {
-		for object := range client.ListObjects(ctx, destination.bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
+	stage := controller.withBackupS3Client(ctx, destination, backupS3ControlTimeout, func(opCtx context.Context, client *minio.Client) string {
+		for object := range client.ListObjects(opCtx, destination.bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
 			if object.Err != nil {
 				return classifyBackupS3Error(object.Err)
 			}
@@ -417,12 +588,121 @@ func (controller *Controller) backupS3List(ctx context.Context, destination back
 	return json.Marshal(map[string]any{"objects": entries})
 }
 
+func (controller *Controller) backupS3Sync(ctx context.Context, destination backupS3Destination, request backupS3CallRequest) ([]byte, error) {
+	repoID := strings.TrimSpace(request.RepositoryID)
+	if repoID != "" && !validBackupRepoID(repoID) {
+		return nil, backupS3Failure(backupS3ActionSync, s3StageInvalidConfig)
+	}
+	prefix := destination.prefix
+	if prefix != "" {
+		prefix += "/"
+	}
+	records := []BackupRecord{}
+	skipped := 0
+	stage := controller.withBackupS3Client(ctx, destination, backupS3SyncTimeout, func(opCtx context.Context, client *minio.Client) string {
+		artifacts := map[string]int64{}
+		sidecars := map[string]int64{}
+		listed := 0
+		for object := range client.ListObjects(opCtx, destination.bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
+			if object.Err != nil {
+				return classifyBackupS3Error(object.Err)
+			}
+			listed++
+			switch {
+			case strings.HasSuffix(object.Key, backupSidecarSuffix):
+				sidecars[object.Key] = object.Size
+			case strings.HasSuffix(object.Key, backupArtifactSuffix):
+				artifacts[object.Key] = object.Size
+			}
+			if listed >= backupS3MaxListEntries {
+				break
+			}
+		}
+		sidecarKeys := make([]string, 0, len(sidecars))
+		for key := range sidecars {
+			sidecarKeys = append(sidecarKeys, key)
+		}
+		sort.Strings(sidecarKeys)
+		matchedArtifacts := make(map[string]struct{}, len(sidecarKeys))
+		core := minio.Core{Client: client}
+		for _, sidecarKey := range sidecarKeys {
+			artifactKey := strings.TrimSuffix(sidecarKey, backupSidecarSuffix)
+			artifactSize, hasArtifact := artifacts[artifactKey]
+			if !hasArtifact || !strings.HasSuffix(artifactKey, backupArtifactSuffix) {
+				skipped++
+				continue
+			}
+			matchedArtifacts[artifactKey] = struct{}{}
+			if len(records) >= MaxBackupRecords {
+				skipped++
+				continue
+			}
+			if sidecars[sidecarKey] <= 0 || sidecars[sidecarKey] > backupSidecarMaxBytes {
+				skipped++
+				continue
+			}
+			meta, ok := fetchBackupS3Sidecar(opCtx, core, destination.bucket, sidecarKey)
+			if !ok {
+				skipped++
+				continue
+			}
+			if meta.Validate() != nil || meta.SizeBytes != artifactSize || strings.TrimPrefix(meta.ObjectKey, "/") != artifactKey {
+				skipped++
+				continue
+			}
+			record := BackupRecord{
+				ID:            strings.TrimSpace(meta.ID),
+				AppID:         strings.TrimSpace(meta.AppID),
+				OriginAgentID: strings.TrimSpace(meta.OriginAgentID),
+				RepositoryID:  repoID,
+				ObjectKey:     artifactKey,
+				Created:       strings.TrimSpace(meta.Created),
+				SizeBytes:     meta.SizeBytes,
+				SHA256:        strings.ToLower(strings.TrimSpace(meta.SHA256)),
+				Note:          strings.TrimSpace(meta.Note),
+			}
+			if repoID != "" && record.Validate() != nil {
+				skipped++
+				continue
+			}
+			records = append(records, record)
+		}
+		for artifactKey := range artifacts {
+			if _, matched := matchedArtifacts[artifactKey]; !matched {
+				skipped++
+			}
+		}
+		return ""
+	})
+	if stage != "" {
+		return nil, backupS3Failure(backupS3ActionSync, stage)
+	}
+	return json.Marshal(map[string]any{"records": records, "skipped": skipped})
+}
+
+func fetchBackupS3Sidecar(ctx context.Context, core minio.Core, bucket, key string) (BackupSidecarMeta, bool) {
+	reader, _, _, err := core.GetObject(ctx, bucket, key, minio.GetObjectOptions{})
+	if err != nil {
+		return BackupSidecarMeta{}, false
+	}
+	defer reader.Close()
+	raw, err := io.ReadAll(io.LimitReader(reader, backupSidecarMaxBytes+1))
+	if err != nil || len(raw) == 0 || len(raw) > backupSidecarMaxBytes {
+		return BackupSidecarMeta{}, false
+	}
+	var meta BackupSidecarMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return BackupSidecarMeta{}, false
+	}
+	return meta, true
+}
+
 // withBackupS3Client resolves the destination credentials through the scoped
 // secret transport and runs the operation with a transiently materialized
 // client. Credentials exist only inside the WithBytes callback: the transient
 // copy is wiped when it returns and nothing derived from it is retained,
 // logged, or returned.
-func (controller *Controller) withBackupS3Client(ctx context.Context, destination backupS3Destination, timeout time.Duration, run func(*minio.Client) string) string {
+func (controller *Controller) withBackupS3Client(ctx context.Context, destination backupS3Destination, timeout time.Duration, run func(context.Context, *minio.Client) string) string {
 	if controller == nil || controller.backupSecrets == nil {
 		return s3StageUnavailable
 	}
@@ -445,7 +725,10 @@ func (controller *Controller) withBackupS3Client(ctx context.Context, destinatio
 			return nil
 		}
 		client, clientErr := minio.New(destination.host, &minio.Options{
-			Creds: credentials.NewStaticV4(accessKey, secretKey, ""), Secure: true, Transport: backupS3HTTPTransport,
+			Creds:     credentials.NewStaticV4(accessKey, secretKey, ""),
+			Secure:    destination.secure,
+			Region:    destination.region,
+			Transport: backupS3HTTPTransport,
 			// S3-compatible endpoints differ in virtual-host wildcard support;
 			// path-style addressing works uniformly across them.
 			BucketLookup: minio.BucketLookupPath,
@@ -454,12 +737,99 @@ func (controller *Controller) withBackupS3Client(ctx context.Context, destinatio
 			stage = s3StageInvalidEndpoint
 			return nil
 		}
-		stage = run(client)
+		stage = run(opCtx, client)
 		return nil
 	}); err != nil {
 		return s3StageInvalidCredential
 	}
 	return stage
+}
+
+// TestS3Repository verifies reachability, bucket existence, and credentials of
+// one S3 repository via a selected online Agent. Only scoped secret references
+// travel across plugin.call.
+func (runtime *hostCapabilityRuntime) TestS3Repository(ctx context.Context, agentID string, repo BackupS3Repository) error {
+	if runtime == nil || runtime.client == nil {
+		return ErrTypedHandlesUnavailable
+	}
+	agentID = strings.TrimSpace(agentID)
+	if !validAgentID(agentID) {
+		return ErrAgentOffline
+	}
+	repo = repo.Normalized()
+	if !repo.Configured() {
+		return ErrBackupS3Unconfigured
+	}
+	if !repo.CredentialsConfigured() {
+		return ErrBackupS3CredentialsMissing
+	}
+	payload := map[string]any{
+		"action":             backupS3ActionTest,
+		"agent_id":           agentID,
+		"endpoint":           repo.Endpoint,
+		"region":             repo.Region,
+		"bucket":             repo.Bucket,
+		"prefix":             repo.Prefix,
+		"credentials_secret": repo.CredentialsSecret,
+	}
+	var result struct {
+		OK bool `json:"ok"`
+	}
+	if err := runtime.pluginCall(ctx, agentID, pluginCallBackupS3Name, payload, &result); err != nil {
+		return err
+	}
+	if !result.OK {
+		return ErrTypedHandlesUnavailable
+	}
+	return nil
+}
+
+// SyncS3Repository scans one S3 repository via a selected online Agent,
+// validates remote .meta.json sidecar records, and idempotently merges newly
+// discovered snapshots into the local backups store.
+func (runtime *hostCapabilityRuntime) SyncS3Repository(ctx context.Context, agentID string, repo BackupS3Repository) (BackupSyncResult, error) {
+	if runtime == nil || runtime.client == nil || runtime.backups == nil {
+		return BackupSyncResult{}, ErrTypedHandlesUnavailable
+	}
+	agentID = strings.TrimSpace(agentID)
+	if !validAgentID(agentID) {
+		return BackupSyncResult{}, ErrAgentOffline
+	}
+	repo = repo.Normalized()
+	if !validBackupRepoID(repo.ID) || !repo.Configured() {
+		return BackupSyncResult{}, ErrBackupS3Unconfigured
+	}
+	if !repo.CredentialsConfigured() {
+		return BackupSyncResult{}, ErrBackupS3CredentialsMissing
+	}
+	payload := map[string]any{
+		"action":             backupS3ActionSync,
+		"agent_id":           agentID,
+		"repository_id":      repo.ID,
+		"endpoint":           repo.Endpoint,
+		"region":             repo.Region,
+		"bucket":             repo.Bucket,
+		"prefix":             repo.Prefix,
+		"credentials_secret": repo.CredentialsSecret,
+	}
+	var agentResult struct {
+		Records []BackupRecord `json:"records"`
+		Skipped int            `json:"skipped"`
+	}
+	if err := runtime.pluginCall(ctx, agentID, pluginCallBackupS3Name, payload, &agentResult); err != nil {
+		return BackupSyncResult{}, err
+	}
+	candidates := make([]BackupRecord, 0, len(agentResult.Records))
+	for _, record := range agentResult.Records {
+		record.RepositoryID = repo.ID
+		candidates = append(candidates, record)
+	}
+	merged, err := runtime.backups.UpsertMany(ctx, candidates)
+	if err != nil {
+		return BackupSyncResult{}, err
+	}
+	merged.Skipped += agentResult.Skipped
+	return merged, nil
 }
 
 // backupS3SecretRequest binds the read to the live lifecycle generation; the
@@ -503,6 +873,18 @@ func parseBackupS3Credentials(value []byte) (string, string, error) {
 		return "", "", errors.New("scoped secret material fields are invalid")
 	}
 	return accessKey, secretKey, nil
+}
+
+// resolveBackupS3Key prefers an explicit full ObjectKey when provided, and
+// otherwise joins destination prefix with a validated relative object name.
+func resolveBackupS3Key(prefix, objectKey, object string) (string, bool) {
+	if trimmed := strings.TrimSpace(objectKey); trimmed != "" {
+		if !safeBackupObjectKey(trimmed) {
+			return "", false
+		}
+		return trimmed, true
+	}
+	return backupS3ObjectKey(prefix, object)
 }
 
 // backupS3ObjectKey joins the configured prefix with one validated object

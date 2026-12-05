@@ -28,16 +28,21 @@ const backupRunTestCompose = `services:
       - configs/app:/etc/configs
 `
 
-func backupRunTestSettings(s3 bool, node bool) BackupSettings {
-	settings := BackupSettings{}
-	if s3 {
-		settings.S3 = BackupS3Settings{
-			Endpoint: testBackupS3Endpoint, Bucket: testBackupS3Bucket, Prefix: testBackupS3Prefix,
-			CredentialsSecret: testBackupS3CredentialsReferenceJSON,
-		}
+func backupRunTestRepo() BackupS3Repository {
+	return BackupS3Repository{
+		ID:                "primary",
+		Name:              "主仓库",
+		Endpoint:          testBackupS3Endpoint,
+		Region:            "us-east-1",
+		Bucket:            testBackupS3Bucket,
+		Prefix:            testBackupS3Prefix,
+		CredentialsSecret: testBackupS3CredentialsReferenceJSON,
+		IsDefault:         true,
 	}
-	settings.Node.Enabled = node
-	return settings
+}
+
+func backupRunTestSettings() BackupSettings {
+	return BackupSettings{S3Repositories: []BackupS3Repository{backupRunTestRepo()}}
 }
 
 // backupRunStub stands in for the Host transport: it serves the plugin calls
@@ -55,6 +60,8 @@ type backupRunStub struct {
 	discardPayloads []string
 	uploadPayloads  []map[string]any
 	failUpload      error
+	putMetaPayloads []map[string]any
+	failPutMeta     error
 	deletePayloads  []map[string]any
 	failDelete      error
 	failPut         error
@@ -158,6 +165,13 @@ func (stub *backupRunStub) call(_ context.Context, call pluginsdk.HostRuntimeCal
 					"accepted": true, "object": testBackupS3Prefix + "/" + object,
 					"size": 4096, "sha256": backupRunTestSHA256,
 				}, target)
+			case backupS3ActionPutMeta:
+				stub.putMetaPayloads = append(stub.putMetaPayloads, payload)
+				if stub.failPutMeta != nil {
+					return stub.failPutMeta
+				}
+				objectKey, _ := payload["object_key"].(string)
+				return copyHostResult(map[string]any{"accepted": true, "object": objectKey}, target)
 			case backupS3ActionDelete:
 				stub.deletePayloads = append(stub.deletePayloads, payload)
 				if stub.failDelete != nil {
@@ -207,14 +221,14 @@ func backupRunTestApp(compose string) []App {
 
 func TestRunBackupRejectsUnconfiguredDestination(t *testing.T) {
 	tests := []struct {
-		name     string
-		settings BackupSettings
+		name string
+		repo BackupS3Repository
+		want error
 	}{
-		{name: "empty", settings: BackupSettings{}},
-		{name: "endpoint only", settings: BackupSettings{S3: BackupS3Settings{Endpoint: testBackupS3Endpoint}}},
-		{name: "bucket only", settings: BackupSettings{S3: BackupS3Settings{Bucket: testBackupS3Bucket}}},
-		{name: "credentials only", settings: BackupSettings{S3: BackupS3Settings{CredentialsSecret: testBackupS3CredentialsReferenceJSON}}},
-		{name: "node disabled", settings: backupRunTestSettings(false, false)},
+		{name: "empty", repo: BackupS3Repository{}, want: ErrBackupDestinationUnconfigured},
+		{name: "endpoint only", repo: BackupS3Repository{ID: "r1", Endpoint: testBackupS3Endpoint}, want: ErrBackupDestinationUnconfigured},
+		{name: "bucket only", repo: BackupS3Repository{ID: "r1", Bucket: testBackupS3Bucket}, want: ErrBackupDestinationUnconfigured},
+		{name: "missing credentials", repo: BackupS3Repository{ID: "r1", Name: "R1", Endpoint: testBackupS3Endpoint, Bucket: testBackupS3Bucket}, want: ErrBackupS3CredentialsMissing},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -222,9 +236,9 @@ func TestRunBackupRejectsUnconfiguredDestination(t *testing.T) {
 				t.Fatal("unconfigured destination still dispatched to the host")
 				return nil
 			}))
-			record, err := runtime.RunBackup(context.Background(), "media", test.settings, "", "")
-			if !errors.Is(err, ErrBackupDestinationUnconfigured) {
-				t.Fatalf("err = %v want %v", err, ErrBackupDestinationUnconfigured)
+			record, err := runtime.RunBackup(context.Background(), "media", test.repo, "")
+			if !errors.Is(err, test.want) {
+				t.Fatalf("err = %v want %v", err, test.want)
 			}
 			if record != (BackupRecord{}) {
 				t.Fatalf("record = %#v", record)
@@ -235,20 +249,23 @@ func TestRunBackupRejectsUnconfiguredDestination(t *testing.T) {
 
 func TestRunBackupGatesUnknownAppAndInvalidInput(t *testing.T) {
 	runtime, stub := newBackupRunRuntime(t, backupRunTestApp(backupRunTestCompose))
-	if _, err := runtime.RunBackup(context.Background(), "other", backupRunTestSettings(true, false), "", ""); !errors.Is(err, ErrBackupRunAppUnknown) {
+	if _, err := runtime.RunBackup(context.Background(), "other", backupRunTestRepo(), ""); !errors.Is(err, ErrBackupRunAppUnknown) {
 		t.Fatalf("unknown app err = %v", err)
 	}
-	if _, err := runtime.RunBackup(context.Background(), "Bad_ID", backupRunTestSettings(true, false), "", ""); err == nil || !strings.Contains(err.Error(), backupRunStageAppInvalid) {
+	if _, err := runtime.RunBackup(context.Background(), "Bad_ID", backupRunTestRepo(), ""); err == nil || !strings.Contains(err.Error(), backupRunStageAppInvalid) {
 		t.Fatalf("invalid app id err = %v", err)
+	}
+	if _, err := runtime.RunBackup(context.Background(), "media", backupRunTestRepo(), strings.Repeat("a", MaxBackupNoteLength+1)); err == nil || !strings.Contains(err.Error(), backupRunStageNoteInvalid) {
+		t.Fatalf("long note err = %v", err)
 	}
 	if len(stub.volumeSpecs) != 0 || len(stub.packPayloads) != 0 || stub.putCount != 0 {
 		t.Fatalf("gates dispatched work: volumes=%v packs=%d puts=%d", stub.volumeSpecs, len(stub.packPayloads), stub.putCount)
 	}
 }
 
-func TestRunBackupSuccessUploadsAndStoresRecord(t *testing.T) {
+func TestRunBackupSuccessUploadsArtifactAndSidecarThenCleansLocal(t *testing.T) {
 	runtime, stub := newBackupRunRuntime(t, backupRunTestApp(backupRunTestCompose))
-	record, err := runtime.RunBackup(context.Background(), "media", backupRunTestSettings(true, false), "", "")
+	record, err := runtime.RunBackup(context.Background(), "media", backupRunTestRepo(), "升级前快照")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,24 +302,33 @@ func TestRunBackupSuccessUploadsAndStoresRecord(t *testing.T) {
 	if volume, _ := volumes[0].(map[string]any); volume["staged"] != "configs_app" || volume["spec"] != "configs/app" {
 		t.Fatalf("pack bind volume = %#v", volumes[0])
 	}
-	// Upload carries the destination parameters and the packed artifact.
+	// Upload carries the repository parameters and the packed artifact.
 	if len(stub.uploadPayloads) != 1 {
 		t.Fatalf("upload payloads = %d", len(stub.uploadPayloads))
 	}
 	upload := stub.uploadPayloads[0]
-	if upload["endpoint"] != testBackupS3Endpoint || upload["bucket"] != testBackupS3Bucket ||
+	if upload["endpoint"] != testBackupS3Endpoint || upload["region"] != "us-east-1" || upload["bucket"] != testBackupS3Bucket ||
 		upload["prefix"] != testBackupS3Prefix || upload["credentials_secret"] != testBackupS3CredentialsReferenceJSON {
 		t.Fatalf("upload destination = %#v", upload)
 	}
 	wantName := record.ID
+	wantObjectKey := testBackupS3Prefix + "/" + wantName
 	if upload["object"] != wantName || upload["path"] != backupArtifactDir+"/"+wantName {
 		t.Fatalf("upload artifact = %#v", upload)
 	}
-	// The stored record matches the packed artifact and the destination.
+	// Sidecar metadata .meta.json was uploaded alongside the artifact.
+	if len(stub.putMetaPayloads) != 1 {
+		t.Fatalf("put-meta payloads = %d", len(stub.putMetaPayloads))
+	}
+	if stub.putMetaPayloads[0]["object_key"] != backupSidecarObjectKey(wantObjectKey) {
+		t.Fatalf("put-meta object_key = %#v", stub.putMetaPayloads[0]["object_key"])
+	}
+	// The stored record matches the packed artifact, repo, object key, and note.
 	want := BackupRecord{
-		ID: wantName, AppID: "media", OriginAgentID: "agent-1", Created: record.Created,
-		SizeBytes: 4096, SHA256: backupRunTestSHA256,
-		Destination: BackupDestinationRef{Type: BackupDestinationS3, Location: testBackupS3Prefix + "/" + wantName},
+		ID: wantName, AppID: "media", OriginAgentID: "agent-1",
+		RepositoryID: "primary", ObjectKey: wantObjectKey,
+		Created: record.Created, SizeBytes: 4096, SHA256: backupRunTestSHA256,
+		Note: "升级前快照",
 	}
 	if record != want {
 		t.Fatalf("record = %#v want %#v", record, want)
@@ -313,26 +339,30 @@ func TestRunBackupSuccessUploadsAndStoresRecord(t *testing.T) {
 	if stub.putCount != 1 || len(stub.stored.Records) != 1 || stub.stored.Records[wantName] != want {
 		t.Fatalf("stored snapshot = %#v puts=%d", stub.stored, stub.putCount)
 	}
-	// No lifecycle calls and no cleanup residue on success.
-	if stub.cleanCalls != 0 || len(stub.discardPayloads) != 0 || len(stub.deletePayloads) != 0 {
-		t.Fatalf("cleanup calls clean=%d discard=%v delete=%v", stub.cleanCalls, stub.discardPayloads, stub.deletePayloads)
+	// Temporary local workspace .tar.zst was discarded after S3 upload succeeded.
+	if len(stub.discardPayloads) != 1 || stub.discardPayloads[0] != backupArtifactDir+"/"+wantName {
+		t.Fatalf("expected local artifact cleanup after upload, discard=%v", stub.discardPayloads)
+	}
+	if stub.cleanCalls != 0 || len(stub.deletePayloads) != 0 {
+		t.Fatalf("unexpected failure cleanup: clean=%d delete=%v", stub.cleanCalls, stub.deletePayloads)
 	}
 }
 
-func TestRunBackupNodeDestinationKeepsArtifactOnAgent(t *testing.T) {
+func TestRunBackupSidecarFailureCompensatesS3AndLocal(t *testing.T) {
 	runtime, stub := newBackupRunRuntime(t, backupRunTestApp(backupRunTestCompose))
-	record, err := runtime.RunBackup(context.Background(), "media", backupRunTestSettings(false, true), "", "")
-	if err != nil {
-		t.Fatal(err)
+	stub.failPutMeta = errors.New("backup-s3 put-meta failed: access was denied")
+	_, err := runtime.RunBackup(context.Background(), "media", backupRunTestRepo(), "")
+	if err == nil || !strings.Contains(err.Error(), "backup run failed at metadata upload") {
+		t.Fatalf("err = %v", err)
 	}
-	if record.Destination != (BackupDestinationRef{Type: BackupDestinationNode, Location: "agent-1"}) {
-		t.Fatalf("destination = %#v", record.Destination)
+	if stub.putCount != 0 {
+		t.Fatalf("failed sidecar upload still stored record: puts=%d", stub.putCount)
 	}
-	if len(stub.uploadPayloads) != 0 {
-		t.Fatalf("node destination uploaded: %#v", stub.uploadPayloads)
+	if len(stub.deletePayloads) != 1 || stub.deletePayloads[0]["delete_meta"] != true {
+		t.Fatalf("expected S3 artifact compensation, delete=%#v", stub.deletePayloads)
 	}
-	if stub.putCount != 1 || len(stub.stored.Records) != 1 {
-		t.Fatalf("stored snapshot = %#v puts=%d", stub.stored, stub.putCount)
+	if len(stub.discardPayloads) != 1 || stub.cleanCalls != 1 {
+		t.Fatalf("expected local cleanup, discard=%v clean=%d", stub.discardPayloads, stub.cleanCalls)
 	}
 }
 
@@ -366,7 +396,7 @@ func TestRunBackupVolumePlanFailuresDispatchNothing(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			runtime, stub := newBackupRunRuntime(t, backupRunTestApp(test.compose))
-			_, err := runtime.RunBackup(context.Background(), "media", backupRunTestSettings(true, false), "", "")
+			_, err := runtime.RunBackup(context.Background(), "media", backupRunTestRepo(), "")
 			if err == nil || !strings.Contains(err.Error(), "backup run failed") || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("err = %v want stage %q", err, test.want)
 			}
@@ -380,7 +410,7 @@ func TestRunBackupVolumePlanFailuresDispatchNothing(t *testing.T) {
 func TestRunBackupVolumeArchiveFailureCleansStagingWithoutRecord(t *testing.T) {
 	runtime, stub := newBackupRunRuntime(t, backupRunTestApp(backupRunTestCompose))
 	stub.failVolume = "appdata"
-	_, err := runtime.RunBackup(context.Background(), "media", backupRunTestSettings(true, false), "", "")
+	_, err := runtime.RunBackup(context.Background(), "media", backupRunTestRepo(), "")
 	if err == nil || !strings.Contains(err.Error(), "backup run failed at volume archive (appdata)") || !errors.Is(err, ErrTypedHandlesUnavailable) {
 		t.Fatalf("err = %v", err)
 	}
@@ -395,7 +425,7 @@ func TestRunBackupVolumeArchiveFailureCleansStagingWithoutRecord(t *testing.T) {
 func TestRunBackupUploadFailureDiscardsArtifactWithoutRecord(t *testing.T) {
 	runtime, stub := newBackupRunRuntime(t, backupRunTestApp(backupRunTestCompose))
 	stub.failUpload = errors.New("backup-s3 upload failed: access was denied")
-	_, err := runtime.RunBackup(context.Background(), "media", backupRunTestSettings(true, false), "", "")
+	_, err := runtime.RunBackup(context.Background(), "media", backupRunTestRepo(), "")
 	if err == nil || !strings.Contains(err.Error(), "backup run failed at upload") || !errors.Is(err, ErrTypedHandlesUnavailable) {
 		t.Fatalf("err = %v", err)
 	}
@@ -413,12 +443,12 @@ func TestRunBackupUploadFailureDiscardsArtifactWithoutRecord(t *testing.T) {
 	}
 }
 
-func TestRunBackupRecordStoreFailureCompensatesDestination(t *testing.T) {
+func TestRunBackupRecordStoreFailureCompensatesBothS3Objects(t *testing.T) {
 	storeFailure := errors.New("state backend refused")
-	t.Run("object removed", func(t *testing.T) {
+	t.Run("objects removed", func(t *testing.T) {
 		runtime, stub := newBackupRunRuntime(t, backupRunTestApp(backupRunTestCompose))
 		stub.failPut = storeFailure
-		_, err := runtime.RunBackup(context.Background(), "media", backupRunTestSettings(true, false), "", "")
+		_, err := runtime.RunBackup(context.Background(), "media", backupRunTestRepo(), "")
 		if err == nil || !strings.Contains(err.Error(), backupRunStageRecordStore) {
 			t.Fatalf("err = %v", err)
 		}
@@ -428,9 +458,14 @@ func TestRunBackupRecordStoreFailureCompensatesDestination(t *testing.T) {
 		if len(stub.deletePayloads) != 1 {
 			t.Fatalf("delete payloads = %v", stub.deletePayloads)
 		}
-		// The stored key carries the prefix; the delete call re-joins it.
-		if object, _ := stub.deletePayloads[0]["object"].(string); !strings.HasPrefix(object, "media-") || !strings.HasSuffix(object, backupArtifactSuffix) {
-			t.Fatalf("delete object = %#v", stub.deletePayloads[0]["object"])
+		if objectKey, _ := stub.deletePayloads[0]["object_key"].(string); !strings.HasPrefix(objectKey, testBackupS3Prefix+"/media-") || !strings.HasSuffix(objectKey, backupArtifactSuffix) {
+			t.Fatalf("delete object_key = %#v", stub.deletePayloads[0]["object_key"])
+		}
+		if stub.deletePayloads[0]["delete_meta"] != true {
+			t.Fatalf("compensation must delete sidecar meta too: %#v", stub.deletePayloads[0])
+		}
+		if len(stub.discardPayloads) != 1 {
+			t.Fatalf("expected local artifact discard: %v", stub.discardPayloads)
 		}
 		if stub.putCount != 0 {
 			t.Fatalf("failed store counted as put: %d", stub.putCount)
@@ -440,31 +475,51 @@ func TestRunBackupRecordStoreFailureCompensatesDestination(t *testing.T) {
 		runtime, stub := newBackupRunRuntime(t, backupRunTestApp(backupRunTestCompose))
 		stub.failPut = storeFailure
 		stub.failDelete = errors.New("backup-s3 delete failed: access was denied")
-		_, err := runtime.RunBackup(context.Background(), "media", backupRunTestSettings(true, false), "", "")
+		_, err := runtime.RunBackup(context.Background(), "media", backupRunTestRepo(), "")
 		if err == nil || !strings.Contains(err.Error(), backupRunStageRecordStore) || !strings.Contains(err.Error(), "destination object could not be removed") {
 			t.Fatalf("err = %v", err)
-		}
-	})
-	t.Run("node artifact discarded", func(t *testing.T) {
-		runtime, stub := newBackupRunRuntime(t, backupRunTestApp(backupRunTestCompose))
-		stub.failPut = storeFailure
-		_, err := runtime.RunBackup(context.Background(), "media", backupRunTestSettings(false, true), "", "")
-		if err == nil || !strings.Contains(err.Error(), backupRunStageRecordStore) {
-			t.Fatalf("err = %v", err)
-		}
-		if len(stub.discardPayloads) != 1 || !strings.HasPrefix(stub.discardPayloads[0], backupArtifactDir+"/") {
-			t.Fatalf("discard payloads = %v", stub.discardPayloads)
 		}
 	})
 }
 
 func TestRunBackupUnavailableWithoutHostClient(t *testing.T) {
 	var runtime *hostCapabilityRuntime
-	if _, err := runtime.RunBackup(context.Background(), "media", backupRunTestSettings(true, false), "", ""); !errors.Is(err, ErrTypedHandlesUnavailable) {
+	if _, err := runtime.RunBackup(context.Background(), "media", backupRunTestRepo(), ""); !errors.Is(err, ErrTypedHandlesUnavailable) {
 		t.Fatalf("nil runtime err = %v", err)
 	}
-	if _, err := newHostCapabilityRuntime(nil).RunBackup(context.Background(), "media", backupRunTestSettings(true, false), "", ""); !errors.Is(err, ErrTypedHandlesUnavailable) {
+	if _, err := newHostCapabilityRuntime(nil).RunBackup(context.Background(), "media", backupRunTestRepo(), ""); !errors.Is(err, ErrTypedHandlesUnavailable) {
 		t.Fatalf("nil client err = %v", err)
+	}
+}
+
+func TestProjectBackupScopeClassifiesShortAndLongSyntax(t *testing.T) {
+	compose := `services:
+  app:
+    image: example/app:1
+    volumes:
+      - appdata:/var/lib/app
+      - ./data:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+      - type: bind
+        source: ./config
+        target: /etc/app
+      - type: volume
+        source: cache_vol
+        target: /cache
+      - type: bind
+        source: /mnt/media
+        target: /media
+`
+	scope := projectBackupScope(compose)
+	if !scope.Compose || scope.Error != "" {
+		t.Fatalf("scope = %#v", scope)
+	}
+	if len(scope.RelativeBinds) != 2 || len(scope.NamedVolumes) != 2 || len(scope.SkippedHostBinds) != 2 {
+		t.Fatalf("scope counts = rel:%d named:%d host:%d (%#v)", len(scope.RelativeBinds), len(scope.NamedVolumes), len(scope.SkippedHostBinds), scope)
+	}
+	conflict := projectBackupScope("services: {app: {volumes: ['data:/a', './data:/b']}}")
+	if conflict.Error == "" {
+		t.Fatalf("expected conflict error in scope preview: %#v", conflict)
 	}
 }
 
@@ -796,30 +851,35 @@ func (fake *fakeBackupSnapshotStore) StoreBackups(_ context.Context, snapshot ba
 
 func backupStoreTestRecord(id string) BackupRecord {
 	return BackupRecord{
-		ID: id, AppID: "media", OriginAgentID: "agent-1", Created: "2026-10-22T08:09:10Z",
-		SizeBytes: 4096, SHA256: backupRunTestSHA256,
-		Destination: BackupDestinationRef{Type: BackupDestinationS3, Location: "docker-app/" + id},
+		ID: id, AppID: "media", OriginAgentID: "agent-1",
+		RepositoryID: "primary", ObjectKey: "docker-app/" + id,
+		Created: "2026-10-22T08:09:10Z", SizeBytes: 4096, SHA256: backupRunTestSHA256,
 	}
 }
 
 func TestPersistedBackupStore(t *testing.T) {
 	backend := &fakeBackupSnapshotStore{}
 	store := newPersistedBackupStore(backend)
-	if err := store.Append(context.Background(), backupStoreTestRecord("b")); err != nil {
+	older := backupStoreTestRecord("a")
+	older.Created = "2026-10-22T08:00:00Z"
+	newer := backupStoreTestRecord("b")
+	newer.Created = "2026-10-22T09:00:00Z"
+	if err := store.Append(context.Background(), older); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Append(context.Background(), backupStoreTestRecord("a")); err != nil {
+	if err := store.Append(context.Background(), newer); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Append(context.Background(), backupStoreTestRecord("b")); !errors.Is(err, ErrStateConflict) {
+	if err := store.Append(context.Background(), newer); !errors.Is(err, ErrStateConflict) {
 		t.Fatalf("duplicate err = %v", err)
 	}
 	records, err := store.List(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(records) != 2 || records[0].ID != "a" || records[1].ID != "b" {
-		t.Fatalf("records = %#v", records)
+	// List is sorted newest-first.
+	if len(records) != 2 || records[0].ID != "b" || records[1].ID != "a" {
+		t.Fatalf("records = %#v (want newest-first [b, a])", records)
 	}
 	record, found, err := store.Get(context.Background(), "b")
 	if err != nil || !found || record.ID != "b" {
@@ -835,7 +895,7 @@ func TestPersistedBackupStore(t *testing.T) {
 		t.Fatalf("remove unknown err = %v", err)
 	}
 	invalid := backupStoreTestRecord("c")
-	invalid.Destination.Type = "usb"
+	invalid.RepositoryID = "Bad Repo"
 	if err := store.Append(context.Background(), invalid); !errors.Is(err, ErrBackupRecordInvalid) {
 		t.Fatalf("invalid err = %v", err)
 	}
@@ -845,6 +905,27 @@ func TestPersistedBackupStore(t *testing.T) {
 	if len(backend.stored) != 3 {
 		t.Fatalf("stored snapshots = %d", len(backend.stored))
 	}
+
+	// UpsertMany is idempotent by ID and (RepositoryID, ObjectKey), preserves
+	// existing records, and counts invalid/over-cap entries as skipped.
+	r1 := backupStoreTestRecord("b")
+	r1.Note = "attempted-overwrite"
+	rDupObj := backupStoreTestRecord("b-alias")
+	rDupObj.ObjectKey = newer.ObjectKey // same (RepositoryID, ObjectKey) as "b"
+	rNew := backupStoreTestRecord("c")
+	rNew.Created = "2026-10-22T10:00:00Z"
+	rBad := BackupRecord{ID: "broken"}
+	syncRes, err := store.UpsertMany(context.Background(), []BackupRecord{r1, rDupObj, rNew, rBad})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if syncRes.Added != 1 || syncRes.Existing != 2 || syncRes.Skipped != 1 {
+		t.Fatalf("upsert result = %#v", syncRes)
+	}
+	if len(syncRes.Records) != 2 || syncRes.Records[0].ID != "c" || syncRes.Records[1].ID != "b" || syncRes.Records[1].Note != "" {
+		t.Fatalf("synced records = %#v", syncRes.Records)
+	}
+
 	// The record bound is enforced before any state write.
 	full := emptyBackupStoreSnapshot()
 	for index := 0; index < MaxBackupRecords; index++ {
@@ -853,6 +934,10 @@ func TestPersistedBackupStore(t *testing.T) {
 	bounded := newPersistedBackupStore(&fakeBackupSnapshotStore{snapshot: full, found: true})
 	if err := bounded.Append(context.Background(), backupStoreTestRecord("overflow")); !errors.Is(err, ErrBoundExceeded) {
 		t.Fatalf("bound err = %v", err)
+	}
+	overCapRes, err := bounded.UpsertMany(context.Background(), []BackupRecord{backupStoreTestRecord("overflow")})
+	if err != nil || overCapRes.Added != 0 || overCapRes.Skipped != 1 {
+		t.Fatalf("over-cap UpsertMany = %#v err=%v", overCapRes, err)
 	}
 	var nilStore *persistedBackupStore
 	if err := nilStore.Append(context.Background(), backupStoreTestRecord("x")); !errors.Is(err, ErrTypedHandlesUnavailable) {
@@ -925,41 +1010,50 @@ func TestParseConfigurationBackupSettings(t *testing.T) {
 	full := fmt.Sprintf(`{
 		"apps": [],
 		"backup": {
-			"s3": {
-				"endpoint": %q, "bucket": %q, "prefix": %q,
-				"credentials_secret": %q
-			},
-			"node": {"enabled": true}
+			"s3_repositories": [
+				{
+					"id": "primary", "name": "主仓库",
+					"endpoint": %q, "region": "us-east-1", "bucket": %q, "prefix": %q,
+					"credentials_secret": %q, "is_default": true
+				},
+				{
+					"id": "lan", "name": "内网仓库",
+					"endpoint": "http://10.0.0.5:9000", "bucket": "lan-backups"
+				}
+			]
 		}
 	}`, testBackupS3Endpoint, testBackupS3Bucket, testBackupS3Prefix, testBackupS3CredentialsReferenceJSON)
 	configuration, err := ParseConfiguration([]byte(full))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !configuration.Backup.S3Configured() {
-		t.Fatalf("s3 settings = %#v", configuration.Backup.S3)
+	if !configuration.Backup.HasRepositories() || len(configuration.Backup.S3Repositories) != 2 {
+		t.Fatalf("backup settings = %#v", configuration.Backup)
 	}
-	if configuration.Backup.S3.Endpoint != testBackupS3Endpoint || configuration.Backup.S3.Bucket != testBackupS3Bucket ||
-		configuration.Backup.S3.Prefix != testBackupS3Prefix || configuration.Backup.S3.CredentialsSecret != testBackupS3CredentialsReferenceJSON {
-		t.Fatalf("s3 settings = %#v", configuration.Backup.S3)
+	primary, ok := configuration.Backup.RepositoryByID("primary")
+	if !ok || primary.Endpoint != testBackupS3Endpoint || primary.Region != "us-east-1" ||
+		primary.Bucket != testBackupS3Bucket || primary.Prefix != testBackupS3Prefix ||
+		primary.CredentialsSecret != testBackupS3CredentialsReferenceJSON || !primary.IsDefault {
+		t.Fatalf("primary repo = %#v ok=%v", primary, ok)
 	}
-	if !configuration.Backup.Node.Enabled {
-		t.Fatalf("node settings = %#v", configuration.Backup.Node)
+	lan, ok := configuration.Backup.RepositoryByID("lan")
+	if !ok || !lan.IsPlaintextHTTP() || lan.IsDefault {
+		t.Fatalf("lan repo = %#v ok=%v", lan, ok)
 	}
 	minimal, err := ParseConfiguration([]byte(`{"apps": []}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if minimal.Backup.S3Configured() || minimal.Backup.Node.Enabled {
+	if minimal.Backup.HasRepositories() {
 		t.Fatalf("default settings = %#v", minimal.Backup)
 	}
 	for _, invalid := range []string{
-		`{"apps": [], "backup": {"s3": {"endpoint": "http://insecure.test", "bucket": "b"}}}`,
-		`{"apps": [], "backup": {"s3": {"endpoint": "https://s3.test", "bucket": "Invalid"}}}`,
-		`{"apps": [], "backup": {"s3": {"endpoint": "https://s3.test", "bucket": "b", "prefix": "bad prefix"}}}`,
-		`{"apps": [], "backup": {"s3": {"endpoint": "https://s3.test", "bucket": "b", "credentials_secret": "not-json"}}}`,
-		`{"apps": [], "backup": {"s3": {"unknown": true}}}`,
-		`{"apps": [], "backup": {"node": {"enabled": "yes"}}}`,
+		`{"apps": [], "backup": {"s3": {"endpoint": "https://s3.test", "bucket": "backups"}}}`,
+		`{"apps": [], "backup": {"node": {"enabled": true}}}`,
+		`{"apps": [], "backup": {"s3_repositories": [{"id": "r1", "name": "R1", "endpoint": "https://s3.test", "bucket": "Invalid"}]}}`,
+		`{"apps": [], "backup": {"s3_repositories": [{"id": "r1", "name": "R1", "endpoint": "https://s3.test", "bucket": "backups", "prefix": "bad prefix"}]}}`,
+		`{"apps": [], "backup": {"s3_repositories": [{"id": "r1", "name": "R1", "endpoint": "https://s3.test", "bucket": "backups", "credentials_secret": "not-json"}]}}`,
+		`{"apps": [], "backup": {"s3_repositories": [{"id": "r1", "name": "R1", "endpoint": "https://s3.test", "bucket": "backups", "unknown": true}]}}`,
 	} {
 		if _, err := ParseConfiguration([]byte(invalid)); err == nil {
 			t.Fatalf("invalid config accepted: %s", invalid)
@@ -973,7 +1067,7 @@ func TestParseConfigurationBackupSettings(t *testing.T) {
 func TestRunBackupRejectsStagedNameOverBudget(t *testing.T) {
 	long := "v" + strings.Repeat("o", 124) // 125 bytes; staged + ".tar" = 129 > 128.
 	runtime, stub := newBackupRunRuntime(t, backupRunTestApp("services:\n  app:\n    image: example/app:1\n    volumes:\n      - "+long+":/data\n"))
-	_, err := runtime.RunBackup(context.Background(), "media", backupRunTestSettings(true, false), "", "")
+	_, err := runtime.RunBackup(context.Background(), "media", backupRunTestRepo(), "")
 	if err == nil || !strings.Contains(err.Error(), backupRunStageVolumeInvalid) {
 		t.Fatalf("long staged name err = %v", err)
 	}
@@ -1005,12 +1099,12 @@ func TestRunBackupSameAppConcurrentSecondRunFailsFast(t *testing.T) {
 	firstRuntime := newHostCapabilityRuntime(hostCallFunc(firstGate))
 	done := make(chan error, 1)
 	go func() {
-		_, err := firstRuntime.RunBackup(context.Background(), "media", backupRunTestSettings(true, false), "", "")
+		_, err := firstRuntime.RunBackup(context.Background(), "media", backupRunTestRepo(), "")
 		done <- err
 	}()
 	<-started
 	secondRuntime, second := newBackupRunRuntime(t, apps)
-	_, err := secondRuntime.RunBackup(context.Background(), "media", backupRunTestSettings(true, false), "", "")
+	_, err := secondRuntime.RunBackup(context.Background(), "media", backupRunTestRepo(), "")
 	if !errors.Is(err, ErrBackupRunBusy) {
 		t.Fatalf("second run err = %v want %v", err, ErrBackupRunBusy)
 	}
@@ -1020,73 +1114,5 @@ func TestRunBackupSameAppConcurrentSecondRunFailsFast(t *testing.T) {
 	close(release)
 	if err := <-done; err != nil {
 		t.Fatalf("first run err = %v", err)
-	}
-}
-
-// A node-destination run with an explicit target pushes the packed artifact
-// to that managed agent and records the target as the destination location.
-func TestRunBackupNodeDestinationPushesToTargetAgent(t *testing.T) {
-	apps := []App{
-		{ID: "media", AgentID: "agent-1", Compose: backupRunTestCompose, Generation: "generation-1"},
-		{ID: "other", AgentID: "agent-2", Compose: backupRunTestCompose, Generation: "generation-1"},
-	}
-	stub := &backupRunStub{t: t, apps: apps}
-	var sends []pluginsdk.NodeTransferRequest
-	runtime := newHostCapabilityRuntime(hostCallFunc(func(ctx context.Context, call pluginsdk.HostRuntimeCall, target any) error {
-		switch call.Operation {
-		case pluginsdk.HostRuntimeNodeTransfer:
-			var request pluginsdk.NodeTransferRequest
-			if err := json.Unmarshal(call.Payload, &request); err != nil {
-				t.Fatalf("node.transfer payload: %v", err)
-			}
-			sends = append(sends, request)
-			return copyHostResult(pluginsdk.NodeTransferResponse{
-				TransferID: "nt-1", State: pluginsdk.NodeTransferStateCompleted, BytesTransferred: request.SizeBytes,
-			}, target)
-		case pluginsdk.HostRuntimePluginCall:
-			request := decodePluginCallRequest(t, call)
-			if request.Name == pluginCallEngineName {
-				payload := decodePluginCallInner(t, request)
-				agentID, _ := payload["agent_id"].(string)
-				return copyHostResult(map[string]any{"agent_id": agentID, "online": true, "installed": true}, target)
-			}
-		}
-		return stub.call(ctx, call, target)
-	}))
-	if runtime == nil {
-		t.Fatal("runtime is nil")
-	}
-	record, err := runtime.RunBackup(context.Background(), "media", backupRunTestSettings(false, true), BackupDestinationNode, "agent-2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(sends) != 1 {
-		t.Fatalf("send requests = %d", len(sends))
-	}
-	sent := sends[0]
-	if sent.SourceAgentID != "agent-1" || sent.TargetAgentID != "agent-2" || sent.AppID != "media" || sent.ArtifactName != record.ID || sent.SHA256 != backupRunTestSHA256 {
-		t.Fatalf("send request = %#v", sent)
-	}
-	if record.Destination != (BackupDestinationRef{Type: BackupDestinationNode, Location: "agent-2"}) {
-		t.Fatalf("record destination = %#v", record.Destination)
-	}
-	if len(stub.uploadPayloads) != 0 {
-		t.Fatalf("node push run uploaded to s3: %#v", stub.uploadPayloads)
-	}
-	if stub.putCount != 1 || stub.stored.Records[record.ID] != record {
-		t.Fatalf("stored record = %#v puts = %d", stub.stored, stub.putCount)
-	}
-}
-
-// A node-destination target outside the managed agent set is rejected before
-// any dispatch.
-func TestRunBackupNodeTargetMustBeManaged(t *testing.T) {
-	runtime, stub := newBackupRunRuntime(t, backupRunTestApp(backupRunTestCompose))
-	_, err := runtime.RunBackup(context.Background(), "media", backupRunTestSettings(false, true), BackupDestinationNode, "agent-9")
-	if err == nil || !strings.Contains(err.Error(), nodeStageTargetUnmanaged) {
-		t.Fatalf("unmanaged target err = %v", err)
-	}
-	if len(stub.volumeSpecs) != 0 || len(stub.packPayloads) != 0 || stub.putCount != 0 {
-		t.Fatalf("unmanaged target dispatched work")
 	}
 }

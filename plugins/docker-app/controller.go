@@ -122,9 +122,10 @@ type Controller struct {
 	commandRunner      CommandRunner
 	callImages         ImageUpdateObserver
 	uiAppState         AppStateStore
-	backupSecrets      ScopedSecretSource
-	uiBackup           BackupRuntime
-	backupSettings     BackupSettings
+	backupSecrets        ScopedSecretSource
+	backupProbeSecretRef string
+	uiBackup             BackupRuntime
+	backupSettings       BackupSettings
 	configDocument     []byte
 	appRuntime         map[string]bool
 	imageCache         map[string]cachedImageObservation
@@ -305,6 +306,7 @@ func (controller *Controller) prepare(ctx context.Context, generation *rpcplugin
 			controller.registryMirror = ""
 			controller.resourceGroupRef = ""
 			controller.backupSettings = BackupSettings{}
+			controller.backupProbeSecretRef = ""
 			controller.configDocument = nil
 			controller.commit = nil
 			controller.epoch = nil
@@ -332,7 +334,7 @@ func (controller *Controller) prepare(ctx context.Context, generation *rpcplugin
 		// Backup destination settings are host-injected with the config
 		// overlay; the raw document is retained so a settings save can rewrite
 		// only the backup group and hand the overlay back to the host.
-		controller.backupSettings = configuration.Backup
+		controller.backupSettings = configuration.Backup.Clone()
 		controller.configDocument = append([]byte(nil), config...)
 		controller.commit = handle
 		controller.epoch = epoch
@@ -376,6 +378,7 @@ func (controller *Controller) stop(context.Context, *rpcplugin.Generation) error
 	controller.registryMirror = ""
 	controller.resourceGroupRef = ""
 	controller.backupSettings = BackupSettings{}
+	controller.backupProbeSecretRef = ""
 	controller.configDocument = nil
 	controller.commit = nil
 	controller.epoch = nil
@@ -383,12 +386,12 @@ func (controller *Controller) stop(context.Context, *rpcplugin.Generation) error
 	return nil
 }
 
-// BackupSettings returns the host-injected backup destination settings of the
-// live generation.
+// BackupSettingsSnapshot returns a copy of the host-injected backup repository
+// settings of the live generation.
 func (controller *Controller) BackupSettingsSnapshot() BackupSettings {
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
-	return controller.backupSettings
+	return controller.backupSettings.Clone()
 }
 
 // setBackupSettings updates the live settings snapshot after a settings save
@@ -396,7 +399,7 @@ func (controller *Controller) BackupSettingsSnapshot() BackupSettings {
 func (controller *Controller) setBackupSettings(settings BackupSettings) {
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
-	controller.backupSettings = settings
+	controller.backupSettings = normalizeBackupSettings(settings)
 }
 
 // generationHandleScope binds process-local overlay state to the panel grant.

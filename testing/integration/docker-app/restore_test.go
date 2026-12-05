@@ -8,8 +8,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,10 +22,10 @@ import (
 )
 
 // The restore/delete pipelines drive the Agent execution face through the
-// plugin.call wire names exercised here: backup-s3 download (S3 retrieval),
-// volume restore, compose apply/start, backup-pack discard (node artifact
-// deletion), and backup-s3 delete. Heavy artifact bytes never cross the wire;
-// these tests follow the package's controller.Call stub/fake style.
+// plugin.call wire names exercised here: backup-s3 download/test/delete,
+// backup-restore (S3-only), volume restore, compose apply/start, and
+// backup-pack discard (temporary local artifact cleanup). Heavy artifact bytes
+// never cross the plugin.call wire.
 
 const restoreWireCompose = `services:
   app:
@@ -248,8 +251,7 @@ func TestBackupDeleteDispatchesDiscardWireAndS3DeleteGate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Node-destination deletion removes the workspace artifact through the
-	// backup-pack discard wire.
+	// Temporary local workspace artifacts can be discarded via backup-pack discard.
 	if _, err := restoreWirePluginCall(t, controller, "backup-pack", map[string]any{
 		"action": "discard", "agent_id": "agent-1", "app_id": "media", "path": "backups/" + name,
 	}); err != nil {
@@ -259,29 +261,69 @@ func TestBackupDeleteDispatchesDiscardWireAndS3DeleteGate(t *testing.T) {
 		t.Fatalf("artifact still present: %v", statErr)
 	}
 
-	// The S3 deletion wire fails closed without a configured destination.
+	// The S3 deletion wire fails closed without a configured destination and does not require app_id.
 	_, err = restoreWirePluginCall(t, controller, "backup-s3", map[string]any{
-		"action": "delete", "agent_id": "agent-1", "app_id": "media", "object": name,
+		"action": "delete", "agent_id": "agent-1", "object": name,
 	})
 	if err == nil || err.Error() != "backup-s3 delete failed: destination is not configured" {
 		t.Fatalf("delete gate err = %v", err)
 	}
 }
 
-// TestBackupRestoreWireRebuildsWorkspaceOnAgentFace drives the full
-// agent-face restore call: S3-source retrieval simulation is out of scope
-// here (the backup-s3 suite covers the download wire); this test lands the
-// artifact in the workspace and runs the "backup-restore" wire name that
-// verifies, rebuilds, and restores volumes locally before the control plane
-// applies and starts the app.
-func TestBackupRestoreWireRebuildsWorkspaceOnAgentFace(t *testing.T) {
+type integrationScopedSecretSource struct {
+	material []byte
+}
+
+func (source integrationScopedSecretSource) ScopedSecret(_ context.Context, request pluginsdk.ScopedSecretRequest) (pluginsdk.ScopedSecretResponse, error) {
+	material, err := pluginsdk.NewManagedSecretMaterial(source.material)
+	if err != nil {
+		return pluginsdk.ScopedSecretResponse{}, err
+	}
+	return pluginsdk.ScopedSecretResponse{Reference: request.Reference, Material: material}, nil
+}
+
+// TestBackupRestoreWireRebuildsWorkspaceOverS3AndRejectsLegacyNode drives the
+// full S3-only agent-face backup-restore wire against a local http:// S3 test
+// server, verifying workspace rebuild, volume restore, temporary artifact
+// cleanup, and explicit rejection of legacy node-backup sources and probes.
+func TestBackupRestoreWireRebuildsWorkspaceOverS3AndRejectsLegacyNode(t *testing.T) {
 	root := t.TempDir()
 	name, artifact, volumeTar := buildRestoreWireArtifact(t)
+	objectKey := "docker-app/" + name
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		trimmed := strings.TrimPrefix(r.URL.Path, "/")
+		_, obj, _ := strings.Cut(trimmed, "/")
+		if obj == "" {
+			if r.Method == http.MethodHead {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/">us-east-1</LocationConstraint>`))
+			return
+		}
+		if r.Method == http.MethodGet && obj == objectKey {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("ETag", `"etag"`)
+			w.Header().Set("Last-Modified", "Fri, 02 Jan 2026 03:04:05 GMT")
+			w.Header().Set("Content-Length", strconv.Itoa(len(artifact)))
+			_, _ = w.Write(artifact)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
 	var commands []string
+	secretSource := integrationScopedSecretSource{
+		material: []byte(`{"access_key_id":"int-access-key","secret_access_key":"int-secret-key"}`),
+	}
 	controller, err := dockerapp.NewController(dockerapp.ControllerConfig{
 		PackageDigest: "package", ArtifactDigest: "artifact",
 		UIWorkDirRoot: root,
-		CommandRunner: dockerapp.CommandRunnerFunc(func(_ context.Context, dir, command string, args ...string) ([]byte, error) {
+		BackupSecrets: secretSource,
+		CommandRunner: dockerapp.CommandRunnerFunc(func(_ context.Context, _ string, command string, args ...string) ([]byte, error) {
 			if command != "docker" {
 				t.Fatalf("command = %s", command)
 			}
@@ -300,18 +342,50 @@ func TestBackupRestoreWireRebuildsWorkspaceOnAgentFace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest := sha256.Sum256(artifact)
-	if err := os.MkdirAll(filepath.Join(root, "media", "backups"), 0o755); err != nil {
+	if _, err := controller.Handshake(context.Background(), handshake(requiredGrants())); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "media", "backups", name), artifact, 0o600); err != nil {
-		t.Fatal(err)
+	if response := controller.Prepare(context.Background(), pluginsdk.LifecycleRequest{
+		Generation: "generation-1", Config: []byte(`{"apps":[]}`),
+	}); response.Error != nil {
+		t.Fatal(response.Error)
 	}
 
+	credRef := `{"instance_id":"instance-a","id":"backup-s3-lan","version":"version-00000000000000001","scope":"docker-app-backup"}`
+	digest := sha256.Sum256(artifact)
+	digestHex := hex.EncodeToString(digest[:])
+
+	// Repository-level connection test works over http:// without app_id.
+	testRaw, err := restoreWirePluginCall(t, controller, "backup-s3", map[string]any{
+		"action": "test", "agent_id": "agent-1",
+		"endpoint": server.URL, "region": "us-east-1", "bucket": "backups", "prefix": "docker-app",
+		"credentials_secret": credRef,
+	})
+	if err != nil || !strings.Contains(string(testRaw), `"ok":true`) {
+		t.Fatalf("http test failed: raw=%s err=%v", testRaw, err)
+	}
+
+	// Legacy node source and probe action are explicitly rejected.
+	if _, err := restoreWirePluginCall(t, controller, "backup-restore", map[string]any{
+		"action": "restore", "agent_id": "agent-1", "app_id": "media",
+		"source": "node", "path": "backups/" + name, "sha256": digestHex, "size": len(artifact),
+	}); err == nil {
+		t.Fatal("legacy node source was accepted by backup-restore")
+	}
+	if _, err := restoreWirePluginCall(t, controller, "backup-restore", map[string]any{
+		"action": "probe", "agent_id": "agent-1", "app_id": "media",
+		"source": "s3", "path": "backups/" + name, "sha256": digestHex, "size": len(artifact),
+	}); err == nil {
+		t.Fatal("legacy probe action was accepted by backup-restore")
+	}
+
+	// S3 restore downloads over http://, verifies digest, rebuilds workspace & volume, and removes temporary .tar.zst.
 	raw, err := restoreWirePluginCall(t, controller, "backup-restore", map[string]any{
 		"action": "restore", "agent_id": "agent-1", "app_id": "media",
-		"source": "node", "path": "backups/" + name,
-		"sha256": hex.EncodeToString(digest[:]), "size": len(artifact),
+		"source": "s3", "path": "backups/" + name,
+		"endpoint": server.URL, "region": "us-east-1", "bucket": "backups", "prefix": "docker-app",
+		"credentials_secret": credRef, "object": name, "object_key": objectKey,
+		"sha256": digestHex, "size": len(artifact),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -325,10 +399,9 @@ func TestBackupRestoreWireRebuildsWorkspaceOnAgentFace(t *testing.T) {
 	if err := json.Unmarshal(raw, &result); err != nil || !result.Accepted {
 		t.Fatalf("restore result = %s err = %v", raw, err)
 	}
-	if result.Compose != restoreWireCompose || result.SHA256 != hex.EncodeToString(digest[:]) || result.Size != int64(len(artifact)) {
+	if result.Compose != restoreWireCompose || result.SHA256 != digestHex || result.Size != int64(len(artifact)) {
 		t.Fatalf("restore result = %#v", result)
 	}
-	// The workspace was rebuilt with the artifact contents.
 	if notes, readErr := os.ReadFile(filepath.Join(root, "media", "notes.txt")); readErr != nil || string(notes) != "workspace-note" {
 		t.Fatalf("restored notes = %q err = %v", notes, readErr)
 	}
@@ -338,42 +411,21 @@ func TestBackupRestoreWireRebuildsWorkspaceOnAgentFace(t *testing.T) {
 	if !strings.Contains(strings.Join(commands, " | "), "volume restore appdata") {
 		t.Fatalf("wire commands = %v", commands)
 	}
+	// Temporary downloaded .tar.zst was removed after restore succeeded.
+	if _, statErr := os.Stat(filepath.Join(root, "media", "backups", name)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("temporary downloaded artifact still present: %v", statErr)
+	}
 
-	// The probe action answers whether the exact artifact is already present.
-	raw, err = restoreWirePluginCall(t, controller, "backup-restore", map[string]any{
-		"action": "probe", "agent_id": "agent-1", "app_id": "media",
-		"source": "node", "path": "backups/" + name,
-		"sha256": hex.EncodeToString(digest[:]), "size": len(artifact),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var probe struct {
-		Present bool `json:"present"`
-	}
-	if err := json.Unmarshal(raw, &probe); err != nil || !probe.Present {
-		t.Fatalf("probe result = %s err = %v", raw, err)
-	}
+	// A checksum mismatch fails closed during S3 retrieval.
 	other := sha256.Sum256([]byte("not the artifact"))
-	raw, err = restoreWirePluginCall(t, controller, "backup-restore", map[string]any{
-		"action": "probe", "agent_id": "agent-1", "app_id": "media",
-		"source": "node", "path": "backups/" + name,
-		"sha256": hex.EncodeToString(other[:]), "size": len(artifact),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(raw, &probe); err != nil || probe.Present {
-		t.Fatalf("mismatch probe result = %s err = %v", raw, err)
-	}
-
-	// A checksum mismatch is rejected with the closed stage.
 	_, err = restoreWirePluginCall(t, controller, "backup-restore", map[string]any{
 		"action": "restore", "agent_id": "agent-1", "app_id": "media",
-		"source": "node", "path": "backups/" + name,
+		"source": "s3", "path": "backups/" + name,
+		"endpoint": server.URL, "region": "us-east-1", "bucket": "backups", "prefix": "docker-app",
+		"credentials_secret": credRef, "object": name, "object_key": objectKey,
 		"sha256": hex.EncodeToString(other[:]), "size": len(artifact),
 	})
-	if err == nil || err.Error() != "backup-restore failed: artifact does not match its record" {
+	if err == nil || !strings.Contains(err.Error(), "object checksum mismatch") {
 		t.Fatalf("checksum gate err = %v", err)
 	}
 }

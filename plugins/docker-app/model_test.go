@@ -149,3 +149,87 @@ func TestParseConfigurationRejectsUnknownOverlayKeysAndInvalidLocks(t *testing.T
 		}
 	}
 }
+
+func TestParseConfigurationBackupS3RepositoriesAndRejectsLegacyNode(t *testing.T) {
+	t.Parallel()
+	valid := []byte(`{
+		"apps": [],
+		"backup": {
+			"s3_repositories": [
+				{
+					"id": "primary",
+					"name": "主备份仓",
+					"endpoint": "https://s3.example.test/",
+					"region": "us-east-1",
+					"bucket": "backups",
+					"prefix": "/docker-app/",
+					"credentials_secret": "{\"instance_id\":\"i1\",\"id\":\"backup-s3-primary\",\"version\":\"v1\",\"scope\":\"docker-app-backup\"}",
+					"is_default": true
+				},
+				{
+					"id": "lan-minio",
+					"name": "内网 MinIO",
+					"endpoint": "http://192.168.1.10:9000",
+					"bucket": "lan-backups"
+				}
+			]
+		}
+	}`)
+	cfg, err := ParseConfiguration(valid)
+	if err != nil {
+		t.Fatalf("ParseConfiguration valid s3_repositories failed: %v", err)
+	}
+	if len(cfg.Backup.S3Repositories) != 2 {
+		t.Fatalf("repos = %#v", cfg.Backup.S3Repositories)
+	}
+	first := cfg.Backup.S3Repositories[0]
+	if first.Endpoint != "https://s3.example.test" || first.Prefix != "docker-app" || first.Region != "us-east-1" || !first.IsDefault || first.IsPlaintextHTTP() {
+		t.Fatalf("normalized first repo = %#v", first)
+	}
+	second := cfg.Backup.S3Repositories[1]
+	if second.Endpoint != "http://192.168.1.10:9000" || !second.IsPlaintextHTTP() || second.IsDefault {
+		t.Fatalf("normalized second repo = %#v", second)
+	}
+
+	// Omitting is_default normalizes the first repo as default.
+	noDefault := []byte(`{"apps":[],"backup":{"s3_repositories":[{"id":"r1","name":"R1","endpoint":"https://s3.example.test","bucket":"backups"}]}}`)
+	cfgNoDef, err := ParseConfiguration(noDefault)
+	if err != nil {
+		t.Fatalf("ParseConfiguration without is_default failed: %v", err)
+	}
+	if !cfgNoDef.Backup.S3Repositories[0].IsDefault {
+		t.Fatalf("expected first repo to be auto-default: %#v", cfgNoDef.Backup.S3Repositories)
+	}
+
+	// Legacy backup.node / backup.s3 and invalid repository definitions are rejected.
+	invalidDocs := []string{
+		`{"apps":[],"backup":{"node":{"enabled":true}}}`,
+		`{"apps":[],"backup":{"s3":{"endpoint":"https://s3.example.test","bucket":"backups"}}}`,
+		`{"apps":[],"backup":{"s3_repositories":[{"id":"BadID","name":"R1","endpoint":"https://s3.example.test","bucket":"backups"}]}}`,
+		`{"apps":[],"backup":{"s3_repositories":[{"id":"r1","name":"","endpoint":"https://s3.example.test","bucket":"backups"}]}}`,
+		`{"apps":[],"backup":{"s3_repositories":[{"id":"r1","name":"R1","endpoint":"ftp://s3.example.test","bucket":"backups"}]}}`,
+		`{"apps":[],"backup":{"s3_repositories":[{"id":"r1","name":"R1","endpoint":"https://s3.example.test/base","bucket":"backups"}]}}`,
+		`{"apps":[],"backup":{"s3_repositories":[{"id":"r1","name":"R1","endpoint":"https://user:pass@s3.example.test","bucket":"backups"}]}}`,
+		`{"apps":[],"backup":{"s3_repositories":[{"id":"r1","name":"R1","endpoint":"https://s3.example.test","bucket":"Backups"}]}}`,
+		`{"apps":[],"backup":{"s3_repositories":[{"id":"r1","name":"R1","endpoint":"https://s3.example.test","bucket":"backups","prefix":"../escape"}]}}`,
+		`{"apps":[],"backup":{"s3_repositories":[{"id":"r1","name":"R1","endpoint":"https://s3.example.test","bucket":"backups","is_default":true},{"id":"r2","name":"R2","endpoint":"http://10.0.0.1:9000","bucket":"backups","is_default":true}]}}`,
+		`{"apps":[],"backup":{"s3_repositories":[{"id":"r1","name":"R1","endpoint":"https://s3.example.test","bucket":"backups"},{"id":"r1","name":"Dup","endpoint":"https://s3.example.test","bucket":"backups"}]}}`,
+	}
+	for _, doc := range invalidDocs {
+		if _, err := ParseConfiguration([]byte(doc)); err == nil {
+			t.Fatalf("expected ParseConfiguration to reject %s", doc)
+		}
+	}
+
+	// Exceeding MaxBackupRepositories (16) is rejected with ErrBoundExceeded.
+	tooMany := make([]BackupS3Repository, MaxBackupRepositories+1)
+	for i := range tooMany {
+		tooMany[i] = BackupS3Repository{
+			ID: fmt.Sprintf("repo-%02d", i), Name: fmt.Sprintf("Repo %d", i),
+			Endpoint: "https://s3.example.test", Bucket: "backups",
+		}
+	}
+	if err := validateBackupSettings(BackupSettings{S3Repositories: tooMany}); !errors.Is(err, ErrBoundExceeded) {
+		t.Fatalf("exceeding MaxBackupRepositories err = %v, want ErrBoundExceeded", err)
+	}
+}

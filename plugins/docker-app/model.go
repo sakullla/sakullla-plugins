@@ -22,6 +22,7 @@ const (
 	PluginVersion            = "0.1.70"
 	DeclaredResourceGroupRef = "resource-group/docker-app"
 	MaxApps                  = 128
+	MaxBackupRepositories    = 16
 	MaxDiscoveries           = 512
 	MaxComposeServices       = 128
 	MaxCollectionItems       = 256
@@ -35,7 +36,11 @@ const (
 	maxListedTags = 20
 )
 
-var resourceGroupRefPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._:/-]{0,127}$`)
+var (
+	resourceGroupRefPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._:/-]{0,127}$`)
+	backupRepoIDPattern     = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)
+	backupS3RegionPattern   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+)
 
 var (
 	ErrTypedHandlesUnavailable = errors.New("canonical public SDK has no typed Docker, Compose, HTTP-rule, or dynamic UI handles")
@@ -122,32 +127,118 @@ type Configuration struct {
 	Backup           BackupSettings `json:"backup"`
 }
 
-// BackupSettings is the backup destination configuration group
-// (config.schema.json "backup"): an optional S3-compatible destination and
-// the node destination switch. Empty fields mean "not configured".
+// BackupSettings holds the global S3 backup repository pool
+// (config.schema.json "backup").
 type BackupSettings struct {
-	S3   BackupS3Settings   `json:"s3"`
-	Node BackupNodeSettings `json:"node"`
+	S3Repositories []BackupS3Repository `json:"s3_repositories,omitempty"`
 }
 
-// BackupS3Settings carries reference strings only; credentials material never
-// enters configuration.
-type BackupS3Settings struct {
-	Endpoint          string `json:"endpoint,omitempty"`
-	Bucket            string `json:"bucket,omitempty"`
+// BackupS3Repository is one named S3-compatible backup repository.
+// CredentialsSecret carries a JSON-encoded ScopedSecretReference only;
+// plaintext secret material never enters configuration.
+type BackupS3Repository struct {
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	Endpoint          string `json:"endpoint"`
+	Region            string `json:"region,omitempty"`
+	Bucket            string `json:"bucket"`
 	Prefix            string `json:"prefix,omitempty"`
 	CredentialsSecret string `json:"credentials_secret,omitempty"`
+	IsDefault         bool   `json:"is_default,omitempty"`
 }
 
-// BackupNodeSettings gates the node backup destination; it defaults to off.
-type BackupNodeSettings struct {
-	Enabled bool `json:"enabled"`
+// Configured reports whether the repository has an endpoint and bucket.
+func (repo BackupS3Repository) Configured() bool {
+	return strings.TrimSpace(repo.Endpoint) != "" && strings.TrimSpace(repo.Bucket) != ""
 }
 
-// S3Configured reports whether an S3 destination is configured: a non-empty
-// endpoint and bucket, mirroring the execution-face unconfigured gate.
-func (settings BackupSettings) S3Configured() bool {
-	return strings.TrimSpace(settings.S3.Endpoint) != "" && strings.TrimSpace(settings.S3.Bucket) != ""
+// CredentialsConfigured reports whether a scoped secret reference is attached.
+func (repo BackupS3Repository) CredentialsConfigured() bool {
+	return strings.TrimSpace(repo.CredentialsSecret) != ""
+}
+
+// IsPlaintextHTTP reports whether the repository endpoint uses http://.
+func (repo BackupS3Repository) IsPlaintextHTTP() bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(repo.Endpoint)), "http://")
+}
+
+// Normalized returns a copy of repo with trimmed fields and normalized prefix/endpoint.
+func (repo BackupS3Repository) Normalized() BackupS3Repository {
+	repo.ID = strings.TrimSpace(repo.ID)
+	repo.Name = strings.TrimSpace(repo.Name)
+	repo.Endpoint = strings.TrimRight(strings.TrimSpace(repo.Endpoint), "/")
+	repo.Region = strings.TrimSpace(repo.Region)
+	repo.Bucket = strings.TrimSpace(repo.Bucket)
+	repo.Prefix = strings.Trim(strings.TrimSpace(repo.Prefix), "/")
+	repo.CredentialsSecret = strings.TrimSpace(repo.CredentialsSecret)
+	return repo
+}
+
+// Clone returns a deep copy of settings.
+func (settings BackupSettings) Clone() BackupSettings {
+	if len(settings.S3Repositories) == 0 {
+		return BackupSettings{}
+	}
+	repos := make([]BackupS3Repository, len(settings.S3Repositories))
+	copy(repos, settings.S3Repositories)
+	return BackupSettings{S3Repositories: repos}
+}
+
+// HasRepositories reports whether at least one S3 repository is configured.
+func (settings BackupSettings) HasRepositories() bool {
+	return len(settings.S3Repositories) > 0
+}
+
+// RepositoryByID looks up one configured repository by id.
+func (settings BackupSettings) RepositoryByID(id string) (BackupS3Repository, bool) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return BackupS3Repository{}, false
+	}
+	for _, repo := range settings.S3Repositories {
+		if repo.ID == id {
+			return repo, true
+		}
+	}
+	return BackupS3Repository{}, false
+}
+
+// DefaultRepository returns the repository marked is_default, or the first
+// repository when the pool is non-empty.
+func (settings BackupSettings) DefaultRepository() (BackupS3Repository, bool) {
+	if len(settings.S3Repositories) == 0 {
+		return BackupS3Repository{}, false
+	}
+	for _, repo := range settings.S3Repositories {
+		if repo.IsDefault {
+			return repo, true
+		}
+	}
+	return settings.S3Repositories[0], true
+}
+
+// ResolveRepository selects the named repository or the default repository when
+// id is empty.
+func (settings BackupSettings) ResolveRepository(id string) (BackupS3Repository, error) {
+	id = strings.TrimSpace(id)
+	if !settings.HasRepositories() {
+		if id != "" {
+			return BackupS3Repository{}, ErrBackupRepositoryNotFound
+		}
+		return BackupS3Repository{}, ErrBackupDestinationUnconfigured
+	}
+	if id == "" {
+		repo, ok := settings.DefaultRepository()
+		if !ok {
+			return BackupS3Repository{}, ErrBackupDestinationUnconfigured
+		}
+		return repo, nil
+	}
+	repo, ok := settings.RepositoryByID(id)
+	if !ok {
+		return BackupS3Repository{}, ErrBackupRepositoryNotFound
+	}
+	return repo, nil
 }
 
 func (configuration Configuration) Validate() error {
@@ -210,6 +301,7 @@ func ParseConfiguration(wire []byte) (Configuration, error) {
 	if err := configuration.Validate(); err != nil {
 		return Configuration{}, err
 	}
+	configuration.Backup = normalizeBackupSettings(configuration.Backup)
 	return configuration, nil
 }
 
@@ -274,45 +366,117 @@ func validateRegistryMirror(value string) error {
 	return nil
 }
 
-// validateBackupSettings checks the backup destination group against the
-// config.schema.json patterns: empty strings mean "not configured".
+func validBackupRepoID(value string) bool {
+	return backupRepoIDPattern.MatchString(strings.TrimSpace(value))
+}
+
+// normalizeBackupSettings trims every repository's fields, strips leading/trailing
+// slashes from prefixes, and ensures that when repositories exist, exactly one
+// is marked as the default.
+func normalizeBackupSettings(settings BackupSettings) BackupSettings {
+	if len(settings.S3Repositories) == 0 {
+		return BackupSettings{}
+	}
+	repos := make([]BackupS3Repository, len(settings.S3Repositories))
+	defaultIndex := -1
+	for i, repo := range settings.S3Repositories {
+		normalized := repo.Normalized()
+		if normalized.IsDefault && defaultIndex < 0 {
+			defaultIndex = i
+		} else {
+			normalized.IsDefault = false
+		}
+		repos[i] = normalized
+	}
+	if defaultIndex < 0 {
+		repos[0].IsDefault = true
+	}
+	return BackupSettings{S3Repositories: repos}
+}
+
+// validateBackupSettings checks the global S3 repository pool against the
+// config.schema.json constraints.
 func validateBackupSettings(settings BackupSettings) error {
-	if err := validateBackupS3Endpoint(settings.S3.Endpoint); err != nil {
+	if len(settings.S3Repositories) > MaxBackupRepositories {
+		return fmt.Errorf("%w: backup s3 repositories maximum is %d", ErrBoundExceeded, MaxBackupRepositories)
+	}
+	seen := make(map[string]struct{}, len(settings.S3Repositories))
+	defaultCount := 0
+	for _, raw := range settings.S3Repositories {
+		if err := validateBackupS3Repository(raw); err != nil {
+			return err
+		}
+		repo := raw.Normalized()
+		if _, exists := seen[repo.ID]; exists {
+			return errors.New("backup repository id is duplicated")
+		}
+		seen[repo.ID] = struct{}{}
+		if repo.IsDefault {
+			defaultCount++
+		}
+	}
+	if defaultCount > 1 {
+		return errors.New("only one default backup repository is allowed")
+	}
+	return nil
+}
+
+func validateBackupS3Repository(raw BackupS3Repository) error {
+	repo := raw.Normalized()
+	if !validBackupRepoID(repo.ID) {
+		return errors.New("backup s3 repository id is invalid")
+	}
+	if !boundedText(repo.Name, 64) {
+		return errors.New("backup s3 repository name is invalid")
+	}
+	if err := validateBackupS3Endpoint(raw.Endpoint); err != nil {
 		return err
 	}
-	bucket := strings.TrimSpace(settings.S3.Bucket)
-	if bucket != "" && !backupS3BucketPattern.MatchString(bucket) {
+	if repo.Region != "" && !backupS3RegionPattern.MatchString(repo.Region) {
+		return errors.New("backup s3 region is invalid")
+	}
+	if !backupS3BucketPattern.MatchString(repo.Bucket) {
 		return errors.New("backup s3 bucket is invalid")
 	}
-	prefix := strings.TrimSpace(settings.S3.Prefix)
-	if prefix != "" && !backupS3PrefixPattern.MatchString(prefix) {
-		return errors.New("backup s3 prefix is invalid")
+	if err := validateBackupS3Prefix(repo.Prefix); err != nil {
+		return err
 	}
-	credentials := strings.TrimSpace(settings.S3.CredentialsSecret)
-	if credentials != "" && (len(credentials) > 512 || !strings.HasPrefix(credentials, "{") ||
-		!strings.HasSuffix(credentials, "}") || strings.ContainsAny(credentials, "\x00\r\n")) {
+	if repo.CredentialsSecret != "" && (len(repo.CredentialsSecret) > 512 || !strings.HasPrefix(repo.CredentialsSecret, "{") ||
+		!strings.HasSuffix(repo.CredentialsSecret, "}") || strings.ContainsAny(repo.CredentialsSecret, "\x00\r\n")) {
 		return errors.New("backup s3 credentials secret is invalid")
 	}
 	return nil
 }
 
-func validateBackupS3Endpoint(value string) error {
-	if strings.TrimSpace(value) == "" {
+func validateBackupS3Prefix(prefix string) error {
+	trimmed := strings.Trim(strings.TrimSpace(prefix), "/")
+	if trimmed == "" {
 		return nil
 	}
-	if len(value) > 512 || strings.ContainsAny(value, "\x00\r\n") {
+	if !backupS3PrefixPattern.MatchString(trimmed) || strings.Contains(trimmed, "..") || strings.Contains(trimmed, "//") {
+		return errors.New("backup s3 prefix is invalid")
+	}
+	return nil
+}
+
+func validateBackupS3Endpoint(value string) error {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return errors.New("backup s3 endpoint is required")
+	}
+	if len(trimmed) > 512 || strings.ContainsAny(trimmed, "\x00\r\n") {
 		return errors.New("backup s3 endpoint is invalid")
 	}
-	parsed, err := url.Parse(value)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.Opaque != "" {
-		return errors.New("backup s3 endpoint must be an https URL")
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.Opaque != "" {
+		return errors.New("backup s3 endpoint must be an http or https URL")
 	}
 	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return errors.New("backup s3 endpoint contains unsupported components")
 	}
 	// The execution face (backupS3EndpointHost) only accepts host[:port]
 	// endpoints; a base path would be silently ignored there, so reject it here.
-	if path := strings.TrimSuffix(parsed.Path, "/"); path != "" {
+	if p := strings.TrimSuffix(parsed.Path, "/"); p != "" {
 		return errors.New("backup s3 endpoint must not contain a path")
 	}
 	return nil

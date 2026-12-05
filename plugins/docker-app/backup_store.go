@@ -8,22 +8,23 @@ import (
 	"strings"
 	"sync"
 	"time"
-)
-
-// Backup destination types recorded with each backup record.
-const (
-	BackupDestinationS3   = "s3"
-	BackupDestinationNode = "node"
+	"unicode/utf8"
 )
 
 // MaxBackupRecords bounds the persisted backup record set, keeping the state
 // snapshot well below MaxConfigBytes.
-const MaxBackupRecords = 256
+const (
+	MaxBackupRecords    = 256
+	MaxBackupNoteLength = 160
+)
 
 var (
-	// ErrBackupDestinationUnconfigured gates backup dispatch on a missing
-	// destination (S3 not configured and the node destination disabled).
+	// ErrBackupDestinationUnconfigured gates backup dispatch when no S3
+	// repository is configured.
 	ErrBackupDestinationUnconfigured = errors.New("backup destination is not configured")
+	// ErrBackupRepositoryNotFound reports a repository id that is not in the
+	// global S3 repository pool.
+	ErrBackupRepositoryNotFound = errors.New("backup repository is not found")
 	// ErrBackupRecordInvalid rejects records that do not match the stored
 	// shape before they reach the state snapshot.
 	ErrBackupRecordInvalid = errors.New("backup record is invalid")
@@ -31,28 +32,65 @@ var (
 	ErrBackupRecordUnknown = errors.New("backup record is unknown")
 )
 
-// BackupDestinationRef names where one backup artifact lives: the full S3
-// object key for s3 destinations, or the origin Agent id for node
-// destinations.
-type BackupDestinationRef struct {
-	Type     string `json:"type"`
-	Location string `json:"location,omitempty"`
-}
-
-// BackupRecord is one persisted backup entry under the "backups" state key.
+// BackupRecord is one persisted S3 backup entry under the "backups" state key.
 type BackupRecord struct {
-	ID            string               `json:"id"`
-	AppID         string               `json:"app_id"`
-	OriginAgentID string               `json:"origin_agent_id"`
-	Created       string               `json:"created"`
-	SizeBytes     int64                `json:"size_bytes"`
-	SHA256        string               `json:"sha256"`
-	Destination   BackupDestinationRef `json:"destination"`
+	ID            string `json:"id"`
+	AppID         string `json:"app_id"`
+	OriginAgentID string `json:"origin_agent_id"`
+	RepositoryID  string `json:"repository_id"`
+	ObjectKey     string `json:"object_key"`
+	Created       string `json:"created"`
+	SizeBytes     int64  `json:"size_bytes"`
+	SHA256        string `json:"sha256"`
+	Note          string `json:"note,omitempty"`
 }
 
-// Validate checks one record against the bounded stored shape.
+// BackupSyncResult reports the idempotent outcome of merging remote S3
+// snapshots into the local backups store.
+type BackupSyncResult struct {
+	Added    int            `json:"added"`
+	Existing int            `json:"existing"`
+	Skipped  int            `json:"skipped"`
+	Records  []BackupRecord `json:"records"`
+}
+
+func validBackupNote(note string) bool {
+	if note == "" {
+		return true
+	}
+	if !utf8.ValidString(note) || len(note) > MaxBackupNoteLength*4 || utf8.RuneCountInString(note) > MaxBackupNoteLength {
+		return false
+	}
+	for _, r := range note {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func safeBackupObjectKey(key string) bool {
+	trimmed := strings.TrimSpace(key)
+	if !boundedText(trimmed, 512) {
+		return false
+	}
+	if strings.HasPrefix(trimmed, "/") || strings.HasSuffix(trimmed, "/") || strings.Contains(trimmed, "//") || strings.Contains(trimmed, "\\") {
+		return false
+	}
+	for _, part := range strings.Split(trimmed, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// Validate checks one record against the bounded S3-only stored shape.
 func (record BackupRecord) Validate() error {
 	if !boundedText(record.ID, 160) || !validID(record.AppID) || !validAgentID(record.OriginAgentID) {
+		return ErrBackupRecordInvalid
+	}
+	if !validBackupRepoID(record.RepositoryID) || !safeBackupObjectKey(record.ObjectKey) {
 		return ErrBackupRecordInvalid
 	}
 	if _, err := time.Parse(time.RFC3339, record.Created); err != nil {
@@ -61,12 +99,7 @@ func (record BackupRecord) Validate() error {
 	if record.SizeBytes < 0 || !sha256Hex(record.SHA256) {
 		return ErrBackupRecordInvalid
 	}
-	switch record.Destination.Type {
-	case BackupDestinationS3, BackupDestinationNode:
-	default:
-		return ErrBackupRecordInvalid
-	}
-	if record.Destination.Location != "" && !boundedText(record.Destination.Location, 512) {
+	if !validBackupNote(record.Note) {
 		return ErrBackupRecordInvalid
 	}
 	return nil
@@ -88,6 +121,25 @@ func cloneBackupStoreSnapshot(snapshot backupStoreSnapshot) backupStoreSnapshot 
 	return cloned
 }
 
+func sortedBackupRecordsNewestFirst(values map[string]BackupRecord) []BackupRecord {
+	records := make([]BackupRecord, 0, len(values))
+	for _, record := range values {
+		records = append(records, record)
+	}
+	sort.Slice(records, func(i, j int) bool {
+		ti, erri := time.Parse(time.RFC3339, records[i].Created)
+		tj, errj := time.Parse(time.RFC3339, records[j].Created)
+		if erri == nil && errj == nil && !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		if records[i].Created != records[j].Created {
+			return records[i].Created > records[j].Created
+		}
+		return records[i].ID > records[j].ID
+	})
+	return records
+}
+
 type backupSnapshotStore interface {
 	LoadBackups(context.Context) (backupStoreSnapshot, bool, error)
 	StoreBackups(context.Context, backupStoreSnapshot) error
@@ -95,8 +147,6 @@ type backupSnapshotStore interface {
 
 // persistedBackupStore serializes backup record edits on top of the
 // host-state backed snapshot store, following the deployment store precedent.
-// It is the record layer only: removing the destination object of a record is
-// the restore/delete pipeline's concern.
 type persistedBackupStore struct {
 	mu      sync.Mutex
 	backend backupSnapshotStore
@@ -109,7 +159,7 @@ func newPersistedBackupStore(backend backupSnapshotStore) *persistedBackupStore 
 	return &persistedBackupStore{backend: backend}
 }
 
-// List returns every stored record sorted by creation time, then id.
+// List returns every stored record sorted newest-first by creation time, then id.
 func (s *persistedBackupStore) List(ctx context.Context) ([]BackupRecord, error) {
 	if s == nil {
 		return nil, ErrTypedHandlesUnavailable
@@ -120,17 +170,7 @@ func (s *persistedBackupStore) List(ctx context.Context) ([]BackupRecord, error)
 	if err != nil {
 		return nil, err
 	}
-	records := make([]BackupRecord, 0, len(snapshot.Records))
-	for _, record := range snapshot.Records {
-		records = append(records, record)
-	}
-	sort.Slice(records, func(i, j int) bool {
-		if records[i].Created != records[j].Created {
-			return records[i].Created < records[j].Created
-		}
-		return records[i].ID < records[j].ID
-	})
-	return records, nil
+	return sortedBackupRecordsNewestFirst(snapshot.Records), nil
 }
 
 // Get returns one stored record.
@@ -157,6 +197,8 @@ func (s *persistedBackupStore) Append(ctx context.Context, record BackupRecord) 
 		return ErrTypedHandlesUnavailable
 	}
 	record.ID = strings.TrimSpace(record.ID)
+	record.ObjectKey = strings.TrimSpace(record.ObjectKey)
+	record.Note = strings.TrimSpace(record.Note)
 	if err := record.Validate(); err != nil {
 		return err
 	}
@@ -176,6 +218,66 @@ func (s *persistedBackupStore) Append(ctx context.Context, record BackupRecord) 
 	return s.persist(ctx, snapshot)
 }
 
+type backupRecordRepoObjectKey struct {
+	repoID    string
+	objectKey string
+}
+
+// UpsertMany merges candidate records idempotently by ID and (RepositoryID, ObjectKey).
+// Existing records are never overwritten; invalid records or records beyond
+// MaxBackupRecords are counted as skipped.
+func (s *persistedBackupStore) UpsertMany(ctx context.Context, candidates []BackupRecord) (BackupSyncResult, error) {
+	if s == nil {
+		return BackupSyncResult{}, ErrTypedHandlesUnavailable
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	snapshot, err := s.loadSnapshot(ctx)
+	if err != nil {
+		return BackupSyncResult{}, err
+	}
+	seenRepoObject := make(map[backupRecordRepoObjectKey]struct{}, len(snapshot.Records))
+	for _, record := range snapshot.Records {
+		seenRepoObject[backupRecordRepoObjectKey{repoID: record.RepositoryID, objectKey: record.ObjectKey}] = struct{}{}
+	}
+	result := BackupSyncResult{}
+	for _, raw := range candidates {
+		candidate := raw
+		candidate.ID = strings.TrimSpace(candidate.ID)
+		candidate.RepositoryID = strings.TrimSpace(candidate.RepositoryID)
+		candidate.ObjectKey = strings.TrimSpace(candidate.ObjectKey)
+		candidate.SHA256 = strings.ToLower(strings.TrimSpace(candidate.SHA256))
+		candidate.Note = strings.TrimSpace(candidate.Note)
+		if candidate.Validate() != nil {
+			result.Skipped++
+			continue
+		}
+		key := backupRecordRepoObjectKey{repoID: candidate.RepositoryID, objectKey: candidate.ObjectKey}
+		if _, existsByID := snapshot.Records[candidate.ID]; existsByID {
+			result.Existing++
+			continue
+		}
+		if _, existsByObject := seenRepoObject[key]; existsByObject {
+			result.Existing++
+			continue
+		}
+		if len(snapshot.Records) >= MaxBackupRecords {
+			result.Skipped++
+			continue
+		}
+		snapshot.Records[candidate.ID] = candidate
+		seenRepoObject[key] = struct{}{}
+		result.Added++
+	}
+	if result.Added > 0 {
+		if err := s.persist(ctx, snapshot); err != nil {
+			return BackupSyncResult{}, err
+		}
+	}
+	result.Records = sortedBackupRecordsNewestFirst(snapshot.Records)
+	return result, nil
+}
+
 // Remove deletes one stored record.
 func (s *persistedBackupStore) Remove(ctx context.Context, id string) error {
 	if s == nil {
@@ -187,10 +289,11 @@ func (s *persistedBackupStore) Remove(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if _, exists := snapshot.Records[strings.TrimSpace(id)]; !exists {
+	trimmed := strings.TrimSpace(id)
+	if _, exists := snapshot.Records[trimmed]; !exists {
 		return ErrBackupRecordUnknown
 	}
-	delete(snapshot.Records, strings.TrimSpace(id))
+	delete(snapshot.Records, trimmed)
 	return s.persist(ctx, snapshot)
 }
 

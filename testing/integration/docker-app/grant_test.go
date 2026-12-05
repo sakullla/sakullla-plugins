@@ -211,10 +211,28 @@ func TestZeroConfigInstallOmitsDockerConnectionFields(t *testing.T) {
 		`{"apps":[],"api_key":"secret"}`,
 		`{"apps":[{"id":"media","compose":"services:\n  web:\n    image: nginx:1.27\n","generation":"generation-1","docker_host":"tcp://127.0.0.1:2375"}]}`,
 		`{"apps":[],"resource_group_ref":"RESOURCE-GROUP/docker-app"}`,
+		`{"apps":[],"backup":{"node":{"enabled":true}}}`,
+		`{"apps":[],"backup":{"s3":{"endpoint":"https://s3.example.test","bucket":"backups"}}}`,
 	} {
 		if _, err := dockerapp.ParseConfiguration([]byte(document)); err == nil {
-			t.Fatalf("overlay accepted Docker connection field or invalid resource_group_ref: %s", document)
+			t.Fatalf("overlay accepted Docker connection field, legacy backup, or invalid resource_group_ref: %s", document)
 		}
+	}
+
+	backupSchema, _ := properties["backup"].(map[string]any)
+	if injected, _ := backupSchema["hostInjected"].(bool); !injected {
+		t.Fatal("backup must be hostInjected")
+	}
+	backupProps, _ := backupSchema["properties"].(map[string]any)
+	if _, hasNode := backupProps["node"]; hasNode {
+		t.Fatal("config.schema.json must not retain legacy backup.node")
+	}
+	if _, hasLegacyS3 := backupProps["s3"]; hasLegacyS3 {
+		t.Fatal("config.schema.json must not retain legacy single-slot backup.s3")
+	}
+	reposSchema, _ := backupProps["s3_repositories"].(map[string]any)
+	if reposSchema == nil || reposSchema["maxItems"] != float64(dockerapp.MaxBackupRepositories) {
+		t.Fatalf("backup.s3_repositories schema = %#v", reposSchema)
 	}
 }
 

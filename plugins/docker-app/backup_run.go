@@ -18,29 +18,29 @@ import (
 )
 
 // Backup run orchestration. The control plane (hostCapabilityRuntime) gates on
-// a configured destination and a managed app, then drives the Agent execution
-// face: one volume-archive plugin call per operable volume (T3 entry), one
-// backup-pack call that bundles compose + workspace + staged volume archives
-// into a .tar.zst artifact under the workspace backups/ directory (T2), and
-// one backup-s3 upload call when the S3 destination is configured (T4). With
-// only the node destination enabled the artifact stays in the origin Agent's
-// workspace. The backups state record is written last, so any earlier stage
-// failure leaves no record, no staging residue, and no partial artifact.
-// Running apps are never stopped or started: crash consistency relies on the
-// artifact library's file-level snapshot copy.
+// a configured S3 repository and a managed app, then drives the Agent execution
+// face: one volume-archive plugin call per operable volume, one backup-pack
+// call that bundles compose + workspace + staged volume archives into a
+// temporary .tar.zst artifact under the workspace backups/ directory, one
+// backup-s3 upload call, and one backup-s3 put-meta call that writes the
+// self-describing <artifact>.meta.json sidecar. The backups state record is
+// written last and the local workspace .tar.zst is discarded once S3 upload
+// and state persistence succeed, freeing node disk space. Any stage failure
+// leaves no record, no staging residue, no partial local artifact, and no
+// unrecorded S3 objects. Running apps are never stopped or started.
 
 const (
 	// backupPackActionPack bundles one artifact from staged inputs.
 	backupPackActionPack = "pack"
 	// backupPackActionClean removes the workspace staging tree of a failed run.
 	backupPackActionClean = "clean"
-	// backupPackActionDiscard removes one partial artifact of a failed run.
+	// backupPackActionDiscard removes one local artifact after upload or on failure.
 	backupPackActionDiscard = "discard"
 )
 
 const (
-	// backupArtifactDir is the app-workspace directory holding finished
-	// artifacts; it matches the host node-transfer backup landing directory.
+	// backupArtifactDir is the app-workspace directory holding temporary packed
+	// or downloaded backup artifacts.
 	backupArtifactDir = "backups"
 	// backupStagingDir is the workspace-local staging tree root written by
 	// volume archive operations (SDK staging convention).
@@ -59,16 +59,16 @@ const (
 // Control-plane run failure stages. Closed strings, wrapped with the failing
 // sub-call error where one exists.
 const (
-	backupRunStageAppInvalid         = "app id is invalid"
-	backupRunStageVolumeInvalid      = "volume name is invalid"
-	backupRunStageUnmanagedBind      = "relative bind is not operable"
-	backupRunStageStagingSource      = "bind source is inside the staging tree"
-	backupRunStageConflict           = "volume archive names conflict"
-	backupRunStageVolumeLimit        = "volume count exceeds limit"
-	backupRunStageRecordStore        = "backup record could not be stored"
-	backupRunStageObjectMismatch     = "uploaded object does not match the artifact"
-	backupRunStageObjectReference    = "backup object reference is invalid"
-	backupRunStageDestinationInvalid = "backup destination selection is invalid"
+	backupRunStageAppInvalid      = "app id is invalid"
+	backupRunStageNoteInvalid     = "backup note is invalid"
+	backupRunStageVolumeInvalid   = "volume name is invalid"
+	backupRunStageUnmanagedBind   = "relative bind is not operable"
+	backupRunStageStagingSource   = "bind source is inside the staging tree"
+	backupRunStageConflict        = "volume archive names conflict"
+	backupRunStageVolumeLimit     = "volume count exceeds limit"
+	backupRunStageRecordStore     = "backup record could not be stored"
+	backupRunStageObjectMismatch  = "uploaded object does not match the artifact"
+	backupRunStageObjectReference = "backup object reference is invalid"
 )
 
 const backupRunCleanupTimeout = 15 * time.Second
@@ -79,8 +79,8 @@ var (
 )
 
 // isBackupOwnedWorkspaceTree reports whether one top-level workspace entry is
-// a plugin-owned backup tree: finished artifacts under backups/ and staged
-// volume archives under backup-staging/. They never become workspace members.
+// a plugin-owned backup tree: artifacts under backups/ and staged volume
+// archives under backup-staging/. They never become workspace members.
 func isBackupOwnedWorkspaceTree(rel string) bool {
 	return rel == backupArtifactDir || rel == backupStagingDir
 }
@@ -96,10 +96,81 @@ func backupPackFailure(stage string) error {
 	return fmt.Errorf("backup pack failed: %s", stage)
 }
 
+// backupScopeBindView describes one Compose volume entry for the app backup
+// scope preview.
+type backupScopeBindView struct {
+	Service string `json:"service"`
+	Source  string `json:"source"`
+	Target  string `json:"target,omitempty"`
+}
+
+// backupScopeView projects what a backup of one app will include vs skip.
+type backupScopeView struct {
+	Compose          bool                  `json:"compose"`
+	RelativeBinds    []backupScopeBindView `json:"relative_binds"`
+	NamedVolumes     []backupScopeBindView `json:"named_volumes"`
+	SkippedHostBinds []backupScopeBindView `json:"skipped_host_binds"`
+	Error            string                `json:"error,omitempty"`
+}
+
+// projectBackupScope parses a Compose document (supporting both short scalar
+// and long mapping volume syntax) and projects included relative binds,
+// included named volumes, and skipped host binds for the UI backup preview.
+func projectBackupScope(document string) *backupScopeView {
+	scope := &backupScopeView{
+		Compose:          strings.TrimSpace(document) != "",
+		RelativeBinds:    []backupScopeBindView{},
+		NamedVolumes:     []backupScopeBindView{},
+		SkippedHostBinds: []backupScopeBindView{},
+	}
+	if !scope.Compose {
+		return scope
+	}
+	var file composeBindDocument
+	if err := yaml.Unmarshal([]byte(document), &file); err != nil {
+		scope.Error = "Compose 配置解析失败，无法预览备份范围"
+		return scope
+	}
+	serviceNames := make([]string, 0, len(file.Services))
+	for name := range file.Services {
+		serviceNames = append(serviceNames, name)
+	}
+	sort.Strings(serviceNames)
+	for _, serviceName := range serviceNames {
+		service := file.Services[serviceName]
+		for _, entry := range service.Volumes {
+			source := strings.TrimSpace(entry.Source)
+			if source == "" {
+				continue
+			}
+			item := backupScopeBindView{
+				Service: serviceName,
+				Source:  source,
+				Target:  strings.TrimSpace(entry.Target),
+			}
+			switch classifyBindSource(source) {
+			case bindRelative:
+				scope.RelativeBinds = append(scope.RelativeBinds, item)
+			case bindHost:
+				scope.SkippedHostBinds = append(scope.SkippedHostBinds, item)
+			default:
+				scope.NamedVolumes = append(scope.NamedVolumes, item)
+			}
+		}
+	}
+	if _, err := planBackupVolumes(document); err != nil {
+		scope.Error = backupPublicMessage(err, "backup-run")
+		if scope.Error == "" {
+			scope.Error = "Compose 卷配置存在备份冲突"
+		}
+	}
+	return scope
+}
+
 // backupVolumePlan is one operable compose volume: the compose source spec,
-// the staged archive member name (flatten form, T3 staging convention), and
-// the artifact member base name. Member names are prefixed per volume class
-// (vol- for named volumes, bind- for relative binds) so a named volume and a
+// the staged archive member name (flatten form, staging convention), and the
+// artifact member base name. Member names are prefixed per volume class (vol-
+// for named volumes, bind- for relative binds) so a named volume and a
 // relative bind can never collapse onto the same artifact member even when
 // their staged names match.
 type backupVolumePlan struct {
@@ -185,10 +256,7 @@ func backupSourceInsideStaging(source string) bool {
 }
 
 // stagedNameWithSuffix is the staged archive file name (member plus ".tar")
-// the execution face writes for one planned volume. The SDK staging name
-// budget matches the artifact volume-name budget, so a staged name whose file
-// name would exceed it is rejected during planning instead of failing the
-// agent-side archive step after work has started.
+// the execution face writes for one planned volume.
 func stagedNameWithSuffix(staged string) string {
 	return staged + ".tar"
 }
@@ -207,7 +275,7 @@ type backupPackRequest struct {
 // callBackupPack is the Agent execution-face entry for backup packing: it
 // bundles the staged volume archives, the compose document, and the workspace
 // into one artifact under the workspace backups/ directory, or removes run
-// residue (staging tree, partial artifact) for failed control-plane runs.
+// residue (staging tree, temporary artifact).
 func (controller *Controller) callBackupPack(ctx context.Context, payload []byte) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -327,8 +395,8 @@ func (controller *Controller) backupPackClean(request backupPackRequest) ([]byte
 	return json.Marshal(map[string]any{"accepted": true})
 }
 
-// backupPackDiscard removes one artifact of a failed run. Only files inside
-// the workspace backups/ tree with the artifact suffix are removable.
+// backupPackDiscard removes one local artifact under workspace backups/. Only
+// files inside backups/ with the artifact suffix are removable.
 func (controller *Controller) backupPackDiscard(request backupPackRequest) ([]byte, error) {
 	workdir, err := AppWorkDir(controller.callWorkDirRoot(request.WorkDir), request.AppID)
 	if err != nil {
@@ -354,45 +422,31 @@ type packedBackupArtifact struct {
 	Created string
 }
 
-// RunBackup orchestrates one app backup. Gating: a destination must be
-// chosen and configured (S3 endpoint+bucket or the node destination enabled)
-// and the app must be stored and bound to an online Agent. destination is one
-// of BackupDestinationS3, BackupDestinationNode, or "" (the first configured
-// one, S3 first). A node destination with a non-empty targetAgentID pushes
-// the finished artifact to that managed Agent over the node-transfer channel;
-// without one the artifact stays in the origin Agent workspace. The app
-// lifecycle is never touched; every stage failure returns a stage-named error
-// and leaves no record, no staging residue, and no partial artifact. If the
-// record cannot be stored after a successful destination write, the
-// destination object is removed best-effort so no unrecorded object remains.
-// Runs of one app are serialized: a second concurrent run fails fast instead
-// of interleaving staging trees of the same workspace.
-func (runtime *hostCapabilityRuntime) RunBackup(ctx context.Context, appID string, settings BackupSettings, destination, targetAgentID string) (BackupRecord, error) {
-	if runtime == nil || runtime.client == nil {
+// RunBackup orchestrates one app backup into one named S3 repository.
+// Gating: the repository must be valid and configured with credentials, and
+// the app must be stored and bound to an Agent. The app lifecycle is never
+// touched; every stage failure returns a stage-named error and leaves no
+// record, no staging residue, no local partial artifact, and no unrecorded S3
+// objects. After S3 upload (artifact + .meta.json sidecar) and record storage
+// succeed, the temporary local workspace .tar.zst is removed.
+func (runtime *hostCapabilityRuntime) RunBackup(ctx context.Context, appID string, repo BackupS3Repository, note string) (BackupRecord, error) {
+	if runtime == nil || runtime.client == nil || runtime.backups == nil {
 		return BackupRecord{}, ErrTypedHandlesUnavailable
 	}
 	appID = strings.TrimSpace(appID)
 	if !validID(appID) {
 		return BackupRecord{}, backupRunFailure(backupRunStageAppInvalid)
 	}
-	switch destination {
-	case "", BackupDestinationS3, BackupDestinationNode:
-	default:
-		return BackupRecord{}, backupRunFailure(backupRunStageDestinationInvalid)
-	}
-	useS3 := destination == BackupDestinationS3 || destination == "" && settings.S3Configured()
-	if useS3 && !settings.S3Configured() {
+	repo = repo.Normalized()
+	if !repo.Configured() || !validBackupRepoID(repo.ID) {
 		return BackupRecord{}, ErrBackupDestinationUnconfigured
 	}
-	if destination == BackupDestinationNode && !settings.Node.Enabled {
-		return BackupRecord{}, fmt.Errorf("backup run failed: %w", ErrBackupNodeDisabled)
+	if !repo.CredentialsConfigured() {
+		return BackupRecord{}, ErrBackupS3CredentialsMissing
 	}
-	if destination == "" && !useS3 && !settings.Node.Enabled {
-		return BackupRecord{}, ErrBackupDestinationUnconfigured
-	}
-	targetAgentID = strings.TrimSpace(targetAgentID)
-	if targetAgentID != "" && (useS3 || !validAgentID(targetAgentID)) {
-		return BackupRecord{}, backupRunFailure(backupRunStageDestinationInvalid)
+	note = strings.TrimSpace(note)
+	if !validBackupNote(note) {
+		return BackupRecord{}, backupRunFailure(backupRunStageNoteInvalid)
 	}
 	unlock, busy := runtime.lockBackupRun(appID)
 	defer unlock()
@@ -417,15 +471,6 @@ func (runtime *hostCapabilityRuntime) RunBackup(ctx context.Context, appID strin
 	if !validAgentID(app.AgentID) {
 		return BackupRecord{}, ErrAgentOffline
 	}
-	if targetAgentID != "" {
-		managedAgents, err := runtime.ManagedBackupAgents(ctx)
-		if err != nil {
-			return BackupRecord{}, err
-		}
-		if !managedAgentContains(managedAgents, targetAgentID) {
-			return BackupRecord{}, backupNodeFailure(nodeStageTargetUnmanaged)
-		}
-	}
 	plans, err := planBackupVolumes(app.Compose)
 	if err != nil {
 		return BackupRecord{}, err
@@ -447,36 +492,37 @@ func (runtime *hostCapabilityRuntime) RunBackup(ctx context.Context, appID strin
 		runtime.cleanBackupStaging(ctx, app)
 		return BackupRecord{}, fmt.Errorf("backup run failed at pack: %w", err)
 	}
-	record := BackupRecord{
-		ID: packed.Name, AppID: app.ID, OriginAgentID: app.AgentID,
-		Created: packed.Created, SizeBytes: packed.Size, SHA256: packed.SHA256,
+	objectKey, err := runtime.uploadBackupArtifact(ctx, app, repo, packed)
+	if err != nil {
+		runtime.cleanBackupStaging(ctx, app)
+		runtime.discardBackupArtifact(ctx, app, packed.Path)
+		return BackupRecord{}, fmt.Errorf("backup run failed at upload: %w", err)
 	}
-	if useS3 {
-		object, err := runtime.uploadBackupArtifact(ctx, app, settings, packed)
-		if err != nil {
-			runtime.cleanBackupStaging(ctx, app)
-			runtime.discardBackupArtifact(ctx, app, packed.Path)
-			return BackupRecord{}, fmt.Errorf("backup run failed at upload: %w", err)
+	record := BackupRecord{
+		ID:            packed.Name,
+		AppID:         app.ID,
+		OriginAgentID: app.AgentID,
+		RepositoryID:  repo.ID,
+		ObjectKey:     objectKey,
+		Created:       packed.Created,
+		SizeBytes:     packed.Size,
+		SHA256:        packed.SHA256,
+		Note:          note,
+	}
+	if err := runtime.putBackupSidecar(ctx, app.AgentID, repo, record); err != nil {
+		runtime.cleanBackupStaging(ctx, app)
+		runtime.discardBackupArtifact(ctx, app, packed.Path)
+		if delErr := runtime.deleteBackupObject(ctx, app.AgentID, repo, objectKey, true); delErr != nil {
+			return BackupRecord{}, fmt.Errorf("backup run failed at metadata upload: %v (uploaded artifact could not be removed: %v)", err, delErr)
 		}
-		record.Destination = BackupDestinationRef{Type: BackupDestinationS3, Location: object}
-	} else if targetAgentID != "" {
-		// Node destination with an explicit target: the finished artifact is
-		// pushed to the target Agent's plugin-managed backups/ tree; the record
-		// location names that target so cross-node restore can find it.
-		result, err := runtime.PushPackedBackupArtifact(ctx, settings, app, targetAgentID, packed)
-		if err != nil {
-			runtime.cleanBackupStaging(ctx, app)
-			runtime.discardBackupArtifact(ctx, app, packed.Path)
-			return BackupRecord{}, fmt.Errorf("backup run failed at node transfer: %w", err)
-		}
-		record.Destination = BackupDestinationRef{Type: BackupDestinationNode, Location: result.TargetAgentID}
-	} else {
-		// Node destination: the artifact stays in the origin Agent workspace.
-		record.Destination = BackupDestinationRef{Type: BackupDestinationNode, Location: app.AgentID}
+		return BackupRecord{}, fmt.Errorf("backup run failed at metadata upload: %w", err)
 	}
 	if err := runtime.appendBackupRecord(ctx, record); err != nil {
-		return BackupRecord{}, runtime.compensateFailedRecord(ctx, app, settings, record, err)
+		runtime.discardBackupArtifact(ctx, app, packed.Path)
+		return BackupRecord{}, runtime.compensateFailedRecord(ctx, app, repo, record, err)
 	}
+	// Remove temporary workspace .tar.zst now that S3 and control-plane state hold the backup.
+	runtime.discardBackupArtifact(ctx, app, packed.Path)
 	return record, nil
 }
 
@@ -499,24 +545,12 @@ func (runtime *hostCapabilityRuntime) lockBackupRun(appID string) (unlock func()
 // same app is already running.
 var ErrBackupRunBusy = errors.New("backup run failed: another backup of this app is already running")
 
-// compensateFailedRecord removes the destination object of a run whose record
-// could not be stored and reports both the store failure and the cleanup
-// outcome, mirroring the s3 path for node artifacts: a discard failure is part
-// of the returned error so no silent unrecorded artifact remains.
-func (runtime *hostCapabilityRuntime) compensateFailedRecord(ctx context.Context, app App, settings BackupSettings, record BackupRecord, cause error) error {
-	if record.Destination.Type == BackupDestinationS3 {
-		if err := runtime.deleteBackupObject(ctx, app, settings, record); err != nil {
-			return fmt.Errorf("backup run failed: %s: %v (destination object could not be removed: %v)", backupRunStageRecordStore, cause, err)
-		}
-		return fmt.Errorf("backup run failed: %s: %w", backupRunStageRecordStore, cause)
-	}
-	if location := strings.TrimSpace(record.Destination.Location); location != "" && location != app.AgentID {
-		if err := runtime.discardBackupArtifactChecked(ctx, App{ID: app.ID, AgentID: location, WorkDir: app.WorkDir}, path.Join(backupArtifactDir, record.ID)); err != nil {
-			return fmt.Errorf("backup run failed: %s: %v (target workspace artifact could not be removed: %v)", backupRunStageRecordStore, cause, err)
-		}
-	}
-	if err := runtime.discardBackupArtifactChecked(ctx, app, path.Join(backupArtifactDir, record.ID)); err != nil {
-		return fmt.Errorf("backup run failed: %s: %v (workspace artifact could not be removed: %v)", backupRunStageRecordStore, cause, err)
+// compensateFailedRecord removes both uploaded S3 objects (artifact and
+// .meta.json sidecar) of a run whose record could not be stored, surfacing any
+// cleanup failure alongside the store error.
+func (runtime *hostCapabilityRuntime) compensateFailedRecord(ctx context.Context, app App, repo BackupS3Repository, record BackupRecord, cause error) error {
+	if err := runtime.deleteBackupObject(ctx, app.AgentID, repo, record.ObjectKey, true); err != nil {
+		return fmt.Errorf("backup run failed: %s: %v (destination object could not be removed: %v)", backupRunStageRecordStore, cause, err)
 	}
 	return fmt.Errorf("backup run failed: %s: %w", backupRunStageRecordStore, cause)
 }
@@ -550,12 +584,11 @@ func (runtime *hostCapabilityRuntime) packBackup(ctx context.Context, app App, p
 	}, nil
 }
 
-func (runtime *hostCapabilityRuntime) uploadBackupArtifact(ctx context.Context, app App, settings BackupSettings, packed packedBackupArtifact) (string, error) {
-	s3 := settings.S3
+func (runtime *hostCapabilityRuntime) uploadBackupArtifact(ctx context.Context, app App, repo BackupS3Repository, packed packedBackupArtifact) (string, error) {
 	payload := map[string]any{
 		"action": backupS3ActionUpload, "agent_id": app.AgentID, "app_id": app.ID,
-		"workdir": app.WorkDir, "endpoint": s3.Endpoint, "bucket": s3.Bucket,
-		"prefix": s3.Prefix, "credentials_secret": s3.CredentialsSecret,
+		"workdir": app.WorkDir, "endpoint": repo.Endpoint, "region": repo.Region,
+		"bucket": repo.Bucket, "prefix": repo.Prefix, "credentials_secret": repo.CredentialsSecret,
 		"object": packed.Name, "path": packed.Path,
 	}
 	var result struct {
@@ -567,7 +600,7 @@ func (runtime *hostCapabilityRuntime) uploadBackupArtifact(ctx context.Context, 
 	if err := runtime.pluginCall(ctx, app.AgentID, pluginCallBackupS3Name, payload, &result); err != nil {
 		return "", err
 	}
-	if !result.Accepted || !boundedText(result.Object, 512) {
+	if !result.Accepted || !safeBackupObjectKey(result.Object) {
 		return "", ErrTypedHandlesUnavailable
 	}
 	if result.Size != packed.Size || result.SHA256 != packed.SHA256 {
@@ -576,21 +609,33 @@ func (runtime *hostCapabilityRuntime) uploadBackupArtifact(ctx context.Context, 
 	return result.Object, nil
 }
 
-func (runtime *hostCapabilityRuntime) deleteBackupObject(ctx context.Context, app App, settings BackupSettings, record BackupRecord) error {
-	object := backupObjectName(record.Destination.Location, settings.S3.Prefix)
-	if object == "" {
-		return backupRunFailure(backupRunStageObjectReference)
+func (runtime *hostCapabilityRuntime) putBackupSidecar(ctx context.Context, agentID string, repo BackupS3Repository, record BackupRecord) error {
+	meta := BackupSidecarMeta{
+		Version:       backupSidecarVersion,
+		ID:            record.ID,
+		AppID:         record.AppID,
+		OriginAgentID: record.OriginAgentID,
+		Created:       record.Created,
+		SizeBytes:     record.SizeBytes,
+		SHA256:        record.SHA256,
+		Note:          record.Note,
+		ObjectKey:     record.ObjectKey,
 	}
 	payload := map[string]any{
-		"action": backupS3ActionDelete, "agent_id": app.AgentID, "app_id": app.ID,
-		"workdir": app.WorkDir, "endpoint": settings.S3.Endpoint, "bucket": settings.S3.Bucket,
-		"prefix": settings.S3.Prefix, "credentials_secret": settings.S3.CredentialsSecret,
-		"object": object,
+		"action":             backupS3ActionPutMeta,
+		"agent_id":           agentID,
+		"endpoint":           repo.Endpoint,
+		"region":             repo.Region,
+		"bucket":             repo.Bucket,
+		"prefix":             repo.Prefix,
+		"credentials_secret": repo.CredentialsSecret,
+		"object_key":         backupSidecarObjectKey(record.ObjectKey),
+		"meta":               meta,
 	}
 	var result struct {
 		Accepted bool `json:"accepted"`
 	}
-	if err := runtime.pluginCall(ctx, app.AgentID, pluginCallBackupS3Name, payload, &result); err != nil {
+	if err := runtime.pluginCall(ctx, agentID, pluginCallBackupS3Name, payload, &result); err != nil {
 		return err
 	}
 	if !result.Accepted {
@@ -599,15 +644,34 @@ func (runtime *hostCapabilityRuntime) deleteBackupObject(ctx context.Context, ap
 	return nil
 }
 
-// backupObjectName strips the configured prefix from a stored object key so
-// the delete call can rejoin it.
-func backupObjectName(location, prefix string) string {
-	location = strings.TrimSpace(location)
-	prefix = strings.TrimSpace(prefix)
-	if prefix != "" && strings.HasPrefix(location, prefix+"/") {
-		return strings.TrimPrefix(location, prefix+"/")
+func (runtime *hostCapabilityRuntime) deleteBackupObject(ctx context.Context, agentID string, repo BackupS3Repository, objectKey string, deleteMeta bool) error {
+	objectKey = strings.TrimSpace(objectKey)
+	if !safeBackupObjectKey(objectKey) {
+		return backupRunFailure(backupRunStageObjectReference)
 	}
-	return location
+	payload := map[string]any{
+		"action":             backupS3ActionDelete,
+		"agent_id":           agentID,
+		"endpoint":           repo.Endpoint,
+		"region":             repo.Region,
+		"bucket":             repo.Bucket,
+		"prefix":             repo.Prefix,
+		"credentials_secret": repo.CredentialsSecret,
+		"object_key":         objectKey,
+		"delete_meta":        deleteMeta,
+	}
+	var result struct {
+		Accepted bool `json:"accepted"`
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), backupS3ControlTimeout)
+	defer cancel()
+	if err := runtime.pluginCall(cleanupCtx, agentID, pluginCallBackupS3Name, payload, &result); err != nil {
+		return err
+	}
+	if !result.Accepted {
+		return ErrTypedHandlesUnavailable
+	}
+	return nil
 }
 
 func (runtime *hostCapabilityRuntime) appendBackupRecord(ctx context.Context, record BackupRecord) error {
@@ -627,21 +691,15 @@ func (runtime *hostCapabilityRuntime) cleanBackupStaging(ctx context.Context, ap
 	}, nil)
 }
 
-// discardBackupArtifact asks the Agent face to remove one partial artifact of
-// a failed run. Best-effort.
+// discardBackupArtifact asks the Agent face to remove one temporary workspace
+// artifact after S3 upload or on run failure. Best-effort.
 func (runtime *hostCapabilityRuntime) discardBackupArtifact(ctx context.Context, app App, artifactPath string) {
-	_ = runtime.discardBackupArtifactChecked(ctx, app, artifactPath)
-}
-
-// discardBackupArtifactChecked is discardBackupArtifact with the dispatch
-// outcome, so record-store compensation can surface a failed cleanup.
-func (runtime *hostCapabilityRuntime) discardBackupArtifactChecked(ctx context.Context, app App, artifactPath string) error {
 	if runtime == nil || runtime.client == nil || !validAgentID(app.AgentID) || strings.TrimSpace(artifactPath) == "" {
-		return nil
+		return
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), backupRunCleanupTimeout)
 	defer cancel()
-	return runtime.pluginCall(cleanupCtx, app.AgentID, pluginCallBackupPackName, map[string]any{
+	_ = runtime.pluginCall(cleanupCtx, app.AgentID, pluginCallBackupPackName, map[string]any{
 		"action": backupPackActionDiscard, "agent_id": app.AgentID, "app_id": app.ID,
 		"workdir": app.WorkDir, "path": artifactPath,
 	}, nil)
@@ -653,4 +711,12 @@ func (runtime *hostCapabilityRuntime) ListBackups(ctx context.Context) ([]Backup
 		return nil, ErrTypedHandlesUnavailable
 	}
 	return runtime.backups.List(ctx)
+}
+
+// GetBackup returns one stored backup record by id.
+func (runtime *hostCapabilityRuntime) GetBackup(ctx context.Context, recordID string) (BackupRecord, bool, error) {
+	if runtime == nil || runtime.client == nil || runtime.backups == nil {
+		return BackupRecord{}, false, ErrTypedHandlesUnavailable
+	}
+	return runtime.backups.Get(ctx, recordID)
 }

@@ -5875,14 +5875,19 @@ func TestAppUIPageUsesSharedKitHostThemeAndDeployDrawer(t *testing.T) {
 
 // recordingBackupRuntime stands in for the control-plane backup handle.
 type recordingBackupRuntime struct {
-	mu       sync.Mutex
-	records  []BackupRecord
-	agents   []string
-	fail     error
-	runCalls []struct{ AppID, Destination, Target string }
-	restores []struct{ Record, Target, Confirm string }
-	deletes  []struct{ Record, Confirm string }
-	configs  []json.RawMessage
+	mu           sync.Mutex
+	records      []BackupRecord
+	fail         error
+	testErr      error
+	syncRes      BackupSyncResult
+	runCalls     []struct{ AppID, RepoID, Note string }
+	restores     []struct{ Record, Target, Confirm, Generation string }
+	deletes      []struct{ Record, Confirm, Agent string; LocalOnly bool }
+	testCalls    []struct{ AgentID string; Repo BackupS3Repository }
+	syncCalls    []struct{ AgentID string; Repo BackupS3Repository }
+	configs      []json.RawMessage
+	requireConf  bool
+	restoredApps map[string]App
 }
 
 func (fake *recordingBackupRuntime) ListBackups(context.Context) ([]BackupRecord, error) {
@@ -5894,36 +5899,61 @@ func (fake *recordingBackupRuntime) ListBackups(context.Context) ([]BackupRecord
 	return append([]BackupRecord(nil), fake.records...), nil
 }
 
-func (fake *recordingBackupRuntime) RunBackup(_ context.Context, appID string, settings BackupSettings, destination, targetAgentID string) (BackupRecord, error) {
+func (fake *recordingBackupRuntime) GetBackup(_ context.Context, recordID string) (BackupRecord, bool, error) {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	fake.runCalls = append(fake.runCalls, struct{ AppID, Destination, Target string }{appID, destination, targetAgentID})
+	for _, rec := range fake.records {
+		if rec.ID == recordID {
+			return rec, true, nil
+		}
+	}
+	return BackupRecord{}, false, nil
+}
+
+func (fake *recordingBackupRuntime) RunBackup(_ context.Context, appID string, repo BackupS3Repository, note string) (BackupRecord, error) {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	fake.runCalls = append(fake.runCalls, struct{ AppID, RepoID, Note string }{appID, repo.ID, note})
 	if fake.fail != nil {
 		return BackupRecord{}, fake.fail
 	}
-	return BackupRecord{
+	objKey := "media-20261022T080910Z.tar.zst"
+	if repo.Prefix != "" {
+		objKey = repo.Prefix + "/" + objKey
+	}
+	rec := BackupRecord{
 		ID: "media-20261022T080910Z.tar.zst", AppID: appID, OriginAgentID: "agent-1",
-		Created: "2026-10-22T08:09:10Z", SizeBytes: 4096, SHA256: backupRunTestSHA256,
-		Destination: BackupDestinationRef{Type: BackupDestinationS3, Location: settings.S3.Prefix + "/media-20261022T080910Z.tar.zst"},
-	}, nil
+		RepositoryID: repo.ID, ObjectKey: objKey,
+		Created: "2026-10-22T08:09:10Z", SizeBytes: 4096, SHA256: backupRunTestSHA256, Note: note,
+	}
+	fake.records = append([]BackupRecord{rec}, fake.records...)
+	return rec, nil
 }
 
-func (fake *recordingBackupRuntime) RestoreBackup(_ context.Context, recordID, targetAgentID, confirm string, _ BackupSettings) (App, error) {
+func (fake *recordingBackupRuntime) RestoreBackup(_ context.Context, recordID, targetAgentID, confirm, generation string, _ BackupSettings) (App, error) {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	// Unconfirmed overwrites are rejected before any effect, mirroring the
-	// real runtime's zero-side-effect confirm gate.
-	if confirm != "media" {
+	if fake.requireConf && confirm != "media" {
 		return App{}, ErrDeleteUnconfirmed
 	}
 	if fake.fail != nil {
 		return App{}, fake.fail
 	}
-	fake.restores = append(fake.restores, struct{ Record, Target, Confirm string }{recordID, targetAgentID, confirm})
-	return App{ID: "media", AgentID: targetAgentID, Compose: backupRunTestCompose, Generation: "generation-1"}, nil
+	fake.restores = append(fake.restores, struct{ Record, Target, Confirm, Generation string }{recordID, targetAgentID, confirm, generation})
+	if app, ok := fake.restoredApps[recordID]; ok {
+		app.AgentID = targetAgentID
+		if app.Generation == "" {
+			app.Generation = generation
+		}
+		_ = app.bindCompose()
+		return app, nil
+	}
+	app := App{ID: "media", AgentID: targetAgentID, Compose: backupRunTestCompose, Generation: generation}
+	_ = app.bindCompose()
+	return app, nil
 }
 
-func (fake *recordingBackupRuntime) DeleteBackup(_ context.Context, recordID, confirm string, _ BackupSettings) error {
+func (fake *recordingBackupRuntime) DeleteBackup(_ context.Context, recordID, confirm, agentID string, localOnly bool, _ BackupSettings) error {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	if confirm != "media" {
@@ -5932,14 +5962,31 @@ func (fake *recordingBackupRuntime) DeleteBackup(_ context.Context, recordID, co
 	if fake.fail != nil {
 		return fake.fail
 	}
-	fake.deletes = append(fake.deletes, struct{ Record, Confirm string }{recordID, confirm})
+	fake.deletes = append(fake.deletes, struct{ Record, Confirm, Agent string; LocalOnly bool }{recordID, confirm, agentID, localOnly})
 	return nil
 }
 
-func (fake *recordingBackupRuntime) ManagedBackupAgents(context.Context) ([]string, error) {
+func (fake *recordingBackupRuntime) TestS3Repository(_ context.Context, agentID string, repo BackupS3Repository) error {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	return append([]string(nil), fake.agents...), nil
+	fake.testCalls = append(fake.testCalls, struct{ AgentID string; Repo BackupS3Repository }{agentID, repo})
+	if fake.testErr != nil {
+		return fake.testErr
+	}
+	return fake.fail
+}
+
+func (fake *recordingBackupRuntime) SyncS3Repository(_ context.Context, agentID string, repo BackupS3Repository) (BackupSyncResult, error) {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	fake.syncCalls = append(fake.syncCalls, struct{ AgentID string; Repo BackupS3Repository }{agentID, repo})
+	if fake.fail != nil {
+		return BackupSyncResult{}, fake.fail
+	}
+	if len(fake.syncRes.Records) > 0 {
+		fake.records = append([]BackupRecord(nil), fake.syncRes.Records...)
+	}
+	return fake.syncRes, nil
 }
 
 func (fake *recordingBackupRuntime) StoreInstanceConfig(_ context.Context, config json.RawMessage) error {
@@ -5974,197 +6021,267 @@ func (fake *fakeBackupSecretWriter) ScopedSecret(_ context.Context, request plug
 func newBackupUITestController(t *testing.T, backup BackupRuntime) *Controller {
 	t.Helper()
 	controller := newUIControllerWithOptions(t, uiControllerOptions{backup: backup})
-	uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27\n    ports:\n      - \"8080:80\"\n")
+	uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27\n    ports:\n      - \"8080:80\"\n    volumes:\n      - ./config:/etc/nginx/conf.d\n      - appdata:/var/lib/app\n      - /host/var:/var/host\n")
 	return controller
 }
 
-func TestAppUIDetailDecoratesBackupPanel(t *testing.T) {
+func TestAppUIDetailDecoratesBackupPoolScopeAndRecords(t *testing.T) {
 	backup := &recordingBackupRuntime{
-		agents: []string{"agent-1", "agent-2"},
 		records: []BackupRecord{{
 			ID: "media-20261022T080910Z.tar.zst", AppID: "media", OriginAgentID: "agent-1",
-			Created: "2026-10-22T08:09:10Z", SizeBytes: 4096, SHA256: backupRunTestSHA256,
-			Destination: BackupDestinationRef{Type: BackupDestinationS3, Location: "docker-app/media-20261022T080910Z.tar.zst"},
+			RepositoryID: "primary", ObjectKey: "docker-app/media-20261022T080910Z.tar.zst",
+			Created: "2026-10-22T08:09:10Z", SizeBytes: 4096, SHA256: backupRunTestSHA256, Note: "升级前",
 		}},
 	}
 	controller := newBackupUITestController(t, backup)
-	controller.setBackupSettings(BackupSettings{S3: BackupS3Settings{Endpoint: testBackupS3Endpoint, Bucket: testBackupS3Bucket, Prefix: testBackupS3Prefix, CredentialsSecret: testBackupS3CredentialsReferenceJSON}})
+	controller.setBackupSettings(backupRunTestSettings())
 	recorder := httptest.NewRecorder()
 	controller.ServeHTTP(recorder, uiRequest(http.MethodGet, "/api/apps/media", ""))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("detail status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
 	view := decodeAppDetail(t, recorder.Body.Bytes())
-	if view.Backup == nil {
-		t.Fatal("detail view missing backup settings")
+	if view.Backup == nil || view.Backup.RepositoryCount != 1 || view.Backup.DefaultRepositoryID != "primary" {
+		t.Fatalf("backup panel view = %#v", view.Backup)
 	}
-	if !view.Backup.S3Configured || view.Backup.NodeEnabled || !view.Backup.CredentialsConfigured {
-		t.Fatalf("backup settings view = %#v", view.Backup)
-	}
-	if view.Backup.Endpoint != testBackupS3Endpoint || view.Backup.Bucket != testBackupS3Bucket {
-		t.Fatalf("backup settings view fields = %#v", view.Backup)
-	}
-	if len(view.Backup.ManagedAgents) != 2 || view.Backup.ManagedAgents[0] != "agent-1" {
-		t.Fatalf("managed agents = %#v", view.Backup.ManagedAgents)
+	if view.BackupScope == nil || !view.BackupScope.Compose ||
+		len(view.BackupScope.RelativeBinds) != 1 || len(view.BackupScope.NamedVolumes) != 1 || len(view.BackupScope.SkippedHostBinds) != 1 {
+		t.Fatalf("backup scope = %#v", view.BackupScope)
 	}
 	if len(view.Backups) != 1 {
 		t.Fatalf("backup records = %#v", view.Backups)
 	}
 	record := view.Backups[0]
-	if record.AppID != "media" || record.SizeBytes != 4096 || record.Destination != BackupDestinationS3 {
+	if record.AppID != "media" || !record.AppExists || record.RepositoryID != "primary" || record.RepositoryName != "主仓库" || record.RepositoryMissing || record.Note != "升级前" {
 		t.Fatalf("backup record view = %#v", record)
-	}
-	if !strings.Contains(record.DestinationLabel, "S3 · ") || !strings.Contains(record.DestinationLabel, record.ID) {
-		t.Fatalf("destination label = %q", record.DestinationLabel)
 	}
 }
 
-func TestAppUIBackupActionsDispatchAndRequireConfirm(t *testing.T) {
-	backup := &recordingBackupRuntime{agents: []string{"agent-1"}}
-	controller := newBackupUITestController(t, backup)
-
-	recorder := httptest.NewRecorder()
-	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/apps/media/backup-run", `{"destination":"s3"}`))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("backup-run status = %d body=%s", recorder.Code, recorder.Body.String())
+func TestAppUIBackupCenterRepositoriesCRUDTestAndSync(t *testing.T) {
+	t.Setenv(pluginsdk.EnvPluginInstanceID, "instance-a")
+	secrets := &fakeBackupSecretWriter{}
+	backup := &recordingBackupRuntime{
+		syncRes: BackupSyncResult{
+			Added: 1, Existing: 0, Skipped: 1,
+			Records: []BackupRecord{{
+				ID: "deleted-app-20261022T080910Z.tar.zst", AppID: "deleted-app", OriginAgentID: "agent-9",
+				RepositoryID: "lan", ObjectKey: "lan/deleted-app-20261022T080910Z.tar.zst",
+				Created: "2026-10-22T08:09:10Z", SizeBytes: 2048, SHA256: backupRunTestSHA256, Note: "同步发现",
+			}},
+		},
 	}
-	if len(backup.runCalls) != 1 || backup.runCalls[0].Destination != BackupDestinationS3 {
+	// Start with ZERO deployed apps to verify Backup Center works even on an empty cluster.
+	controller := newUIControllerWithOptions(t, uiControllerOptions{backup: backup, backupSecrets: secrets})
+
+	// 1. Pre-save connection test writes transient probe secret (backup-s3-probe) without touching instance.config.
+	recorder := httptest.NewRecorder()
+	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/repositories/test",
+		`{"agent_id":"agent-1","endpoint":"http://192.168.1.20:9000","region":"local","bucket":"lan-backups","prefix":"lan","access_key_id":"KEY","secret_access_key":"SECRET"}`))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("pre-save test status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if len(secrets.requests) != 1 || secrets.requests[0].Reference.ID != backupS3ProbeSecretID || secrets.requests[0].Action != pluginsdk.ScopedSecretCreate {
+		t.Fatalf("probe secret requests = %#v", secrets.requests)
+	}
+	if len(backup.configs) != 0 {
+		t.Fatalf("pre-save test persisted config: %d", len(backup.configs))
+	}
+	if len(backup.testCalls) != 1 || backup.testCalls[0].AgentID != "agent-1" || !strings.Contains(backup.testCalls[0].Repo.CredentialsSecret, backupS3ProbeSecretID) {
+		t.Fatalf("test calls = %#v", backup.testCalls)
+	}
+
+	// 1b. Second pre-save test rotates backup-s3-probe and maps S3 stage errors to Chinese without leaking credentials.
+	backup.testErr = errors.New("backup-s3 test failed: credentials were rejected")
+	recorder = httptest.NewRecorder()
+	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/repositories/test",
+		`{"agent_id":"agent-1","endpoint":"http://192.168.1.20:9000","bucket":"lan-backups","access_key_id":"KEY2","secret_access_key":"SUPERSECRET"}`))
+	backup.testErr = nil
+	if recorder.Code != http.StatusBadGateway || !strings.Contains(recorder.Body.String(), "S3 凭证被拒绝") || strings.Contains(recorder.Body.String(), "SUPERSECRET") {
+		t.Fatalf("failed test response = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if len(secrets.requests) != 2 || secrets.requests[1].Reference.ID != backupS3ProbeSecretID || secrets.requests[1].Action != pluginsdk.ScopedSecretRotate {
+		t.Fatalf("probe rotate requests = %#v", secrets.requests)
+	}
+
+	// 1c. Offline agent is rejected before dispatching test.
+	recorder = httptest.NewRecorder()
+	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/repositories/test",
+		`{"agent_id":"agent-offline","endpoint":"http://192.168.1.20:9000","bucket":"lan-backups","access_key_id":"KEY2","secret_access_key":"SECRET2"}`))
+	if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), "在线节点") {
+		t.Fatalf("offline test response = %d %s", recorder.Code, recorder.Body.String())
+	}
+
+	// 2. Create two named S3 repositories (https + http plaintext).
+	recorder = httptest.NewRecorder()
+	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/repositories",
+		`{"id":"primary","name":"主仓库","endpoint":"https://s3.example.test","region":"us-east-1","bucket":"backups","prefix":"/docker-app/","access_key_id":"K1","secret_access_key":"S1"}`))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("create primary status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	recorder = httptest.NewRecorder()
+	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/repositories",
+		`{"id":"lan","name":"内网 MinIO","endpoint":"http://192.168.1.20:9000","bucket":"lan-backups","prefix":"lan","access_key_id":"K2","secret_access_key":"S2"}`))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("create lan status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if len(secrets.requests) != 4 || secrets.requests[2].Reference.ID != "backup-s3-primary" || secrets.requests[3].Reference.ID != "backup-s3-lan" {
+		t.Fatalf("per-repo secret ids = %#v", secrets.requests)
+	}
+
+	// 3. Edit repository without re-entering credentials keeps existing secret and switches default.
+	recorder = httptest.NewRecorder()
+	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/repositories",
+		`{"id":"lan","name":"内网 MinIO-新","endpoint":"http://192.168.1.20:9000","bucket":"lan-backups","prefix":"lan","is_default":true}`))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("edit lan status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if len(secrets.requests) != 4 {
+		t.Fatalf("edit without credentials unexpectedly wrote secret: %d", len(secrets.requests))
+	}
+
+	// 3b. Edit repository with new credentials rotates backup-s3-lan; half-filled credentials are rejected.
+	recorder = httptest.NewRecorder()
+	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/repositories",
+		`{"id":"lan","name":"内网 MinIO-新","endpoint":"http://192.168.1.20:9000","bucket":"lan-backups","access_key_id":"ONLY_KEY"}`))
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("half-filled credentials status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	recorder = httptest.NewRecorder()
+	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/repositories",
+		`{"id":"lan","name":"内网 MinIO-新","endpoint":"http://192.168.1.20:9000","bucket":"lan-backups","prefix":"lan","access_key_id":"K2_NEW","secret_access_key":"S2_NEW"}`))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("rotate lan creds status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if len(secrets.requests) != 5 || secrets.requests[4].Reference.ID != "backup-s3-lan" || secrets.requests[4].Action != pluginsdk.ScopedSecretRotate {
+		t.Fatalf("rotate lan secret requests = %#v", secrets.requests)
+	}
+	settings := controller.BackupSettingsSnapshot()
+	def, ok := settings.DefaultRepository()
+	if !ok || def.ID != "lan" || def.Name != "内网 MinIO-新" || !def.IsPlaintextHTTP() {
+		t.Fatalf("default repo = %#v ok=%v", def, ok)
+	}
+
+	// 4. Sync remote S3 repository discovers deleted-app snapshot.
+	recorder = httptest.NewRecorder()
+	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/repositories/lan/sync", `{"agent_id":"agent-1"}`))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("sync status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var syncPayload struct {
+		Sync         *backupSyncView   `json:"sync"`
+		BackupCenter *backupCenterView `json:"backup_center"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &syncPayload); err != nil || syncPayload.Sync == nil || syncPayload.Sync.Added != 1 || syncPayload.Sync.Skipped != 1 {
+		t.Fatalf("sync response = %s err=%v", recorder.Body.String(), err)
+	}
+	if len(syncPayload.BackupCenter.Records) != 1 || syncPayload.BackupCenter.Records[0].AppExists {
+		t.Fatalf("synced deleted-app record = %#v", syncPayload.BackupCenter.Records)
+	}
+
+	// 5. Delete repository promotes remaining default and marks referencing records repository_missing.
+	recorder = httptest.NewRecorder()
+	controller.ServeHTTP(recorder, uiRequest(http.MethodDelete, "/api/backup/repositories/lan", ""))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("delete repo status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var delPayload struct {
+		BackupCenter *backupCenterView `json:"backup_center"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &delPayload); err != nil || delPayload.BackupCenter == nil {
+		t.Fatalf("delete repo payload = %s err=%v", recorder.Body.String(), err)
+	}
+	if delPayload.BackupCenter.DefaultRepositoryID != "primary" || len(delPayload.BackupCenter.Repositories) != 1 {
+		t.Fatalf("remaining repos = %#v", delPayload.BackupCenter)
+	}
+	if len(delPayload.BackupCenter.Records) != 1 || !delPayload.BackupCenter.Records[0].RepositoryMissing {
+		t.Fatalf("expected repository_missing on orphaned record: %#v", delPayload.BackupCenter.Records)
+	}
+}
+
+func TestAppUIBackupRunRestoreDeletedAppAndDelete(t *testing.T) {
+	backup := &recordingBackupRuntime{requireConf: true}
+	catalog := NewReportedEngineCatalog()
+	catalog.Replace(AgentEngineReport{AgentID: "agent-1", Online: true, Installed: true, Version: "test"})
+	catalog.Replace(AgentEngineReport{AgentID: "agent-2", Online: true, Installed: true, Version: "test"})
+	controller := newUIControllerWithOptions(t, uiControllerOptions{backup: backup, source: catalog})
+	uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27\n    ports:\n      - \"8080:80\"\n")
+	controller.setBackupSettings(backupRunTestSettings())
+
+	// 1. Run backup via top-level /api/backup/run with note.
+	recorder := httptest.NewRecorder()
+	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/run", `{"app_id":"media","repository_id":"primary","note":"发布前"}`))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("backup run status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if len(backup.runCalls) != 1 || backup.runCalls[0].RepoID != "primary" || backup.runCalls[0].Note != "发布前" {
 		t.Fatalf("run calls = %#v", backup.runCalls)
 	}
-	var payload struct {
-		BackupRecord *backupRecordView `json:"backup_record"`
-	}
-	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil || payload.BackupRecord == nil {
-		t.Fatalf("backup-run payload = %s err = %v", recorder.Body.String(), err)
-	}
 
+	// 2. Overwrite restore without confirm is rejected.
 	recorder = httptest.NewRecorder()
-	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/apps/media/backup-restore", `{"record":"media-20261022T080910Z.tar.zst"}`))
+	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/restore", `{"record_id":"media-20261022T080910Z.tar.zst","target_agent_id":"agent-1"}`))
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("unconfirmed restore status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
-	if len(backup.restores) != 0 {
-		t.Fatalf("unconfirmed restore dispatched: %#v", backup.restores)
+
+	// 3. Restore deleted app onto a zero-app ready agent succeeds and updates controller.Apps().
+	backup.requireConf = false
+	backup.restoredApps = map[string]App{
+		"deleted-app-20261022T080910Z.tar.zst": {ID: "deleted-app", Compose: backupRunTestCompose},
 	}
 	recorder = httptest.NewRecorder()
-	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/apps/media/backup-restore", `{"record":"media-20261022T080910Z.tar.zst","target_agent":"agent-1","confirm":"media"}`))
+	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/restore", `{"record_id":"deleted-app-20261022T080910Z.tar.zst","target_agent_id":"agent-2"}`))
 	if recorder.Code != http.StatusOK {
-		t.Fatalf("restore status = %d body=%s", recorder.Code, recorder.Body.String())
+		t.Fatalf("deleted-app restore status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
-	if len(backup.restores) != 1 || backup.restores[0].Confirm != "media" || backup.restores[0].Target != "agent-1" {
-		t.Fatalf("restore calls = %#v", backup.restores)
+	if restored, ok := controller.appByID("deleted-app"); !ok || restored.AgentID != "agent-2" {
+		t.Fatalf("controller did not adopt restored deleted-app: ok=%v app=%#v", ok, restored)
 	}
 
+	// 4. Delete backup enforces confirm and forwards agent_id / local_only.
 	recorder = httptest.NewRecorder()
-	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/apps/media/backup-delete", `{"record":"media-20261022T080910Z.tar.zst","confirm":"wrong"}`))
+	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/delete", `{"record_id":"media-20261022T080910Z.tar.zst","confirm":"wrong"}`))
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("unconfirmed delete status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
-	if len(backup.deletes) != 0 {
-		t.Fatalf("unconfirmed delete dispatched: %#v", backup.deletes)
-	}
 	recorder = httptest.NewRecorder()
-	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/apps/media/backup-delete", `{"record":"media-20261022T080910Z.tar.zst","confirm":"media"}`))
+	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/delete", `{"record_id":"media-20261022T080910Z.tar.zst","confirm":"media","agent_id":"agent-2","local_only":true}`))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("delete status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
-	if len(backup.deletes) != 1 || backup.deletes[0].Confirm != "media" {
+	if len(backup.deletes) != 1 || !backup.deletes[0].LocalOnly || backup.deletes[0].Agent != "agent-2" {
 		t.Fatalf("delete calls = %#v", backup.deletes)
+	}
+
+	// 5. Legacy node/single-slot routes are completely removed (404).
+	for _, legacyPath := range []string{"/api/backup-settings", "/api/apps/media/backup-run", "/api/apps/media/backup-restore", "/api/apps/media/backup-delete"} {
+		recorder = httptest.NewRecorder()
+		controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, legacyPath, `{}`))
+		if recorder.Code != http.StatusNotFound {
+			t.Fatalf("legacy route %s status = %d want 404", legacyPath, recorder.Code)
+		}
 	}
 }
 
 func TestAppUIBackupActionsWithoutHandleFailClosed(t *testing.T) {
 	controller := newBackupUITestController(t, nil)
-	for _, action := range []string{"backup-run", "backup-delete", "backup-restore"} {
+	for _, path := range []string{"/api/backup/repositories", "/api/backup/repositories/test", "/api/backup/repositories/primary/sync", "/api/backup/run", "/api/backup/restore", "/api/backup/delete"} {
 		recorder := httptest.NewRecorder()
-		controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/apps/media/"+action, `{"record":"r","confirm":"media"}`))
+		controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, path, `{}`))
 		if recorder.Code != http.StatusServiceUnavailable {
-			t.Fatalf("%s without handle status = %d", action, recorder.Code)
+			t.Fatalf("%s without handle status = %d", path, recorder.Code)
 		}
 	}
 	recorder := httptest.NewRecorder()
-	controller.ServeHTTP(recorder, uiRequest(http.MethodGet, "/api/backup-settings", ""))
-	if recorder.Code != http.StatusServiceUnavailable {
-		t.Fatalf("settings without handle status = %d", recorder.Code)
-	}
-}
-
-func TestAppUIBackupSettingsSaveStoresCredentialsReference(t *testing.T) {
-	t.Setenv(pluginsdk.EnvPluginInstanceID, "instance-a")
-	secrets := &fakeBackupSecretWriter{}
-	backup := &recordingBackupRuntime{}
-	controller := newUIControllerWithOptions(t, uiControllerOptions{backup: backup, backupSecrets: secrets})
-	uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27\n    ports:\n      - \"8080:80\"\n")
-
-	recorder := httptest.NewRecorder()
-	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup-settings", `{}`))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("empty settings save status = %d body=%s", recorder.Code, recorder.Body.String())
-	}
-
-	recorder = httptest.NewRecorder()
-	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup-settings", `{"endpoint":"https://s3.example.test","bucket":"backups","prefix":"docker-app","node_enabled":true,"access_key_id":"KEY","secret_access_key":"SECRET"}`))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("settings save status = %d body=%s", recorder.Code, recorder.Body.String())
-	}
-	if len(secrets.requests) != 1 {
-		t.Fatalf("scoped secret requests = %d", len(secrets.requests))
-	}
-	request := secrets.requests[0]
-	if request.Action != pluginsdk.ScopedSecretCreate || request.Reference.ID != backupS3SecretID || request.Reference.Scope != backupSecretScope {
-		t.Fatalf("scoped secret request = %#v", request)
-	}
-	if len(backup.configs) != 2 {
-		t.Fatalf("instance config writes = %d", len(backup.configs))
-	}
-	var stored struct {
-		Backup BackupSettings `json:"backup"`
-	}
-	if err := json.Unmarshal(backup.configs[1], &stored); err != nil {
-		t.Fatal(err)
-	}
-	if !stored.Backup.S3Configured() || !stored.Backup.Node.Enabled {
-		t.Fatalf("stored settings = %#v", stored.Backup)
-	}
-	if !strings.Contains(stored.Backup.S3.CredentialsSecret, `"version":"version-00000000000000000001"`) {
-		t.Fatalf("credentials reference = %q", stored.Backup.S3.CredentialsSecret)
-	}
-	settings := controller.BackupSettingsSnapshot()
-	if !settings.S3Configured() || !settings.Node.Enabled {
-		t.Fatalf("live settings = %#v", settings)
-	}
-	var response struct {
-		App *appView `json:"app"`
-	}
-	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil || response.App == nil || !response.App.Backup.CredentialsConfigured {
-		t.Fatalf("settings response = %s err = %v", recorder.Body.String(), err)
-	}
-
-	// A follow-up save rotates the existing reference instead of creating one.
-	recorder = httptest.NewRecorder()
-	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup-settings", `{"endpoint":"https://s3.example.test","bucket":"backups","prefix":"docker-app","node_enabled":true,"access_key_id":"KEY2","secret_access_key":"SECRET2"}`))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("rotate save status = %d body=%s", recorder.Code, recorder.Body.String())
-	}
-	if len(secrets.requests) != 2 || secrets.requests[1].Action != pluginsdk.ScopedSecretRotate {
-		t.Fatalf("rotate requests = %#v", secrets.requests)
-	}
-
-	// Invalid destinations are rejected before any host call.
-	backup.configs = nil
-	recorder = httptest.NewRecorder()
-	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup-settings", `{"endpoint":"not-a-url","bucket":"backups"}`))
-	if recorder.Code != http.StatusBadRequest {
-		t.Fatalf("invalid endpoint status = %d", recorder.Code)
-	}
-	if len(backup.configs) != 0 {
-		t.Fatalf("invalid settings reached the host")
+	controller.ServeHTTP(recorder, uiRequest(http.MethodGet, "/api/backup/center", ""))
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "备份服务不可用") {
+		t.Fatalf("center without handle status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
 }
 
 func TestMergeBackupSettingsConfigKeepsHostFields(t *testing.T) {
 	document := []byte(`{"apps":[{"id":"media","compose":"services: {}","generation":"g1"}],"registry_mirror":"https://mirror.example.test","resource_group_ref":"resource-group/docker-app"}`)
-	merged, err := mergeBackupSettingsConfig(document, BackupSettings{Node: BackupNodeSettings{Enabled: true}})
+	merged, err := mergeBackupSettingsConfig(document, backupRunTestSettings())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -6179,5 +6296,8 @@ func TestMergeBackupSettingsConfigKeepsHostFields(t *testing.T) {
 	}
 	if string(decoded["registry_mirror"]) != `"https://mirror.example.test"` {
 		t.Fatalf("registry mirror changed: %s", merged)
+	}
+	if !strings.Contains(string(decoded["backup"]), `"s3_repositories"`) || strings.Contains(string(decoded["backup"]), `"node"`) {
+		t.Fatalf("backup config unexpected shape: %s", decoded["backup"])
 	}
 }

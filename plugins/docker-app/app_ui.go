@@ -62,32 +62,66 @@ type appView struct {
 	Actions       []OpsAction         `json:"actions,omitempty"`
 	Rules         []appHTTPRuleView   `json:"rules,omitempty"`
 	RulesError    string              `json:"rules_error,omitempty"`
-	Backup        *backupSettingsView `json:"backup,omitempty"`
+	Backup        *backupAppPanelView `json:"backup,omitempty"`
+	BackupScope   *backupScopeView    `json:"backup_scope,omitempty"`
 	Backups       []backupRecordView  `json:"backups,omitempty"`
 	BackupsError  string              `json:"backups_error,omitempty"`
 }
 
-// backupSettingsView projects the host-injected backup destination settings
-// for the management page. Credentials never travel; only a configured flag.
-type backupSettingsView struct {
-	S3Configured          bool     `json:"s3_configured"`
-	NodeEnabled           bool     `json:"node_enabled"`
-	Endpoint              string   `json:"endpoint,omitempty"`
-	Bucket                string   `json:"bucket,omitempty"`
-	Prefix                string   `json:"prefix,omitempty"`
-	CredentialsConfigured bool     `json:"credentials_configured"`
-	ManagedAgents         []string `json:"managed_agents,omitempty"`
+// backupRepositoryView projects one named S3 repository for the management
+// UI. Credentials never travel; only a write-only configured flag.
+type backupRepositoryView struct {
+	ID                    string `json:"id"`
+	Name                  string `json:"name"`
+	Endpoint              string `json:"endpoint"`
+	Region                string `json:"region,omitempty"`
+	Bucket                string `json:"bucket"`
+	Prefix                string `json:"prefix,omitempty"`
+	IsDefault             bool   `json:"is_default"`
+	PlaintextHTTP         bool   `json:"plaintext_http"`
+	CredentialsConfigured bool   `json:"credentials_configured"`
+	RecordCount           int    `json:"record_count"`
 }
 
-// backupRecordView is one backup list entry: application, time, size, and
-// destination of the stored artifact.
+// backupAppPanelView projects global S3 repository pool metadata onto an app
+// detail view so the App Backup Tab and Overview Summary know available repos.
+type backupAppPanelView struct {
+	RepositoryCount     int                    `json:"repository_count"`
+	DefaultRepositoryID string                 `json:"default_repository_id,omitempty"`
+	Repositories        []backupRepositoryView `json:"repositories"`
+}
+
+// backupRecordView is one S3 snapshot entry in the Backup Center or App Backup
+// Tab, enriched with live app existence and repository status.
 type backupRecordView struct {
-	ID               string `json:"id"`
-	AppID            string `json:"app_id"`
-	Created          string `json:"created"`
-	SizeBytes        int64  `json:"size_bytes"`
-	Destination      string `json:"destination"`
-	DestinationLabel string `json:"destination_label"`
+	ID                string `json:"id"`
+	AppID             string `json:"app_id"`
+	AppExists         bool   `json:"app_exists"`
+	OriginAgentID     string `json:"origin_agent_id"`
+	RepositoryID      string `json:"repository_id"`
+	RepositoryName    string `json:"repository_name"`
+	RepositoryMissing bool   `json:"repository_missing"`
+	ObjectKey         string `json:"object_key"`
+	Created           string `json:"created"`
+	SizeBytes         int64  `json:"size_bytes"`
+	Note              string `json:"note,omitempty"`
+}
+
+// backupCenterView is the top-level Backup Center snapshot + repository payload.
+type backupCenterView struct {
+	Repositories        []backupRepositoryView `json:"repositories"`
+	DefaultRepositoryID string                 `json:"default_repository_id,omitempty"`
+	Records             []backupRecordView     `json:"records"`
+	RecordsError        string                 `json:"records_error,omitempty"`
+}
+
+// backupSyncView is the result of syncing one S3 repository.
+type backupSyncView struct {
+	RepositoryID string             `json:"repository_id"`
+	Added        int                `json:"added"`
+	Existing     int                `json:"existing"`
+	Skipped      int                `json:"skipped"`
+	Records      []backupRecordView `json:"records"`
 }
 
 type appHTTPRuleView struct {
@@ -121,28 +155,59 @@ type appFilesRequest struct {
 	Content string `json:"content"`
 }
 
-// appBackupWriteRequest is the body of the backup panel actions. Confirm
-// follows the app-delete precedent: the server requires confirm == appID for
-// restore overwrite and backup deletion.
-type appBackupWriteRequest struct {
-	Record      string `json:"record"`
-	Confirm     string `json:"confirm"`
-	Destination string `json:"destination"`
-	TargetAgent string `json:"target_agent"`
-	Endpoint    string `json:"endpoint"`
-	Bucket      string `json:"bucket"`
-	Prefix      string `json:"prefix"`
-	NodeEnabled bool   `json:"node_enabled"`
-	AccessKeyID string `json:"access_key_id"`
-	SecretKey   string `json:"secret_access_key"`
+type backupRepositoryWriteRequest struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Endpoint        string `json:"endpoint"`
+	Region          string `json:"region"`
+	Bucket          string `json:"bucket"`
+	Prefix          string `json:"prefix"`
+	IsDefault       *bool  `json:"is_default"`
+	AccessKeyID     string `json:"access_key_id"`
+	SecretAccessKey string `json:"secret_access_key"`
 }
 
-func decodeAppBackup(request *http.Request) (appBackupWriteRequest, error) {
+type backupRepositoryTestRequest struct {
+	AgentID         string `json:"agent_id"`
+	RepositoryID    string `json:"repository_id"`
+	Endpoint        string `json:"endpoint"`
+	Region          string `json:"region"`
+	Bucket          string `json:"bucket"`
+	Prefix          string `json:"prefix"`
+	AccessKeyID     string `json:"access_key_id"`
+	SecretAccessKey string `json:"secret_access_key"`
+}
+
+type backupSyncRequest struct {
+	AgentID string `json:"agent_id"`
+}
+
+type backupRunRequest struct {
+	AppID        string `json:"app_id"`
+	RepositoryID string `json:"repository_id"`
+	Note         string `json:"note"`
+}
+
+type backupRestoreRequest struct {
+	RecordID      string `json:"record_id"`
+	TargetAgentID string `json:"target_agent_id"`
+	Confirm       string `json:"confirm"`
+}
+
+type backupDeleteRequest struct {
+	RecordID  string `json:"record_id"`
+	Confirm   string `json:"confirm"`
+	AgentID   string `json:"agent_id"`
+	LocalOnly bool   `json:"local_only"`
+}
+
+func decodeStrictJSON[T any](request *http.Request) (T, error) {
+	var body T
 	decoder := json.NewDecoder(http.MaxBytesReader(nil, request.Body, MaxConfigBytes))
 	decoder.DisallowUnknownFields()
-	var body appBackupWriteRequest
 	if err := decoder.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
-		return appBackupWriteRequest{}, err
+		var zero T
+		return zero, err
 	}
 	return body, nil
 }
@@ -176,10 +241,14 @@ type appAPIResponse struct {
 	Content      string               `json:"content,omitempty"`
 	Entries      []workspaceFileEntry `json:"entries,omitempty"`
 	Accepted     bool                 `json:"accepted,omitempty"`
-	Preview      *riskPreviewView     `json:"preview,omitempty"`
-	Cleanup      *DiskCleanupReport   `json:"cleanup,omitempty"`
-	BackupRecord *backupRecordView    `json:"backup_record,omitempty"`
-	Access       struct {
+	Preview          *riskPreviewView      `json:"preview,omitempty"`
+	Cleanup          *DiskCleanupReport    `json:"cleanup,omitempty"`
+	BackupCenter     *backupCenterView     `json:"backup_center,omitempty"`
+	BackupRepository *backupRepositoryView `json:"repository,omitempty"`
+	BackupRecord     *backupRecordView     `json:"backup_record,omitempty"`
+	BackupSync       *backupSyncView       `json:"sync,omitempty"`
+	TestOK           *bool                 `json:"ok,omitempty"`
+	Access           struct {
 		CanRead  bool `json:"can_read"`
 		CanWrite bool `json:"can_write"`
 	} `json:"access,omitempty"`
@@ -225,8 +294,8 @@ func (controller *Controller) ServeHTTP(writer http.ResponseWriter, request *htt
 		controller.serveDiskCleanup(writer, request)
 		return
 	}
-	if path == "/api/backup-settings" {
-		controller.serveBackupSettings(writer, request)
+	if path == "/api/backup" || strings.HasPrefix(path, "/api/backup/") {
+		controller.serveBackupAPI(writer, request, path)
 		return
 	}
 	appID, action, ok := parseAppAPIPath(path)
@@ -685,13 +754,7 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "正在更新镜像，请等待当前操作完成。"})
 		return
 	}
-	if action == "backup-run" || action == "backup-delete" || action == "backup-restore" {
-		if controller.uiBackup == nil {
-			writeAppJSON(writer, http.StatusServiceUnavailable, appAPIResponse{Error: publicAppActionError(ErrTypedHandlesUnavailable, action)})
-			return
-		}
-	}
-	if action != "get" && action != "http-rule" && action != "http-rule-delete" && action != "backup-restore" {
+	if action != "get" && action != "http-rule" && action != "http-rule-delete" {
 		if err := controller.requireMutableAgent(request.Context(), app); err != nil {
 			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, action)})
 			return
@@ -711,7 +774,7 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		if listErr != nil {
 			view.RulesError = publicAppActionError(listErr, "http-rule-list")
 		}
-		controller.decorateBackupPanel(request.Context(), &view)
+		controller.decorateBackupPanel(request.Context(), app, &view)
 		writeAppJSON(writer, http.StatusOK, appAPIResponse{App: &view})
 	case "delete":
 		body, _ := decodeAppWrite(request)
@@ -858,108 +921,119 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		writeAppJSON(writer, http.StatusOK, appAPIResponse{Logs: text})
 	case "files":
 		controller.serveAppFiles(writer, request, app)
-	case "backup-run":
-		body, err := decodeAppBackup(request)
-		if err != nil {
-			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "backup request is invalid"})
-			return
-		}
-		record, err := controller.uiBackup.RunBackup(withHostOperationKey(request.Context(), request.Header.Get(appOperationHeader)), appID, controller.BackupSettingsSnapshot(), body.Destination, body.TargetAgent)
-		if err != nil {
-			response := controller.appCollectionResponse(request.Context(), app.AgentID)
-			response.Error = publicAppActionError(err, "backup-run")
-			writeAppJSON(writer, appStatus(err), response)
-			return
-		}
-		recorded := projectBackupRecordView(record)
-		response := controller.appCollectionResponse(request.Context(), app.AgentID)
-		response.BackupRecord = &recorded
-		writeAppJSON(writer, http.StatusOK, response)
-	case "backup-delete":
-		body, err := decodeAppBackup(request)
-		if err != nil {
-			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "backup request is invalid"})
-			return
-		}
-		if err := controller.uiBackup.DeleteBackup(withHostOperationKey(request.Context(), request.Header.Get(appOperationHeader)), body.Record, body.Confirm, controller.BackupSettingsSnapshot()); err != nil {
-			response := controller.appCollectionResponse(request.Context(), app.AgentID)
-			response.Error = publicAppActionError(err, "backup-delete")
-			writeAppJSON(writer, appStatus(err), response)
-			return
-		}
-		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(request.Context(), app.AgentID))
-	case "backup-restore":
-		body, err := decodeAppBackup(request)
-		if err != nil {
-			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "backup request is invalid"})
-			return
-		}
-		target := strings.TrimSpace(body.TargetAgent)
-		if target == "" {
-			target = app.AgentID
-		}
-		if err := controller.requireMutableAgent(request.Context(), App{AgentID: target}); err != nil {
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "backup-restore")})
-			return
-		}
-		if _, err := controller.uiBackup.RestoreBackup(withHostOperationKey(request.Context(), request.Header.Get(appOperationHeader)), body.Record, target, body.Confirm, controller.BackupSettingsSnapshot()); err != nil {
-			response := controller.appCollectionResponse(request.Context(), app.AgentID)
-			response.Error = publicAppActionError(err, "backup-restore")
-			writeAppJSON(writer, appStatus(err), response)
-			return
-		}
-		controller.publishHTTPBackendOffers(request.Context())
-		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(request.Context(), app.AgentID))
 	default:
 		http.Error(writer, "Docker 应用页未找到", http.StatusNotFound)
 	}
 }
 
-// decorateBackupPanel attaches the backup settings projection and this app's
-// backup records to one detail view. A missing backup handle leaves the panel
-// unavailable rather than failing the whole detail read.
-func (controller *Controller) decorateBackupPanel(ctx context.Context, view *appView) {
-	settings := controller.BackupSettingsSnapshot()
-	projection := &backupSettingsView{
-		S3Configured: settings.S3Configured(), NodeEnabled: settings.Node.Enabled,
-		Endpoint: strings.TrimSpace(settings.S3.Endpoint), Bucket: strings.TrimSpace(settings.S3.Bucket),
-		Prefix:                strings.TrimSpace(settings.S3.Prefix),
-		CredentialsConfigured: strings.TrimSpace(settings.S3.CredentialsSecret) != "",
-		ManagedAgents:         []string{},
+// decorateBackupPanel attaches the global S3 repository pool metadata, the
+// Compose backup scope preview, and this app's newest-first backup records to
+// one app detail view.
+func (controller *Controller) decorateBackupPanel(ctx context.Context, app App, view *appView) {
+	center := controller.projectBackupCenter(ctx)
+	view.Backup = &backupAppPanelView{
+		RepositoryCount:     len(center.Repositories),
+		DefaultRepositoryID: center.DefaultRepositoryID,
+		Repositories:        center.Repositories,
 	}
-	view.Backup = projection
+	view.BackupScope = projectBackupScope(app.Compose)
 	view.Backups = []backupRecordView{}
-	if controller.uiBackup == nil {
-		view.BackupsError = "备份服务不可用，请确认插件宿主连接后重试"
+	if center.RecordsError != "" {
+		view.BackupsError = center.RecordsError
 		return
 	}
-	if agents, err := controller.uiBackup.ManagedBackupAgents(ctx); err == nil {
-		projection.ManagedAgents = agents
-	}
-	records, err := controller.uiBackup.ListBackups(ctx)
-	if err != nil {
-		view.BackupsError = "备份记录读取失败，请刷新后重试"
-		return
-	}
-	for _, record := range records {
+	for _, record := range center.Records {
 		if record.AppID != view.ID {
 			continue
 		}
-		view.Backups = append(view.Backups, projectBackupRecordView(record))
+		view.Backups = append(view.Backups, record)
 	}
 }
 
-func projectBackupRecordView(record BackupRecord) backupRecordView {
-	label := record.Destination.Location
-	switch record.Destination.Type {
-	case BackupDestinationS3:
-		label = "S3 · " + record.Destination.Location
-	case BackupDestinationNode:
-		label = "节点 · " + record.Destination.Location
+func (controller *Controller) projectBackupCenter(ctx context.Context) backupCenterView {
+	settings := controller.BackupSettingsSnapshot()
+	defaultRepoID := ""
+	if def, ok := settings.DefaultRepository(); ok {
+		defaultRepoID = def.ID
+	}
+	center := backupCenterView{
+		Repositories:        []backupRepositoryView{},
+		DefaultRepositoryID: defaultRepoID,
+		Records:             []backupRecordView{},
+	}
+	var rawRecords []BackupRecord
+	if controller.uiBackup == nil {
+		center.RecordsError = "备份服务不可用，请确认插件宿主连接后重试"
+	} else {
+		records, err := controller.uiBackup.ListBackups(ctx)
+		if err != nil {
+			center.RecordsError = "备份记录读取失败，请刷新后重试"
+		} else {
+			rawRecords = records
+		}
+	}
+	repoCounts := make(map[string]int, len(settings.S3Repositories))
+	for _, rec := range rawRecords {
+		repoCounts[rec.RepositoryID]++
+	}
+	for _, repo := range settings.S3Repositories {
+		center.Repositories = append(center.Repositories, projectBackupRepositoryView(repo, repoCounts[repo.ID]))
+	}
+	center.Records = controller.projectBackupRecordViews(settings, rawRecords)
+	return center
+}
+
+func projectBackupRepositoryView(repo BackupS3Repository, recordCount int) backupRepositoryView {
+	normalized := repo.Normalized()
+	return backupRepositoryView{
+		ID:                    normalized.ID,
+		Name:                  normalized.Name,
+		Endpoint:              normalized.Endpoint,
+		Region:                normalized.Region,
+		Bucket:                normalized.Bucket,
+		Prefix:                normalized.Prefix,
+		IsDefault:             normalized.IsDefault,
+		PlaintextHTTP:         normalized.IsPlaintextHTTP(),
+		CredentialsConfigured: normalized.CredentialsConfigured(),
+		RecordCount:           recordCount,
+	}
+}
+
+func (controller *Controller) projectBackupRecordViews(settings BackupSettings, records []BackupRecord) []backupRecordView {
+	apps := controller.Apps()
+	appExists := make(map[string]bool, len(apps))
+	for _, app := range apps {
+		appExists[app.ID] = true
+	}
+	repoNames := make(map[string]string, len(settings.S3Repositories))
+	for _, repo := range settings.S3Repositories {
+		repoNames[repo.ID] = repo.Name
+	}
+	views := make([]backupRecordView, 0, len(records))
+	for _, rec := range records {
+		views = append(views, projectBackupRecordView(rec, appExists[rec.AppID], repoNames))
+	}
+	return views
+}
+
+func projectBackupRecordView(record BackupRecord, appExists bool, repoNames map[string]string) backupRecordView {
+	repoName, ok := repoNames[record.RepositoryID]
+	missing := !ok
+	if missing {
+		repoName = record.RepositoryID
 	}
 	return backupRecordView{
-		ID: record.ID, AppID: record.AppID, Created: record.Created, SizeBytes: record.SizeBytes,
-		Destination: record.Destination.Type, DestinationLabel: label,
+		ID:                record.ID,
+		AppID:             record.AppID,
+		AppExists:         appExists,
+		OriginAgentID:     record.OriginAgentID,
+		RepositoryID:      record.RepositoryID,
+		RepositoryName:    repoName,
+		RepositoryMissing: missing,
+		ObjectKey:         record.ObjectKey,
+		Created:           record.Created,
+		SizeBytes:         record.SizeBytes,
+		Note:              record.Note,
 	}
 }
 
@@ -2405,7 +2479,7 @@ func parseAppAPIPath(path string) (appID, action string, ok bool) {
 		return decoded, "get", true
 	}
 	switch action {
-	case "delete", "start", "stop", "restart", "update", "rollback", "http-rule", "http-rule-delete", "logs", "files", "backup-run", "backup-delete", "backup-restore":
+	case "delete", "start", "stop", "restart", "update", "rollback", "http-rule", "http-rule-delete", "logs", "files":
 		return decoded, action, true
 	default:
 		return "", "", false
@@ -2512,14 +2586,97 @@ func (controller *Controller) requireReadyAgent(ctx context.Context, agentID str
 	return controller.requireMutableAgent(ctx, App{AgentID: agentID})
 }
 
-// serveBackupSettings reads and saves the host-injected backup destination
-// settings. Saving routes credentials into the Host scoped-secret store
-// (create or rotate) and persists only the returned reference inside the
-// config overlay, which is committed back through the host instance.config
-// operation and re-injected into the lifecycle.
-func (controller *Controller) serveBackupSettings(writer http.ResponseWriter, request *http.Request) {
+func (controller *Controller) requireOnlineAgent(ctx context.Context, agentID string) error {
+	agentID = strings.TrimSpace(agentID)
+	if !validAgentID(agentID) {
+		return ErrAgentOffline
+	}
+	report, err := controller.observeAgent(ctx, agentID)
+	if err != nil {
+		return err
+	}
+	if !report.Online {
+		return ErrAgentOffline
+	}
+	return nil
+}
+
+// serveBackupAPI dispatches all top-level Backup Center routes:
+//   - GET  /api/backup/center
+//   - GET  /api/backup/repositories
+//   - POST /api/backup/repositories
+//   - POST /api/backup/repositories/test
+//   - DELETE /api/backup/repositories/{id}
+//   - POST /api/backup/repositories/{id}/sync
+//   - POST /api/backup/run
+//   - POST /api/backup/restore
+//   - POST /api/backup/delete
+func (controller *Controller) serveBackupAPI(writer http.ResponseWriter, request *http.Request, reqPath string) {
+	switch reqPath {
+	case "/api/backup/center":
+		controller.serveBackupCenter(writer, request)
+		return
+	case "/api/backup/repositories":
+		controller.serveBackupRepositories(writer, request)
+		return
+	case "/api/backup/repositories/test":
+		controller.serveBackupRepositoryTest(writer, request)
+		return
+	case "/api/backup/run":
+		controller.serveBackupRun(writer, request)
+		return
+	case "/api/backup/restore":
+		controller.serveBackupRestore(writer, request)
+		return
+	case "/api/backup/delete":
+		controller.serveBackupDelete(writer, request)
+		return
+	}
+	if rest, ok := strings.CutPrefix(reqPath, "/api/backup/repositories/"); ok && rest != "" {
+		rawID, sub, hasSub := strings.Cut(rest, "/")
+		repoID, err := url.PathUnescape(rawID)
+		if err != nil || repoID == "" {
+			http.Error(writer, "Docker 应用页未找到", http.StatusNotFound)
+			return
+		}
+		if !hasSub {
+			controller.serveBackupRepositoryDelete(writer, request, repoID)
+			return
+		}
+		if sub == "sync" {
+			controller.serveBackupRepositorySync(writer, request, repoID)
+			return
+		}
+	}
+	http.Error(writer, "Docker 应用页未找到", http.StatusNotFound)
+}
+
+func (controller *Controller) serveBackupCenter(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodGet && request.Method != http.MethodHead {
+		writer.Header().Set("Allow", "GET, HEAD")
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	center := controller.projectBackupCenter(request.Context())
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{
+		BackupCenter: &center,
+		Access: struct {
+			CanRead  bool `json:"can_read"`
+			CanWrite bool `json:"can_write"`
+		}{CanRead: true, CanWrite: true},
+	})
+}
+
+func (controller *Controller) serveBackupRepositories(writer http.ResponseWriter, request *http.Request) {
 	switch request.Method {
-	case http.MethodGet, http.MethodHead, http.MethodPost:
+	case http.MethodGet, http.MethodHead:
+		controller.serveBackupCenter(writer, request)
+		return
+	case http.MethodPost:
 	default:
 		writer.Header().Set("Allow", "GET, HEAD, POST")
 		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
@@ -2533,45 +2690,73 @@ func (controller *Controller) serveBackupSettings(writer http.ResponseWriter, re
 		writeAppJSON(writer, http.StatusServiceUnavailable, appAPIResponse{Error: publicAppActionError(ErrTypedHandlesUnavailable, "backup-settings")})
 		return
 	}
-	if request.Method != http.MethodPost {
-		view := appView{ID: "backup-settings"}
-		controller.decorateBackupPanel(request.Context(), &view)
-		writeAppJSON(writer, http.StatusOK, appAPIResponse{App: &view})
-		return
-	}
-	body, err := decodeAppBackup(request)
+	body, err := decodeStrictJSON[backupRepositoryWriteRequest](request)
 	if err != nil {
-		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "备份目的地设置无效"})
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "S3 备份仓库配置无效"})
 		return
 	}
 	settings := controller.BackupSettingsSnapshot()
-	next := BackupSettings{S3: BackupS3Settings{
-		Endpoint: strings.TrimSpace(body.Endpoint), Bucket: strings.TrimSpace(body.Bucket),
-		Prefix: strings.TrimSpace(body.Prefix), CredentialsSecret: strings.TrimSpace(settings.S3.CredentialsSecret),
-	}}
-	next.Node.Enabled = body.NodeEnabled
-	if err := validateBackupSettings(next); err != nil {
-		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: err.Error()})
+	repo := BackupS3Repository{
+		ID:       body.ID,
+		Name:     body.Name,
+		Endpoint: body.Endpoint,
+		Region:   body.Region,
+		Bucket:   body.Bucket,
+		Prefix:   body.Prefix,
+	}.Normalized()
+	existingIndex := -1
+	var existing BackupS3Repository
+	for i, item := range settings.S3Repositories {
+		if item.ID == repo.ID {
+			existingIndex = i
+			existing = item
+			break
+		}
+	}
+	if existingIndex < 0 && len(settings.S3Repositories) >= MaxBackupRepositories {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "S3 备份仓库数量已达上限（最多 16 个）"})
+		return
+	}
+	repo.CredentialsSecret = existing.CredentialsSecret
+	if err := validateBackupS3Repository(repo); err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: backupValidationErrorMessage(err)})
 		return
 	}
 	accessKey := strings.TrimSpace(body.AccessKeyID)
-	secretKey := strings.TrimSpace(body.SecretKey)
-	if next.S3Configured() && accessKey != "" {
+	secretKey := strings.TrimSpace(body.SecretAccessKey)
+	switch {
+	case accessKey != "" || secretKey != "":
 		if !boundedText(accessKey, 128) || !boundedText(secretKey, 256) {
-			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "备份凭证无效"})
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "请同时填写有效的 Access Key 和 Secret Key"})
 			return
 		}
-		reference, secretErr := controller.storeBackupS3Credentials(request.Context(), accessKey, secretKey, settings.S3.CredentialsSecret)
+		reference, secretErr := controller.storeBackupS3Credentials(request.Context(), backupS3RepoSecretID(repo.ID), accessKey, secretKey, existing.CredentialsSecret)
 		if secretErr != nil {
 			writeAppJSON(writer, appStatus(secretErr), appAPIResponse{Error: publicAppActionError(secretErr, "backup-settings")})
 			return
 		}
-		next.S3.CredentialsSecret = reference
+		repo.CredentialsSecret = reference
+	case existingIndex < 0 || !repo.CredentialsConfigured():
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "新建 S3 仓库必须填写 Access Key 和 Secret Key"})
+		return
 	}
-	if !next.S3Configured() {
-		// Clearing the destination also drops the credentials reference; the
-		// secret itself stays revocable through the host.
-		next.S3.CredentialsSecret = ""
+	nextRepos := append([]BackupS3Repository(nil), settings.S3Repositories...)
+	if body.IsDefault != nil {
+		repo.IsDefault = *body.IsDefault
+	} else if existingIndex >= 0 {
+		repo.IsDefault = existing.IsDefault
+	} else if len(nextRepos) == 0 {
+		repo.IsDefault = true
+	}
+	if existingIndex >= 0 {
+		nextRepos[existingIndex] = repo
+	} else {
+		nextRepos = append(nextRepos, repo)
+	}
+	next := applyDefaultBackupRepository(nextRepos, repo.ID, repo.IsDefault)
+	if err := validateBackupSettings(next); err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: backupValidationErrorMessage(err)})
+		return
 	}
 	document, mergeErr := mergeBackupSettingsConfig(controller.retainedConfigDocument(), next)
 	if mergeErr != nil {
@@ -2583,9 +2768,443 @@ func (controller *Controller) serveBackupSettings(writer http.ResponseWriter, re
 		return
 	}
 	controller.setBackupSettings(next)
-	view := appView{ID: "backup-settings"}
-	controller.decorateBackupPanel(request.Context(), &view)
-	writeAppJSON(writer, http.StatusOK, appAPIResponse{App: &view, Accepted: true})
+	center := controller.projectBackupCenter(request.Context())
+	var savedView *backupRepositoryView
+	for i := range center.Repositories {
+		if center.Repositories[i].ID == repo.ID {
+			copied := center.Repositories[i]
+			savedView = &copied
+			break
+		}
+	}
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{
+		Accepted:         true,
+		BackupRepository: savedView,
+		BackupCenter:     &center,
+	})
+}
+
+func applyDefaultBackupRepository(repos []BackupS3Repository, targetID string, wantDefault bool) BackupSettings {
+	if len(repos) == 0 {
+		return BackupSettings{}
+	}
+	updated := make([]BackupS3Repository, len(repos))
+	copy(updated, repos)
+	if wantDefault {
+		for i := range updated {
+			updated[i].IsDefault = updated[i].ID == targetID
+		}
+		return normalizeBackupSettings(BackupSettings{S3Repositories: updated})
+	}
+	defaultIndex := -1
+	for i := range updated {
+		if updated[i].ID == targetID {
+			updated[i].IsDefault = false
+		}
+		if updated[i].IsDefault && defaultIndex < 0 {
+			defaultIndex = i
+		}
+	}
+	if defaultIndex < 0 {
+		for i := range updated {
+			if updated[i].ID != targetID {
+				updated[i].IsDefault = true
+				defaultIndex = i
+				break
+			}
+		}
+		if defaultIndex < 0 {
+			updated[0].IsDefault = true
+		}
+	}
+	return normalizeBackupSettings(BackupSettings{S3Repositories: updated})
+}
+
+func (controller *Controller) serveBackupRepositoryDelete(writer http.ResponseWriter, request *http.Request, repoID string) {
+	if request.Method != http.MethodDelete {
+		writer.Header().Set("Allow", http.MethodDelete)
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	if controller.uiBackup == nil {
+		writeAppJSON(writer, http.StatusServiceUnavailable, appAPIResponse{Error: publicAppActionError(ErrTypedHandlesUnavailable, "backup-settings")})
+		return
+	}
+	settings := controller.BackupSettingsSnapshot()
+	remaining := make([]BackupS3Repository, 0, len(settings.S3Repositories))
+	found := false
+	for _, repo := range settings.S3Repositories {
+		if repo.ID == repoID {
+			found = true
+			continue
+		}
+		remaining = append(remaining, repo)
+	}
+	if !found {
+		writeAppJSON(writer, http.StatusNotFound, appAPIResponse{Error: publicAppActionError(ErrBackupRepositoryNotFound, "backup-settings")})
+		return
+	}
+	next := normalizeBackupSettings(BackupSettings{S3Repositories: remaining})
+	document, mergeErr := mergeBackupSettingsConfig(controller.retainedConfigDocument(), next)
+	if mergeErr != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: publicAppActionError(mergeErr, "backup-settings")})
+		return
+	}
+	if err := controller.uiBackup.StoreInstanceConfig(withHostOperationKey(request.Context(), request.Header.Get(appOperationHeader)), document); err != nil {
+		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "backup-settings")})
+		return
+	}
+	controller.setBackupSettings(next)
+	center := controller.projectBackupCenter(request.Context())
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true, BackupCenter: &center})
+}
+
+func (controller *Controller) serveBackupRepositoryTest(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodPost {
+		writer.Header().Set("Allow", http.MethodPost)
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	if controller.uiBackup == nil {
+		writeAppJSON(writer, http.StatusServiceUnavailable, appAPIResponse{Error: publicAppActionError(ErrTypedHandlesUnavailable, "backup-test")})
+		return
+	}
+	body, err := decodeStrictJSON[backupRepositoryTestRequest](request)
+	if err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "测试连接请求无效"})
+		return
+	}
+	agentID := strings.TrimSpace(body.AgentID)
+	if err := controller.requireOnlineAgent(request.Context(), agentID); err != nil {
+		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "backup-test")})
+		return
+	}
+	settings := controller.BackupSettingsSnapshot()
+	var repo BackupS3Repository
+	if repoID := strings.TrimSpace(body.RepositoryID); repoID != "" {
+		saved, ok := settings.RepositoryByID(repoID)
+		if !ok {
+			if strings.TrimSpace(body.Endpoint) == "" && strings.TrimSpace(body.Bucket) == "" {
+				writeAppJSON(writer, http.StatusNotFound, appAPIResponse{Error: publicAppActionError(ErrBackupRepositoryNotFound, "backup-test")})
+				return
+			}
+		} else {
+			repo = saved
+		}
+	}
+	if strings.TrimSpace(body.Endpoint) != "" {
+		repo.Endpoint = body.Endpoint
+	}
+	if strings.TrimSpace(body.Bucket) != "" {
+		repo.Bucket = body.Bucket
+	}
+	if strings.TrimSpace(body.Region) != "" || strings.TrimSpace(body.Endpoint) != "" {
+		repo.Region = body.Region
+	}
+	if strings.TrimSpace(body.Prefix) != "" || strings.TrimSpace(body.Endpoint) != "" {
+		repo.Prefix = body.Prefix
+	}
+	repo = repo.Normalized()
+	if err := validateBackupS3Endpoint(repo.Endpoint); err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: backupValidationErrorMessage(err)})
+		return
+	}
+	if repo.Region != "" && !backupS3RegionPattern.MatchString(repo.Region) {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "S3 Region 格式无效"})
+		return
+	}
+	if !backupS3BucketPattern.MatchString(repo.Bucket) {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "S3 Bucket 名称无效"})
+		return
+	}
+	if err := validateBackupS3Prefix(repo.Prefix); err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "S3 对象键前缀无效"})
+		return
+	}
+	accessKey := strings.TrimSpace(body.AccessKeyID)
+	secretKey := strings.TrimSpace(body.SecretAccessKey)
+	if accessKey != "" || secretKey != "" {
+		if !boundedText(accessKey, 128) || !boundedText(secretKey, 256) {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "请同时填写有效的 Access Key 和 Secret Key"})
+			return
+		}
+		probeRef, secretErr := controller.storeBackupS3ProbeCredentials(request.Context(), accessKey, secretKey)
+		if secretErr != nil {
+			writeAppJSON(writer, appStatus(secretErr), appAPIResponse{Error: publicAppActionError(secretErr, "backup-test")})
+			return
+		}
+		repo.CredentialsSecret = probeRef
+	} else if !repo.CredentialsConfigured() {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: publicAppActionError(ErrBackupS3CredentialsMissing, "backup-test")})
+		return
+	}
+	if err := controller.uiBackup.TestS3Repository(request.Context(), agentID, repo); err != nil {
+		writeAppJSON(writer, backupErrorStatus(err), appAPIResponse{Error: publicAppActionError(err, "backup-test")})
+		return
+	}
+	okVal := true
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true, TestOK: &okVal})
+}
+
+func (controller *Controller) serveBackupRepositorySync(writer http.ResponseWriter, request *http.Request, repoID string) {
+	if request.Method != http.MethodPost {
+		writer.Header().Set("Allow", http.MethodPost)
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	if controller.uiBackup == nil {
+		writeAppJSON(writer, http.StatusServiceUnavailable, appAPIResponse{Error: publicAppActionError(ErrTypedHandlesUnavailable, "backup-sync")})
+		return
+	}
+	body, err := decodeStrictJSON[backupSyncRequest](request)
+	if err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "远端同步请求无效"})
+		return
+	}
+	settings := controller.BackupSettingsSnapshot()
+	repo, ok := settings.RepositoryByID(repoID)
+	if !ok {
+		writeAppJSON(writer, http.StatusNotFound, appAPIResponse{Error: publicAppActionError(ErrBackupRepositoryNotFound, "backup-sync")})
+		return
+	}
+	if !repo.CredentialsConfigured() {
+		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: publicAppActionError(ErrBackupS3CredentialsMissing, "backup-sync")})
+		return
+	}
+	agentID := strings.TrimSpace(body.AgentID)
+	if err := controller.requireOnlineAgent(request.Context(), agentID); err != nil {
+		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "backup-sync")})
+		return
+	}
+	result, err := controller.uiBackup.SyncS3Repository(withHostOperationKey(request.Context(), request.Header.Get(appOperationHeader)), agentID, repo)
+	if err != nil {
+		writeAppJSON(writer, backupErrorStatus(err), appAPIResponse{Error: publicAppActionError(err, "backup-sync")})
+		return
+	}
+	projectedRecords := controller.projectBackupRecordViews(settings, result.Records)
+	center := controller.projectBackupCenter(request.Context())
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{
+		Accepted: true,
+		BackupSync: &backupSyncView{
+			RepositoryID: repo.ID,
+			Added:        result.Added,
+			Existing:     result.Existing,
+			Skipped:      result.Skipped,
+			Records:      projectedRecords,
+		},
+		BackupCenter: &center,
+	})
+}
+
+func (controller *Controller) serveBackupRun(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodPost {
+		writer.Header().Set("Allow", http.MethodPost)
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	if controller.uiBackup == nil {
+		writeAppJSON(writer, http.StatusServiceUnavailable, appAPIResponse{Error: publicAppActionError(ErrTypedHandlesUnavailable, "backup-run")})
+		return
+	}
+	body, err := decodeStrictJSON[backupRunRequest](request)
+	if err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "备份请求无效"})
+		return
+	}
+	appID := strings.TrimSpace(body.AppID)
+	app, ok := controller.appByID(appID)
+	if !ok {
+		writeAppJSON(writer, http.StatusNotFound, appAPIResponse{Error: publicAppActionError(ErrBackupRunAppUnknown, "backup-run")})
+		return
+	}
+	note := strings.TrimSpace(body.Note)
+	if !validBackupNote(note) {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "备份备注最多 160 个字符，不能包含控制字符"})
+		return
+	}
+	if controller.imageUpdateRunning(appID) {
+		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "正在更新镜像，请等待当前操作完成。"})
+		return
+	}
+	settings := controller.BackupSettingsSnapshot()
+	repo, repoErr := settings.ResolveRepository(body.RepositoryID)
+	if repoErr != nil {
+		writeAppJSON(writer, appStatus(repoErr), appAPIResponse{Error: publicAppActionError(repoErr, "backup-run")})
+		return
+	}
+	if !repo.CredentialsConfigured() {
+		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: publicAppActionError(ErrBackupS3CredentialsMissing, "backup-run")})
+		return
+	}
+	if err := controller.requireReadyAgent(request.Context(), app.AgentID); err != nil {
+		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "backup-run")})
+		return
+	}
+	record, err := controller.uiBackup.RunBackup(withHostOperationKey(request.Context(), request.Header.Get(appOperationHeader)), app.ID, repo, note)
+	if err != nil {
+		writeAppJSON(writer, backupErrorStatus(err), appAPIResponse{Error: publicAppActionError(err, "backup-run")})
+		return
+	}
+	repoNames := map[string]string{repo.ID: repo.Name}
+	recorded := projectBackupRecordView(record, true, repoNames)
+	center := controller.projectBackupCenter(request.Context())
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{
+		Accepted:     true,
+		BackupRecord: &recorded,
+		BackupCenter: &center,
+	})
+}
+
+func (controller *Controller) serveBackupRestore(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodPost {
+		writer.Header().Set("Allow", http.MethodPost)
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	if controller.uiBackup == nil {
+		writeAppJSON(writer, http.StatusServiceUnavailable, appAPIResponse{Error: publicAppActionError(ErrTypedHandlesUnavailable, "backup-restore")})
+		return
+	}
+	body, err := decodeStrictJSON[backupRestoreRequest](request)
+	if err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "恢复请求无效"})
+		return
+	}
+	recordID := strings.TrimSpace(body.RecordID)
+	if !boundedText(recordID, 160) {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "备份记录标识无效"})
+		return
+	}
+	targetAgentID := strings.TrimSpace(body.TargetAgentID)
+	if err := controller.requireReadyAgent(request.Context(), targetAgentID); err != nil {
+		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "backup-restore")})
+		return
+	}
+	restored, err := controller.uiBackup.RestoreBackup(
+		withHostOperationKey(request.Context(), request.Header.Get(appOperationHeader)),
+		recordID, targetAgentID, body.Confirm, controller.lifecycleGeneration(), controller.BackupSettingsSnapshot(),
+	)
+	if err != nil {
+		writeAppJSON(writer, backupErrorStatus(err), appAPIResponse{Error: publicAppActionError(err, "backup-restore")})
+		return
+	}
+	controller.syncRestoredAppInMemory(request.Context(), restored)
+	response := controller.appCollectionResponse(request.Context(), targetAgentID)
+	response.Accepted = true
+	center := controller.projectBackupCenter(request.Context())
+	response.BackupCenter = &center
+	listed, _ := controller.listHostHTTPRules(request.Context(), targetAgentID)
+	view := controller.appViewFor(request.Context(), restored, listed, false, false)
+	controller.decorateBackupPanel(request.Context(), restored, &view)
+	response.App = &view
+	writeAppJSON(writer, http.StatusOK, response)
+}
+
+func (controller *Controller) syncRestoredAppInMemory(ctx context.Context, restored App) {
+	if restored.ID == "" {
+		return
+	}
+	if restored.Image == "" && strings.TrimSpace(restored.Compose) != "" {
+		_ = restored.bindCompose()
+	}
+	if next, err := UpsertManaged(controller.Apps(), restored); err == nil {
+		controller.mu.Lock()
+		controller.apps = cloneApps(next)
+		controller.mu.Unlock()
+	}
+	_ = controller.setAppRunning(ctx, restored.ID, true)
+	controller.invalidateObservation(restored.ID)
+	controller.allowImageObservation(restored.ID)
+	controller.publishHTTPBackendOffers(ctx)
+}
+
+func (controller *Controller) serveBackupDelete(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodPost {
+		writer.Header().Set("Allow", http.MethodPost)
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	if controller.uiBackup == nil {
+		writeAppJSON(writer, http.StatusServiceUnavailable, appAPIResponse{Error: publicAppActionError(ErrTypedHandlesUnavailable, "backup-delete")})
+		return
+	}
+	body, err := decodeStrictJSON[backupDeleteRequest](request)
+	if err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "删除备份请求无效"})
+		return
+	}
+	recordID := strings.TrimSpace(body.RecordID)
+	if !boundedText(recordID, 160) {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "备份记录标识无效"})
+		return
+	}
+	agentID := strings.TrimSpace(body.AgentID)
+	if !body.LocalOnly && agentID != "" {
+		if err := controller.requireOnlineAgent(request.Context(), agentID); err != nil {
+			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "backup-delete")})
+			return
+		}
+	}
+	if err := controller.uiBackup.DeleteBackup(
+		withHostOperationKey(request.Context(), request.Header.Get(appOperationHeader)),
+		recordID, body.Confirm, agentID, body.LocalOnly, controller.BackupSettingsSnapshot(),
+	); err != nil {
+		writeAppJSON(writer, backupErrorStatus(err), appAPIResponse{Error: publicAppActionError(err, "backup-delete")})
+		return
+	}
+	center := controller.projectBackupCenter(request.Context())
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true, BackupCenter: &center})
+}
+
+func backupValidationErrorMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	text := err.Error()
+	switch {
+	case strings.Contains(text, "repository id"):
+		return "仓库标识仅支持小写字母、数字和连字符（1-48 位）"
+	case strings.Contains(text, "repository name"):
+		return "仓库名称不能为空且不超过 64 个字符"
+	case strings.Contains(text, "endpoint"):
+		return "S3 端点格式无效，仅支持 http:// 或 https:// 且不能包含路径、查询串或认证信息"
+	case strings.Contains(text, "region"):
+		return "S3 Region 格式无效"
+	case strings.Contains(text, "bucket"):
+		return "S3 Bucket 名称无效（仅支持小写字母、数字、点号和连字符，3-63 位）"
+	case strings.Contains(text, "prefix"):
+		return "S3 对象键前缀无效"
+	case strings.Contains(text, "maximum"):
+		return "S3 备份仓库数量已达上限（最多 16 个）"
+	case strings.Contains(text, "duplicated"):
+		return "已存在相同标识的 S3 备份仓库"
+	default:
+		return "S3 备份仓库配置无效"
+	}
 }
 
 // retainedConfigDocument returns the host-injected config overlay of the live
@@ -2600,9 +3219,9 @@ func (controller *Controller) retainedConfigDocument() []byte {
 }
 
 // storeBackupS3Credentials writes S3 credentials into the Host scoped-secret
-// store and returns the persistable reference JSON. Errors are sanitized:
-// credential material never reaches a message.
-func (controller *Controller) storeBackupS3Credentials(ctx context.Context, accessKey, secretKey, existing string) (string, error) {
+// store under secretID and returns the persistable reference JSON. Errors are
+// sanitized: credential material never reaches a message.
+func (controller *Controller) storeBackupS3Credentials(ctx context.Context, secretID, accessKey, secretKey, existing string) (string, error) {
 	if controller.backupSecrets == nil {
 		return "", ErrTypedHandlesUnavailable
 	}
@@ -2622,9 +3241,9 @@ func (controller *Controller) storeBackupS3Credentials(ctx context.Context, acce
 		return "", errors.New("备份凭证无效")
 	}
 	defer material.Close()
-	reference := pluginsdk.ScopedSecretReference{InstanceID: instanceID, ID: backupS3SecretID, Scope: backupSecretScope}
+	reference := pluginsdk.ScopedSecretReference{InstanceID: instanceID, ID: secretID, Scope: backupSecretScope}
 	action := pluginsdk.ScopedSecretCreate
-	if current, ok := decodeBackupS3Reference(existing); ok && current.InstanceID == instanceID && current.ID == backupS3SecretID {
+	if current, ok := decodeBackupS3Reference(existing); ok && current.InstanceID == instanceID && current.ID == secretID {
 		reference.Version = current.Version
 		action = pluginsdk.ScopedSecretRotate
 	}
@@ -2650,6 +3269,24 @@ func (controller *Controller) storeBackupS3Credentials(ctx context.Context, acce
 		return "", ErrOperationFailed
 	}
 	return string(persisted), nil
+}
+
+// storeBackupS3ProbeCredentials stores transient credentials under the fixed
+// probe secret ID (backup-s3-probe) for pre-save connection testing. The
+// returned reference stays in memory only and is never written to instance
+// config or state, ensuring plaintext credentials never cross plugin.call.
+func (controller *Controller) storeBackupS3ProbeCredentials(ctx context.Context, accessKey, secretKey string) (string, error) {
+	controller.mu.Lock()
+	existing := controller.backupProbeSecretRef
+	controller.mu.Unlock()
+	ref, err := controller.storeBackupS3Credentials(ctx, backupS3ProbeSecretID, accessKey, secretKey, existing)
+	if err != nil {
+		return "", err
+	}
+	controller.mu.Lock()
+	controller.backupProbeSecretRef = ref
+	controller.mu.Unlock()
+	return ref, nil
 }
 
 func (controller *Controller) serveComposePreview(writer http.ResponseWriter, request *http.Request) {
@@ -2720,16 +3357,44 @@ func appStatus(err error) int {
 		return http.StatusConflict
 	case errors.Is(err, ErrUnauthorized):
 		return http.StatusForbidden
-	case errors.Is(err, ErrDeleteUnconfirmed), errors.Is(err, ErrEmptyIngressDomain), errors.Is(err, ErrEmptyHTTPRuleRef), errors.Is(err, ErrUnknownHTTPRule), errors.Is(err, ErrInvalidCompose), errors.Is(err, ErrMissingComposeImage), errors.Is(err, ErrMissingComposeVariable), errors.Is(err, ErrNoPublishedPort), errors.Is(err, ErrUnknownService), errors.Is(err, ErrInvalidPreview), errors.Is(err, errWorkspaceFilePath), errors.Is(err, ErrBackupRecordInvalid):
+	case errors.Is(err, ErrDeleteUnconfirmed), errors.Is(err, ErrEmptyIngressDomain), errors.Is(err, ErrEmptyHTTPRuleRef), errors.Is(err, ErrUnknownHTTPRule), errors.Is(err, ErrInvalidCompose), errors.Is(err, ErrMissingComposeImage), errors.Is(err, ErrMissingComposeVariable), errors.Is(err, ErrNoPublishedPort), errors.Is(err, ErrUnknownService), errors.Is(err, ErrInvalidPreview), errors.Is(err, errWorkspaceFilePath), errors.Is(err, ErrBackupRecordInvalid), errors.Is(err, ErrBoundExceeded):
 		return http.StatusBadRequest
-	case errors.Is(err, ErrBackupRecordUnknown), errors.Is(err, ErrBackupRunAppUnknown):
+	case errors.Is(err, ErrBackupRecordUnknown), errors.Is(err, ErrBackupRunAppUnknown), errors.Is(err, ErrBackupRepositoryNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, ErrAgentOffline), errors.Is(err, ErrAppAgentConflict), errors.Is(err, ErrBackupDestinationUnconfigured), errors.Is(err, ErrBackupNodeDisabled), errors.Is(err, ErrBackupRunBusy), errors.Is(err, ErrBackupS3Unconfigured), errors.Is(err, ErrBackupS3CredentialsMissing):
+	case errors.Is(err, ErrAgentOffline), errors.Is(err, ErrAppAgentConflict), errors.Is(err, ErrBackupDestinationUnconfigured), errors.Is(err, ErrBackupRunBusy), errors.Is(err, ErrBackupS3Unconfigured), errors.Is(err, ErrBackupS3CredentialsMissing):
 		return http.StatusConflict
 	case errors.Is(err, ErrEngineNotReady), errors.Is(err, ErrTypedHandlesUnavailable):
 		return http.StatusServiceUnavailable
 	case errors.Is(err, ErrHTTPRuleListFailed):
 		return http.StatusBadGateway
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
+func backupErrorStatus(err error) int {
+	if status := appStatus(err); status != http.StatusInternalServerError {
+		return status
+	}
+	if err == nil {
+		return http.StatusOK
+	}
+	text := err.Error()
+	switch {
+	case strings.Contains(text, s3StageInvalidEndpoint), strings.Contains(text, s3StageInvalidConfig),
+		strings.Contains(text, backupRunStageNoteInvalid), strings.Contains(text, backupRunStageAppInvalid),
+		strings.Contains(text, backupRunStageConflict), strings.Contains(text, backupRunStageStagingSource),
+		strings.Contains(text, backupRunStageVolumeLimit), strings.Contains(text, backupRunStageVolumeInvalid),
+		strings.Contains(text, backupRunStageUnmanagedBind):
+		return http.StatusBadRequest
+	case strings.Contains(text, s3StageCredentialRejected), strings.Contains(text, s3StageAccessDenied),
+		strings.Contains(text, s3StageBucketMissing), strings.Contains(text, s3StageObjectMissing),
+		strings.Contains(text, s3StageEndpointUnreachable), strings.Contains(text, s3StageTimeout),
+		strings.Contains(text, s3StagePartFailed), strings.Contains(text, s3StageChecksum),
+		strings.Contains(text, s3StageCredentialUnread), strings.Contains(text, s3StageInvalidCredential):
+		return http.StatusBadGateway
+	case strings.Contains(text, s3StageUnavailable):
+		return http.StatusServiceUnavailable
 	default:
 		return http.StatusInternalServerError
 	}
@@ -2760,21 +3425,25 @@ func publicAppError(err error) string {
 	case errors.Is(err, ErrInvalidPreview):
 		return ErrInvalidPreview.Error()
 	case errors.Is(err, ErrBackupDestinationUnconfigured):
-		return "备份目的地未配置，请先在备份设置中配置 S3 或开启节点目的地"
+		return "尚未配置 S3 备份仓库，请先在备份中心添加仓库"
+	case errors.Is(err, ErrBackupRepositoryNotFound):
+		return "指定的 S3 备份仓库不存在或已被删除"
 	case errors.Is(err, errImageCandidateUnavailable):
 		return errImageCandidateUnavailable.Error()
 	case errors.Is(err, ErrReconcilePending):
 		return "应用的发布记录正在恢复，请刷新详情查看进度"
-	case errors.Is(err, ErrBackupNodeDisabled):
-		return "节点备份目的地未开启"
 	case errors.Is(err, ErrBackupRunBusy):
-		return ErrBackupRunBusy.Error()
+		return "该应用正在备份中，请等待当前备份完成"
 	case errors.Is(err, ErrBackupRecordUnknown):
 		return "备份记录不存在，请刷新列表"
+	case errors.Is(err, ErrBackupRecordInvalid):
+		return "备份记录格式无效"
 	case errors.Is(err, ErrBackupRunAppUnknown):
-		return ErrBackupRunAppUnknown.Error()
-	case errors.Is(err, ErrBackupS3Unconfigured), errors.Is(err, ErrBackupS3CredentialsMissing):
-		return "S3 备份目的地或凭证未配置"
+		return "应用不存在，无法发起备份"
+	case errors.Is(err, ErrBackupS3Unconfigured):
+		return "S3 备份仓库端点或 Bucket 未配置"
+	case errors.Is(err, ErrBackupS3CredentialsMissing):
+		return "S3 备份仓库凭证未配置"
 	case errors.Is(err, errWorkspaceFilePath):
 		return errWorkspaceFilePath.Error()
 	case errors.Is(err, ErrEngineNotReady):
@@ -2790,12 +3459,104 @@ func publicAppError(err error) string {
 	}
 }
 
+func backupPublicMessage(err error, action string) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, ErrDeleteUnconfirmed) {
+		switch action {
+		case "backup-restore":
+			return "覆盖现有同名应用前，请输入应用 ID 确认"
+		case "backup-delete":
+			return "删除备份前，请输入应用 ID 确认"
+		}
+	}
+	if errors.Is(err, ErrAgentOffline) {
+		return "请选择或等待在线节点后重试"
+	}
+	if errors.Is(err, ErrEngineNotReady) {
+		return "目标节点 Docker 未就绪，请检查 Docker 状态后重试"
+	}
+	text := err.Error()
+	switch {
+	case strings.Contains(text, s3StageCredentialRejected):
+		return "S3 凭证被拒绝，请检查 Access Key 与 Secret Key"
+	case strings.Contains(text, s3StageAccessDenied):
+		return "S3 访问被拒绝，请检查 Bucket 与前缀读写权限"
+	case strings.Contains(text, s3StageBucketMissing):
+		return "目标 Bucket 不存在，请检查 Bucket 名称与 Region"
+	case strings.Contains(text, s3StageObjectMissing):
+		return "远端 S3 备份对象不存在"
+	case strings.Contains(text, s3StageEndpointUnreachable):
+		return "无法连接到 S3 端点，请检查地址、端口及节点网络"
+	case strings.Contains(text, s3StageInvalidEndpoint):
+		return "S3 端点格式无效，仅支持 http:// 或 https:// 且不能包含路径"
+	case strings.Contains(text, s3StageInvalidConfig):
+		return "S3 仓库配置无效，请检查 Bucket、Prefix 或 Region"
+	case strings.Contains(text, s3StageInvalidCredential), strings.Contains(text, s3StageCredentialUnread):
+		return "S3 凭证读取失败，请重新填写凭证后重试"
+	case strings.Contains(text, s3StagePartFailed):
+		return "S3 分片上传中途失败，请检查网络稳定性后重试"
+	case strings.Contains(text, s3StageChecksum):
+		return "S3 备份产物校验和不匹配"
+	case strings.Contains(text, s3StageTimeout):
+		return "S3 操作超时，请检查节点网络与端点响应"
+	case strings.Contains(text, s3StageUnavailable):
+		return "宿主凭证服务不可用，请确认插件宿主连接后重试"
+	case strings.Contains(text, backupRunStageNoteInvalid):
+		return "备份备注最多 160 个字符，不能包含控制字符"
+	case strings.Contains(text, backupRunStageConflict):
+		return "Compose 挂载卷归档名称冲突，无法打包"
+	case strings.Contains(text, backupRunStageStagingSource):
+		return "Compose 相对挂载路径不能指向内部暂存目录"
+	case strings.Contains(text, backupRunStageVolumeLimit):
+		return "Compose 备份卷数量超过上限"
+	case strings.Contains(text, backupRunStageVolumeInvalid), strings.Contains(text, backupRunStageUnmanagedBind):
+		return "Compose 卷定义不支持备份"
+	case strings.Contains(text, "volume archive"):
+		return "卷归档失败，请检查目标节点的 Docker 与命名卷状态"
+	case strings.Contains(text, "backup run failed at pack"), strings.Contains(text, "backup pack failed"):
+		return "备份打包失败，请检查应用工作区与磁盘空间"
+	case strings.Contains(text, "backup run failed at metadata"):
+		return "写入 S3 备份元数据失败，已回滚远端产物"
+	case strings.Contains(text, "backup run failed at upload"):
+		return "上传备份产物到 S3 失败，请检查仓库配置与节点网络"
+	case strings.Contains(text, backupRunStageRecordStore):
+		return "备份记录保存失败，已尝试回滚远端产物"
+	case strings.Contains(text, backupRestoreStageChecksum), strings.Contains(text, backupRestoreFaceStageChecksum):
+		return "备份产物校验失败，文件可能已损坏或与记录不符"
+	case strings.Contains(text, backupRestoreStageCorrupt), strings.Contains(text, backupRestoreFaceStageCorrupt):
+		return "备份归档文件已损坏或应用 ID 不匹配"
+	case strings.Contains(text, backupRestoreStageWorkspace), strings.Contains(text, backupRestoreFaceStageWorkspace):
+		return "目标节点重建应用工作区失败"
+	case strings.Contains(text, backupRestoreStageVolume), strings.Contains(text, backupRestoreFaceStageVolume):
+		return "目标节点恢复命名卷失败"
+	case strings.Contains(text, backupRestoreStageApply):
+		return "目标节点应用 Compose 配置失败"
+	case strings.Contains(text, backupRestoreStageStart):
+		return "目标节点启动恢复后的应用失败"
+	case strings.Contains(text, backupRestoreStageAdopt):
+		return "恢复已完成，但保存应用托管状态失败"
+	case strings.Contains(text, backupDeleteStageDestination):
+		return "删除远端 S3 备份对象失败，本地记录已保留"
+	case strings.Contains(text, backupDeleteStageRecord):
+		return "远端备份对象已删除，但移除本地记录失败，可重试删除"
+	default:
+		return ""
+	}
+}
+
 func publicAppActionError(err error, action string) string {
 	if errors.Is(err, ErrHTTPRuleListFailed) {
 		return appendPublicCause("HTTP 规则列表对账失败，请刷新页面后重试", err)
 	}
 	if action == "files" {
 		if msg := filesPublicMessage(err); msg != "" {
+			return msg
+		}
+	}
+	if strings.HasPrefix(action, "backup-") {
+		if msg := backupPublicMessage(err, action); msg != "" {
 			return msg
 		}
 	}
@@ -2840,13 +3601,17 @@ func publicAppActionError(err error, action string) string {
 	case "disk-cleanup":
 		staged = "清理节点磁盘失败，请检查目标 Agent 的 Docker 状态"
 	case "backup-run":
-		staged = "发起备份失败，请检查备份目的地配置与目标 Agent 状态"
+		staged = "发起备份失败，请检查 S3 备份仓库配置与目标节点状态"
 	case "backup-delete":
-		staged = "删除备份失败，请检查备份目的地可达性后重试"
+		staged = "删除备份失败，请检查 S3 备份仓库可达性后重试"
 	case "backup-restore":
-		staged = "恢复备份失败，请检查备份产物完整性与目标 Agent 状态"
+		staged = "恢复备份失败，请检查备份产物完整性与目标节点状态"
 	case "backup-settings":
-		staged = "保存备份目的地设置失败，请检查表单内容与宿主连接"
+		staged = "保存 S3 备份仓库配置失败，请检查表单内容与宿主连接"
+	case "backup-test":
+		staged = "S3 仓库连接测试失败，请检查端点、凭证与节点网络"
+	case "backup-sync":
+		staged = "同步远端 S3 备份失败，请检查仓库配置与节点网络"
 	default:
 		return ErrOperationFailed.Error()
 	}
