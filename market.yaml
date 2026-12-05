@@ -1,0 +1,163 @@
+schema_version: 2
+commit: "4b2ad4e03e227fae895f5c06fba8445b18d416fd"
+sdk_abi: "nre:policy/v1,nre:rpc/v1"
+packages:
+  - id: "accelerator-sources"
+    version: "0.1.22"
+    description: "为零配置发布的自有域名提供 Docker、GitHub、Hugging Face 与 npm 加速"
+    capabilities:
+      - "http.backend-provider"
+    compatibility:
+      host: "*"
+      agent: "*"
+    runtime: "rpc-service"
+    abi: "nre:rpc/v1"
+    host_scope: "agent"
+    artifacts:
+      - sha256: "9e7f348f69c01e93919759a107204de8d6d5074797c7a32f73d2f82bef21515b"
+        size: 22347513
+        goos: "linux"
+        goarch: "amd64"
+    package_sha256: "b0d7f4d29d24e076085745691b2c54491595659803233385c5af3f509abcf949"
+    package_url: "https://github.com/sakullla/sakullla-plugins/releases/download/official-4b2ad4e03e227fae895f5c06fba8445b18d416fd/accelerator-sources-0.1.22-f96ea26b2dc286fb9eedc0b43b4c20d2129c42eec4f0d89bc5ed1356bb4bf39e.nrepkg"
+    blob_sha256: "f96ea26b2dc286fb9eedc0b43b4c20d2129c42eec4f0d89bc5ed1356bb4bf39e"
+    blob_size: 11821500
+    blob_format: "tar+gzip-v1"
+    signer_identity: "sakullla-official-mldsa65-2026"
+  - id: "cloudflare-dns"
+    version: "0.1.23"
+    description: "按域名后缀绑定一家 DNS 服务商，解析 Cloudflare Token，并写删国内 DNS 记录"
+    capabilities:
+      - "dns.provider"
+      - "ui.route"
+      - "resource.group"
+    compatibility:
+      host: "*"
+      agent: "*"
+    runtime: "rpc-service"
+    abi: "nre:rpc/v1"
+    host_scope: "control-plane"
+    artifacts:
+      - sha256: "9f62dfeaad9789c56b7a91c476c6645f55459432e79c555091efc09ab03b9deb"
+        size: 22016515
+        goos: "linux"
+        goarch: "amd64"
+    package_sha256: "169f89dee4a3f33450f11305282c4dab12d4e692746b5b783d52f4b866f02d3f"
+    package_url: "https://github.com/sakullla/sakullla-plugins/releases/download/official-4b2ad4e03e227fae895f5c06fba8445b18d416fd/cloudflare-dns-0.1.23-352b448ddab904d6308c0b127af9d97cbce4d91ee15eecf1d924e8bc3f47db66.nrepkg"
+    blob_sha256: "352b448ddab904d6308c0b127af9d97cbce4d91ee15eecf1d924e8bc3f47db66"
+    blob_size: 11592228
+    blob_format: "tar+gzip-v1"
+    signer_identity: "sakullla-official-mldsa65-2026"
+  - id: "docker-app"
+    version: "0.2.1"
+    description: "通过 compose YAML 管理 Agent 上的应用启停、日志、工作区文件、备份恢复与删除"
+    capabilities:
+      - "ui.route"
+      - "resource.group"
+    compatibility:
+      host: "*"
+      agent: "*"
+    runtime: "rpc-service"
+    abi: "nre:rpc/v1"
+    host_scope: "control-plane"
+    artifacts:
+      - sha256: "1b066fbf00af0b77054d0e493a95ab700cdf32bc5c6c8a56db41affdaf6fe05e"
+        size: 29099563
+        goos: "linux"
+        goarch: "amd64"
+    package_sha256: "d091a43ceb578f2f6ff28cff01d72323d8d11b2a31adf317317f70e00efa7ebd"
+    package_url: "https://github.com/sakullla/sakullla-plugins/releases/download/official-4b2ad4e03e227fae895f5c06fba8445b18d416fd/docker-app-0.2.1-b05bd8034f9423e8b2774454e4e888278479af0daaafbd5090a10fdc74d00285.nrepkg"
+    blob_sha256: "b05bd8034f9423e8b2774454e4e888278479af0daaafbd5090a10fdc74d00285"
+    blob_size: 16854767
+    blob_format: "tar+gzip-v1"
+    signer_identity: "sakullla-official-mldsa65-2026"
+  - id: "doh"
+    version: "0.2.9"
+    description: "为零配置发布的自有域名提供 DNS over HTTPS 解析"
+    capabilities:
+      - "http.backend-provider"
+    compatibility:
+      host: "*"
+      agent: "*"
+    runtime: "rpc-service"
+    abi: "nre:rpc/v1"
+    host_scope: "agent"
+    artifacts:
+      - sha256: "94396da75ba03b8309668f6603740c3485e995b2e95aedf9212ca1075747689f"
+        size: 24302360
+        goos: "linux"
+        goarch: "amd64"
+    package_sha256: "37b3bbf0d28712d35214d944797e367c7e33e2161fe31bd23f6cb75ffd073c5e"
+    package_url: "https://github.com/sakullla/sakullla-plugins/releases/download/official-4b2ad4e03e227fae895f5c06fba8445b18d416fd/doh-0.2.9-a497fefac57041731bf9faa3803c9aa18ebcb85e355512e6232246eeb73d1aa2.nrepkg"
+    blob_sha256: "a497fefac57041731bf9faa3803c9aa18ebcb85e355512e6232246eeb73d1aa2"
+    blob_size: 12774995
+    blob_format: "tar+gzip-v1"
+    signer_identity: "sakullla-official-mldsa65-2026"
+  - id: "reverse-l4"
+    version: "0.3.14"
+    description: "把内网 TCP/UDP 服务经入口 L4 规则与出口反向通道发布到公网入口"
+    capabilities:
+      - "ui.route"
+      - "resource.group"
+    compatibility:
+      host: "*"
+      agent: "*"
+    runtime: "rpc-service"
+    abi: "nre:rpc/v1"
+    host_scope: "control-plane"
+    artifacts:
+      - sha256: "40094eb76247ba530902b302a1d6a0daa3f2c98610722459d012c5a6bd40e1fa"
+        size: 21610884
+        goos: "linux"
+        goarch: "amd64"
+    package_sha256: "99f821a6d9255c458e6aba7841bddf66ea307b6e7f41b12923a42fc2639be4f0"
+    package_url: "https://github.com/sakullla/sakullla-plugins/releases/download/official-4b2ad4e03e227fae895f5c06fba8445b18d416fd/reverse-l4-0.3.14-d748e6520d30faec2b5f1bd2e2a32a72d6b40ea5dc284744cb0f5bdfe157abb5.nrepkg"
+    blob_sha256: "d748e6520d30faec2b5f1bd2e2a32a72d6b40ea5dc284744cb0f5bdfe157abb5"
+    blob_size: 11434099
+    blob_format: "tar+gzip-v1"
+    signer_identity: "sakullla-official-mldsa65-2026"
+  - id: "shadowsocks-server"
+    version: "0.1.37"
+    description: "管理宿主受管 Shadowsocks 入口，并按 GeoSite、GeoIP 或 CIDR 数据集选择直连、拒绝和上游"
+    capabilities:
+      - "ui.route"
+      - "resource.group"
+    compatibility:
+      host: "*"
+      agent: "*"
+    runtime: "rpc-service"
+    abi: "nre:rpc/v1"
+    host_scope: "control-plane"
+    artifacts:
+      - sha256: "2e886a65e08b9f5f174ecfb1e0f2c79ebbb0508662a71bb1beca264e08991254"
+        size: 23738604
+        goos: "linux"
+        goarch: "amd64"
+    package_sha256: "a87777d7bb54e5f3010a6c6b431b20ba9f38073ff431da842c6b70558e5e72c8"
+    package_url: "https://github.com/sakullla/sakullla-plugins/releases/download/official-4b2ad4e03e227fae895f5c06fba8445b18d416fd/shadowsocks-server-0.1.37-5c38ca126d0912a4f8450acb29df11207465854bfdfa7204b422588280518825.nrepkg"
+    blob_sha256: "5c38ca126d0912a4f8450acb29df11207465854bfdfa7204b422588280518825"
+    blob_size: 12483183
+    blob_format: "tar+gzip-v1"
+    signer_identity: "sakullla-official-mldsa65-2026"
+  - id: "webdav"
+    version: "0.1.14"
+    description: "在发布的自有域名上提供网页文件管理与 WebDAV 共享"
+    capabilities:
+      - "http.backend-provider"
+    compatibility:
+      host: "*"
+      agent: "*"
+    runtime: "rpc-service"
+    abi: "nre:rpc/v1"
+    host_scope: "agent"
+    artifacts:
+      - sha256: "9433ece77e6ffcb5ef274dc08d3e5b159d528354f237474847f9ff63f636f396"
+        size: 20885905
+        goos: "linux"
+        goarch: "amd64"
+    package_sha256: "b918bccb76b05016385851692bd79d96162943763dffbce38fdbed5ca5bbe5a3"
+    package_url: "https://github.com/sakullla/sakullla-plugins/releases/download/official-4b2ad4e03e227fae895f5c06fba8445b18d416fd/webdav-0.1.14-5f6d64819989ba08f0a58972e3822097e7431061686aecf0e8ce37e07090a9c7.nrepkg"
+    blob_sha256: "5f6d64819989ba08f0a58972e3822097e7431061686aecf0e8ce37e07090a9c7"
+    blob_size: 11085354
+    blob_format: "tar+gzip-v1"
+    signer_identity: "sakullla-official-mldsa65-2026"
