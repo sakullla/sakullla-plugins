@@ -507,6 +507,10 @@
           </button>
         </div>
       </header>
+      <div id="backup-center-offline-notice" class="backup-agent-notice" role="status" hidden>
+        <svg class="ui-icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+        <p>当前没有在线节点。请选择或等待在线节点后，再执行 S3 同步或连接测试。</p>
+      </div>
       <nav id="backup-center-tabs" class="ui-tabs backup-center-tabs" role="tablist" data-ui-tabs aria-label="备份中心分区">
         <button type="button" class="ui-tab" role="tab" id="backup-tab-snapshots" data-backup-tab="snapshots" aria-selected="true" aria-controls="backup-center-snapshots">
           <svg class="ui-icon" aria-hidden="true"><use href="#i-database"></use></svg><span>快照列表</span>
@@ -887,6 +891,10 @@
           <label id="backup-repo-test-agent-wrap" class="ui-field ui-field--full" hidden>测试连接节点
             <select class="ui-select" id="backup-repo-test-agent" name="test_agent_id"></select>
           </label>
+          <div id="backup-repo-offline-notice" class="backup-agent-notice ui-field--full" role="status" hidden>
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+            <p>当前没有在线节点。请选择或等待在线节点后，再测试 S3 连接（仍可直接保存仓库配置）。</p>
+          </div>
           <label class="inline-check ui-field--full"><input id="backup-repo-default" name="is_default" type="checkbox"> 设为默认备份仓库</label>
         </div>
         <p id="backup-repo-test-result" class="backup-test-result" role="status" hidden></p>

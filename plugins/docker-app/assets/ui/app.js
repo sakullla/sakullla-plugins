@@ -39,6 +39,7 @@ const backupCenterRefresh = document.querySelector("#backup-center-refresh");
 const backupRepoAdd = document.querySelector("#backup-repo-add");
 const backupCenterAgentWrap = document.querySelector("#backup-center-agent-wrap");
 const backupCenterAgent = document.querySelector("#backup-center-agent");
+const backupCenterOfflineNotice = document.querySelector("#backup-center-offline-notice");
 const backupCenterTabs = document.querySelector("#backup-center-tabs");
 const backupSnapshotsPanel = document.querySelector("#backup-center-snapshots");
 const backupReposPanel = document.querySelector("#backup-center-repos");
@@ -63,6 +64,7 @@ const backupRepoSKLabel = document.querySelector("#backup-repo-sk-label");
 const backupRepoCredsHint = document.querySelector("#backup-repo-creds-hint");
 const backupRepoTestAgentWrap = document.querySelector("#backup-repo-test-agent-wrap");
 const backupRepoTestAgent = document.querySelector("#backup-repo-test-agent");
+const backupRepoOfflineNotice = document.querySelector("#backup-repo-offline-notice");
 const backupRepoDefault = document.querySelector("#backup-repo-default");
 const backupRepoTestResult = document.querySelector("#backup-repo-test-result");
 const restoreDialog = document.querySelector("#restore-dialog");
@@ -953,9 +955,168 @@ const highlightEnvLine = (line) => {
 
 const highlightEnv = (source) => String(source || "").split("\n").map(highlightEnvLine).join("\n");
 
+const highlightJson = (source) => {
+  const text = String(source || "");
+  const pattern = /("(?:\\.|[^"\\])*")(\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}\[\]:,]/g;
+  let out = "";
+  let last = 0;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > last) out += escapeHtml(text.slice(last, match.index));
+    const token = match[0];
+    if (match[1] !== undefined) {
+      if (match[2] !== undefined) {
+        const colonIdx = match[2].indexOf(":");
+        out += tok("key", match[1]) + escapeHtml(match[2].slice(0, colonIdx)) + tok("punct", ":");
+      } else {
+        out += tok("string", match[1]);
+      }
+    } else if (/^(?:true|false|null)$/.test(token)) {
+      out += tok("keyword", token);
+    } else if (/^-?\d/.test(token)) {
+      out += tok("number", token);
+    } else {
+      out += tok("punct", token);
+    }
+    last = pattern.lastIndex;
+  }
+  if (last < text.length) out += escapeHtml(text.slice(last));
+  return out;
+};
+
+const splitIniInlineComment = (text) => {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === "'" && !inDouble) inSingle = !inSingle;
+    else if (ch === '"' && !inSingle) inDouble = !inDouble;
+    else if ((ch === "#" || ch === ";") && !inSingle && !inDouble && (i === 0 || /\s/.test(text[i - 1]))) {
+      return [text.slice(0, i), text.slice(i)];
+    }
+  }
+  return [text, ""];
+};
+
+const highlightIniLine = (line) => {
+  if (!line) return "";
+  const commentLine = line.match(/^(\s*)([#;].*)$/);
+  if (commentLine) return escapeHtml(commentLine[1]) + tok("comment", commentLine[2]);
+  const section = line.match(/^(\s*)(\[{1,2})([^\[\]\r\n]+)(\]{1,2})(\s*)([#;].*)?$/);
+  if (section) {
+    return escapeHtml(section[1])
+      + tok("punct", section[2])
+      + tok("keyword", section[3])
+      + tok("punct", section[4])
+      + escapeHtml(section[5])
+      + (section[6] ? tok("comment", section[6]) : "");
+  }
+  const keyed = line.match(/^(\s*)((?:"[^"]*"|'[^']*'|[A-Za-z0-9_.-]+))(\s*[=:]\s*)(.*)$/);
+  if (keyed) {
+    const [, indent, key, sep, raw] = keyed;
+    const [value, comment] = splitIniInlineComment(raw);
+    return escapeHtml(indent)
+      + tok("key", key)
+      + tok("punct", sep)
+      + highlightScalar(value)
+      + (comment ? tok("comment", comment) : "");
+  }
+  const directive = line.match(/^(\s*)([A-Za-z_][A-Za-z0-9_.-]*)(\s+)(.*)$/);
+  if (directive) {
+    const [, indent, key, space, raw] = directive;
+    const [value, comment] = splitInlineComment(raw);
+    const semi = value.match(/^(.*?)(;\s*)$/);
+    const renderedValue = semi
+      ? highlightScalar(semi[1]) + tok("punct", semi[2])
+      : highlightScalar(value);
+    return escapeHtml(indent) + tok("key", key) + escapeHtml(space) + renderedValue + (comment ? tok("comment", comment) : "");
+  }
+  return escapeHtml(line);
+};
+
+const highlightIni = (source) => String(source || "").split("\n").map(highlightIniLine).join("\n");
+
+const highlightShellVars = (text) => {
+  const parts = String(text).split(/(\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?$!-])/g);
+  if (parts.length === 1) return escapeHtml(text);
+  return parts.map((part, index) => (index % 2 ? tok("interp", part) : escapeHtml(part))).join("");
+};
+
+const highlightShellLine = (line) => {
+  if (!line) return "";
+  if (/^#!/.test(line)) return tok("comment", line);
+  const commentLine = line.match(/^(\s*)(#.*)$/);
+  if (commentLine) return escapeHtml(commentLine[1]) + tok("comment", commentLine[2]);
+  const [code, comment] = splitInlineComment(line);
+  const pattern = /("(?:\\.|[^"\\])*")|('[^']*')|(\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?$!-])|\b([A-Za-z_][A-Za-z0-9_]*)(=)|\b(if|then|else|elif|fi|for|in|do|done|while|until|case|esac|function|return|local|export|readonly|unset|set|shift|exit|trap|source)\b|\b(\d+(?:\.\d+)?)\b|(&&|\|\||;;|[|&;()<>])/g;
+  let out = "";
+  let last = 0;
+  let match;
+  while ((match = pattern.exec(code)) !== null) {
+    if (match.index > last) out += escapeHtml(code.slice(last, match.index));
+    if (match[1] !== undefined) out += tokHtml("string", highlightShellVars(match[1]));
+    else if (match[2] !== undefined) out += tok("string", match[2]);
+    else if (match[3] !== undefined) out += tok("interp", match[3]);
+    else if (match[4] !== undefined) out += tok("key", match[4]) + tok("punct", match[5]);
+    else if (match[6] !== undefined) out += tok("keyword", match[6]);
+    else if (match[7] !== undefined) out += tok("number", match[7]);
+    else if (match[8] !== undefined) out += tok("punct", match[8]);
+    last = pattern.lastIndex;
+  }
+  if (last < code.length) out += escapeHtml(code.slice(last));
+  return out + (comment ? tok("comment", comment) : "");
+};
+
+const highlightShell = (source) => String(source || "").split("\n").map(highlightShellLine).join("\n");
+
+const highlightMarkdownInline = (text) => {
+  const pattern = /(`[^`]+`)|(!?\[)([^\]]*)(\]\()([^)]*)(\))|(\*\*|__)([^*_]+)(\*\*|__)/g;
+  let out = "";
+  let last = 0;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > last) out += escapeHtml(text.slice(last, match.index));
+    if (match[1] !== undefined) {
+      out += tok("interp", match[1]);
+    } else if (match[2] !== undefined) {
+      out += tok("punct", match[2]) + tok("keyword", match[3]) + tok("punct", match[4]) + tok("string", match[5]) + tok("punct", match[6]);
+    } else if (match[7] !== undefined) {
+      out += tok("punct", match[7]) + tok("key", match[8]) + tok("punct", match[9]);
+    }
+    last = pattern.lastIndex;
+  }
+  if (last < text.length) out += escapeHtml(text.slice(last));
+  return out;
+};
+
+const highlightMarkdown = (source) => {
+  let inFence = false;
+  return String(source || "").split("\n").map((line) => {
+    const fence = line.match(/^(\s*)(```|~~~)(.*)$/);
+    if (fence) {
+      inFence = !inFence;
+      return escapeHtml(fence[1]) + tok("punct", fence[2]) + (fence[3] ? tok("keyword", fence[3]) : "");
+    }
+    if (inFence) return tok("string", line);
+    if (!line) return "";
+    const heading = line.match(/^(\s*)(#{1,6})(\s+)(.*)$/);
+    if (heading) return escapeHtml(heading[1]) + tok("punct", heading[2]) + escapeHtml(heading[3]) + tok("key", heading[4]);
+    const quote = line.match(/^(\s*)(>+\s?)(.*)$/);
+    if (quote) return escapeHtml(quote[1]) + tok("punct", quote[2]) + tok("comment", quote[3]);
+    if (/^\s*([-*_]{3,})\s*$/.test(line)) return tok("punct", line);
+    const listItem = line.match(/^(\s*)([-*+]|\d+\.)(\s+)(.*)$/);
+    if (listItem) return escapeHtml(listItem[1]) + tok("punct", listItem[2]) + escapeHtml(listItem[3]) + highlightMarkdownInline(listItem[4]);
+    return highlightMarkdownInline(line);
+  }).join("\n");
+};
+
 const highlighterFor = (lang) => {
   if (lang === "env") return highlightEnv;
   if (lang === "yaml") return highlightYaml;
+  if (lang === "json") return highlightJson;
+  if (lang === "ini") return highlightIni;
+  if (lang === "shell") return highlightShell;
+  if (lang === "markdown") return highlightMarkdown;
   return (source) => escapeHtml(source);
 };
 
@@ -1466,8 +1627,13 @@ const formatFileTime = (value) => {
 
 const editorLangFor = (name) => {
   const lower = String(name || "").toLowerCase();
-  if (lower.endsWith(".yml") || lower.endsWith(".yaml")) return "yaml";
-  if (lower === ".env" || lower.endsWith(".env") || lower.includes(".env.")) return "env";
+  const base = lower.split("/").pop() || lower;
+  if (base.endsWith(".yml") || base.endsWith(".yaml")) return "yaml";
+  if (base === ".env" || base.endsWith(".env") || base.includes(".env.")) return "env";
+  if (base.endsWith(".json")) return "json";
+  if (base.endsWith(".ini") || base.endsWith(".conf") || base.endsWith(".cfg") || base.endsWith(".toml")) return "ini";
+  if (base.endsWith(".sh") || base.endsWith(".bash") || base.endsWith(".zsh")) return "shell";
+  if (base.endsWith(".md") || base.endsWith(".markdown")) return "markdown";
   return "text";
 };
 
@@ -1489,9 +1655,17 @@ const postAppFiles = async (app, body, options = {}) => {
   return sendPluginJSON(`api/apps/${encodeURIComponent(app.id)}/files`, payload, options);
 };
 
-const downloadWorkspaceFile = async (app, path, filename, onProgress) => {
+const makeAbortError = () => {
+  const error = new Error("Aborted");
+  error.name = "AbortError";
+  return error;
+};
+
+const downloadWorkspaceFile = async (app, path, filename, onProgress, options = {}) => {
   const relative = relativeWorkspacePath(path);
   if (!relative || relative === ".") throw new Error(workspacePathError);
+  const { signal } = options;
+  if (signal?.aborted) throw makeAbortError();
   const response = await fetch(`api/apps/${encodeURIComponent(app.id)}/files/download`, {
     method: "POST",
     credentials: "same-origin",
@@ -1500,6 +1674,7 @@ const downloadWorkspaceFile = async (app, path, filename, onProgress) => {
       "X-NRE-Operation-Key": newOperationKey(),
     },
     body: JSON.stringify({ path: relative }),
+    ...(signal ? { signal } : {}),
   });
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
@@ -1508,21 +1683,31 @@ const downloadWorkspaceFile = async (app, path, filename, onProgress) => {
   const total = Number(response.headers.get("Content-Length") || 0);
   if (response.body && typeof response.body.getReader === "function") {
     const reader = response.body.getReader();
+    const onAbort = () => { reader.cancel().catch(() => {}); };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
     const chunks = [];
     let received = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        chunks.push(value);
-        received += value.byteLength;
-        if (typeof onProgress === "function") onProgress(received, total);
+    try {
+      while (true) {
+        if (signal?.aborted) throw makeAbortError();
+        const { done, value } = await reader.read();
+        if (signal?.aborted) throw makeAbortError();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          received += value.byteLength;
+          if (typeof onProgress === "function") onProgress(received, total);
+        }
       }
+    } finally {
+      if (signal) signal.removeEventListener("abort", onAbort);
     }
+    if (signal?.aborted) throw makeAbortError();
     downloadBlobFile(filename || relative.split("/").pop(), new Blob(chunks, { type: "application/octet-stream" }));
     return;
   }
   const blob = await response.blob();
+  if (signal?.aborted) throw makeAbortError();
   downloadBlobFile(filename || relative.split("/").pop(), blob);
 };
 
@@ -1671,11 +1856,17 @@ const mountAppFiles = () => {
     hideEditor();
   });
 
+  const confirmLeaveDraft = async () => {
+    if (editorMode === "text" && !(await confirmDiscardDrafts(["file"]))) return false;
+    if (filesEditorOpen) hideEditor();
+    return true;
+  };
+
   const confirmLeave = async () => {
     if (activeTransfers.some((item) => item.state === "running")) {
       const ok = await askConfirm({
-        title: "上传正在进行",
-        body: "仍有文件正在分片上传。离开会中止未完成的上传并清理临时文件。",
+        title: "文件传输正在进行",
+        body: "仍有文件正在上传或下载。离开会中止未完成的传输并清理临时文件。",
         confirm: "中止并离开",
         cancel: "继续等待",
         danger: true,
@@ -1683,9 +1874,7 @@ const mountAppFiles = () => {
       if (!ok) return false;
       abortAllTransfers();
     }
-    if (editorMode === "text" && !(await confirmDiscardDrafts(["file"]))) return false;
-    if (filesEditorOpen) hideEditor();
-    return true;
+    return confirmLeaveDraft();
   };
 
   const selectEntry = (path, name, isDir, owner = boundOwner, binding = bindingVersion) => {
@@ -1764,17 +1953,18 @@ const mountAppFiles = () => {
     }
     if (binaryMeta) {
       binaryMeta.replaceChildren();
-      const addMeta = (label, value) => {
+      const addMeta = (label, value, key = "") => {
         if (!value) return;
         const dt = document.createElement("dt");
         dt.textContent = label;
         const dd = document.createElement("dd");
+        if (key) dd.dataset.binaryMeta = key;
         dd.textContent = value;
         binaryMeta.append(dt, dd);
       };
-      addMeta("路径", path);
-      addMeta("大小", payload.size != null ? formatFileSize(payload.size) : "未知");
-      if (payload.mod_time) addMeta("修改时间", formatFileTime(payload.mod_time));
+      addMeta("路径", path, "path");
+      addMeta("大小", payload.size != null ? formatFileSize(payload.size) : "未知", "size");
+      if (payload.mod_time) addMeta("修改时间", formatFileTime(payload.mod_time), "mod_time");
     }
     if (editor && window.matchMedia("(max-width: 1024px)").matches && typeof editor.scrollIntoView === "function") {
       editor.scrollIntoView({ block: "nearest" });
@@ -1885,7 +2075,7 @@ const mountAppFiles = () => {
     const owner = boundOwner;
     const binding = bindingVersion;
     if (filesEditorOpen && editorPath === path) return true;
-    if (editorMode === "text" && !(await confirmLeave())) return false;
+    if (editorMode === "text" && !(await confirmLeaveDraft())) return false;
     if (!bindingCurrent(owner, binding)) return false;
     const relative = relativeWorkspacePath(path);
     if (!relative || relative === ".") {
@@ -1945,7 +2135,7 @@ const mountAppFiles = () => {
 
   const openNewFile = async (path, name, target) => {
     if (!target || !bindingCurrent(target.owner, target.binding)) return false;
-    if (!(await confirmLeave())) return false;
+    if (!(await confirmLeaveDraft())) return false;
     if (!bindingCurrent(target.owner, target.binding)) return false;
     showEditor(path, name, "");
     return true;
@@ -1957,19 +2147,62 @@ const mountAppFiles = () => {
     const owner = boundOwner;
     const binding = bindingVersion;
     const filename = name || path.split("/").pop();
+    const controller = new AbortController();
+    const item = {
+      id: ++transferSeq,
+      kind: "download",
+      name: filename,
+      path,
+      state: "running",
+      percent: 0,
+      label: "下载 · 0 B",
+      cancelled: false,
+      controller,
+    };
+    activeTransfers.push(item);
+    renderTransfers();
     setFilesStatus(`正在下载 ${filename}…`, "loading");
     try {
       await downloadWorkspaceFile(target, path, filename, (received, total) => {
-        if (!bindingCurrent(owner, binding)) return;
-        const pct = total > 0 ? ` (${Math.min(100, Math.round((received / total) * 100))}%)` : "";
-        setFilesStatus(`正在下载 ${filename} · ${formatFileSize(received)}${pct}`, "loading");
-      });
-      if (!bindingCurrent(owner, binding)) return;
+        if (!bindingCurrent(owner, binding) || item.cancelled) return;
+        const pct = total > 0 ? Math.min(99, Math.round((received / total) * 100)) : 50;
+        item.percent = pct;
+        item.label = total > 0
+          ? `下载 · ${formatFileSize(received)} / ${formatFileSize(total)} · ${pct}%`
+          : `下载 · ${formatFileSize(received)}`;
+        renderTransfers();
+        const pctText = total > 0 ? ` (${pct}%)` : "";
+        setFilesStatus(`正在下载 ${filename} · ${formatFileSize(received)}${pctText}`, "loading");
+      }, { signal: controller.signal });
+      if (!bindingCurrent(owner, binding) || item.cancelled) return;
+      item.state = "done";
+      item.percent = 100;
+      item.label = "下载完成";
+      renderTransfers();
       setFilesStatus(`已下载 ${filename}`, "ready");
       showStatus(`已开始下载 ${filename}。`, false);
     } catch (error) {
-      if (!bindingCurrent(owner, binding)) return;
-      fileError(`下载失败：${error.message}`);
+      if (item.cancelled || error?.name === "AbortError") {
+        item.state = "cancelled";
+        item.label = "已取消下载";
+        renderTransfers();
+        if (bindingCurrent(owner, binding)) {
+          setFilesStatus(`已取消下载 ${filename}`, "ready");
+          showStatus(`已取消下载 ${filename}。`, false, "cancelled");
+        }
+      } else {
+        item.state = "failed";
+        item.label = error?.message || "下载失败";
+        renderTransfers();
+        if (bindingCurrent(owner, binding)) fileError(`下载失败：${error.message}`);
+      }
+    } finally {
+      item.controller = null;
+      const doneID = item.id;
+      setTimeout(() => {
+        activeTransfers = activeTransfers.filter((entry) => entry.id !== doneID || entry.state === "running" || entry.state === "failed");
+        renderTransfers();
+      }, 3500);
     }
   };
 
@@ -2166,7 +2399,7 @@ const mountAppFiles = () => {
     const owner = boundOwner;
     const binding = bindingVersion;
     if (!bindingCurrent(owner, binding)) return;
-    if (!(await confirmLeave())) return;
+    if (!(await confirmLeaveDraft())) return;
     if (!bindingCurrent(owner, binding)) return;
     fileReadSequence += 1;
     if (searchEl) searchEl.value = "";
@@ -2177,7 +2410,7 @@ const mountAppFiles = () => {
     const owner = boundOwner;
     const binding = bindingVersion;
     if (!bindingCurrent(owner, binding)) return;
-    if (!(await confirmLeave())) return;
+    if (!(await confirmLeaveDraft())) return;
     if (!bindingCurrent(owner, binding)) return;
     fileReadSequence += 1;
     if (searchEl) searchEl.value = "";
@@ -2494,7 +2727,7 @@ const mountAppFiles = () => {
   if (newTextBtn) {
     newTextBtn.addEventListener("click", async () => {
       if (busy || !app) return;
-      if (!(await confirmLeave())) return;
+      if (!(await confirmLeaveDraft())) return;
       openNamedDialog(newDialog, newName);
     });
   }
@@ -2545,7 +2778,13 @@ const mountAppFiles = () => {
           editorPath = nextPath;
           editorLabel = nextPath.split("/").pop();
           if (editorName) editorName.textContent = nextPath;
-          if (editorMode === "text") setEditorLang(editorLabel);
+          if (editorMode === "text") {
+            setEditorLang(editorLabel);
+            paintCodeEditor(editorInput);
+          } else if (editorMode === "binary" && binaryMeta) {
+            const pathField = binaryMeta.querySelector('[data-binary-meta="path"]');
+            if (pathField) pathField.textContent = nextPath;
+          }
           selectEntry(nextPath, editorLabel, false, target.owner, target.binding);
         } else if (editorPath && editorPath.startsWith(`${target.path}/`)) {
           hideEditor();
@@ -2652,7 +2891,7 @@ const mountAppFiles = () => {
   }
   if (closeBtn) {
     closeBtn.addEventListener("click", async () => {
-      if (!(await confirmLeave())) return;
+      if (!(await confirmLeaveDraft())) return;
       if (browser) browser.hidden = false;
       loadList(currentPath, { clearSearch: false });
     });
@@ -4087,8 +4326,9 @@ const pickBackupExecutionAgent = (preferredAgentID = "") => {
 };
 
 const syncBackupCenterAgentPicker = () => {
-  if (!backupCenterAgent || !backupCenterAgentWrap) return;
   const online = onlineBackupAgents();
+  if (backupCenterOfflineNotice) backupCenterOfflineNotice.hidden = online.length > 0;
+  if (!backupCenterAgent || !backupCenterAgentWrap) return;
   backupCenterAgent.replaceChildren();
   online.forEach((agent) => {
     const option = document.createElement("option");
@@ -4116,9 +4356,9 @@ const syncRestoreSubmitState = () => {
   restoreConfirm.disabled = restoreSubmitting || !agentID || !confirmed;
 };
 
-const renderRestoreAgentOptions = (preferredAgentID = "") => {
+const renderRestoreAgentOptions = (preferredAgentID = "", preserveSelection = false) => {
   if (!restoreAgent) return;
-  const previous = restoreAgent.value;
+  const previous = preserveSelection ? restoreAgent.value : "";
   restoreAgent.replaceChildren();
   const online = [];
   const offline = [];
@@ -4224,12 +4464,12 @@ const openRestoreDialog = (record) => {
     restoreConfirm.textContent = overwrite ? "确认覆盖并恢复" : "开始恢复";
     restoreConfirm.className = overwrite ? "ui-btn ui-btn--danger" : "ui-btn";
   }
-  renderRestoreAgentOptions(record.origin_agent_id);
+  renderRestoreAgentOptions(record.origin_agent_id, false);
   openDialog(restoreDialog, restoreAgent);
   const onlineIDs = onlineBackupAgents().map((agent) => agent.id);
   if (onlineIDs.length) {
     probeEngines(onlineIDs, () => {
-      if (restoreDialog.open && restoreRecord) renderRestoreAgentOptions(restoreAgent?.value || record.origin_agent_id);
+      if (restoreDialog.open && restoreRecord) renderRestoreAgentOptions(record.origin_agent_id, true);
     });
   }
 };
@@ -4789,8 +5029,14 @@ const showRepoTestResult = (message, tone = "info") => {
 };
 
 const populateRepoTestAgentSelect = () => {
-  if (!backupRepoTestAgent || !backupRepoTestAgentWrap) return;
   const online = onlineBackupAgents();
+  const hasOnline = online.length > 0;
+  if (backupRepoOfflineNotice) backupRepoOfflineNotice.hidden = hasOnline;
+  if (backupRepoTest) {
+    backupRepoTest.disabled = !hasOnline;
+    backupRepoTest.title = hasOnline ? "" : "请选择或等待在线节点后再测试连接";
+  }
+  if (!backupRepoTestAgent || !backupRepoTestAgentWrap) return;
   backupRepoTestAgent.replaceChildren();
   online.forEach((agent) => {
     const option = document.createElement("option");
@@ -4900,7 +5146,7 @@ const testBackupRepositoryForm = async () => {
   } catch (error) {
     showRepoTestResult(error.message || "连接测试失败。", "error");
   } finally {
-    if (backupRepoTest) backupRepoTest.disabled = false;
+    if (backupRepoTest) backupRepoTest.disabled = onlineBackupAgents().length === 0;
   }
 };
 
@@ -5100,12 +5346,16 @@ const setDefaultBackupRepository = async (repo) => {
 const deleteBackupRepository = async (repo) => {
   if (busy || !repo) return;
   const trigger = document.activeElement;
+  const recordCount = Number(repo.record_count || 0);
+  const recordWarning = recordCount > 0
+    ? `\n警告：当前有 ${recordCount} 条本地备份记录仍引用该仓库。删除此仓库后，将无法通过该仓库恢复这些快照或删除其远端 S3 备份文件。`
+    : "";
   setBusy(true);
   busyFocusTarget = trigger;
   try {
     if (!(await askConfirm({
       title: "删除 S3 备份仓库",
-      body: `确认移除仓库「${repo.name || repo.id}」（${repo.endpoint} / ${repo.bucket}）？\n此操作会吊销该仓库凭证并从配置中移除，不会删除远端 S3 Bucket 中已有的备份文件。`,
+      body: `确认移除仓库「${repo.name || repo.id}」（${repo.endpoint} / ${repo.bucket}）？\n此操作会吊销该仓库凭证并从配置中移除，不会删除远端 S3 Bucket 中已有的备份文件。${recordWarning}`,
       confirm: "删除仓库",
       cancel: "取消",
       danger: true,
@@ -5192,11 +5442,13 @@ const renderBackupCenterSnapshots = () => {
   if (appIDs.includes(backupCenterFilters.app)) appSelect.value = backupCenterFilters.app;
   else backupCenterFilters.app = "";
 
+  const hasOnlineAgent = onlineBackupAgents().length > 0;
   const syncBtn = document.createElement("button");
   syncBtn.type = "button";
   syncBtn.id = "backup-center-sync-btn";
   syncBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
-  syncBtn.disabled = !repos.length;
+  syncBtn.disabled = !repos.length || !hasOnlineAgent;
+  if (!hasOnlineAgent) syncBtn.title = "请选择或等待在线节点后再同步远端备份";
   syncBtn.append(iconNode("refresh"), document.createTextNode("同步远端备份"));
   syncBtn.addEventListener("click", () => syncFilteredOrAllRepositories());
 
@@ -5377,12 +5629,15 @@ const renderBackupCenterRepos = () => {
       card.append(note);
     }
 
+    const hasOnlineAgent = onlineBackupAgents().length > 0;
     const actions = document.createElement("div");
     actions.className = "backup-repo-actions";
     const syncBtn = document.createElement("button");
     syncBtn.type = "button";
     syncBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
     syncBtn.dataset.repoAction = "sync";
+    syncBtn.disabled = !hasOnlineAgent;
+    if (!hasOnlineAgent) syncBtn.title = "请选择或等待在线节点";
     syncBtn.append(iconNode("refresh"), document.createTextNode("同步远端备份"));
     syncBtn.addEventListener("click", () => syncBackupRepository(repo));
 
@@ -5390,6 +5645,8 @@ const renderBackupCenterRepos = () => {
     testBtn.type = "button";
     testBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
     testBtn.dataset.repoAction = "test";
+    testBtn.disabled = !hasOnlineAgent;
+    if (!hasOnlineAgent) testBtn.title = "请选择或等待在线节点";
     testBtn.append(iconNode("pulse"), document.createTextNode("测试连接"));
     testBtn.addEventListener("click", () => testSavedBackupRepository(repo));
 
@@ -6146,7 +6403,7 @@ const scheduleImageRefresh = (apps) => {
   imageRefreshTimer = setTimeout(async () => {
     imageRefreshTimer = null;
     if (!contextCurrent(snapshot) || document.visibilityState === "hidden") return;
-    if (busy || !createPanel.hidden || view === "detail" && detailSection !== "overview") { scheduleImageRefresh(apps); return; }
+    if (busy || !createPanel.hidden || view === "backup-center" || (view === "detail" && detailSection !== "overview")) { scheduleImageRefresh(apps); return; }
     imageRefreshAttempts += 1;
     const navigation = navigationSnapshot();
     try {

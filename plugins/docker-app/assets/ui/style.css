@@ -4219,7 +4219,8 @@ button.files-mount-chip--relative[aria-current="true"] {
   overflow-y: auto;
 }
 
-.backup-http-warning {
+.backup-http-warning,
+.backup-agent-notice {
   display: flex;
   align-items: flex-start;
   gap: 0.55rem;
@@ -4232,9 +4233,12 @@ button.files-mount-chip--relative[aria-current="true"] {
   line-height: 1.5;
 }
 
-.backup-http-warning .ui-icon { margin-top: 0.1rem; flex: 0 0 auto; }
-.backup-http-warning p { margin: 0; }
-.backup-http-warning code { font-weight: 700; }
+.backup-http-warning .ui-icon,
+.backup-agent-notice .ui-icon { margin-top: 0.1rem; flex: 0 0 auto; }
+.backup-http-warning p,
+.backup-agent-notice p { margin: 0; }
+.backup-http-warning code,
+.backup-agent-notice code { font-weight: 700; }
 
 .backup-test-result {
   margin: 0;

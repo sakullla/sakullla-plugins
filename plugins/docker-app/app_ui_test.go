@@ -4149,8 +4149,8 @@ func assertFilesManagerPage(t *testing.T) {
 		t.Fatal("files editor close handler is missing")
 	}
 	closeFn := closeRest[:closeEnd]
-	if !strings.Contains(closeFn, "confirmLeave") || !strings.Contains(closeFn, "browser.hidden = false") || !strings.Contains(closeFn, "loadList(currentPath") {
-		t.Fatal("closing the editor does not stay on the current files directory")
+	if !strings.Contains(closeFn, "confirmLeaveDraft") || !strings.Contains(closeFn, "browser.hidden = false") || !strings.Contains(closeFn, "loadList(currentPath") {
+		t.Fatal("closing the editor does not stay on the current files directory with draft-only guard")
 	}
 	if strings.Contains(closeFn, "leaveDetail") || strings.Contains(closeFn, "setDetailSection") {
 		t.Fatal("closing the editor leaves the files section")
@@ -4171,10 +4171,38 @@ func assertFilesManagerPage(t *testing.T) {
 		"files-mkdir-dialog",
 		"files-new-dialog",
 		"files-rename-dialog",
+		"highlightJson",
+		"highlightIni",
+		"highlightShell",
+		"highlightMarkdown",
+		`data-binary-meta="path"`,
+		`kind: "download"`,
+		"confirmLeaveDraft",
 	} {
 		if !strings.Contains(html+js, want) {
 			t.Fatalf("redesigned files manager missing %q", want)
 		}
+	}
+	renameStart := strings.Index(js, "if (renameForm) {")
+	renameEnd := strings.Index(js, "if (uploadBtn && uploadInput) {")
+	if renameStart < 0 || renameEnd <= renameStart {
+		t.Fatal("renameForm handler is missing")
+	}
+	renameFn := js[renameStart:renameEnd]
+	if !strings.Contains(renameFn, "paintCodeEditor(editorInput)") {
+		t.Fatal("renaming an open text file does not repaint syntax highlighting")
+	}
+	if !strings.Contains(renameFn, `[data-binary-meta="path"]`) {
+		t.Fatal("renaming an open binary file does not update #files-binary-meta path")
+	}
+	dlStart := strings.Index(js, "const downloadWorkspaceFile = async")
+	dlEnd := strings.Index(js, "const mountAppFiles = () => {")
+	if dlStart < 0 || dlEnd <= dlStart {
+		t.Fatal("downloadWorkspaceFile is missing")
+	}
+	dlFn := js[dlStart:dlEnd]
+	if !strings.Contains(dlFn, "signal") || !strings.Contains(dlFn, "AbortError") || !strings.Contains(dlFn, "reader.cancel()") {
+		t.Fatal("downloadWorkspaceFile does not support AbortSignal cancellation cleanly")
 	}
 
 	setBusyStart := strings.Index(js, "const setBusy = (next, statusMessage) => {")
@@ -4327,10 +4355,12 @@ func TestAppUIBackupCenterAndS3PoolContract(t *testing.T) {
 	for _, want := range []string{
 		`id="backup-center-toggle"`,
 		`id="backup-center-view"`,
+		`id="backup-center-offline-notice"`,
 		`id="backup-tab-snapshots"`,
 		`id="backup-tab-repos"`,
 		`id="backup-repo-dialog"`,
 		`id="backup-repo-http-warning"`,
+		`id="backup-repo-offline-notice"`,
 		`id="backup-repo-test"`,
 		`id="restore-dialog"`,
 		`id="restore-overwrite-box"`,
@@ -4354,6 +4384,11 @@ func TestAppUIBackupCenterAndS3PoolContract(t *testing.T) {
 		`openBackupCenter`,
 		`openRestoreDialog`,
 		`openBackupRepoDialog`,
+		`Number(repo.record_count || 0)`,
+		`preserveSelection`,
+		`view === "backup-center"`,
+		`backupCenterOfflineNotice`,
+		`backupRepoOfflineNotice`,
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("app.js missing backup redesign API/handler %q", want)
