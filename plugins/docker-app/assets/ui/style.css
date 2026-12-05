@@ -4780,13 +4780,6 @@ dialog.ui-dialog--drawer > form { height: 100%; max-height: 100%; }
   .idle-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
-@media (min-width: 721px) and (max-width: 960px) {
-  .page-head-agent:has(.topbar__deploy:not([hidden]), .engine-status:not([hidden])) .agent-search-select__dropdown {
-    left: 0;
-    right: auto;
-  }
-}
-
 @media (max-width: 900px) {
   .overview-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .overview-fact { box-shadow: -1px 0 0 var(--app-line), 0 -1px 0 var(--app-line); }
@@ -4801,6 +4794,13 @@ dialog.ui-dialog--drawer > form { height: 100%; max-height: 100%; }
 
 @media (max-width: 768px) {
   .page-head.ui-page-head { align-items: stretch; }
+}
+
+@media (min-width: 721px) and (max-width: 768px) {
+  .page-head-agent:has(.topbar__deploy:not([hidden]), .engine-status:not([hidden])) .agent-search-select__dropdown {
+    left: 0;
+    right: auto;
+  }
 }
 
 @media (max-width: 720px) {
