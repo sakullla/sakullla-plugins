@@ -31,8 +31,53 @@ const overviewPanel = document.querySelector("#detail-overview");
 const filesPanel = document.querySelector("#detail-files");
 const httpPanel = document.querySelector("#detail-http");
 const backupPanel = document.querySelector("#detail-backup");
+const backupCenterToggle = document.querySelector("#backup-center-toggle");
+const backupCenterView = document.querySelector("#backup-center-view");
+const backupCenterBack = document.querySelector("#backup-center-back");
+const backupCenterTitle = document.querySelector("#backup-center-title");
+const backupCenterRefresh = document.querySelector("#backup-center-refresh");
+const backupRepoAdd = document.querySelector("#backup-repo-add");
+const backupCenterAgentWrap = document.querySelector("#backup-center-agent-wrap");
+const backupCenterAgent = document.querySelector("#backup-center-agent");
+const backupCenterTabs = document.querySelector("#backup-center-tabs");
+const backupSnapshotsPanel = document.querySelector("#backup-center-snapshots");
+const backupReposPanel = document.querySelector("#backup-center-repos");
+const backupRepoDialog = document.querySelector("#backup-repo-dialog");
+const backupRepoForm = document.querySelector("#backup-repo-form");
+const backupRepoDialogTitle = document.querySelector("#backup-repo-dialog-title");
+const backupRepoClose = document.querySelector("#backup-repo-close");
+const backupRepoCancel = document.querySelector("#backup-repo-cancel");
+const backupRepoTest = document.querySelector("#backup-repo-test");
+const backupRepoSubmit = document.querySelector("#backup-repo-submit");
+const backupRepoName = document.querySelector("#backup-repo-name");
+const backupRepoID = document.querySelector("#backup-repo-id");
+const backupRepoEndpoint = document.querySelector("#backup-repo-endpoint");
+const backupRepoHttpWarning = document.querySelector("#backup-repo-http-warning");
+const backupRepoBucket = document.querySelector("#backup-repo-bucket");
+const backupRepoRegion = document.querySelector("#backup-repo-region");
+const backupRepoPrefix = document.querySelector("#backup-repo-prefix");
+const backupRepoAK = document.querySelector("#backup-repo-ak");
+const backupRepoSK = document.querySelector("#backup-repo-sk");
+const backupRepoAKLabel = document.querySelector("#backup-repo-ak-label");
+const backupRepoSKLabel = document.querySelector("#backup-repo-sk-label");
+const backupRepoCredsHint = document.querySelector("#backup-repo-creds-hint");
+const backupRepoTestAgentWrap = document.querySelector("#backup-repo-test-agent-wrap");
+const backupRepoTestAgent = document.querySelector("#backup-repo-test-agent");
+const backupRepoDefault = document.querySelector("#backup-repo-default");
+const backupRepoTestResult = document.querySelector("#backup-repo-test-result");
 const restoreDialog = document.querySelector("#restore-dialog");
+const restoreForm = document.querySelector("#restore-form");
+const restoreCopy = document.querySelector("#restore-copy");
+const restoreFeedback = document.querySelector("#restore-feedback");
+const restoreSummary = document.querySelector("#restore-summary");
 const restoreAgent = document.querySelector("#restore-agent");
+const restoreAgentHint = document.querySelector("#restore-agent-hint");
+const restoreFreshNote = document.querySelector("#restore-fresh-note");
+const restoreOverwriteBox = document.querySelector("#restore-overwrite-box");
+const restoreOverwriteDesc = document.querySelector("#restore-overwrite-desc");
+const restoreConfirmInput = document.querySelector("#restore-confirm-input");
+const restoreCancel = document.querySelector("#restore-cancel");
+const restoreConfirm = document.querySelector("#restore-confirm");
 const composeForm = document.querySelector("#compose-form");
 const composeSubmit = document.querySelector("#compose-submit");
 const logsService = document.querySelector("#logs-service");
@@ -289,15 +334,16 @@ const panelJSON = async (path, options = {}) => {
   return payload;
 };
 
-const sendPluginJSON = async (path, body) => {
+const sendPluginJSON = async (path, body, options = {}) => {
   const response = await fetch(path, {
-    method: "POST",
+    method: options.method || "POST",
     credentials: "same-origin",
+    signal: options.signal,
     headers: {
       ...panelAuthHeaders(),
       "X-NRE-Operation-Key": newOperationKey(),
     },
-    body: JSON.stringify(body),
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -309,6 +355,8 @@ const sendPluginJSON = async (path, body) => {
   }
   return payload;
 };
+
+const sendPluginDelete = (path) => sendPluginJSON(path, undefined, { method: "DELETE" });
 
 const requiresRiskConfirm = (preview) => {
   const items = Array.isArray(preview && preview.items) ? preview.items : [];
@@ -366,7 +414,7 @@ const setBusy = (next, statusMessage) => {
   }
   busy = next;
   if (next && statusMessage !== false) showStatus(statusMessage || "正在执行操作…", false, "running");
-  const roots = [workspaceNode, contextNode, createPanel, document.querySelector(".page-head")].filter(Boolean);
+  const roots = [workspaceNode, contextNode, backupCenterView, createPanel, document.querySelector(".page-head")].filter(Boolean);
   roots.forEach((root) => {
     root.querySelectorAll("button, input, textarea, select").forEach((node) => {
       if (node === copyScript || node === copyDaemon) return;
@@ -1323,6 +1371,8 @@ const postAppActionWithRisk = async (app, action, body = {}) => {
 const saveServicePolicy = (app, service) => runAppAction(app, { id: "service-policy", label: "管理版本策略", service });
 
 const MAX_WORKSPACE_FILE_BYTES = 1048576;
+const MAX_WORKSPACE_BINARY_BYTES = 32 * 1024 * 1024;
+const WORKSPACE_TRANSFER_CHUNK_BYTES = 512 * 1024;
 const workspacePathError = "只能使用应用工作区内的相对路径";
 
 const relativeWorkspacePath = (value) => {
@@ -1370,11 +1420,48 @@ const downloadTextFile = (filename, content) => {
   URL.revokeObjectURL(url);
 };
 
+const downloadBlobFile = (filename, blob) => {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename || "download";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+const bytesToBase64 = (bytes) => {
+  const slice = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += slice) {
+    binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + slice, bytes.length)));
+  }
+  return btoa(binary);
+};
+
+const sha256Hex = async (buffer) => {
+  if (!globalThis.crypto?.subtle?.digest) return "";
+  try {
+    const digest = await crypto.subtle.digest("SHA-256", buffer);
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  } catch (_error) {
+    return "";
+  }
+};
+
 const formatFileSize = (size) => {
   const value = Number(size);
   if (!Number.isFinite(value) || value < 0) return "";
   if (value < 1024) return `${value} B`;
-  return `${(value / 1024).toFixed(1)} KiB`;
+  if (value < 1024 ** 2) return `${(value / 1024).toFixed(1)} KiB`;
+  return `${(value / 1024 ** 2).toFixed(1)} MiB`;
+};
+
+const formatFileTime = (value) => {
+  const ts = parseAgentTime(value);
+  if (!ts) return "";
+  const date = new Date(ts);
+  const pad = (num) => String(num).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 };
 
 const editorLangFor = (name) => {
@@ -1384,12 +1471,59 @@ const editorLangFor = (name) => {
   return "text";
 };
 
-const postAppFiles = async (app, body) => {
+const postAppFiles = async (app, body, options = {}) => {
   const path = relativeWorkspacePath(body.path);
   if (!path) throw new Error(workspacePathError);
   const payload = { action: body.action, path };
+  if (Object.prototype.hasOwnProperty.call(body, "target")) {
+    const target = relativeWorkspacePath(body.target);
+    if (!target || target === ".") throw new Error(workspacePathError);
+    payload.target = target;
+  }
   if (Object.prototype.hasOwnProperty.call(body, "content")) payload.content = body.content;
-  return sendPluginJSON(`api/apps/${encodeURIComponent(app.id)}/files`, payload);
+  if (Object.prototype.hasOwnProperty.call(body, "upload_id")) payload.upload_id = body.upload_id;
+  if (Object.prototype.hasOwnProperty.call(body, "size")) payload.size = body.size;
+  if (Object.prototype.hasOwnProperty.call(body, "offset")) payload.offset = body.offset;
+  if (Object.prototype.hasOwnProperty.call(body, "data")) payload.data = body.data;
+  if (Object.prototype.hasOwnProperty.call(body, "sha256") && body.sha256) payload.sha256 = body.sha256;
+  return sendPluginJSON(`api/apps/${encodeURIComponent(app.id)}/files`, payload, options);
+};
+
+const downloadWorkspaceFile = async (app, path, filename, onProgress) => {
+  const relative = relativeWorkspacePath(path);
+  if (!relative || relative === ".") throw new Error(workspacePathError);
+  const response = await fetch(`api/apps/${encodeURIComponent(app.id)}/files/download`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      ...panelAuthHeaders(),
+      "X-NRE-Operation-Key": newOperationKey(),
+    },
+    body: JSON.stringify({ path: relative }),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload.error || payload.message || "下载文件失败");
+  }
+  const total = Number(response.headers.get("Content-Length") || 0);
+  if (response.body && typeof response.body.getReader === "function") {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let received = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        received += value.byteLength;
+        if (typeof onProgress === "function") onProgress(received, total);
+      }
+    }
+    downloadBlobFile(filename || relative.split("/").pop(), new Blob(chunks, { type: "application/octet-stream" }));
+    return;
+  }
+  const blob = await response.blob();
+  downloadBlobFile(filename || relative.split("/").pop(), blob);
 };
 
 const mountAppFiles = () => {
@@ -1417,11 +1551,16 @@ const mountAppFiles = () => {
     const feedback = dialog?.querySelector("[data-dialog-feedback]");
     if (feedback) { feedback.hidden = false; feedback.textContent = message; feedback.dataset.state = "failed"; }
   };
+  const mountsEl = section.querySelector("#files-mounts");
   const browser = section.querySelector("#files-browser") || section.querySelector(".files-browser");
+  const dropOverlay = section.querySelector("#files-drop-overlay");
   const breadcrumb = section.querySelector("#files-breadcrumb") || section.querySelector(".files-breadcrumb");
   const upBtn = section.querySelector("#files-up");
+  const searchEl = section.querySelector("#files-search");
+  const transfersEl = section.querySelector("#files-transfers");
   const listEl = section.querySelector("#files-list") || section.querySelector(".files-list");
   const emptyEl = section.querySelector(".files-empty");
+  const noMatchEl = section.querySelector("#files-no-match");
   const mkdirBtn = section.querySelector("#files-mkdir");
   const mkdirDialog = section.querySelector("#files-mkdir-dialog");
   const mkdirForm = section.querySelector("#files-mkdir-form");
@@ -1430,30 +1569,43 @@ const mountAppFiles = () => {
   const newTextBtn = section.querySelector("#files-new-text");
   const newDialog = section.querySelector("#files-new-dialog");
   const newForm = section.querySelector("#files-new-form");
-  const selectedLabel = section.querySelector("#files-selected");
-  const editBtn = section.querySelector("#files-edit");
+  const renameDialog = section.querySelector("#files-rename-dialog");
+  const renameForm = section.querySelector("#files-rename-form");
+  const renameTargetInput = section.querySelector("#files-rename-target");
   const uploadBtn = section.querySelector("#files-upload");
   const uploadInput = section.querySelector("[data-files-input]");
-  const downloadBtn = section.querySelector("#files-download");
-  const deleteBtn = section.querySelector("#files-delete");
   const editor = section.querySelector("#files-editor") || section.querySelector(".files-editor");
   const editorName = section.querySelector("#files-editor-name");
   const dirtyMark = section.querySelector("#files-dirty") || section.querySelector(".files-dirty");
+  const expandBtn = section.querySelector("#files-editor-expand");
+  const editorDownloadBtn = section.querySelector("#files-editor-download");
   const closeBtn = section.querySelector("#files-editor-close");
+  const textPane = section.querySelector("#files-text-pane");
   const editorInput = editor ? editor.querySelector("textarea") : null;
+  const editorMeta = section.querySelector("#files-editor-meta");
   const saveBtn = section.querySelector("#files-save");
-  const binaryHint = section.querySelector("[data-files-binary]");
+  const binaryCard = section.querySelector("#files-binary-card");
+  const binaryBadge = section.querySelector("#files-binary-badge");
+  const binaryMeta = section.querySelector("#files-binary-meta");
+  const binaryDownloadBtn = section.querySelector("#files-binary-download");
+  const binaryReplaceBtn = section.querySelector("#files-binary-replace");
+  const binaryReplaceInput = section.querySelector("[data-files-replace-input]");
+  const binaryRenameBtn = section.querySelector("#files-binary-rename");
+  const binaryDeleteBtn = section.querySelector("#files-binary-delete");
   if (editorInput) mountCodeEditor(editorInput);
 
   let app = null;
   let currentPath = ".";
+  let currentEntries = [];
   let selectedPath = "";
   let selectedName = "";
   let selectedDir = false;
-  // R6: the editor owns the path it loaded. Row selection and the save target
-  // both read from here, so a draft can never be written to another file.
+  // The editor owns the path it opened, so switching files never writes one
+  // file's draft into another path.
   let editorPath = "";
   let editorLabel = "";
+  let editorMode = "none";
+  let editorExpanded = false;
   let fileReadSequence = 0;
   let fileListSequence = 0;
   let boundOwner = "";
@@ -1461,6 +1613,9 @@ const mountAppFiles = () => {
   let listingSnapshot = null;
   let selectedOwner = "";
   let selectedBinding = 0;
+  let activeTransfers = [];
+  let transferSeq = 0;
+  let dragDepth = 0;
   const namedTargets = new WeakMap();
   const ownerKey = (value) => value ? `${value.agent_id}/${value.id}` : "";
   const bindingCurrent = (owner = boundOwner, version = bindingVersion) => !!owner
@@ -1474,6 +1629,12 @@ const mountAppFiles = () => {
     if (dirtyMark) dirtyMark.hidden = !filesDirty;
   };
 
+  const setExpanded = (next) => {
+    editorExpanded = Boolean(next);
+    section.classList.toggle("app-files--expanded", editorExpanded);
+    if (expandBtn) expandBtn.setAttribute("aria-pressed", String(editorExpanded));
+  };
+
   const paintSelection = () => {
     if (!listEl) return;
     listEl.querySelectorAll("li").forEach((item) => {
@@ -1482,41 +1643,47 @@ const mountAppFiles = () => {
   };
 
   syncSelectionActions = () => {
-    const hasFile = selectionCurrent() && Boolean(selectedPath) && !selectedDir;
-    const hasTarget = selectionCurrent() && Boolean(selectedPath) && selectedPath !== ".";
-    if (editBtn) editBtn.disabled = busy || !hasFile;
-    if (downloadBtn) downloadBtn.disabled = busy || !hasFile;
-    if (deleteBtn) deleteBtn.disabled = busy || !hasTarget;
-    if (selectedLabel) {
-      selectedLabel.textContent = hasTarget
-        ? `已选择 ${selectedName || selectedPath}`
-        : "请选择一个文件或目录后再编辑、下载或删除。";
-    }
+    const canEdit = bindingCurrent();
+    if (editorDownloadBtn) editorDownloadBtn.disabled = busy || !canEdit || !editorPath;
   };
 
   const hideEditor = () => {
     const focusInside = Boolean(editor && editor.contains(document.activeElement));
     fileDraft?.touch();
     filesEditorOpen = false;
+    editorMode = "none";
     editorPath = "";
     editorLabel = "";
     setDirty(false);
+    setExpanded(false);
     if (editor) editor.hidden = true;
+    if (textPane) textPane.hidden = false;
+    if (binaryCard) binaryCard.hidden = true;
     if (editorInput) editorInput.value = "";
-    if (binaryHint) binaryHint.hidden = true;
     if (browser) browser.hidden = false;
     if (editorName) editorName.textContent = "";
     syncSelectionActions();
-    if (focusInside) (editBtn || browser)?.focus?.();
+    if (focusInside) browser?.focus?.();
   };
 
-
-  fileDraft = makeDraft(() => editorInput?.value || "", (value) => {
+  fileDraft = makeDraft(() => (editorMode === "text" ? (editorInput?.value || "") : ""), (value) => {
     if (editorInput) editorInput.value = value || "";
     hideEditor();
   });
+
   const confirmLeave = async () => {
-    if (!(await confirmDiscardDrafts(["file"]))) return false;
+    if (activeTransfers.some((item) => item.state === "running")) {
+      const ok = await askConfirm({
+        title: "上传正在进行",
+        body: "仍有文件正在分片上传。离开会中止未完成的上传并清理临时文件。",
+        confirm: "中止并离开",
+        cancel: "继续等待",
+        danger: true,
+      });
+      if (!ok) return false;
+      abortAllTransfers();
+    }
+    if (editorMode === "text" && !(await confirmDiscardDrafts(["file"]))) return false;
     if (filesEditorOpen) hideEditor();
     return true;
   };
@@ -1538,19 +1705,28 @@ const mountAppFiles = () => {
     wrap.dataset.lang = editorLangFor(name);
   };
 
-  const showEditor = (path, name, content) => {
+  const showEditor = (path, name, content, meta = {}) => {
     filesEditorOpen = true;
+    editorMode = "text";
     fileDraft.capture(content);
     setDirty(false);
     editorPath = path;
     editorLabel = name;
     selectEntry(path, name, false);
-    // R6: the list and the editor stay two panes on wide screens; narrow
-    // screens stack them, so bring the editor into view there.
     if (browser) browser.hidden = false;
     if (editor) editor.hidden = false;
+    if (textPane) textPane.hidden = false;
+    if (binaryCard) binaryCard.hidden = true;
     if (editorName) editorName.textContent = path;
-    if (binaryHint) binaryHint.hidden = true;
+    if (editorDownloadBtn) editorDownloadBtn.hidden = false;
+    if (expandBtn) expandBtn.hidden = false;
+    if (editorMeta) {
+      const bits = [];
+      if (meta.size != null) bits.push(formatFileSize(meta.size));
+      if (meta.mod_time) bits.push(`更新于 ${formatFileTime(meta.mod_time)}`);
+      bits.push("Ctrl / ⌘ + S 保存");
+      editorMeta.textContent = bits.filter(Boolean).join(" · ");
+    }
     if (editorInput) {
       editorInput.hidden = false;
       editorInput.value = content;
@@ -1562,6 +1738,111 @@ const mountAppFiles = () => {
     if (editor && window.matchMedia("(max-width: 1024px)").matches && typeof editor.scrollIntoView === "function") {
       editor.scrollIntoView({ block: "nearest" });
     }
+  };
+
+  const showBinaryCard = (path, name, payload) => {
+    filesEditorOpen = true;
+    editorMode = "binary";
+    fileDraft.capture("");
+    setDirty(false);
+    setExpanded(false);
+    editorPath = path;
+    editorLabel = name;
+    selectEntry(path, name, false);
+    if (browser) browser.hidden = false;
+    if (editor) editor.hidden = false;
+    if (textPane) textPane.hidden = true;
+    if (binaryCard) binaryCard.hidden = false;
+    if (editorName) editorName.textContent = path;
+    if (editorDownloadBtn) editorDownloadBtn.hidden = true;
+    if (expandBtn) expandBtn.hidden = true;
+    if (binaryBadge) {
+      binaryBadge.textContent = payload.too_large ? "大文件（> 1MiB）" : "二进制文件";
+      binaryBadge.className = payload.too_large
+        ? "ui-badge ui-badge--warning ui-badge--plain"
+        : "ui-badge ui-badge--info ui-badge--plain";
+    }
+    if (binaryMeta) {
+      binaryMeta.replaceChildren();
+      const addMeta = (label, value) => {
+        if (!value) return;
+        const dt = document.createElement("dt");
+        dt.textContent = label;
+        const dd = document.createElement("dd");
+        dd.textContent = value;
+        binaryMeta.append(dt, dd);
+      };
+      addMeta("路径", path);
+      addMeta("大小", payload.size != null ? formatFileSize(payload.size) : "未知");
+      if (payload.mod_time) addMeta("修改时间", formatFileTime(payload.mod_time));
+    }
+    if (editor && window.matchMedia("(max-width: 1024px)").matches && typeof editor.scrollIntoView === "function") {
+      editor.scrollIntoView({ block: "nearest" });
+    }
+  };
+
+  const renderMounts = () => {
+    if (!mountsEl) return;
+    const mounts = Array.isArray(app?.mounts) ? app.mounts : [];
+    if (!mounts.length) {
+      mountsEl.hidden = true;
+      mountsEl.replaceChildren();
+      return;
+    }
+    mountsEl.replaceChildren();
+    const label = document.createElement("span");
+    label.className = "files-mounts__label";
+    label.append(iconNode("layers"), document.createTextNode("Compose 挂载"));
+    mountsEl.append(label);
+    mounts.forEach((mount) => {
+      const kind = String(mount.kind || "").trim();
+      const source = String(mount.source || "").trim();
+      const target = String(mount.target || "").trim();
+      const service = String(mount.service || "").trim();
+      if (kind === "relative") {
+        const wsPath = relativeWorkspacePath(mount.workspace_path || source.replace(/^\.\//, "")) || ".";
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "files-mount-chip files-mount-chip--relative";
+        button.dataset.mountPath = wsPath;
+        const active = wsPath !== "." && (currentPath === wsPath || currentPath.startsWith(`${wsPath}/`));
+        if (active) button.setAttribute("aria-current", "true");
+        button.title = `${service ? `服务 ${service} · ` : ""}${source}${target ? ` → ${target}` : ""}（点击直达工作区路径）`;
+        const pathSpan = document.createElement("span");
+        pathSpan.className = "files-mount-chip__path";
+        pathSpan.textContent = target ? `${source} → ${target}` : source;
+        button.append(iconNode("folder"), pathSpan);
+        button.addEventListener("click", () => {
+          if (!busy && bindingCurrent()) jumpToMountPath(wsPath);
+        });
+        mountsEl.append(button);
+      } else if (kind === "named") {
+        const badge = document.createElement("span");
+        badge.className = "files-mount-chip files-mount-chip--named";
+        badge.title = `${service ? `服务 ${service} · ` : ""}Docker 命名卷 ${source}${target ? ` → ${target}` : ""}：不支持单文件浏览，会随应用整卷备份`;
+        const pathSpan = document.createElement("span");
+        pathSpan.className = "files-mount-chip__path";
+        pathSpan.textContent = target ? `${source} → ${target}` : source;
+        const tag = document.createElement("span");
+        tag.className = "files-mount-chip__tag";
+        tag.textContent = "命名卷";
+        badge.append(iconNode("database"), pathSpan, tag);
+        mountsEl.append(badge);
+      } else if (kind === "host") {
+        const badge = document.createElement("span");
+        badge.className = "files-mount-chip files-mount-chip--host";
+        badge.title = `${service ? `服务 ${service} · ` : ""}宿主机挂载 ${source}${target ? ` → ${target}` : ""}：位于工作区边界外，不在工作区浏览与备份范围内`;
+        const pathSpan = document.createElement("span");
+        pathSpan.className = "files-mount-chip__path";
+        pathSpan.textContent = target ? `${source} → ${target}` : source;
+        const tag = document.createElement("span");
+        tag.className = "files-mount-chip__tag";
+        tag.textContent = "宿主机路径";
+        badge.append(iconNode("lock"), pathSpan, tag);
+        mountsEl.append(badge);
+      }
+    });
+    mountsEl.hidden = mountsEl.childElementCount <= 1;
   };
 
   const renderBreadcrumb = () => {
@@ -1596,17 +1877,18 @@ const mountAppFiles = () => {
       acc = acc ? `${acc}/${part}` : part;
       addCrumb(part, acc, index === parts.length - 1);
     });
+    renderMounts();
   };
 
   const openFile = async (path, name) => {
-    if (!bindingCurrent() || !selectionCurrent()) return false;
+    if (!bindingCurrent()) return false;
     const owner = boundOwner;
     const binding = bindingVersion;
     if (filesEditorOpen && editorPath === path) return true;
-    if (!(await confirmLeave())) return false;
+    if (editorMode === "text" && !(await confirmLeave())) return false;
     if (!bindingCurrent(owner, binding)) return false;
     const relative = relativeWorkspacePath(path);
-    if (!relative) {
+    if (!relative || relative === ".") {
       fileError(workspacePathError);
       return false;
     }
@@ -1620,17 +1902,24 @@ const mountAppFiles = () => {
     try {
       const payload = await postAppFiles(target, { action: "read", path: relative });
       if (!current()) return false;
+      const label = name || relative.split("/").pop();
+      if (payload.binary || payload.too_large) {
+        showBinaryCard(relative, label, payload);
+        setFilesStatus(`已打开 ${relative}`);
+        return true;
+      }
       const content = typeof payload.content === "string" ? payload.content : "";
       if (new TextEncoder().encode(content).length > MAX_WORKSPACE_FILE_BYTES) {
-        fileError("文件超过 1MiB 上限");
-        return false;
+        showBinaryCard(relative, label, { ...payload, too_large: true });
+        setFilesStatus(`已打开 ${relative}`);
+        return true;
       }
       if (!looksLikeText(content)) {
-        fileError("该文件不适合文本编辑，请下载或重新上传。");
-        if (binaryHint) binaryHint.hidden = false;
-        return false;
+        showBinaryCard(relative, label, { ...payload, binary: true });
+        setFilesStatus(`已打开 ${relative}`);
+        return true;
       }
-      showEditor(relative, name || relative.split("/").pop(), content);
+      showEditor(relative, label, content, payload);
       setFilesStatus(`已打开 ${relative}`);
       showStatus("已打开工作区文件。", false);
       return true;
@@ -1641,18 +1930,13 @@ const mountAppFiles = () => {
     }
   };
 
-  // R6: the browser and the editor share one current file. Picking another
-  // file while an editor session is open loads it into the editor, but only
-  // after the shared draft guard has handled unsaved input; cancelling leaves
-  // both the editor and the row selection on the file that is still being
-  // edited, so the next save still targets that file.
   const openEntry = async (path, name, owner, binding) => {
     if (busy || !bindingCurrent(owner, binding)) return;
-    if (!filesEditorOpen || editorPath === path) {
+    if (filesEditorOpen && editorPath === path) {
       selectEntry(path, name, false, owner, binding);
       return;
     }
-    const previous = {path:selectedPath,name:selectedName,dir:selectedDir,owner:selectedOwner,binding:selectedBinding};
+    const previous = { path: selectedPath, name: selectedName, dir: selectedDir, owner: selectedOwner, binding: selectedBinding };
     selectEntry(path, name, false, owner, binding);
     if (await openFile(path, name)) return;
     if (filesEditorOpen && editorPath) selectEntry(editorPath, editorLabel, false, owner, binding);
@@ -1661,18 +1945,175 @@ const mountAppFiles = () => {
 
   const openNewFile = async (path, name, target) => {
     if (!target || !bindingCurrent(target.owner, target.binding)) return false;
-    if (!(await confirmLeave())) return;
+    if (!(await confirmLeave())) return false;
     if (!bindingCurrent(target.owner, target.binding)) return false;
     showEditor(path, name, "");
     return true;
   };
 
-  const loadList = async (path) => {
+  const triggerDownload = async (path, name) => {
     if (!bindingCurrent()) return;
+    const target = app;
+    const owner = boundOwner;
+    const binding = bindingVersion;
+    const filename = name || path.split("/").pop();
+    setFilesStatus(`正在下载 ${filename}…`, "loading");
+    try {
+      await downloadWorkspaceFile(target, path, filename, (received, total) => {
+        if (!bindingCurrent(owner, binding)) return;
+        const pct = total > 0 ? ` (${Math.min(100, Math.round((received / total) * 100))}%)` : "";
+        setFilesStatus(`正在下载 ${filename} · ${formatFileSize(received)}${pct}`, "loading");
+      });
+      if (!bindingCurrent(owner, binding)) return;
+      setFilesStatus(`已下载 ${filename}`, "ready");
+      showStatus(`已开始下载 ${filename}。`, false);
+    } catch (error) {
+      if (!bindingCurrent(owner, binding)) return;
+      fileError(`下载失败：${error.message}`);
+    }
+  };
+
+  const openRenameDialog = (path) => {
+    if (busy || !bindingCurrent() || !renameDialog || typeof renameDialog.showModal !== "function") return;
+    const relative = relativeWorkspacePath(path);
+    if (!relative || relative === ".") return;
+    namedTargets.set(renameDialog, { app, owner: boundOwner, binding: bindingVersion, path: relative });
+    if (renameTargetInput) renameTargetInput.value = relative;
+    const feedback = renameDialog.querySelector("[data-dialog-feedback]");
+    if (feedback) { feedback.hidden = true; feedback.textContent = ""; }
+    const copy = renameDialog.querySelector(".files-dialog-copy");
+    if (copy) copy.textContent = `当前路径：${relative}。输入工作区内的目标相对路径即可重命名或移动。`;
+    openDialog(renameDialog, renameTargetInput);
+    if (renameTargetInput) {
+      const slash = relative.lastIndexOf("/");
+      renameTargetInput.setSelectionRange(slash + 1, relative.length);
+    }
+  };
+
+  const renderEntries = () => {
+    if (!listEl) return;
+    const snapshot = listingSnapshot;
+    const query = (searchEl?.value || "").trim().toLocaleLowerCase();
+    const sorted = [...currentEntries].sort((left, right) => {
+      if (Boolean(left.dir) !== Boolean(right.dir)) return left.dir ? -1 : 1;
+      return String(left.name || left.path).localeCompare(String(right.name || right.path), undefined, { sensitivity: "base" });
+    });
+    const visible = query
+      ? sorted.filter((entry) => String(entry.name || entry.path || "").toLocaleLowerCase().includes(query))
+      : sorted;
+    listEl.replaceChildren();
+    let listed = 0;
+    visible.forEach((entry) => {
+      const entryPath = relativeWorkspacePath(entry.path || entry.name);
+      if (!entryPath) return;
+      listed += 1;
+      const item = document.createElement("li");
+      item.dataset.path = entryPath;
+      item.dataset.kind = entry.dir ? "dir" : "file";
+      item.setAttribute("aria-selected", selectedPath === entryPath ? "true" : "false");
+
+      const nameWrap = document.createElement("div");
+      nameWrap.className = "files-list-name";
+      const kind = document.createElement("span");
+      kind.className = "files-kind";
+      kind.dataset.kind = entry.dir ? "dir" : "file";
+      kind.append(iconNode(entry.dir ? "folder" : "file"));
+      const open = document.createElement("button");
+      open.type = "button";
+      open.className = "files-name";
+      open.title = entryPath;
+      open.textContent = entry.dir ? `${entry.name || entryPath}/` : (entry.name || entryPath);
+      open.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (!snapshotCurrent(snapshot)) return;
+        if (entry.dir) requestList(entryPath);
+        else openEntry(entryPath, entry.name || entryPath, snapshot.owner, snapshot.binding);
+      });
+      nameWrap.append(kind, open);
+      item.append(nameWrap);
+
+      const meta = document.createElement("div");
+      meta.className = "files-meta";
+      if (!entry.dir && entry.size != null) {
+        const size = document.createElement("span");
+        size.className = "files-size";
+        size.textContent = formatFileSize(entry.size);
+        meta.append(size);
+      }
+      if (entry.mod_time) {
+        const mtime = document.createElement("span");
+        mtime.className = "files-mtime";
+        mtime.textContent = formatFileTime(entry.mod_time);
+        meta.append(mtime);
+      }
+      if (meta.childNodes.length) item.append(meta);
+
+      const actions = document.createElement("div");
+      actions.className = "files-row-actions";
+      const renameBtn = document.createElement("button");
+      renameBtn.type = "button";
+      renameBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm";
+      renameBtn.dataset.fileAction = "rename";
+      renameBtn.title = "重命名 / 移动";
+      renameBtn.setAttribute("aria-label", `重命名 ${entry.name || entryPath}`);
+      renameBtn.append(iconNode("edit"));
+      renameBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (!snapshotCurrent(snapshot) || busy) return;
+        openRenameDialog(entryPath);
+      });
+      actions.append(renameBtn);
+
+      if (!entry.dir) {
+        const dlBtn = document.createElement("button");
+        dlBtn.type = "button";
+        dlBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm";
+        dlBtn.dataset.fileAction = "download";
+        dlBtn.title = "下载";
+        dlBtn.setAttribute("aria-label", `下载 ${entry.name || entryPath}`);
+        dlBtn.append(iconNode("download"));
+        dlBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          if (!snapshotCurrent(snapshot) || busy) return;
+          triggerDownload(entryPath, entry.name || entryPath);
+        });
+        actions.append(dlBtn);
+      }
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm";
+      delBtn.dataset.fileAction = "delete";
+      delBtn.title = "删除";
+      delBtn.setAttribute("aria-label", `删除 ${entry.name || entryPath}`);
+      delBtn.append(iconNode("trash"));
+      delBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (!snapshotCurrent(snapshot) || busy) return;
+        selectEntry(entryPath, entry.name || entryPath, Boolean(entry.dir), snapshot.owner, snapshot.binding);
+        removePath(entryPath, entry.name || entryPath);
+      });
+      actions.append(delBtn);
+
+      item.append(actions);
+      item.addEventListener("click", (event) => {
+        if (event.target.closest(".files-row-actions")) return;
+        if (!snapshotCurrent(snapshot)) return;
+        if (entry.dir) requestList(entryPath);
+        else openEntry(entryPath, entry.name || entryPath, snapshot.owner, snapshot.binding);
+      });
+      listEl.append(item);
+    });
+    if (emptyEl) emptyEl.hidden = currentEntries.length !== 0;
+    if (noMatchEl) noMatchEl.hidden = currentEntries.length === 0 || listed !== 0;
+  };
+
+  const loadList = async (path, options = {}) => {
+    if (!bindingCurrent()) return false;
     const relative = relativeWorkspacePath(path);
     if (!relative) {
       fileError(workspacePathError);
-      return;
+      return false;
     }
     const target = app;
     const owner = boundOwner;
@@ -1684,73 +2125,52 @@ const mountAppFiles = () => {
       && view === "detail" && request === fileListSequence;
     try {
       const payload = await postAppFiles(target, { action: "list", path: relative });
-      if (!current()) return;
+      if (!current()) return false;
       currentPath = relativeWorkspacePath(payload.path) || relative;
-      listingSnapshot = {owner, binding, path:currentPath};
-      const snapshot = listingSnapshot;
-      const entries = Array.isArray(payload.entries) ? payload.entries : [];
+      listingSnapshot = { owner, binding, path: currentPath };
+      currentEntries = Array.isArray(payload.entries) ? payload.entries : [];
+      if (searchEl && options.clearSearch !== false && currentPath !== path) searchEl.value = "";
       if (!filesEditorOpen) {
-        const visible = entries.some((entry) => relativeWorkspacePath(entry.path || entry.name) === selectedPath);
+        const visible = currentEntries.some((entry) => relativeWorkspacePath(entry.path || entry.name) === selectedPath);
         if (!visible) selectEntry("", "", false);
-        else paintSelection();
       }
       renderBreadcrumb();
-      if (listEl) { listEl.replaceChildren(); listEl.dataset.stale = "false"; }
-      let listed = 0;
-      entries.forEach((entry) => {
-        const entryPath = relativeWorkspacePath(entry.path || entry.name);
-        if (!entryPath) return;
-        listed += 1;
-        const item = document.createElement("li");
-        item.dataset.path = entryPath;
-        item.dataset.kind = entry.dir ? "dir" : "file";
-        item.setAttribute("aria-selected", selectedPath === entryPath ? "true" : "false");
-        const nameWrap = document.createElement("div");
-        nameWrap.className = "files-list-name";
-        const kind = document.createElement("span");
-        kind.className = "files-kind";
-        kind.dataset.kind = entry.dir ? "dir" : "file";
-        kind.append(iconNode(entry.dir ? "folder" : "file"));
-        const open = document.createElement("button");
-        open.type = "button";
-        open.className = "files-name";
-        open.title = entryPath;
-        open.textContent = entry.dir ? `${entry.name || entryPath}/` : (entry.name || entryPath);
-        open.addEventListener("click", (event) => {
-          event.stopPropagation();
-          if (!snapshotCurrent(snapshot)) return;
-          if (entry.dir) requestList(entryPath);
-          else openEntry(entryPath, entry.name || entryPath, snapshot.owner, snapshot.binding);
-        });
-        nameWrap.append(kind, open);
-        item.append(nameWrap);
-        if (!entry.dir && entry.size != null) {
-          const size = document.createElement("span");
-          size.className = "files-size";
-          size.textContent = formatFileSize(entry.size);
-          item.append(size);
-        }
-        item.addEventListener("click", () => {
-          if (!snapshotCurrent(snapshot)) return;
-          if (entry.dir) selectEntry(entryPath, entry.name || entryPath, true, snapshot.owner, snapshot.binding);
-          else openEntry(entryPath, entry.name || entryPath, snapshot.owner, snapshot.binding);
-        });
-        if (listEl) listEl.append(item);
-      });
-      if (emptyEl) emptyEl.hidden = listed !== 0;
-      setFilesStatus(listed ? `目录已读取 · ${listed} 项` : "此目录为空", listed ? "ready" : "empty");
+      if (listEl) listEl.dataset.stale = "false";
+      renderEntries();
+      const total = currentEntries.length;
+      setFilesStatus(total ? `目录已读取 · ${total} 项` : "此目录为空", total ? "ready" : "empty");
       return true;
     } catch (error) {
-      if (!current()) return;
+      if (!current()) return false;
+      if (options.fallbackFileIfNotDir && /不是目录/.test(error.message || "")) {
+        const parent = parentWorkspacePath(relative);
+        await loadList(parent);
+        if (bindingCurrent(owner, binding)) {
+          await openEntry(relative, relative.split("/").pop(), owner, binding);
+        }
+        return true;
+      }
       const retained = snapshotCurrent(listingSnapshot);
       if (listEl) {
-        if (!retained) listEl.replaceChildren();
+        if (!retained) { currentEntries = []; listEl.replaceChildren(); }
         listEl.dataset.stale = String(!!retained);
       }
       if (emptyEl) emptyEl.hidden = true;
+      if (noMatchEl) noMatchEl.hidden = true;
       fileError(`目录 ${relative} 读取失败。${retained ? `显示该应用上次读取的 ${currentPath}。` : "未获得该应用的目录快照。"}${error.message}`);
       return false;
     }
+  };
+
+  const jumpToMountPath = async (mountPath) => {
+    const owner = boundOwner;
+    const binding = bindingVersion;
+    if (!bindingCurrent(owner, binding)) return;
+    if (!(await confirmLeave())) return;
+    if (!bindingCurrent(owner, binding)) return;
+    fileReadSequence += 1;
+    if (searchEl) searchEl.value = "";
+    loadList(mountPath, { fallbackFileIfNotDir: true });
   };
 
   const requestList = async (path) => {
@@ -1760,11 +2180,12 @@ const mountAppFiles = () => {
     if (!(await confirmLeave())) return;
     if (!bindingCurrent(owner, binding)) return;
     fileReadSequence += 1;
+    if (searchEl) searchEl.value = "";
     loadList(path);
   };
 
   const removePath = async (path, name) => {
-    if (busy || !bindingCurrent() || !selectionCurrent()) return;
+    if (busy || !bindingCurrent()) return;
     const relative = relativeWorkspacePath(path);
     if (!relative || relative === ".") { fileError(relative === "." ? "不能删除应用工作区根目录" : workspacePathError); return; }
     const target = app;
@@ -1775,19 +2196,213 @@ const mountAppFiles = () => {
         body: `节点 ${agentDisplayName(selectedAgent())} · 应用 ${target.id}\n确认删除 ${name || relative}？路径：${relative}。取消不会更改工作区。`,
         confirm: "删除", cancel: "取消", danger: true,
       }))) { showStatus("已取消，工作区未更改。", false); return; }
-      await postAppFiles(target, {action:"delete",path:relative});
-      if (selectedPath === relative || editorPath === relative) hideEditor();
+      await postAppFiles(target, { action: "delete", path: relative });
+      if (selectedPath === relative || editorPath === relative || editorPath.startsWith(`${relative}/`)) hideEditor();
       showStatus("已删除工作区文件。", false);
-      if (await loadList(currentPath) === false) showStatus("文件已删除，但目录刷新失败。", true, "partial");
+      if (await loadList(currentPath, { clearSearch: false }) === false) showStatus("文件已删除，但目录刷新失败。", true, "partial");
     } catch (error) { fileError(error.message); }
     finally { setBusy(false); }
+  };
+
+  const renderTransfers = () => {
+    if (!transfersEl) return;
+    if (!activeTransfers.length) {
+      transfersEl.hidden = true;
+      transfersEl.replaceChildren();
+      return;
+    }
+    transfersEl.hidden = false;
+    transfersEl.replaceChildren();
+    activeTransfers.forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "files-transfer";
+      row.dataset.state = item.state;
+      const top = document.createElement("div");
+      top.className = "files-transfer__top";
+      const nameNode = document.createElement("span");
+      nameNode.className = "files-transfer__name";
+      nameNode.textContent = item.name;
+      nameNode.title = item.path;
+      const stat = document.createElement("span");
+      stat.className = "files-transfer__stat";
+      stat.textContent = item.label;
+      top.append(nameNode, stat);
+      if (item.state === "running") {
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
+        cancelBtn.textContent = "取消";
+        cancelBtn.addEventListener("click", () => {
+          item.cancelled = true;
+          item.controller?.abort();
+        });
+        top.append(cancelBtn);
+      }
+      const bar = document.createElement("div");
+      bar.className = "files-transfer__bar";
+      const fill = document.createElement("div");
+      fill.className = "files-transfer__fill";
+      fill.style.width = `${Math.max(0, Math.min(100, item.percent || 0))}%`;
+      bar.append(fill);
+      row.append(top, bar);
+      transfersEl.append(row);
+    });
+  };
+
+  const abortAllTransfers = () => {
+    activeTransfers.forEach((item) => {
+      if (item.state === "running") {
+        item.cancelled = true;
+        item.controller?.abort();
+      }
+    });
+  };
+
+  const uploadSingleFile = async (targetApp, file, targetPath, item) => {
+    if (file.size > MAX_WORKSPACE_BINARY_BYTES) {
+      item.state = "failed";
+      item.label = "文件超过 32MiB 上限";
+      item.percent = 0;
+      renderTransfers();
+      return false;
+    }
+    const controller = new AbortController();
+    item.controller = controller;
+    let uploadID = "";
+    try {
+      const initPayload = await postAppFiles(targetApp, {
+        action: "upload-init",
+        path: targetPath,
+        size: file.size,
+      }, { signal: controller.signal });
+      uploadID = String(initPayload.upload_id || "").trim();
+      if (!uploadID) throw new Error("服务端未返回上传会话标识");
+      const chunkSize = Math.min(
+        WORKSPACE_TRANSFER_CHUNK_BYTES,
+        Math.max(64 * 1024, Number(initPayload.chunk_size) || WORKSPACE_TRANSFER_CHUNK_BYTES),
+      );
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      const checksum = await sha256Hex(buffer);
+      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+        if (item.cancelled) throw Object.assign(new Error("已取消"), { cancelled: true });
+        const end = Math.min(offset + chunkSize, bytes.length);
+        const chunkData = bytesToBase64(bytes.subarray(offset, end));
+        await postAppFiles(targetApp, {
+          action: "upload-chunk",
+          path: targetPath,
+          upload_id: uploadID,
+          offset,
+          data: chunkData,
+        }, { signal: controller.signal });
+        const pct = bytes.length > 0 ? Math.round((end / bytes.length) * 95) : 95;
+        item.percent = pct;
+        item.label = `${formatFileSize(end)} / ${formatFileSize(bytes.length)} · ${pct}%`;
+        renderTransfers();
+      }
+      if (item.cancelled) throw Object.assign(new Error("已取消"), { cancelled: true });
+      item.label = "正在校验并落盘…";
+      item.percent = 98;
+      renderTransfers();
+      await postAppFiles(targetApp, {
+        action: "upload-commit",
+        path: targetPath,
+        upload_id: uploadID,
+        size: file.size,
+        ...(checksum ? { sha256: checksum } : {}),
+      }, { signal: controller.signal });
+      uploadID = "";
+      item.state = "done";
+      item.percent = 100;
+      item.label = `已完成 · ${formatFileSize(file.size)}`;
+      renderTransfers();
+      return true;
+    } catch (error) {
+      if (uploadID) {
+        postAppFiles(targetApp, { action: "upload-abort", path: targetPath, upload_id: uploadID }).catch(() => {});
+      }
+      if (item.cancelled || error?.name === "AbortError" || error?.cancelled) {
+        item.state = "cancelled";
+        item.label = "已取消";
+      } else {
+        item.state = "failed";
+        item.label = error?.message || "上传失败";
+      }
+      renderTransfers();
+      return false;
+    } finally {
+      item.controller = null;
+    }
+  };
+
+  const uploadFilesQueue = async (files, options = {}) => {
+    const list = Array.from(files || []).filter(Boolean);
+    if (!list.length || !bindingCurrent()) return;
+    const owner = boundOwner;
+    const binding = bindingVersion;
+    const targetApp = app;
+    const baseDir = currentPath;
+    const items = [];
+    for (const file of list) {
+      const targetPath = options.overridePath || joinWorkspacePath(baseDir, file.name);
+      if (!targetPath) {
+        fileError(`${file.name}：${workspacePathError}`);
+        continue;
+      }
+      const item = {
+        id: ++transferSeq,
+        name: file.name,
+        path: targetPath,
+        state: "running",
+        percent: 0,
+        label: `0 B / ${formatFileSize(file.size)}`,
+        cancelled: false,
+        controller: null,
+      };
+      items.push({ file, item });
+      activeTransfers.push(item);
+    }
+    if (!items.length) return;
+    renderTransfers();
+    let succeeded = 0;
+    let failed = 0;
+    for (const { file, item } of items) {
+      if (!bindingCurrent(owner, binding)) {
+        item.state = "cancelled";
+        item.label = "已中止";
+        continue;
+      }
+      const ok = await uploadSingleFile(targetApp, file, item.path, item);
+      if (ok) succeeded += 1;
+      else if (item.state === "failed") failed += 1;
+    }
+    if (!bindingCurrent(owner, binding)) return;
+    if (succeeded > 0) {
+      showStatus(failed ? `已上传 ${succeeded} 个文件，${failed} 个失败。` : `已上传 ${succeeded} 个工作区文件。`, failed > 0, failed > 0 ? "partial" : "succeeded");
+      await loadList(baseDir, { clearSearch: false });
+      if (options.overridePath && editorPath === options.overridePath) {
+        const refreshedPath = editorPath;
+        const refreshedName = editorLabel;
+        editorPath = "";
+        await openFile(refreshedPath, refreshedName);
+      }
+    } else if (failed > 0) {
+      showStatus(`上传失败（${failed} 个文件）。`, true);
+    } else {
+      showStatus("已取消上传。", false, "cancelled");
+    }
+    const batchIDs = new Set(items.map(({ item }) => item.id));
+    setTimeout(() => {
+      activeTransfers = activeTransfers.filter((entry) => !batchIDs.has(entry.id) || entry.state === "running" || entry.state === "failed");
+      renderTransfers();
+    }, 3500);
   };
 
   const openNamedDialog = (dialog, input) => {
     if (!bindingCurrent() || !dialog || typeof dialog.showModal !== "function") return;
     fileReadSequence += 1;
     fileListSequence += 1;
-    namedTargets.set(dialog, {app,owner:boundOwner,binding:bindingVersion,path:currentPath});
+    namedTargets.set(dialog, { app, owner: boundOwner, binding: bindingVersion, path: currentPath });
     if (input) input.value = "";
     const feedback = dialog.querySelector("[data-dialog-feedback]");
     if (feedback) { feedback.hidden = true; feedback.textContent = ""; }
@@ -1804,6 +2419,42 @@ const mountAppFiles = () => {
       closeNamedDialog(dialog);
     });
   });
+
+  if (searchEl) {
+    searchEl.addEventListener("input", () => renderEntries());
+  }
+
+  if (browser) {
+    const setDrag = (active) => {
+      browser.dataset.dragOver = active ? "true" : "false";
+      if (dropOverlay) dropOverlay.hidden = !active;
+    };
+    browser.addEventListener("dragenter", (event) => {
+      if (!event.dataTransfer?.types?.includes("Files") || !bindingCurrent()) return;
+      event.preventDefault();
+      dragDepth += 1;
+      setDrag(true);
+    });
+    browser.addEventListener("dragover", (event) => {
+      if (!event.dataTransfer?.types?.includes("Files") || !bindingCurrent()) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+    });
+    browser.addEventListener("dragleave", (event) => {
+      if (!event.dataTransfer?.types?.includes("Files")) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) setDrag(false);
+    });
+    browser.addEventListener("drop", (event) => {
+      event.preventDefault();
+      dragDepth = 0;
+      setDrag(false);
+      if (busy || !bindingCurrent()) return;
+      const dropped = event.dataTransfer?.files;
+      if (dropped && dropped.length) uploadFilesQueue(dropped);
+    });
+  }
+
   if (mkdirBtn) {
     mkdirBtn.addEventListener("click", () => {
       if (busy || !app) return;
@@ -1832,7 +2483,7 @@ const mountAppFiles = () => {
         if (mkdirName) mkdirName.value = "";
         closeNamedDialog(mkdirDialog);
         showStatus("已新建目录。", false);
-        if (await loadList(target.path) === false) showStatus(`目录 ${next} 已创建，但目录刷新失败。无需重复创建。`, true, "partial");
+        if (await loadList(target.path, { clearSearch: false }) === false) showStatus(`目录 ${next} 已创建，但目录刷新失败。无需重复创建。`, true, "partial");
       } catch (error) {
         dialogError(mkdirDialog, error.message);
       } finally {
@@ -1871,82 +2522,107 @@ const mountAppFiles = () => {
       setDirty(true);
     });
   }
-  if (editBtn) {
-    editBtn.addEventListener("click", () => {
-      if (busy || !selectionCurrent()) return;
-      if (!selectedPath || selectedDir) {
-        showStatus("请先选择一个文件再编辑。", true);
+  if (renameForm) {
+    renameForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (busy || !app) return;
+      const target = namedTargets.get(renameDialog);
+      if (!target || !bindingCurrent(target.owner, target.binding)) return;
+      const nextPath = relativeWorkspacePath(renameTargetInput ? renameTargetInput.value : "");
+      if (!nextPath || nextPath === ".") {
+        dialogError(renameDialog, workspacePathError);
         return;
       }
-      openFile(selectedPath, selectedName);
+      if (nextPath === target.path) {
+        closeNamedDialog(renameDialog);
+        return;
+      }
+      setBusy(true);
+      try {
+        await postAppFiles(target.app, { action: "rename", path: target.path, target: nextPath });
+        closeNamedDialog(renameDialog);
+        if (editorPath === target.path) {
+          editorPath = nextPath;
+          editorLabel = nextPath.split("/").pop();
+          if (editorName) editorName.textContent = nextPath;
+          if (editorMode === "text") setEditorLang(editorLabel);
+          selectEntry(nextPath, editorLabel, false, target.owner, target.binding);
+        } else if (editorPath && editorPath.startsWith(`${target.path}/`)) {
+          hideEditor();
+        }
+        showStatus(`已重命名为 ${nextPath}。`, false);
+        if (await loadList(currentPath, { clearSearch: false }) === false) {
+          showStatus("已完成重命名，但目录刷新失败。", true, "partial");
+        }
+      } catch (error) {
+        dialogError(renameDialog, error.message);
+      } finally {
+        setBusy(false);
+      }
     });
   }
   if (uploadBtn && uploadInput) {
-    let uploadContext = null;
     uploadBtn.addEventListener("click", () => {
       if (busy || !bindingCurrent()) return;
-      fileReadSequence += 1;
-      fileListSequence += 1;
-      uploadContext = {navigation:navigationSnapshot(),app,path:currentPath,owner:boundOwner,binding:bindingVersion};
       uploadInput.click();
     });
-    uploadInput.addEventListener("change", async () => {
-      const file = uploadInput.files && uploadInput.files[0];
+    uploadInput.addEventListener("change", () => {
+      const files = uploadInput.files ? Array.from(uploadInput.files) : [];
       uploadInput.value = "";
-      const context = uploadContext;
-      uploadContext = null;
-      if (!file || busy || !context || !bindingCurrent(context.owner, context.binding) || context.path !== currentPath || !navigationCurrent(context.navigation)) return;
-      const next = joinWorkspacePath(context.path, file.name);
-      if (!next) { fileError(workspacePathError); return; }
-      if (file.size > MAX_WORKSPACE_FILE_BYTES) { fileError("文件超过 1MiB 上限"); return; }
-      setBusy(true);
-      try {
-        let content;
-        try { content = new TextDecoder("utf-8", {fatal:true}).decode(await file.arrayBuffer()); }
-        catch { throw new Error("上传仅支持 UTF-8 文本文件。"); }
-        if (!looksLikeText(content)) throw new Error("上传仅支持 UTF-8 文本文件。");
-        await postAppFiles(context.app, {action:"write",path:next,content});
-        showStatus("已上传工作区文件。", false);
-        if (await loadList(context.path) === false) showStatus("文件已上传，但目录刷新失败。", true, "partial");
-      } catch (error) { fileError(error.message); }
-      finally { setBusy(false); }
+      if (!files.length || busy || !bindingCurrent()) return;
+      uploadFilesQueue(files);
     });
   }
-  if (downloadBtn) {
-    downloadBtn.addEventListener("click", async () => {
-      if (busy || !selectionCurrent()) return;
-      if (!selectedPath || selectedDir) {
-        showStatus("请先选择一个文件再下载。", true);
-        return;
-      }
-      const target = app;
-      const filename = selectedName || selectedPath.split("/").pop();
-      const context = contextSnapshot();
-      const owner = boundOwner;
-      const binding = bindingVersion;
-      try {
-        const file = await postAppFiles(target, { action: "read", path: selectedPath });
-        if (!bindingCurrent(owner, binding) || !contextCurrent(context)) return;
-        downloadTextFile(filename, file.content || "");
-        showStatus("已开始下载。", false);
-      } catch (error) {
-        showStatus(error.message, true);
-      }
+  if (binaryDownloadBtn) {
+    binaryDownloadBtn.addEventListener("click", () => {
+      if (busy || !bindingCurrent() || !editorPath) return;
+      triggerDownload(editorPath, editorLabel);
     });
   }
-  if (deleteBtn) {
-    deleteBtn.addEventListener("click", () => {
-      if (busy || !selectionCurrent()) return;
-      if (!selectedPath || selectedPath === ".") {
-        showStatus("请先选择要删除的文件或目录。", true);
+  if (binaryReplaceBtn && binaryReplaceInput) {
+    binaryReplaceBtn.addEventListener("click", () => {
+      if (busy || !bindingCurrent() || !editorPath) return;
+      binaryReplaceInput.click();
+    });
+    binaryReplaceInput.addEventListener("change", () => {
+      const file = binaryReplaceInput.files && binaryReplaceInput.files[0];
+      binaryReplaceInput.value = "";
+      if (!file || busy || !bindingCurrent() || !editorPath) return;
+      uploadFilesQueue([file], { overridePath: editorPath });
+    });
+  }
+  if (binaryRenameBtn) {
+    binaryRenameBtn.addEventListener("click", () => {
+      if (busy || !bindingCurrent() || !editorPath) return;
+      openRenameDialog(editorPath);
+    });
+  }
+  if (binaryDeleteBtn) {
+    binaryDeleteBtn.addEventListener("click", () => {
+      if (busy || !bindingCurrent() || !editorPath) return;
+      removePath(editorPath, editorLabel);
+    });
+  }
+  if (expandBtn) {
+    expandBtn.addEventListener("click", () => {
+      if (!filesEditorOpen || editorMode !== "text") return;
+      setExpanded(!editorExpanded);
+    });
+  }
+  if (editorDownloadBtn) {
+    editorDownloadBtn.addEventListener("click", () => {
+      if (busy || !bindingCurrent() || !editorPath) return;
+      if (editorMode === "text" && filesDirty && editorInput) {
+        downloadTextFile(editorLabel || editorPath.split("/").pop(), editorInput.value);
+        showStatus("已下载当前编辑内容。", false);
         return;
       }
-      removePath(selectedPath, selectedName);
+      triggerDownload(editorPath, editorLabel);
     });
   }
   if (saveBtn) {
     saveBtn.addEventListener("click", async () => {
-      if (busy || !selectionCurrent() || !filesEditorOpen || !editorPath) return;
+      if (busy || !bindingCurrent() || !filesEditorOpen || editorMode !== "text" || !editorPath) return;
       const target = app;
       const path = editorPath;
       const content = editorInput ? editorInput.value : "";
@@ -1960,7 +2636,7 @@ const mountAppFiles = () => {
         fileDraft.capture(content);
         setDirty(false);
         showStatus("已保存工作区文件。", false);
-        if (await loadList(currentPath) === false) showStatus("文件已保存，但目录刷新失败。请稍后刷新，无需重复保存。", true, "partial");
+        if (await loadList(currentPath, { clearSearch: false }) === false) showStatus("文件已保存，但目录刷新失败。请稍后刷新，无需重复保存。", true, "partial");
       } catch (error) {
         showStatus(error.message, true);
       } finally {
@@ -1978,7 +2654,7 @@ const mountAppFiles = () => {
     closeBtn.addEventListener("click", async () => {
       if (!(await confirmLeave())) return;
       if (browser) browser.hidden = false;
-      loadList(currentPath);
+      loadList(currentPath, { clearSearch: false });
     });
   }
   section.querySelector("#files-refresh")?.addEventListener("click", () => { if (!busy) requestList(currentPath); });
@@ -1992,6 +2668,9 @@ const mountAppFiles = () => {
   }
 
   const unbind = () => {
+    abortAllTransfers();
+    activeTransfers = [];
+    renderTransfers();
     bindingVersion += 1;
     fileReadSequence += 1;
     fileListSequence += 1;
@@ -2000,20 +2679,29 @@ const mountAppFiles = () => {
     filesMountedFor = "";
     listingSnapshot = null;
     currentPath = ".";
+    currentEntries = [];
     selectedPath = "";
     selectedName = "";
     selectedDir = false;
     selectedOwner = "";
+    dragDepth = 0;
+    if (browser) browser.dataset.dragOver = "false";
+    if (dropOverlay) dropOverlay.hidden = true;
+    if (searchEl) searchEl.value = "";
     hideEditor();
     fileDraft.capture("");
     if (listEl) { listEl.replaceChildren(); delete listEl.dataset.stale; }
     if (breadcrumb) breadcrumb.replaceChildren();
+    if (mountsEl) { mountsEl.replaceChildren(); mountsEl.hidden = true; }
     if (emptyEl) emptyEl.hidden = true;
+    if (noMatchEl) noMatchEl.hidden = true;
     setFilesStatus("");
     closeNamedDialog(mkdirDialog);
     closeNamedDialog(newDialog);
+    closeNamedDialog(renameDialog);
     namedTargets.delete(mkdirDialog);
     namedTargets.delete(newDialog);
+    namedTargets.delete(renameDialog);
   };
   return {
     bind(nextApp) {
@@ -2026,6 +2714,7 @@ const mountAppFiles = () => {
         if (owner) { renderBreadcrumb(); loadList("."); }
       } else {
         app = nextApp;
+        renderMounts();
         syncSelectionActions();
         if (!listingSnapshot && !filesEditorOpen) loadList(currentPath);
       }
@@ -3031,21 +3720,36 @@ const renderOverview = (app) => {
   }
 
   const store = addBlock("存储", railColumn, "database");
-  if (volumes.length) {
+  const mounts = Array.isArray(app.mounts) && app.mounts.length
+    ? app.mounts
+    : volumes.map((volume) => ({ source: volume.source, target: volume.target, kind: "" }));
+  const mountKindLabel = (kind) => (kind === "relative" ? "工作区" : kind === "named" ? "命名卷" : kind === "host" ? "宿主机" : "");
+  if (mounts.length) {
     const list = document.createElement("ul");
     list.className = "overview-mounts";
-    volumes.forEach((volume) => {
+    mounts.forEach((mount) => {
       const item = document.createElement("li");
       const src = document.createElement("span");
       src.className = "overview-mono";
-      src.textContent = volume.source;
-      const arrow = document.createElement("span");
-      arrow.className = "overview-arrow";
-      arrow.textContent = "→";
-      const dst = document.createElement("span");
-      dst.className = "overview-mono";
-      dst.textContent = volume.target;
-      item.append(src, arrow, dst);
+      src.textContent = mount.source;
+      item.append(src);
+      if (mount.target) {
+        const arrow = document.createElement("span");
+        arrow.className = "overview-arrow";
+        arrow.textContent = "→";
+        const dst = document.createElement("span");
+        dst.className = "overview-mono";
+        dst.textContent = mount.target;
+        item.append(arrow, dst);
+      }
+      const kindText = mountKindLabel(mount.kind);
+      if (kindText) {
+        const tag = document.createElement("span");
+        tag.className = "overview-mount-kind";
+        tag.dataset.kind = mount.kind;
+        tag.textContent = kindText;
+        item.append(tag);
+      }
       list.append(item);
     });
     addRow(rows(store), "数据卷", "", { node: list, wide: true });
@@ -3055,27 +3759,40 @@ const renderOverview = (app) => {
 
   const backup = app.backup || null;
   const records = Array.isArray(app.backups) ? app.backups : [];
-  // R9: a disabled node destination hides its records here as well, while the
-  // server keeps the authoritative gate.
-  const visibleRecords = backup && backup.node_enabled === false
-    ? records.filter((record) => record.destination !== "node")
-    : records;
+  const repositories = Array.isArray(backup?.repositories) ? backup.repositories : [];
+  const defaultRepo = repositories.find((repo) => repo.id === backup?.default_repository_id)
+    || repositories.find((repo) => repo.is_default)
+    || repositories[0]
+    || null;
   const backupBlock = addBlock("备份摘要", railColumn, "database");
-  const destinations = backup
-    ? `${backup.s3_configured ? `S3（${backup.bucket || "已配置"}）` : "S3 未配置"} · ${backup.node_enabled ? "节点已开启" : "节点已关闭"}`
-    : "备份服务不可用";
-  addRow(rows(backupBlock), "目的地", destinations);
-  addRow(rows(backupBlock), "记录", app.backups_error ? "读取失败" : `${visibleRecords.length} 条`);
-  const latestBackup = visibleRecords[0] || null;
+  const poolSummary = !backup
+    ? "备份服务不可用"
+    : repositories.length
+      ? `${repositories.length} 个 S3 仓库${defaultRepo ? `（默认：${defaultRepo.name || defaultRepo.id}）` : ""}`
+      : "未配置 S3 仓库";
+  addRow(rows(backupBlock), "仓库池", poolSummary);
+  addRow(rows(backupBlock), "快照", app.backups_error ? "读取失败" : `${records.length} 条`);
+  const latestBackup = records[0] || null;
   addRow(rows(backupBlock), "最近", latestBackup
     ? `${formatBackupTime(latestBackup.created)} · ${formatBackupSize(latestBackup.size_bytes)}`
     : app.backups_error ? "读取失败" : "还没有备份记录");
+  const backupActions = document.createElement("div");
+  backupActions.className = "overview-backup-actions";
   const manageBackups = document.createElement("button");
   manageBackups.type = "button";
   manageBackups.className = "ui-btn ui-btn--secondary ui-btn--sm overview-backup-link";
   manageBackups.textContent = "管理备份";
   manageBackups.addEventListener("click", () => { if (!busy) setDetailSection("backup"); });
-  backupBlock.append(manageBackups);
+  backupActions.append(manageBackups);
+  if (backup && repositories.length === 0) {
+    const setupRepo = document.createElement("button");
+    setupRepo.type = "button";
+    setupRepo.className = "ui-btn ui-btn--ghost ui-btn--sm";
+    setupRepo.textContent = "配置 S3 仓库";
+    setupRepo.addEventListener("click", () => { if (!busy) openBackupCenter("repos"); });
+    backupActions.append(setupRepo);
+  }
+  backupBlock.append(backupActions);
 
   overviewPanel.append(sheet);
 
@@ -3340,99 +4057,307 @@ const formatBackupTime = (created) => {
   return new Date(ts).toLocaleString();
 };
 
-const backupRecordSummary = (record) => `${formatBackupTime(record.created)} · ${formatBackupSize(record.size_bytes)} · ${record.destination_label || record.destination || ""}`;
+const backupAgentName = (agentID) => {
+  const known = agentsCache.find((agent) => agent && agent.id === agentID);
+  return known ? agentDisplayName(known) : (agentID || "—");
+};
 
-let restoreRequest = null;
+const onlineBackupAgents = () => agentsCache.filter((agent) => isAgentOnline(agent));
 
-const openRestoreDialog = (app, record) => {
-  if (!restoreDialog || typeof restoreDialog.showModal !== "function") return;
+let backupCenterState = { repositories: [], default_repository_id: "", records: [], records_error: "" };
+let backupCenterTab = "snapshots";
+let backupCenterFilters = { query: "", repo: "", app: "" };
+let backupCenterSeq = 0;
+let backupCenterAgentOverride = "";
+let backupCenterReturn = null;
+const backupRepoInlineStatus = new Map();
+let backupRepoEditingID = "";
+let backupRepoIdTouched = false;
+let restoreRecord = null;
+let restoreSubmitting = false;
+
+const pickBackupExecutionAgent = (preferredAgentID = "") => {
+  const online = onlineBackupAgents();
+  if (!online.length) return "";
+  const candidates = [backupCenterAgentOverride, preferredAgentID, selectedAgentID].filter(Boolean);
+  for (const id of candidates) {
+    if (online.some((agent) => agent.id === id)) return id;
+  }
+  return online[0].id;
+};
+
+const syncBackupCenterAgentPicker = () => {
+  if (!backupCenterAgent || !backupCenterAgentWrap) return;
+  const online = onlineBackupAgents();
+  backupCenterAgent.replaceChildren();
+  online.forEach((agent) => {
+    const option = document.createElement("option");
+    option.value = agent.id;
+    option.textContent = agentDisplayName(agent);
+    backupCenterAgent.append(option);
+  });
+  const active = pickBackupExecutionAgent();
+  if (active) backupCenterAgent.value = active;
+  backupCenterAgentWrap.hidden = online.length <= 1;
+};
+
+const backupRecordSummary = (record) => [
+  formatBackupTime(record.created),
+  formatBackupSize(record.size_bytes),
+  record.repository_name || record.repository_id || "",
+].filter(Boolean).join(" · ");
+
+const syncRestoreSubmitState = () => {
+  if (!restoreConfirm || !restoreRecord) return;
+  const agentID = restoreAgent ? String(restoreAgent.value || "").trim() : "";
+  const needsConfirm = restoreRecord.app_exists === true;
+  const typed = restoreConfirmInput ? restoreConfirmInput.value.trim() : "";
+  const confirmed = !needsConfirm || typed === restoreRecord.app_id;
+  restoreConfirm.disabled = restoreSubmitting || !agentID || !confirmed;
+};
+
+const renderRestoreAgentOptions = (preferredAgentID = "") => {
+  if (!restoreAgent) return;
+  const previous = restoreAgent.value;
+  restoreAgent.replaceChildren();
+  const online = [];
+  const offline = [];
+  agentsCache.forEach((agent) => {
+    if (isAgentOnline(agent)) online.push(agent);
+    else offline.push(agent);
+  });
+  const ordered = [...online, ...offline];
+  ordered.forEach((agent) => {
+    const option = document.createElement("option");
+    option.value = agent.id;
+    const isOnline = isAgentOnline(agent);
+    const engine = cachedEngine(agent.id);
+    const suffix = !isOnline
+      ? "（离线）"
+      : engine?.ready
+        ? "（Docker 就绪）"
+        : engine && !engine.ready
+          ? "（Docker 未就绪）"
+          : "（在线）";
+    option.textContent = `${agentDisplayName(agent)} · ${agent.id}${suffix}`;
+    option.disabled = !isOnline;
+    restoreAgent.append(option);
+  });
+  if (!online.length) {
+    const empty = document.createElement("option");
+    empty.value = "";
+    empty.textContent = "当前没有在线节点";
+    restoreAgent.append(empty);
+  }
+  const desired = [previous, preferredAgentID, selectedAgentID].find((id) => id && online.some((a) => a.id === id))
+    || (online[0]?.id || "");
+  restoreAgent.value = desired;
+  syncRestoreAgentHint();
+  syncRestoreSubmitState();
+};
+
+const syncRestoreAgentHint = () => {
+  if (!restoreAgentHint) return;
+  const id = restoreAgent ? String(restoreAgent.value || "").trim() : "";
+  if (!id) {
+    restoreAgentHint.textContent = "需要至少一台在线且 Docker 就绪的节点来执行恢复。";
+    return;
+  }
+  const engine = cachedEngine(id);
+  if (engine?.ready) {
+    restoreAgentHint.textContent = `目标节点 Docker${engine.version ? ` ${engine.version}` : ""} 已就绪，支持直接恢复（包括 0 应用的新节点）。`;
+  } else if (engine && !engine.ready) {
+    restoreAgentHint.textContent = "目标节点 Docker 未就绪，请先安装或启动 Docker，或选择其他就绪节点。";
+  } else {
+    restoreAgentHint.textContent = "恢复会在目标节点重建工作区、恢复命名卷并启动应用（支持 0 应用新节点）。";
+  }
+};
+
+const openRestoreDialog = (record) => {
+  if (!record || !restoreDialog || typeof restoreDialog.showModal !== "function") return;
   if (restoreDialog.open) return;
-  restoreRequest = { app, record };
-  if (restoreAgent) {
-    restoreAgent.replaceChildren();
-    const agents = Array.isArray(app.backup && app.backup.managed_agents) && app.backup.managed_agents.length
-      ? app.backup.managed_agents
-      : [app.agent_id].filter(Boolean);
-    agents.forEach((id) => {
-      const option = document.createElement("option");
-      option.value = id;
-      const known = agentsCache.find((agent) => agent.id === id);
-      option.textContent = known ? `${agentDisplayName(known)}（${id}）` : id;
-      restoreAgent.append(option);
-    });
-    if (app.agent_id && agents.includes(app.agent_id)) restoreAgent.value = app.agent_id;
+  if (record.repository_missing) {
+    showStatus("该快照所属的 S3 仓库已被删除，无法执行恢复。", true);
+    return;
   }
-  const copy = document.querySelector("#restore-copy");
-  if (copy) copy.textContent = `应用 ${app.id} · ${backupRecordSummary(record)}`;
+  restoreRecord = record;
+  restoreSubmitting = false;
+  if (restoreFeedback) { restoreFeedback.hidden = true; restoreFeedback.textContent = ""; }
+  if (restoreCopy) {
+    restoreCopy.textContent = record.app_exists
+      ? `将从 S3 仓库恢复应用 ${record.app_id} 并替换当前运行实例。`
+      : `应用 ${record.app_id} 当前不在集群中，将直接恢复为新托管应用。`;
+  }
+  if (restoreSummary) {
+    restoreSummary.replaceChildren();
+    const addItem = (label, value, badgeText) => {
+      const dt = document.createElement("dt");
+      dt.textContent = label;
+      const dd = document.createElement("dd");
+      dd.append(document.createTextNode(value));
+      if (badgeText) {
+        const badge = document.createElement("span");
+        badge.className = "ui-badge ui-badge--warning ui-badge--plain";
+        badge.style.marginLeft = "0.4rem";
+        badge.textContent = badgeText;
+        dd.append(badge);
+      }
+      restoreSummary.append(dt, dd);
+    };
+    addItem("应用 ID", record.app_id, record.app_exists ? "" : "已删除");
+    addItem("S3 仓库", record.repository_name || record.repository_id || "—");
+    addItem("创建时间", formatBackupTime(record.created));
+    addItem("归档大小", formatBackupSize(record.size_bytes));
+    if (record.note) addItem("备注", record.note);
+  }
+  const overwrite = record.app_exists === true;
+  if (restoreFreshNote) restoreFreshNote.hidden = overwrite;
+  if (restoreOverwriteBox) restoreOverwriteBox.hidden = !overwrite;
+  if (restoreOverwriteDesc && overwrite) {
+    restoreOverwriteDesc.textContent = `集群中已存在同名应用 ${record.app_id}。恢复将停止并覆盖其工作区与命名卷数据，无法撤销。`;
+  }
+  if (restoreConfirmInput) {
+    restoreConfirmInput.value = "";
+    restoreConfirmInput.placeholder = `输入 ${record.app_id} 以确认覆盖`;
+  }
+  if (restoreConfirm) {
+    restoreConfirm.textContent = overwrite ? "确认覆盖并恢复" : "开始恢复";
+    restoreConfirm.className = overwrite ? "ui-btn ui-btn--danger" : "ui-btn";
+  }
+  renderRestoreAgentOptions(record.origin_agent_id);
   openDialog(restoreDialog, restoreAgent);
-};
-
-const runBackupRestore = async (app, record, agentID) => {
-  if (busy || !app || !record) return;
-  const agent = agentsCache.find((item) => item.id === agentID);
-  const target = `节点 ${agentDisplayName(agent) || agentID} · 应用 ${app.id}`;
-  const trigger = document.activeElement;
-  setBusy(true);
-  busyFocusTarget = trigger;
-  try {
-    // Overwrite restore reuses the server-side confirm token: the app id.
-    if (!(await askConfirm({
-      title: "覆盖确认",
-      body: `${target}\n恢复将按备份内容重建工作区与数据卷并启动应用；同名应用的当前数据会被替换。\n${backupRecordSummary(record)}`,
-      confirm: "恢复", cancel: "取消", danger: true,
-    }))) { showStatus("已取消，应用未更改。", false); return; }
-    showStatus("正在恢复备份…", false, "running");
-    await sendPluginJSON(`api/apps/${encodeURIComponent(app.id)}/backup-restore`, {
-      record: record.id, target_agent: agentID, confirm: app.id,
+  const onlineIDs = onlineBackupAgents().map((agent) => agent.id);
+  if (onlineIDs.length) {
+    probeEngines(onlineIDs, () => {
+      if (restoreDialog.open && restoreRecord) renderRestoreAgentOptions(restoreAgent?.value || record.origin_agent_id);
     });
-    const message = `${target}：已恢复备份并启动应用。`;
-    try {
-      if (await renderWorkspace() === false) throw new Error("节点或详情未能刷新");
-      showStatus(message, false);
-    } catch (refreshError) {
-      showStatus(`${message}但页面刷新失败：${refreshError.message}`, true, "partial");
-    }
-  } catch (error) {
-    showStatus(`${target}：${error.message}`, true);
-  } finally {
-    setBusy(false);
   }
 };
 
+const closeRestoreDialog = () => {
+  if (restoreDialog?.open) restoreDialog.close();
+  restoreRecord = null;
+  restoreSubmitting = false;
+};
+
+if (restoreAgent) {
+  restoreAgent.addEventListener("change", () => {
+    syncRestoreAgentHint();
+    syncRestoreSubmitState();
+  });
+}
+if (restoreConfirmInput) {
+  restoreConfirmInput.addEventListener("input", syncRestoreSubmitState);
+}
+if (restoreCancel) {
+  restoreCancel.addEventListener("click", () => {
+    if (!restoreSubmitting) closeRestoreDialog();
+  });
+}
 if (restoreDialog) {
-  restoreDialog.addEventListener("close", () => {
-    if (restoreDialog.returnValue !== "ok" || !restoreRequest) return;
-    const { app, record } = restoreRequest;
-    const agentID = restoreAgent ? restoreAgent.value : "";
-    restoreRequest = null;
-    runBackupRestore(app, record, agentID);
+  restoreDialog.addEventListener("cancel", (event) => {
+    if (restoreSubmitting) { event.preventDefault(); return; }
+    restoreRecord = null;
+  });
+}
+if (restoreForm) {
+  restoreForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (restoreSubmitting || !restoreRecord) return;
+    const record = restoreRecord;
+    const targetAgentID = restoreAgent ? String(restoreAgent.value || "").trim() : "";
+    if (!targetAgentID) {
+      if (restoreFeedback) { restoreFeedback.hidden = false; restoreFeedback.textContent = "请选择一台在线且 Docker 就绪的目标节点。"; }
+      return;
+    }
+    const confirmToken = record.app_exists ? (restoreConfirmInput ? restoreConfirmInput.value.trim() : "") : "";
+    if (record.app_exists && confirmToken !== record.app_id) {
+      if (restoreFeedback) { restoreFeedback.hidden = false; restoreFeedback.textContent = `请输入应用 ID「${record.app_id}」以确认覆盖恢复。`; }
+      restoreConfirmInput?.focus();
+      return;
+    }
+    restoreSubmitting = true;
+    if (restoreFeedback) { restoreFeedback.hidden = true; restoreFeedback.textContent = ""; }
+    if (restoreConfirm) { restoreConfirm.disabled = true; restoreConfirm.textContent = "正在恢复…"; }
+    if (restoreCancel) restoreCancel.disabled = true;
+    const targetLabel = `节点 ${backupAgentName(targetAgentID)} · 应用 ${record.app_id}`;
+    showStatus(`正在恢复 ${record.app_id} 到 ${backupAgentName(targetAgentID)}…`, false, "running");
+    try {
+      const payload = await sendPluginJSON("api/backup/restore", {
+        record_id: record.id,
+        target_agent_id: targetAgentID,
+        confirm: confirmToken,
+      });
+      if (payload.backup_center) backupCenterState = payload.backup_center;
+      restoreSubmitting = false;
+      closeRestoreDialog();
+      const message = `${targetLabel}：已恢复备份并启动应用。`;
+      if (view === "backup-center") {
+        renderBackupCenter();
+        showStatus(message, false);
+      } else {
+        try {
+          if (await renderWorkspace() === false) throw new Error("节点或详情未能刷新");
+          showStatus(message, false);
+        } catch (refreshError) {
+          showStatus(`${message}但页面刷新失败：${refreshError.message}`, true, "partial");
+        }
+      }
+    } catch (error) {
+      restoreSubmitting = false;
+      if (restoreFeedback) { restoreFeedback.hidden = false; restoreFeedback.textContent = error.message; }
+      if (restoreConfirm) restoreConfirm.textContent = record.app_exists ? "确认覆盖并恢复" : "开始恢复";
+      syncRestoreSubmitState();
+      showStatus(`${targetLabel}：${error.message}`, true);
+    } finally {
+      if (restoreCancel) restoreCancel.disabled = false;
+    }
   });
 }
 
-const runBackupDelete = async (app, record) => {
-  if (busy || !app || !record) return;
-  const target = `节点 ${agentDisplayName(selectedAgent())} · 应用 ${app.id}`;
+const runBackupDelete = async (record) => {
+  if (busy || !record) return;
+  const localOnly = record.repository_missing === true;
+  const agentID = localOnly ? "" : pickBackupExecutionAgent(record.origin_agent_id);
+  if (!localOnly && !agentID) {
+    showStatus("当前没有在线节点可用于删除远端 S3 备份对象，请等待节点上线后重试。", true);
+    return;
+  }
   const trigger = document.activeElement;
   setBusy(true);
   busyFocusTarget = trigger;
   try {
     if (!(await askConfirm({
-      title: "删除备份",
-      body: `${target}\n将同时删除备份记录与目的地中的产物：\n${backupRecordSummary(record)}\n删除后不可恢复。取消不会更改备份。`,
-      confirm: "删除", cancel: "取消", danger: true,
+      title: localOnly ? "清理失效备份记录" : "删除备份快照",
+      body: localOnly
+        ? `应用 ${record.app_id}\n该快照所属 S3 仓库已被删除，本次仅清理本地失效记录：\n${backupRecordSummary(record)}`
+        : `应用 ${record.app_id}\n将同时删除 S3 远端归档、元数据文件与本地记录：\n${backupRecordSummary(record)}\n删除后不可恢复。取消不会更改备份。`,
+      confirm: localOnly ? "清理记录" : "删除",
+      cancel: "取消",
+      danger: true,
     }))) { showStatus("已取消，备份未更改。", false); return; }
-    await sendPluginJSON(`api/apps/${encodeURIComponent(app.id)}/backup-delete`, {
-      record: record.id, confirm: app.id,
+    showStatus("正在删除备份…", false, "running");
+    const payload = await sendPluginJSON("api/backup/delete", {
+      record_id: record.id,
+      confirm: record.app_id,
+      agent_id: agentID,
+      local_only: localOnly,
     });
-    const message = `${target}：已删除备份。`;
-    try {
-      if (await renderWorkspace() === false) throw new Error("备份列表未能刷新");
+    if (payload.backup_center) backupCenterState = payload.backup_center;
+    const message = localOnly ? `已清理应用 ${record.app_id} 的失效备份记录。` : `已删除应用 ${record.app_id} 的备份快照。`;
+    if (view === "backup-center") {
+      renderBackupCenter();
       showStatus(message, false);
-    } catch (refreshError) {
-      showStatus(`${message}但页面刷新失败：${refreshError.message}`, true, "partial");
+    } else {
+      try {
+        if (await renderWorkspace() === false) throw new Error("备份列表未能刷新");
+        showStatus(message, false);
+      } catch (refreshError) {
+        showStatus(`${message}但页面刷新失败：${refreshError.message}`, true, "partial");
+      }
     }
   } catch (error) {
-    showStatus(`${target}：${error.message}`, true);
+    showStatus(error.message, true);
   } finally {
     setBusy(false);
   }
@@ -3440,20 +4365,28 @@ const runBackupDelete = async (app, record) => {
 
 const runBackup = async (app, form) => {
   if (busy || !app) return;
-  const destinationField = form ? form.querySelector("#backup-destination") : null;
-  const destination = destinationField ? destinationField.value : "";
-  const targetField = form ? form.querySelector("#backup-target") : null;
-  const targetAgent = destination === "node" && targetField ? targetField.value : "";
+  const repoSelect = form ? form.querySelector("#backup-repo-select") : null;
+  const noteInput = form ? form.querySelector("#backup-note-input") : null;
+  const repositoryID = repoSelect ? String(repoSelect.value || "").trim() : "";
+  const note = noteInput ? String(noteInput.value || "").trim() : "";
+  if (!repositoryID) {
+    showStatus("请先选择一个 S3 备份仓库。", true);
+    return;
+  }
   const target = `节点 ${agentDisplayName(selectedAgent())} · 应用 ${app.id}`;
   const trigger = document.activeElement;
   setBusy(true);
   busyFocusTarget = trigger;
   try {
-    showStatus("正在创建备份…", false, "running");
-    const payload = await sendPluginJSON(`api/apps/${encodeURIComponent(app.id)}/backup-run`, {
-      destination, target_agent: targetAgent,
+    showStatus("正在打包并上传备份到 S3…", false, "running");
+    const payload = await sendPluginJSON("api/backup/run", {
+      app_id: app.id,
+      repository_id: repositoryID,
+      note,
     });
+    if (payload.backup_center) backupCenterState = payload.backup_center;
     const record = payload.backup_record;
+    if (noteInput) noteInput.value = "";
     const message = `${target}：已创建备份${record ? `（${formatBackupSize(record.size_bytes)}）` : ""}。`;
     try {
       if (await renderWorkspace() === false) throw new Error("备份列表未能刷新");
@@ -3468,60 +4401,213 @@ const runBackup = async (app, form) => {
   }
 };
 
-const saveBackupSettings = async (app, form) => {
-  if (busy || !form) return;
-  const data = new FormData(form);
-  const body = {
-    endpoint: String(data.get("endpoint") || "").trim(),
-    bucket: String(data.get("bucket") || "").trim(),
-    prefix: String(data.get("prefix") || "").trim(),
-    node_enabled: data.get("node_enabled") === "on",
-    access_key_id: String(data.get("access_key_id") || "").trim(),
-    secret_access_key: String(data.get("secret_access_key") || "").trim(),
-  };
-  const credentials = body.access_key_id || body.secret_access_key;
-  if (credentials && !(body.access_key_id && body.secret_access_key)) {
-    showStatus("备份凭证需要同时填写 Access Key 与 Secret Key。", true);
-    return;
+const renderBackupScopeCard = (scope) => {
+  const card = document.createElement("section");
+  card.className = "backup-scope-card";
+  card.id = "backup-scope-card";
+  const head = document.createElement("div");
+  head.className = "backup-card-head";
+  const title = document.createElement("p");
+  title.className = "backup-form-title";
+  title.textContent = "本次备份范围";
+  const relativeBinds = Array.isArray(scope?.relative_binds) ? scope.relative_binds : [];
+  const namedVolumes = Array.isArray(scope?.named_volumes) ? scope.named_volumes : [];
+  const skippedHostBinds = Array.isArray(scope?.skipped_host_binds) ? scope.skipped_host_binds : [];
+  const includedCount = (scope?.compose === false ? 0 : 1) + relativeBinds.length + namedVolumes.length;
+  const badge = document.createElement("span");
+  badge.className = scope?.error
+    ? "ui-badge ui-badge--danger ui-badge--plain"
+    : "ui-badge ui-badge--success ui-badge--plain";
+  badge.textContent = scope?.error ? "配置冲突" : `包含 ${includedCount} 项`;
+  head.append(title, badge);
+  card.append(head);
+
+  if (scope?.error) {
+    const errNode = document.createElement("p");
+    errNode.className = "resource-error";
+    errNode.setAttribute("role", "alert");
+    errNode.textContent = scope.error;
+    card.append(errNode);
   }
-  const target = `节点 ${agentDisplayName(selectedAgent())} · 应用 ${app.id}`;
-  const trigger = document.activeElement;
-  setBusy(true);
-  busyFocusTarget = trigger;
-  try {
-    if (!(await askConfirm({
-      title: "保存备份目的地设置",
-      body: `${target}\n${credentials ? "凭证会写入宿主受管 secret 存储，配置中只保留引用。" : "已保存的凭证保持不变。"}\n设置写入实例配置后由宿主注入生效。取消不会更改设置。`,
-      confirm: "保存", cancel: "取消",
-    }))) { showStatus("已取消，设置未更改。", false); return; }
-    await sendPluginJSON("api/backup-settings", body);
-    const message = "已保存备份目的地设置。";
-    try {
-      if (await renderWorkspace() === false) throw new Error("备份设置未能刷新");
-      showStatus(message, false);
-    } catch (refreshError) {
-      showStatus(`${message}但页面刷新失败：${refreshError.message}`, true, "partial");
+
+  const list = document.createElement("ul");
+  list.className = "backup-scope-list";
+  const addScopeItem = ({ icon, text, code, tag, tagClass, skipped = false }) => {
+    const li = document.createElement("li");
+    li.className = "backup-scope-item";
+    if (skipped) li.dataset.skipped = "true";
+    const mark = document.createElement("span");
+    mark.className = "backup-scope-item__mark";
+    mark.append(iconNode(icon));
+    const copy = document.createElement("span");
+    copy.className = "backup-scope-item__copy";
+    if (text) copy.append(document.createTextNode(text));
+    if (code) {
+      const codeEl = document.createElement("code");
+      codeEl.textContent = code;
+      copy.append(codeEl);
     }
-  } catch (error) {
-    showStatus(`${target}：${error.message}`, true);
-  } finally {
-    setBusy(false);
+    const tagNode = document.createElement("span");
+    tagNode.className = `ui-badge ui-badge--plain backup-scope-item__tag ${tagClass || ""}`.trim();
+    tagNode.textContent = tag;
+    li.append(mark, copy, tagNode);
+    list.append(li);
+  };
+
+  addScopeItem({
+    icon: "check",
+    text: "工作区与配置",
+    code: "compose.yaml",
+    tag: "包含",
+    tagClass: "ui-badge--success",
+  });
+  relativeBinds.forEach((bind) => {
+    addScopeItem({
+      icon: "check",
+      text: bind.service ? `${bind.service}` : "",
+      code: bind.target ? `${bind.source} → ${bind.target}` : bind.source,
+      tag: "相对挂载",
+      tagClass: "ui-badge--success",
+    });
+  });
+  namedVolumes.forEach((vol) => {
+    addScopeItem({
+      icon: "check",
+      text: vol.service ? `${vol.service}` : "",
+      code: vol.target ? `${vol.source} → ${vol.target}` : vol.source,
+      tag: "命名卷",
+      tagClass: "ui-badge--info",
+    });
+  });
+  skippedHostBinds.forEach((bind) => {
+    addScopeItem({
+      icon: "alert",
+      text: bind.service ? `${bind.service}` : "",
+      code: bind.target ? `${bind.source} → ${bind.target}` : bind.source,
+      tag: "已跳过宿主机挂载",
+      tagClass: "ui-badge--warning",
+      skipped: true,
+    });
+  });
+  card.append(list);
+
+  if (!relativeBinds.length && !namedVolumes.length && !skippedHostBinds.length && !scope?.error) {
+    const note = document.createElement("p");
+    note.className = "hint";
+    note.textContent = "当前 Compose 未声明额外挂载卷，仅打包工作区文件与 compose.yaml。";
+    card.append(note);
   }
+  return card;
 };
 
-// R9: records first, then running a backup, then the host-injected destination
-// settings. A disabled node destination hides its records and entries; restore
-// and delete keep the server confirm token and credentials stay write-only.
+const renderSnapshotTable = (records, { showAppColumn = false } = {}) => {
+  const wrap = document.createElement("div");
+  wrap.className = "backup-table-wrap";
+  const table = document.createElement("table");
+  table.className = "ui-table backup-list";
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  const columns = showAppColumn
+    ? ["应用", "备注", "时间", "大小", "S3 仓库", "来源节点", "操作"]
+    : ["时间", "备注", "大小", "S3 仓库", "来源节点", "操作"];
+  columns.forEach((label) => {
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.textContent = label;
+    headRow.append(th);
+  });
+  thead.append(headRow);
+  table.append(thead);
+
+  const tbody = document.createElement("tbody");
+  records.forEach((record) => {
+    const row = document.createElement("tr");
+    row.dataset.record = record.id || "";
+    row.dataset.appId = record.app_id || "";
+
+    if (showAppColumn) {
+      const appCell = document.createElement("td");
+      appCell.dataset.label = "应用";
+      const appWrap = document.createElement("div");
+      appWrap.className = "backup-cell-app";
+      const appName = document.createElement("strong");
+      appName.textContent = record.app_id || "—";
+      appWrap.append(appName);
+      if (record.app_exists === false) {
+        const deletedBadge = document.createElement("span");
+        deletedBadge.className = "ui-badge ui-badge--warning ui-badge--plain";
+        deletedBadge.textContent = "已删除";
+        appWrap.append(deletedBadge);
+      }
+      appCell.append(appWrap);
+      row.append(appCell);
+    }
+
+    const noteCell = document.createElement("td");
+    noteCell.dataset.label = "备注";
+    const noteDiv = document.createElement("div");
+    noteDiv.className = record.note ? "backup-cell-note" : "backup-cell-note backup-cell-note--empty";
+    noteDiv.textContent = record.note || "—";
+    if (record.note) noteDiv.title = record.note;
+    noteCell.append(noteDiv);
+
+    const timeCell = document.createElement("td");
+    timeCell.dataset.label = "时间";
+    timeCell.textContent = formatBackupTime(record.created);
+
+    const sizeCell = document.createElement("td");
+    sizeCell.dataset.label = "大小";
+    sizeCell.textContent = formatBackupSize(record.size_bytes);
+
+    const repoCell = document.createElement("td");
+    repoCell.dataset.label = "S3 仓库";
+    const repoWrap = document.createElement("span");
+    repoWrap.className = "backup-cell-repo";
+    repoWrap.append(document.createTextNode(record.repository_name || record.repository_id || "—"));
+    if (record.repository_missing) {
+      const missBadge = document.createElement("span");
+      missBadge.className = "ui-badge ui-badge--danger ui-badge--plain";
+      missBadge.textContent = "仓库已删除";
+      repoWrap.append(missBadge);
+    }
+    repoCell.append(repoWrap);
+
+    const agentCell = document.createElement("td");
+    agentCell.dataset.label = "来源节点";
+    agentCell.textContent = backupAgentName(record.origin_agent_id);
+
+    const actionsCell = document.createElement("td");
+    actionsCell.className = "backup-cell-actions";
+    actionsCell.dataset.label = "操作";
+    const restore = actionButton({ id: "backup-restore" }, "ui-btn ui-btn--secondary ui-btn--sm", "恢复");
+    restore.dataset.record = record.id || "";
+    if (record.repository_missing) {
+      restore.disabled = true;
+      restore.title = "所属 S3 仓库已删除，无法恢复";
+    }
+    restore.addEventListener("click", () => { if (!busy) openRestoreDialog(record); });
+    const remove = actionButton({ id: "backup-delete" }, "ui-btn ui-btn--danger-soft ui-btn--sm", record.repository_missing ? "清理记录" : "删除");
+    remove.dataset.record = record.id || "";
+    remove.addEventListener("click", () => { if (!busy) runBackupDelete(record); });
+    actionsCell.append(restore, remove);
+
+    if (showAppColumn) row.append(noteCell, timeCell, sizeCell, repoCell, agentCell, actionsCell);
+    else row.append(timeCell, noteCell, sizeCell, repoCell, agentCell, actionsCell);
+    tbody.append(row);
+  });
+  table.append(tbody);
+  wrap.append(table);
+  return wrap;
+};
+
 const renderBackup = (app) => {
   if (!backupPanel) return;
   const owner = `${app.agent_id}/${app.id}`;
   backupPanel.replaceChildren();
   backupPanel.dataset.owner = owner;
-  const settings = app.backup || null;
-  const records = Array.isArray(app.backups) ? app.backups : null;
-  const visibleRecords = records && settings && settings.node_enabled === false
-    ? records.filter((record) => record.destination !== "node")
-    : records;
+  const pool = app.backup || null;
+  const repositories = Array.isArray(pool?.repositories) ? pool.repositories : [];
+  const records = Array.isArray(app.backups) ? app.backups : [];
 
   const head = document.createElement("div");
   head.className = "section-head";
@@ -3533,12 +4619,22 @@ const renderBackup = (app) => {
   title.textContent = "应用备份";
   const headCopyLine = document.createElement("p");
   headCopyLine.className = "section-copy";
-  headCopyLine.textContent = "备份包含工作区、Compose 与数据卷；恢复与删除都需要确认。";
+  headCopyLine.textContent = "使用全局 S3 备份仓库打包工作区、Compose 与命名卷；运行中的应用无需停机。";
   headCopy.append(kicker, title, headCopyLine);
+
+  const headActions = document.createElement("div");
+  headActions.className = "backup-section-actions";
+  const manageRepos = document.createElement("button");
+  manageRepos.type = "button";
+  manageRepos.id = "app-backup-manage-repos";
+  manageRepos.className = "ui-btn ui-btn--secondary ui-btn--sm";
+  manageRepos.append(iconNode("cloud"), document.createTextNode("管理 S3 仓库"));
+  manageRepos.addEventListener("click", () => { if (!busy) openBackupCenter("repos"); });
   const retry = actionButton({ id: "refresh-backup" }, "ui-btn ui-btn--secondary ui-btn--sm", "刷新备份");
   retry.prepend(iconNode("refresh"));
   retry.addEventListener("click", () => { if (!busy) showDetail(app.id, "backup"); });
-  head.append(headCopy, retry);
+  headActions.append(manageRepos, retry);
+  head.append(headCopy, headActions);
   backupPanel.append(head);
 
   if (app.backups_error) {
@@ -3548,7 +4644,7 @@ const renderBackup = (app) => {
     error.textContent = app.backups_error;
     backupPanel.append(error);
   }
-  if (!settings) {
+  if (!pool) {
     const empty = document.createElement("p");
     empty.className = "hint";
     empty.textContent = "备份服务不可用，请确认插件宿主连接后刷新重试。";
@@ -3556,240 +4652,952 @@ const renderBackup = (app) => {
     return;
   }
 
-  const destinations = [];
-  if (settings.s3_configured) destinations.push(["s3", `S3（${settings.bucket || "已配置"}）`]);
-  if (settings.node_enabled) destinations.push(["node", "节点"]);
+  const grid = document.createElement("div");
+  grid.className = "backup-app-grid";
+  grid.append(renderBackupScopeCard(app.backup_scope || { compose: true }));
 
-  const listHead = document.createElement("div");
-  listHead.className = "backup-list-head";
-  const listTitle = document.createElement("p");
-  listTitle.className = "backup-form-title";
-  listTitle.textContent = "备份记录";
-  const listMeta = document.createElement("p");
-  listMeta.className = "hint backup-destination-summary";
-  listMeta.textContent = destinations.length
-    ? `可用目的地：${destinations.map((entry) => entry[1]).join(" · ")}`
-    : "还没有可用的备份目的地。";
-  listHead.append(listTitle, listMeta);
-  backupPanel.append(listHead);
-
-  if (visibleRecords && visibleRecords.length) {
-    const table = document.createElement("table");
-    table.className = "ui-table backup-list";
-    const thead = document.createElement("thead");
-    const headRow = document.createElement("tr");
-    ["时间", "大小", "目标", "操作"].forEach((label) => {
-      const th = document.createElement("th");
-      th.scope = "col";
-      th.textContent = label;
-      headRow.append(th);
-    });
-    thead.append(headRow);
-    table.append(thead);
-    const tbody = document.createElement("tbody");
-    visibleRecords.forEach((record) => {
-      const row = document.createElement("tr");
-      row.dataset.record = record.id || "";
-      const createdCell = document.createElement("td");
-      createdCell.dataset.label = "时间";
-      createdCell.textContent = formatBackupTime(record.created);
-      const sizeCell = document.createElement("td");
-      sizeCell.dataset.label = "大小";
-      sizeCell.textContent = formatBackupSize(record.size_bytes);
-      const destinationCell = document.createElement("td");
-      destinationCell.className = "backup-cell-destination";
-      destinationCell.dataset.label = "目标";
-      destinationCell.textContent = record.destination_label || record.destination || "";
-      const actionsCell = document.createElement("td");
-      actionsCell.className = "backup-cell-actions";
-      actionsCell.dataset.label = "操作";
-      const restore = actionButton({ id: "backup-restore" }, "ui-btn ui-btn--secondary ui-btn--sm", "恢复");
-      restore.dataset.record = record.id || "";
-      restore.addEventListener("click", () => { if (!busy) openRestoreDialog(app, record); });
-      const remove = actionButton({ id: "backup-delete" }, "ui-btn ui-btn--danger-soft ui-btn--sm", "删除");
-      remove.dataset.record = record.id || "";
-      remove.addEventListener("click", () => { if (!busy) runBackupDelete(app, record); });
-      actionsCell.append(restore, remove);
-      row.append(createdCell, sizeCell, destinationCell, actionsCell);
-      tbody.append(row);
-    });
-    table.append(tbody);
-    backupPanel.append(table);
-  } else if (visibleRecords) {
-    const empty = document.createElement("p");
-    empty.className = "hint backup-empty";
-    empty.textContent = "还没有这个应用的备份记录。";
-    backupPanel.append(empty);
-  }
-
-  const runForm = document.createElement("form");
-  runForm.className = "backup-run-form";
-  runForm.id = "backup-run-form";
-  const runCopy = document.createElement("div");
-  runCopy.className = "backup-run-copy";
+  const runCard = document.createElement("section");
+  runCard.className = "backup-run-card";
+  const runHead = document.createElement("div");
+  runHead.className = "backup-card-head";
   const runTitle = document.createElement("p");
   runTitle.className = "backup-form-title";
   runTitle.textContent = "立即备份";
-  const runHint = document.createElement("p");
-  runHint.className = "hint";
-  runHint.textContent = "打包工作区、Compose 与数据卷；运行中的应用不会停止。";
-  runCopy.append(runTitle, runHint);
-  const fields = document.createElement("div");
-  fields.className = "backup-run-fields";
-  if (!destinations.length) {
-    const missing = document.createElement("p");
-    missing.className = "hint backup-no-destination";
-    missing.textContent = "还没有可用的备份目的地，请先在下方配置。";
-    fields.append(missing);
+  runHead.append(runTitle);
+  runCard.append(runHead);
+
+  if (!repositories.length) {
+    const cta = document.createElement("div");
+    cta.className = "backup-repo-empty-cta";
+    const ctaTitle = document.createElement("strong");
+    ctaTitle.textContent = "尚未配置 S3 备份仓库";
+    const ctaDesc = document.createElement("p");
+    ctaDesc.textContent = "支持 AWS S3、Cloudflare R2、MinIO 及内网 HTTP S3 存储。添加仓库后即可一键备份并跨节点恢复。";
+    const ctaBtn = document.createElement("button");
+    ctaBtn.type = "button";
+    ctaBtn.id = "backup-setup-repo";
+    ctaBtn.className = "ui-btn ui-btn--sm";
+    ctaBtn.append(iconNode("plus"), document.createTextNode("配置 S3 仓库"));
+    ctaBtn.addEventListener("click", () => { if (!busy) openBackupCenter("repos"); });
+    cta.append(ctaTitle, ctaDesc, ctaBtn);
+    runCard.append(cta);
   } else {
-    const destinationLabel = document.createElement("label");
-    destinationLabel.append("备份到");
-    const destination = document.createElement("select");
-    destination.className = "ui-select";
-    destination.id = "backup-destination";
-    destination.name = "destination";
-    destinations.forEach(([value, label]) => {
+    const runForm = document.createElement("form");
+    runForm.className = "backup-run-form";
+    runForm.id = "backup-run-form";
+
+    const repoField = document.createElement("label");
+    repoField.className = "ui-field";
+    repoField.append("目标 S3 仓库");
+    const repoSelect = document.createElement("select");
+    repoSelect.className = "ui-select";
+    repoSelect.id = "backup-repo-select";
+    repoSelect.name = "repository_id";
+    repositories.forEach((repo) => {
       const option = document.createElement("option");
-      option.value = value;
-      option.textContent = label;
-      destination.append(option);
+      option.value = repo.id;
+      const tags = [];
+      if (repo.is_default) tags.push("默认");
+      if (repo.plaintext_http) tags.push("HTTP");
+      if (!repo.credentials_configured) tags.push("缺少凭证");
+      option.textContent = `${repo.name || repo.id} · ${repo.bucket}${tags.length ? `（${tags.join(" / ")}）` : ""}`;
+      repoSelect.append(option);
     });
-    destinationLabel.append(destination);
-    fields.append(destinationLabel);
-    // Node-destination entries (target agent choice) render only while the
-    // node destination is enabled; the server-side gate stays authoritative.
-    if (settings.node_enabled) {
-      const targetLabel = document.createElement("label");
-      targetLabel.className = "backup-target-field";
-      targetLabel.append("目标 Agent");
-      const target = document.createElement("select");
-      target.className = "ui-select";
-      target.id = "backup-target";
-      target.name = "target_agent";
-      const agents = Array.isArray(settings.managed_agents) && settings.managed_agents.length
-        ? settings.managed_agents
-        : [app.agent_id].filter(Boolean);
-      agents.forEach((id) => {
-        const option = document.createElement("option");
-        option.value = id;
-        option.textContent = id === app.agent_id ? `${id}（留在这台节点）` : id;
-        target.append(option);
-      });
-      if (app.agent_id && agents.includes(app.agent_id)) target.value = app.agent_id;
-      targetLabel.append(target);
-      fields.append(targetLabel);
-      const syncTargetVisibility = () => {
-        targetLabel.hidden = destination.value !== "node";
-      };
-      destination.addEventListener("change", syncTargetVisibility);
-      syncTargetVisibility();
+    if (pool.default_repository_id && repositories.some((repo) => repo.id === pool.default_repository_id)) {
+      repoSelect.value = pool.default_repository_id;
     }
+    repoField.append(repoSelect);
+
+    const noteField = document.createElement("label");
+    noteField.className = "ui-field";
+    noteField.append("备份备注（可选）");
+    const noteInput = document.createElement("input");
+    noteInput.className = "ui-input";
+    noteInput.id = "backup-note-input";
+    noteInput.name = "note";
+    noteInput.maxLength = 160;
+    noteInput.autocomplete = "off";
+    noteInput.placeholder = "例如：版本升级前快照";
+    noteField.append(noteInput);
+
+    const footer = document.createElement("div");
+    footer.className = "backup-run-form__footer";
+    const hint = document.createElement("span");
+    hint.className = "hint";
+    hint.textContent = "备份上传成功后会自动清理节点临时归档，释放磁盘空间。";
     const submit = document.createElement("button");
     submit.type = "submit";
     submit.className = "ui-btn ui-btn--sm";
     submit.id = "backup-run";
     submit.dataset.action = "backup-run";
-    submit.textContent = "立即备份";
-    submit.prepend(iconNode("database"));
-    fields.append(submit);
-  }
-  runForm.append(runCopy, fields);
-  runForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    if (!busy) runBackup(app, runForm);
-  });
-  backupPanel.append(runForm);
+    submit.append(iconNode("database"), document.createTextNode("立即备份"));
+    if (app.backup_scope?.error) submit.disabled = true;
+    footer.append(hint, submit);
 
-  const settingsForm = document.createElement("form");
-  settingsForm.className = "backup-settings-form";
-  settingsForm.id = "backup-settings-form";
-  const settingsHead = document.createElement("div");
-  settingsHead.className = "backup-settings-head";
-  const settingsTitle = document.createElement("p");
-  settingsTitle.className = "backup-form-title";
-  settingsTitle.textContent = "备份目的地设置";
-  const settingsHint = document.createElement("p");
-  settingsHint.className = "hint";
-  settingsHint.textContent = "设置写入实例配置并由宿主注入生效；凭证保存在宿主受管 secret 存储，配置中只保留引用。";
-  settingsHead.append(settingsTitle, settingsHint);
-  settingsForm.append(settingsHead);
-  const settingsFields = document.createElement("div");
-  settingsFields.className = "backup-settings-fields";
-  const endpointField = document.createElement("label");
-  endpointField.append("S3 端点");
-  const endpoint = document.createElement("input");
-  endpoint.className = "ui-input";
-  endpoint.type = "url";
-  endpoint.name = "endpoint";
-  endpoint.autocomplete = "off";
-  endpoint.spellcheck = false;
-  endpoint.placeholder = "https://s3.example.com";
-  endpoint.value = settings.endpoint || "";
-  endpointField.append(endpoint);
-  const bucketField = document.createElement("label");
-  bucketField.append("Bucket");
-  const bucket = document.createElement("input");
-  bucket.className = "ui-input";
-  bucket.name = "bucket";
-  bucket.autocomplete = "off";
-  bucket.spellcheck = false;
-  bucket.placeholder = "backups";
-  bucket.value = settings.bucket || "";
-  bucketField.append(bucket);
-  const prefixField = document.createElement("label");
-  prefixField.append("对象前缀");
-  const prefix = document.createElement("input");
-  prefix.className = "ui-input";
-  prefix.name = "prefix";
-  prefix.autocomplete = "off";
-  prefix.spellcheck = false;
-  prefix.placeholder = "docker-app";
-  prefix.value = settings.prefix || "";
-  prefixField.append(prefix);
-  settingsFields.append(endpointField, bucketField, prefixField);
-  const accessField = document.createElement("label");
-  accessField.append(`Access Key${settings.credentials_configured ? "（已配置，留空保持不变）" : ""}`);
-  const access = document.createElement("input");
-  access.className = "ui-input";
-  access.type = "password";
-  access.name = "access_key_id";
-  access.autocomplete = "new-password";
-  access.spellcheck = false;
-  accessField.append(access);
-  const secretField = document.createElement("label");
-  secretField.append(`Secret Key${settings.credentials_configured ? "（已配置，留空保持不变）" : ""}`);
-  const secret = document.createElement("input");
-  secret.className = "ui-input";
-  secret.type = "password";
-  secret.name = "secret_access_key";
-  secret.autocomplete = "new-password";
-  secret.spellcheck = false;
-  secretField.append(secret);
-  const credentialsWrap = document.createElement("div");
-  credentialsWrap.className = "backup-settings-credentials";
-  credentialsWrap.append(accessField, secretField);
-  settingsFields.append(credentialsWrap);
-  const nodeToggle = document.createElement("label");
-  nodeToggle.className = "inline-check backup-node-toggle";
-  const nodeCheck = document.createElement("input");
-  nodeCheck.type = "checkbox";
-  nodeCheck.name = "node_enabled";
-  nodeCheck.checked = settings.node_enabled === true;
-  nodeToggle.append(nodeCheck, " 节点备份目的地（开启后可在受管 Agent 之间传输备份）");
-  settingsFields.append(nodeToggle);
-  const save = document.createElement("button");
-  save.type = "submit";
-  save.className = "ui-btn ui-btn--sm";
-  save.id = "backup-settings-save";
-  save.textContent = "保存备份设置";
-  settingsFields.append(save);
-  settingsForm.append(settingsFields);
-  settingsForm.addEventListener("submit", (event) => {
-    event.preventDefault();
-    if (!busy) saveBackupSettings(app, settingsForm);
-  });
-  backupPanel.append(settingsForm);
+    runForm.append(repoField, noteField, footer);
+    runForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (!busy) runBackup(app, runForm);
+    });
+    runCard.append(runForm);
+  }
+  grid.append(runCard);
+  backupPanel.append(grid);
+
+  const listHead = document.createElement("div");
+  listHead.className = "backup-list-head";
+  const listTitle = document.createElement("p");
+  listTitle.className = "backup-form-title";
+  listTitle.textContent = "本应用快照";
+  const listMeta = document.createElement("button");
+  listMeta.type = "button";
+  listMeta.className = "ui-btn ui-btn--ghost ui-btn--sm";
+  listMeta.textContent = `共 ${records.length} 条 · 前往备份中心`;
+  listMeta.addEventListener("click", () => { if (!busy) openBackupCenter("snapshots"); });
+  listHead.append(listTitle, listMeta);
+  backupPanel.append(listHead);
+
+  if (records.length) {
+    backupPanel.append(renderSnapshotTable(records, { showAppColumn: false }));
+  } else {
+    const empty = document.createElement("p");
+    empty.className = "hint backup-empty";
+    empty.textContent = "还没有这个应用的备份快照。";
+    backupPanel.append(empty);
+  }
 };
+
+// ── Backup Center & S3 Repository Pool ─────────────────────────────────
+
+const slugifyRepoID = (value) => String(value || "")
+  .toLowerCase()
+  .replace(/[^a-z0-9]+/g, "-")
+  .replace(/^-+|-+$/g, "")
+  .slice(0, 48);
+
+const syncRepoHttpWarning = () => {
+  if (!backupRepoHttpWarning || !backupRepoEndpoint) return;
+  const val = backupRepoEndpoint.value.trim().toLowerCase();
+  backupRepoHttpWarning.hidden = !val.startsWith("http://");
+};
+
+const showRepoTestResult = (message, tone = "info") => {
+  if (!backupRepoTestResult) return;
+  backupRepoTestResult.textContent = message || "";
+  backupRepoTestResult.hidden = !message;
+  backupRepoTestResult.dataset.tone = tone;
+};
+
+const populateRepoTestAgentSelect = () => {
+  if (!backupRepoTestAgent || !backupRepoTestAgentWrap) return;
+  const online = onlineBackupAgents();
+  backupRepoTestAgent.replaceChildren();
+  online.forEach((agent) => {
+    const option = document.createElement("option");
+    option.value = agent.id;
+    option.textContent = `${agentDisplayName(agent)}（${agent.id}）`;
+    backupRepoTestAgent.append(option);
+  });
+  const active = pickBackupExecutionAgent();
+  if (active) backupRepoTestAgent.value = active;
+  backupRepoTestAgentWrap.hidden = online.length <= 1;
+};
+
+const openBackupRepoDialog = (repo = null) => {
+  if (!backupRepoDialog || typeof backupRepoDialog.showModal !== "function") return;
+  if (backupRepoDialog.open) return;
+  backupRepoEditingID = repo ? String(repo.id || "") : "";
+  backupRepoIdTouched = Boolean(repo);
+  clearFormFieldFeedback(backupRepoForm);
+  showFormFeedback(backupRepoForm, "");
+  showRepoTestResult("");
+  if (backupRepoDialogTitle) backupRepoDialogTitle.textContent = repo ? `编辑 S3 仓库 · ${repo.name || repo.id}` : "添加 S3 备份仓库";
+  if (backupRepoName) backupRepoName.value = repo?.name || "";
+  if (backupRepoID) {
+    backupRepoID.value = repo?.id || "";
+    backupRepoID.readOnly = Boolean(repo);
+  }
+  if (backupRepoEndpoint) backupRepoEndpoint.value = repo?.endpoint || "";
+  if (backupRepoBucket) backupRepoBucket.value = repo?.bucket || "";
+  if (backupRepoRegion) backupRepoRegion.value = repo?.region || "";
+  if (backupRepoPrefix) backupRepoPrefix.value = repo?.prefix || "";
+  if (backupRepoAK) backupRepoAK.value = "";
+  if (backupRepoSK) backupRepoSK.value = "";
+  const hasCreds = Boolean(repo?.credentials_configured);
+  if (backupRepoAKLabel) backupRepoAKLabel.textContent = hasCreds ? "Access Key ID（留空保持不变）" : "Access Key ID";
+  if (backupRepoSKLabel) backupRepoSKLabel.textContent = hasCreds ? "Secret Access Key（留空保持不变）" : "Secret Access Key";
+  if (backupRepoAK) backupRepoAK.placeholder = hasCreds ? "已配置，留空保持不变" : "填写 Access Key";
+  if (backupRepoSK) backupRepoSK.placeholder = hasCreds ? "已配置，留空保持不变" : "填写 Secret Key";
+  if (backupRepoCredsHint) {
+    backupRepoCredsHint.textContent = hasCreds
+      ? "当前已保存凭证。留空将保持原凭证不变；同时填写新密钥可原地轮换凭证。"
+      : "凭证写入宿主受管 Secret 存储，绝不明文落盘或回显。";
+  }
+  if (backupRepoDefault) {
+    backupRepoDefault.checked = repo ? repo.is_default === true : (backupCenterState.repositories || []).length === 0;
+  }
+  populateRepoTestAgentSelect();
+  syncRepoHttpWarning();
+  backupRepoDialog.hidden = false;
+  openDialog(backupRepoDialog, backupRepoName);
+};
+
+const closeBackupRepoDialog = () => {
+  if (backupRepoDialog?.open) backupRepoDialog.close();
+  if (backupRepoDialog) backupRepoDialog.hidden = true;
+  backupRepoEditingID = "";
+};
+
+const readRepoFormPayload = () => ({
+  id: String(backupRepoID?.value || "").trim(),
+  name: String(backupRepoName?.value || "").trim(),
+  endpoint: String(backupRepoEndpoint?.value || "").trim(),
+  region: String(backupRepoRegion?.value || "").trim(),
+  bucket: String(backupRepoBucket?.value || "").trim(),
+  prefix: String(backupRepoPrefix?.value || "").trim(),
+  is_default: Boolean(backupRepoDefault?.checked),
+  access_key_id: String(backupRepoAK?.value || "").trim(),
+  secret_access_key: String(backupRepoSK?.value || "").trim(),
+});
+
+const testBackupRepositoryForm = async () => {
+  if (busy || !backupRepoForm) return;
+  showFormFeedback(backupRepoForm, "");
+  const payload = readRepoFormPayload();
+  if (!payload.endpoint || !payload.bucket) {
+    showRepoTestResult("请先填写 S3 端点 URL 和 Bucket。", "error");
+    return;
+  }
+  const hasAnyCred = Boolean(payload.access_key_id || payload.secret_access_key);
+  if (hasAnyCred && !(payload.access_key_id && payload.secret_access_key)) {
+    showRepoTestResult("请同时填写 Access Key ID 与 Secret Access Key。", "error");
+    return;
+  }
+  if (!backupRepoEditingID && !hasAnyCred) {
+    showRepoTestResult("新建仓库测试连接前，请先填写 Access Key 与 Secret Key。", "error");
+    return;
+  }
+  const agentID = (backupRepoTestAgent && !backupRepoTestAgentWrap?.hidden ? backupRepoTestAgent.value : "")
+    || pickBackupExecutionAgent();
+  if (!agentID) {
+    showRepoTestResult("当前没有在线节点可用于测试 S3 连通性，请等待节点上线后重试。", "error");
+    return;
+  }
+  if (backupRepoTest) backupRepoTest.disabled = true;
+  showRepoTestResult(`正在通过节点 ${backupAgentName(agentID)} 测试连接…`, "info");
+  try {
+    await sendPluginJSON("api/backup/repositories/test", {
+      agent_id: agentID,
+      repository_id: backupRepoEditingID || "",
+      endpoint: payload.endpoint,
+      region: payload.region,
+      bucket: payload.bucket,
+      prefix: payload.prefix,
+      access_key_id: payload.access_key_id,
+      secret_access_key: payload.secret_access_key,
+    });
+    showRepoTestResult("连接测试通过，Bucket 与凭证校验成功。", "success");
+  } catch (error) {
+    showRepoTestResult(error.message || "连接测试失败。", "error");
+  } finally {
+    if (backupRepoTest) backupRepoTest.disabled = false;
+  }
+};
+
+const saveBackupRepositoryForm = async () => {
+  if (busy || !backupRepoForm) return;
+  clearFormFieldFeedback(backupRepoForm);
+  showFormFeedback(backupRepoForm, "");
+  const payload = readRepoFormPayload();
+  if (!payload.name) {
+    showFieldFeedback(backupRepoName, "请填写仓库名称。");
+    backupRepoName?.focus();
+    return;
+  }
+  if (!payload.id || !/^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/.test(payload.id)) {
+    showFieldFeedback(backupRepoID, "仓库标识仅支持小写字母、数字和连字符（1-48 位）。");
+    backupRepoID?.focus();
+    return;
+  }
+  if (!payload.endpoint || !/^https?:\/\/\S+$/i.test(payload.endpoint)) {
+    showFieldFeedback(backupRepoEndpoint, "请填写有效的 http:// 或 https:// S3 端点 URL。");
+    backupRepoEndpoint?.focus();
+    return;
+  }
+  if (!payload.bucket) {
+    showFieldFeedback(backupRepoBucket, "请填写 Bucket 名称。");
+    backupRepoBucket?.focus();
+    return;
+  }
+  const hasAnyCred = Boolean(payload.access_key_id || payload.secret_access_key);
+  if (hasAnyCred && !(payload.access_key_id && payload.secret_access_key)) {
+    showFormFeedback(backupRepoForm, "请同时填写 Access Key ID 与 Secret Access Key。");
+    return;
+  }
+  if (!backupRepoEditingID && !hasAnyCred) {
+    showFormFeedback(backupRepoForm, "新建 S3 仓库必须填写 Access Key ID 与 Secret Access Key。");
+    backupRepoAK?.focus();
+    return;
+  }
+  if (backupRepoSubmit) { backupRepoSubmit.disabled = true; backupRepoSubmit.textContent = "正在保存…"; }
+  try {
+    const response = await sendPluginJSON("api/backup/repositories", payload);
+    if (response.backup_center) backupCenterState = response.backup_center;
+    closeBackupRepoDialog();
+    renderBackupCenter();
+    showStatus(`已保存 S3 仓库「${payload.name}」。`, false);
+  } catch (error) {
+    showFormFeedback(backupRepoForm, error.message || "保存仓库失败。");
+  } finally {
+    if (backupRepoSubmit) { backupRepoSubmit.disabled = false; backupRepoSubmit.textContent = "保存仓库"; }
+  }
+};
+
+const testSavedBackupRepository = async (repo) => {
+  if (busy || !repo) return;
+  const agentID = pickBackupExecutionAgent();
+  if (!agentID) {
+    showStatus("当前没有在线节点可用于测试 S3 连接。", true);
+    return;
+  }
+  backupRepoInlineStatus.set(repo.id, { tone: "info", text: `正在通过节点 ${backupAgentName(agentID)} 测试连接…` });
+  renderBackupCenterRepos();
+  try {
+    await sendPluginJSON("api/backup/repositories/test", {
+      agent_id: agentID,
+      repository_id: repo.id,
+      endpoint: "",
+      region: "",
+      bucket: "",
+      prefix: "",
+      access_key_id: "",
+      secret_access_key: "",
+    });
+    backupRepoInlineStatus.set(repo.id, { tone: "success", text: "连接测试通过，Bucket 可正常访问。" });
+    showStatus(`仓库「${repo.name || repo.id}」连接正常。`, false);
+  } catch (error) {
+    backupRepoInlineStatus.set(repo.id, { tone: "error", text: error.message || "连接测试失败" });
+    showStatus(`仓库「${repo.name || repo.id}」测试失败：${error.message}`, true);
+  } finally {
+    renderBackupCenterRepos();
+  }
+};
+
+const syncBackupRepository = async (repo) => {
+  if (busy || !repo) return;
+  const agentID = pickBackupExecutionAgent();
+  if (!agentID) {
+    showStatus("当前没有在线节点可用于同步远端 S3 备份。", true);
+    return;
+  }
+  const trigger = document.activeElement;
+  setBusy(true);
+  busyFocusTarget = trigger;
+  backupRepoInlineStatus.set(repo.id, { tone: "info", text: `正在通过节点 ${backupAgentName(agentID)} 扫描远端元数据…` });
+  renderBackupCenterRepos();
+  try {
+    showStatus(`正在同步仓库「${repo.name || repo.id}」…`, false, "running");
+    const payload = await sendPluginJSON(`api/backup/repositories/${encodeURIComponent(repo.id)}/sync`, {
+      agent_id: agentID,
+    });
+    if (payload.backup_center) backupCenterState = payload.backup_center;
+    const sync = payload.sync || {};
+    const summary = `同步完成：新增 ${sync.added || 0} 条，已存在 ${sync.existing || 0} 条${sync.skipped ? `，跳过 ${sync.skipped} 条` : ""}。`;
+    backupRepoInlineStatus.set(repo.id, { tone: "success", text: summary });
+    renderBackupCenter();
+    showStatus(`仓库「${repo.name || repo.id}」${summary}`, false);
+  } catch (error) {
+    backupRepoInlineStatus.set(repo.id, { tone: "error", text: error.message || "同步失败" });
+    renderBackupCenterRepos();
+    showStatus(`同步失败：${error.message}`, true);
+  } finally {
+    setBusy(false);
+  }
+};
+
+const syncFilteredOrAllRepositories = async () => {
+  if (busy) return;
+  const repos = Array.isArray(backupCenterState.repositories) ? backupCenterState.repositories : [];
+  if (!repos.length) {
+    showStatus("尚未配置 S3 仓库，请先添加仓库。", true);
+    return;
+  }
+  const targets = backupCenterFilters.repo
+    ? repos.filter((repo) => repo.id === backupCenterFilters.repo)
+    : repos;
+  if (!targets.length) return;
+  const agentID = pickBackupExecutionAgent();
+  if (!agentID) {
+    showStatus("当前没有在线节点可用于同步远端 S3 备份。", true);
+    return;
+  }
+  const trigger = document.activeElement;
+  setBusy(true);
+  busyFocusTarget = trigger;
+  let totalAdded = 0;
+  let totalExisting = 0;
+  let totalSkipped = 0;
+  const failures = [];
+  try {
+    showStatus(`正在同步 ${targets.length} 个 S3 仓库…`, false, "running");
+    for (const repo of targets) {
+      try {
+        const payload = await sendPluginJSON(`api/backup/repositories/${encodeURIComponent(repo.id)}/sync`, {
+          agent_id: agentID,
+        });
+        if (payload.backup_center) backupCenterState = payload.backup_center;
+        const sync = payload.sync || {};
+        totalAdded += Number(sync.added || 0);
+        totalExisting += Number(sync.existing || 0);
+        totalSkipped += Number(sync.skipped || 0);
+        backupRepoInlineStatus.set(repo.id, {
+          tone: "success",
+          text: `同步完成：新增 ${sync.added || 0} 条，已存在 ${sync.existing || 0} 条${sync.skipped ? `，跳过 ${sync.skipped} 条` : ""}。`,
+        });
+      } catch (error) {
+        failures.push(`${repo.name || repo.id}：${error.message}`);
+        backupRepoInlineStatus.set(repo.id, { tone: "error", text: error.message || "同步失败" });
+      }
+    }
+    renderBackupCenter();
+    if (failures.length) {
+      showStatus(`部分仓库同步失败（${failures.join("；")}）。已新增 ${totalAdded} 条快照。`, true, "partial");
+    } else {
+      showStatus(`同步完成：新增 ${totalAdded} 条，已存在 ${totalExisting} 条${totalSkipped ? `，跳过 ${totalSkipped} 条` : ""}。`, false);
+    }
+  } finally {
+    setBusy(false);
+  }
+};
+
+const setDefaultBackupRepository = async (repo) => {
+  if (busy || !repo || repo.is_default) return;
+  const trigger = document.activeElement;
+  setBusy(true);
+  busyFocusTarget = trigger;
+  try {
+    const payload = await sendPluginJSON("api/backup/repositories", {
+      id: repo.id,
+      name: repo.name,
+      endpoint: repo.endpoint,
+      region: repo.region || "",
+      bucket: repo.bucket,
+      prefix: repo.prefix || "",
+      is_default: true,
+      access_key_id: "",
+      secret_access_key: "",
+    });
+    if (payload.backup_center) backupCenterState = payload.backup_center;
+    renderBackupCenter();
+    showStatus(`已将「${repo.name || repo.id}」设为默认备份仓库。`, false);
+  } catch (error) {
+    showStatus(error.message, true);
+  } finally {
+    setBusy(false);
+  }
+};
+
+const deleteBackupRepository = async (repo) => {
+  if (busy || !repo) return;
+  const trigger = document.activeElement;
+  setBusy(true);
+  busyFocusTarget = trigger;
+  try {
+    if (!(await askConfirm({
+      title: "删除 S3 备份仓库",
+      body: `确认移除仓库「${repo.name || repo.id}」（${repo.endpoint} / ${repo.bucket}）？\n此操作会吊销该仓库凭证并从配置中移除，不会删除远端 S3 Bucket 中已有的备份文件。`,
+      confirm: "删除仓库",
+      cancel: "取消",
+      danger: true,
+    }))) { showStatus("已取消，仓库未更改。", false); return; }
+    const payload = await sendPluginDelete(`api/backup/repositories/${encodeURIComponent(repo.id)}`);
+    if (payload.backup_center) backupCenterState = payload.backup_center;
+    backupRepoInlineStatus.delete(repo.id);
+    renderBackupCenter();
+    showStatus(`已删除 S3 仓库「${repo.name || repo.id}」。`, false);
+  } catch (error) {
+    showStatus(error.message, true);
+  } finally {
+    setBusy(false);
+  }
+};
+
+const renderBackupCenterSnapshots = () => {
+  if (!backupSnapshotsPanel) return;
+  backupSnapshotsPanel.replaceChildren();
+  const repos = Array.isArray(backupCenterState.repositories) ? backupCenterState.repositories : [];
+  const records = Array.isArray(backupCenterState.records) ? backupCenterState.records : [];
+
+  if (backupCenterState.records_error) {
+    const err = document.createElement("p");
+    err.className = "resource-error";
+    err.setAttribute("role", "alert");
+    err.textContent = backupCenterState.records_error;
+    backupSnapshotsPanel.append(err);
+  }
+
+  const toolbar = document.createElement("div");
+  toolbar.className = "backup-snapshots-toolbar";
+
+  const searchWrap = document.createElement("div");
+  searchWrap.className = "backup-snapshots-search";
+  const searchIcon = document.createElement("span");
+  searchIcon.className = "backup-snapshots-search__icon";
+  searchIcon.append(iconNode("search"));
+  const searchInputEl = document.createElement("input");
+  searchInputEl.id = "backup-snapshot-search";
+  searchInputEl.className = "ui-input";
+  searchInputEl.type = "search";
+  searchInputEl.placeholder = "搜索应用 ID、备注、仓库或节点…";
+  searchInputEl.setAttribute("aria-label", "搜索备份快照");
+  searchInputEl.value = backupCenterFilters.query;
+  searchWrap.append(searchIcon, searchInputEl);
+
+  const filters = document.createElement("div");
+  filters.className = "backup-snapshots-filters";
+
+  const repoSelect = document.createElement("select");
+  repoSelect.id = "backup-snapshot-repo-filter";
+  repoSelect.className = "ui-select";
+  repoSelect.setAttribute("aria-label", "按仓库筛选");
+  const allRepoOpt = document.createElement("option");
+  allRepoOpt.value = "";
+  allRepoOpt.textContent = "全部 S3 仓库";
+  repoSelect.append(allRepoOpt);
+  repos.forEach((repo) => {
+    const opt = document.createElement("option");
+    opt.value = repo.id;
+    opt.textContent = repo.name || repo.id;
+    repoSelect.append(opt);
+  });
+  if (repos.some((r) => r.id === backupCenterFilters.repo)) repoSelect.value = backupCenterFilters.repo;
+  else backupCenterFilters.repo = "";
+
+  const appIDs = [...new Set(records.map((rec) => rec.app_id).filter(Boolean))].sort();
+  const appSelect = document.createElement("select");
+  appSelect.id = "backup-snapshot-app-filter";
+  appSelect.className = "ui-select";
+  appSelect.setAttribute("aria-label", "按应用筛选");
+  const allAppOpt = document.createElement("option");
+  allAppOpt.value = "";
+  allAppOpt.textContent = "全部应用";
+  appSelect.append(allAppOpt);
+  appIDs.forEach((id) => {
+    const sample = records.find((rec) => rec.app_id === id);
+    const opt = document.createElement("option");
+    opt.value = id;
+    opt.textContent = sample && sample.app_exists === false ? `${id}（已删除）` : id;
+    appSelect.append(opt);
+  });
+  if (appIDs.includes(backupCenterFilters.app)) appSelect.value = backupCenterFilters.app;
+  else backupCenterFilters.app = "";
+
+  const syncBtn = document.createElement("button");
+  syncBtn.type = "button";
+  syncBtn.id = "backup-center-sync-btn";
+  syncBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+  syncBtn.disabled = !repos.length;
+  syncBtn.append(iconNode("refresh"), document.createTextNode("同步远端备份"));
+  syncBtn.addEventListener("click", () => syncFilteredOrAllRepositories());
+
+  filters.append(repoSelect, appSelect, syncBtn);
+  toolbar.append(searchWrap, filters);
+  backupSnapshotsPanel.append(toolbar);
+
+  const tableHost = document.createElement("div");
+  backupSnapshotsPanel.append(tableHost);
+
+  const paintFilteredSnapshots = () => {
+    tableHost.replaceChildren();
+    const q = backupCenterFilters.query.trim().toLocaleLowerCase();
+    const filtered = records.filter((rec) => {
+      if (backupCenterFilters.repo && rec.repository_id !== backupCenterFilters.repo) return false;
+      if (backupCenterFilters.app && rec.app_id !== backupCenterFilters.app) return false;
+      if (q) {
+        const hay = [
+          rec.app_id,
+          rec.note,
+          rec.repository_name,
+          rec.repository_id,
+          rec.origin_agent_id,
+          backupAgentName(rec.origin_agent_id),
+          rec.object_key,
+        ].filter(Boolean).join(" ").toLocaleLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (filtered.length) {
+      tableHost.append(renderSnapshotTable(filtered, { showAppColumn: true }));
+      return;
+    }
+
+    if (!repos.length && !records.length) {
+      const empty = document.createElement("section");
+      empty.className = "ui-empty";
+      const icon = document.createElement("span");
+      icon.className = "ui-empty__icon";
+      icon.append(iconNode("cloud", "ui-icon ui-icon--lg"));
+      const title = document.createElement("h3");
+      title.className = "ui-empty__title";
+      title.textContent = "先添加一个 S3 备份仓库";
+      const desc = document.createElement("p");
+      desc.className = "ui-empty__desc";
+      desc.textContent = "配置 S3 仓库后即可备份任意应用，或从现有 Bucket 同步历史快照实现灾备恢复。";
+      const actions = document.createElement("div");
+      actions.className = "ui-empty__actions";
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "ui-btn";
+      addBtn.append(iconNode("plus"), document.createTextNode("添加 S3 仓库"));
+      addBtn.addEventListener("click", () => openBackupRepoDialog(null));
+      actions.append(addBtn);
+      empty.append(icon, title, desc, actions);
+      tableHost.append(empty);
+      return;
+    }
+
+    const empty = document.createElement("p");
+    empty.className = "hint backup-empty";
+    empty.textContent = records.length
+      ? "没有匹配当前筛选条件的备份快照。"
+      : "当前还没有备份快照，可在应用详情的「备份」页发起备份，或点击上方「同步远端备份」导入 S3 已有快照。";
+    tableHost.append(empty);
+  };
+
+  searchInputEl.addEventListener("input", () => {
+    backupCenterFilters.query = searchInputEl.value;
+    paintFilteredSnapshots();
+  });
+  repoSelect.addEventListener("change", () => {
+    backupCenterFilters.repo = repoSelect.value;
+    paintFilteredSnapshots();
+  });
+  appSelect.addEventListener("change", () => {
+    backupCenterFilters.app = appSelect.value;
+    paintFilteredSnapshots();
+  });
+  paintFilteredSnapshots();
+};
+
+const renderBackupCenterRepos = () => {
+  if (!backupReposPanel) return;
+  backupReposPanel.replaceChildren();
+  const repos = Array.isArray(backupCenterState.repositories) ? backupCenterState.repositories : [];
+
+  if (!repos.length) {
+    const empty = document.createElement("section");
+    empty.className = "ui-empty";
+    const icon = document.createElement("span");
+    icon.className = "ui-empty__icon";
+    icon.append(iconNode("cloud", "ui-icon ui-icon--lg"));
+    const title = document.createElement("h3");
+    title.className = "ui-empty__title";
+    title.textContent = "还没有 S3 备份仓库";
+    const desc = document.createElement("p");
+    desc.className = "ui-empty__desc";
+    desc.textContent = "支持最多 16 个命名 S3 仓库（AWS S3、Cloudflare R2、MinIO、内网 HTTP S3 等），凭证按仓库独立隔离。";
+    const actions = document.createElement("div");
+    actions.className = "ui-empty__actions";
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "ui-btn";
+    addBtn.append(iconNode("plus"), document.createTextNode("添加第一个 S3 仓库"));
+    addBtn.addEventListener("click", () => openBackupRepoDialog(null));
+    actions.append(addBtn);
+    empty.append(icon, title, desc, actions);
+    backupReposPanel.append(empty);
+    return;
+  }
+
+  const grid = document.createElement("div");
+  grid.className = "backup-repo-grid";
+  repos.forEach((repo) => {
+    const card = document.createElement("article");
+    card.className = "ui-card backup-repo-card";
+    card.dataset.repoId = repo.id;
+    card.dataset.default = repo.is_default ? "true" : "false";
+
+    const head = document.createElement("div");
+    head.className = "backup-repo-card__head";
+    const identity = document.createElement("div");
+    identity.className = "backup-repo-card__identity";
+    const name = document.createElement("strong");
+    name.textContent = repo.name || repo.id;
+    const idCode = document.createElement("code");
+    idCode.textContent = repo.id;
+    identity.append(name, idCode);
+
+    const badges = document.createElement("div");
+    badges.className = "backup-repo-card__badges";
+    if (repo.is_default) {
+      const defBadge = document.createElement("span");
+      defBadge.className = "ui-badge ui-badge--info ui-badge--plain";
+      defBadge.textContent = "默认仓库";
+      badges.append(defBadge);
+    }
+    if (repo.plaintext_http) {
+      const httpBadge = document.createElement("span");
+      httpBadge.className = "ui-badge ui-badge--warning ui-badge--plain";
+      httpBadge.textContent = "内网 HTTP 明文";
+      badges.append(httpBadge);
+    }
+    const credBadge = document.createElement("span");
+    credBadge.className = repo.credentials_configured
+      ? "ui-badge ui-badge--success ui-badge--plain"
+      : "ui-badge ui-badge--danger ui-badge--plain";
+    credBadge.textContent = repo.credentials_configured ? "凭证已配置" : "缺少凭证";
+    badges.append(credBadge);
+    head.append(identity, badges);
+
+    const meta = document.createElement("dl");
+    meta.className = "backup-repo-meta";
+    const addMeta = (label, value, mono = false) => {
+      const dt = document.createElement("dt");
+      dt.textContent = label;
+      const dd = document.createElement("dd");
+      if (mono) dd.className = "is-mono";
+      dd.textContent = value;
+      meta.append(dt, dd);
+    };
+    addMeta("端点", repo.endpoint || "—", true);
+    addMeta("存储路径", `${repo.bucket || ""}${repo.prefix ? `/${repo.prefix}` : ""}`, true);
+    addMeta("Region", repo.region || "自动 / 留空");
+    addMeta("快照数", `${repo.record_count || 0} 条`);
+
+    card.append(head, meta);
+
+    const inlineState = backupRepoInlineStatus.get(repo.id);
+    if (inlineState?.text) {
+      const note = document.createElement("p");
+      note.className = "backup-repo-inline-status";
+      note.dataset.tone = inlineState.tone || "info";
+      note.textContent = inlineState.text;
+      card.append(note);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "backup-repo-actions";
+    const syncBtn = document.createElement("button");
+    syncBtn.type = "button";
+    syncBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+    syncBtn.dataset.repoAction = "sync";
+    syncBtn.append(iconNode("refresh"), document.createTextNode("同步远端备份"));
+    syncBtn.addEventListener("click", () => syncBackupRepository(repo));
+
+    const testBtn = document.createElement("button");
+    testBtn.type = "button";
+    testBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+    testBtn.dataset.repoAction = "test";
+    testBtn.append(iconNode("pulse"), document.createTextNode("测试连接"));
+    testBtn.addEventListener("click", () => testSavedBackupRepository(repo));
+
+    actions.append(syncBtn, testBtn);
+    if (!repo.is_default) {
+      const defBtn = document.createElement("button");
+      defBtn.type = "button";
+      defBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
+      defBtn.dataset.repoAction = "set-default";
+      defBtn.textContent = "设为默认";
+      defBtn.addEventListener("click", () => setDefaultBackupRepository(repo));
+      actions.append(defBtn);
+    }
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
+    editBtn.dataset.repoAction = "edit";
+    editBtn.textContent = "编辑";
+    editBtn.addEventListener("click", () => openBackupRepoDialog(repo));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "ui-btn ui-btn--danger-soft ui-btn--sm";
+    delBtn.dataset.repoAction = "delete";
+    delBtn.textContent = "删除";
+    delBtn.addEventListener("click", () => deleteBackupRepository(repo));
+
+    actions.append(editBtn, delBtn);
+    card.append(actions);
+    grid.append(card);
+  });
+  backupReposPanel.append(grid);
+};
+
+const setBackupCenterTab = (tab) => {
+  backupCenterTab = tab === "repos" ? "repos" : "snapshots";
+  if (backupCenterTabs) {
+    backupCenterTabs.querySelectorAll("[data-backup-tab]").forEach((button) => {
+      const selected = button.dataset.backupTab === backupCenterTab;
+      button.setAttribute("aria-selected", String(selected));
+      button.tabIndex = selected ? 0 : -1;
+    });
+  }
+  if (backupSnapshotsPanel) backupSnapshotsPanel.hidden = backupCenterTab !== "snapshots";
+  if (backupReposPanel) backupReposPanel.hidden = backupCenterTab !== "repos";
+  if (backupRepoAdd) {
+    const primary = backupCenterTab === "repos" || (backupCenterState.repositories || []).length === 0;
+    backupRepoAdd.className = primary ? "ui-btn ui-btn--sm" : "ui-btn ui-btn--secondary ui-btn--sm";
+  }
+  if (view === "backup-center") syncLocation();
+};
+
+const renderBackupCenter = () => {
+  syncBackupCenterAgentPicker();
+  const repos = Array.isArray(backupCenterState.repositories) ? backupCenterState.repositories : [];
+  const records = Array.isArray(backupCenterState.records) ? backupCenterState.records : [];
+  if (backupCenterTabs) {
+    const snapLabel = backupCenterTabs.querySelector('#backup-tab-snapshots > span');
+    const repoLabel = backupCenterTabs.querySelector('#backup-tab-repos > span');
+    if (snapLabel) {
+      if (records.length > 0) snapLabel.dataset.count = String(records.length);
+      else delete snapLabel.dataset.count;
+    }
+    if (repoLabel) {
+      if (repos.length > 0) repoLabel.dataset.count = String(repos.length);
+      else delete repoLabel.dataset.count;
+    }
+  }
+  setBackupCenterTab(backupCenterTab);
+  renderBackupCenterSnapshots();
+  renderBackupCenterRepos();
+};
+
+const loadBackupCenter = async () => {
+  const seq = ++backupCenterSeq;
+  try {
+    const payload = await panelJSON("api/backup/center");
+    if (seq !== backupCenterSeq) return false;
+    backupCenterState = payload.backup_center || { repositories: [], default_repository_id: "", records: [] };
+    renderBackupCenter();
+    return true;
+  } catch (error) {
+    if (seq !== backupCenterSeq) return false;
+    showStatus(error.message || "读取备份中心失败。", true);
+    renderBackupCenter();
+    return false;
+  }
+};
+
+const openBackupCenter = async (tab = "snapshots") => {
+  if (busy) return;
+  if (view !== "backup-center" && !(await confirmLeaveEditor())) return;
+  const fromDetail = view === "detail" && selectedAppID
+    ? { appID: selectedAppID, section: detailSection || "overview" }
+    : null;
+  if (view !== "backup-center") backupCenterReturn = fromDetail;
+  advanceNavigation();
+  stopLogPolling();
+  closeCreate();
+  filesWorkspace.unbind();
+  view = "backup-center";
+  backupCenterTab = tab === "repos" ? "repos" : "snapshots";
+  if (backupCenterToggle) backupCenterToggle.setAttribute("aria-pressed", "true");
+  if (backupCenterBack) {
+    const label = backupCenterBack.querySelector("span");
+    const text = backupCenterReturn ? "返回应用" : "返回列表";
+    if (label) label.textContent = text;
+    backupCenterBack.title = text;
+    backupCenterBack.setAttribute("aria-label", text);
+  }
+  if (deployToggle) deployToggle.hidden = true;
+  if (workspaceNode) workspaceNode.hidden = true;
+  if (contextNode) contextNode.hidden = true;
+  if (engineGuide) engineGuide.hidden = true;
+  if (workspaceStaleNode) workspaceStaleNode.hidden = true;
+  if (backupCenterView) backupCenterView.hidden = false;
+  syncLocation();
+  renderBackupCenter();
+  backupCenterTitle?.focus();
+  await loadBackupCenter();
+};
+
+const leaveBackupCenter = async () => {
+  if (busy || view !== "backup-center") return;
+  advanceNavigation();
+  const returnTo = backupCenterReturn;
+  backupCenterReturn = null;
+  view = "list";
+  if (backupCenterToggle) backupCenterToggle.setAttribute("aria-pressed", "false");
+  if (backupCenterView) backupCenterView.hidden = true;
+  if (returnTo && selectedAgentID) {
+    restoreTarget = { app: returnTo.appID, section: returnTo.section };
+  }
+  syncLocation();
+  try {
+    await renderWorkspace();
+  } catch (error) {
+    showStatus(error.message, true);
+  }
+};
+
+if (backupCenterToggle) {
+  backupCenterToggle.addEventListener("click", () => {
+    if (busy) return;
+    if (view === "backup-center") leaveBackupCenter();
+    else openBackupCenter("snapshots");
+  });
+}
+if (backupCenterBack) {
+  backupCenterBack.addEventListener("click", () => leaveBackupCenter());
+}
+if (backupCenterRefresh) {
+  backupCenterRefresh.addEventListener("click", () => { if (!busy) loadBackupCenter(); });
+}
+if (backupRepoAdd) {
+  backupRepoAdd.addEventListener("click", () => { if (!busy) openBackupRepoDialog(null); });
+}
+if (backupCenterAgent) {
+  backupCenterAgent.addEventListener("change", () => {
+    backupCenterAgentOverride = backupCenterAgent.value || "";
+  });
+}
+if (backupCenterTabs) {
+  backupCenterTabs.querySelectorAll("[data-backup-tab]").forEach((button) => {
+    button.addEventListener("click", () => setBackupCenterTab(button.dataset.backupTab));
+  });
+}
+if (backupRepoClose) backupRepoClose.addEventListener("click", closeBackupRepoDialog);
+if (backupRepoCancel) backupRepoCancel.addEventListener("click", closeBackupRepoDialog);
+if (backupRepoDialog) {
+  backupRepoDialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeBackupRepoDialog();
+  });
+}
+if (backupRepoName) {
+  backupRepoName.addEventListener("input", () => {
+    clearFieldFeedback(backupRepoName);
+    if (!backupRepoEditingID && !backupRepoIdTouched && backupRepoID) {
+      backupRepoID.value = slugifyRepoID(backupRepoName.value);
+    }
+  });
+}
+if (backupRepoID) {
+  backupRepoID.addEventListener("input", () => {
+    backupRepoIdTouched = true;
+    clearFieldFeedback(backupRepoID);
+  });
+}
+if (backupRepoEndpoint) {
+  backupRepoEndpoint.addEventListener("input", () => {
+    clearFieldFeedback(backupRepoEndpoint);
+    syncRepoHttpWarning();
+  });
+}
+if (backupRepoBucket) {
+  backupRepoBucket.addEventListener("input", () => clearFieldFeedback(backupRepoBucket));
+}
+if (backupRepoTest) {
+  backupRepoTest.addEventListener("click", () => testBackupRepositoryForm());
+}
+if (backupRepoForm) {
+  backupRepoForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    saveBackupRepositoryForm();
+  });
+}
 const fillLogServices = (app) => {
   const services = Array.isArray(app.services) ? app.services : [];
   const previous = logsService ? logsService.value : "";
@@ -4023,12 +5831,9 @@ const paintSectionCounts = (app) => {
   if (!detailNav) return;
   const rules = Array.isArray(app.rules) ? app.rules : [];
   const records = Array.isArray(app.backups) ? app.backups : [];
-  const visibleRecords = app.backup && app.backup.node_enabled === false
-    ? records.filter((record) => record.destination !== "node")
-    : records;
   const counts = {
     http: app.rules_error ? 0 : rules.length,
-    backup: app.backups_error ? 0 : visibleRecords.length,
+    backup: app.backups_error ? 0 : records.length,
   };
   detailNav.querySelectorAll("[data-section]").forEach((tab) => {
     const label = tab.querySelector("span");
@@ -4157,10 +5962,19 @@ const syncLocation = () => {
   const url = new URL(window.location.href);
   if (selectedAgentID) url.searchParams.set("agent_id", selectedAgentID);
   else url.searchParams.delete("agent_id");
-  if (view === "detail" && selectedAppID) {
+  if (view === "backup-center") {
+    url.searchParams.set("view", "backup-center");
+    url.searchParams.set("tab", backupCenterTab || "snapshots");
+    url.searchParams.delete("app");
+    url.searchParams.delete("section");
+  } else if (view === "detail" && selectedAppID) {
+    url.searchParams.delete("view");
+    url.searchParams.delete("tab");
     url.searchParams.set("app", selectedAppID);
     url.searchParams.set("section", detailSection || "overview");
   } else {
+    url.searchParams.delete("view");
+    url.searchParams.delete("tab");
     url.searchParams.delete("app");
     url.searchParams.delete("section");
   }
@@ -4435,9 +6249,15 @@ document.addEventListener("keydown", (event) => {
 });
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
-  if (view !== "detail" || busy || document.querySelector("dialog[open]")) return;
+  if (busy || document.querySelector("dialog[open]")) return;
   const target = event.target;
   if (target instanceof HTMLElement && (target.matches("input, textarea, select") || target.isContentEditable)) return;
+  if (view === "backup-center") {
+    event.preventDefault();
+    leaveBackupCenter();
+    return;
+  }
+  if (view !== "detail") return;
   event.preventDefault();
   leaveDetail();
 });
@@ -4777,6 +6597,9 @@ const renderWorkspace = async () => {
   lastEngine = null;
   deniedNode.hidden = true;
   unavailableNode.hidden = true;
+  if (backupCenterView) backupCenterView.hidden = true;
+  if (backupCenterToggle) backupCenterToggle.setAttribute("aria-pressed", "false");
+  if (view === "backup-center") view = "list";
   workspaceNode.hidden = true;
   emptyNode.hidden = true;
   closeCreate();
@@ -4875,6 +6698,11 @@ const loadAgents = async () => {
   const requestedApp = new URLSearchParams(window.location.search).get("app") || "";
   const requestedSection = new URLSearchParams(window.location.search).get("section") || "overview";
   restoreTarget = requestedApp && selectedAgentID ? { app: requestedApp, section: requestedSection } : null;
+  const requestedView = new URLSearchParams(window.location.search).get("view") || "";
+  const requestedTab = new URLSearchParams(window.location.search).get("tab") || "snapshots";
+  if (requestedView === "backup-center") {
+    restoreTarget = { backupCenter: true, tab: requestedTab === "repos" ? "repos" : "snapshots" };
+  }
 };
 
 agentPicker.onChange = async (value) => {
@@ -4899,7 +6727,12 @@ agentPicker.onChange = async (value) => {
 };
 
 const refreshWorkspace = async () => {
-  if (busy || !(await confirmLeaveEditor())) return;
+  if (busy) return;
+  if (view === "backup-center") {
+    await loadBackupCenter();
+    return;
+  }
+  if (!(await confirmLeaveEditor())) return;
   composeFilledFor = "";
   // The refresh clears the list before it reads, so the rows to fall back to
   // have to be captured first.
@@ -5508,7 +7341,8 @@ document.addEventListener("keydown", (event) => {
   if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing) return;
   if (event.key !== "s" && event.key !== "S") return;
   const filesEditor = document.querySelector("#files-editor");
-  if (filesEditor && !filesEditor.hidden) {
+  const filesTextPane = document.querySelector("#files-text-pane");
+  if (filesEditor && !filesEditor.hidden && (!filesTextPane || !filesTextPane.hidden)) {
     event.preventDefault();
     if (!busy) document.querySelector("#files-save")?.click();
     return;
@@ -5642,7 +7476,13 @@ document.addEventListener("focusin", event => {
 (async () => {
   try {
     await loadAgents();
-    await renderWorkspace();
+    if (restoreTarget && restoreTarget.backupCenter) {
+      const initialTab = restoreTarget.tab || "snapshots";
+      restoreTarget = null;
+      await openBackupCenter(initialTab);
+    } else {
+      await renderWorkspace();
+    }
     loadingNode.hidden = true;
   } catch (error) {
     loadingNode.hidden = true;

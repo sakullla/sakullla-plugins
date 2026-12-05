@@ -129,6 +129,12 @@
       <rect x="4.5" y="10" width="15" height="10.5" rx="2.5"/>
       <path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v2.5"/>
     </symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24">
+      <path d="M7.5 18.5h9.5a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.2 8.7 3.8 3.8 0 0 0 7.5 18.5z"/>
+    </symbol>
+    <symbol id="i-maximize" viewBox="0 0 24 24">
+      <path d="M15 4h5v5M9 20H4v-5M20 4l-6 6M4 20l6-6"/>
+    </symbol>
   </svg>
 
   <header class="page-head ui-page-head app-commandbar">
@@ -156,6 +162,9 @@
         </div>
         <p id="engine-status" class="engine-status" hidden></p>
       </div>
+      <button id="backup-center-toggle" class="ui-btn ui-btn--secondary topbar__backup" type="button" aria-label="备份中心" aria-pressed="false" title="备份中心">
+        <svg class="ui-icon" aria-hidden="true"><use href="#i-database"></use></svg><span>备份中心</span>
+      </button>
       <button id="deploy-toggle" class="ui-btn topbar__deploy" type="button" aria-label="部署应用" hidden>
         <svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg><span>部署应用</span>
       </button>
@@ -474,6 +483,42 @@
       </div>
     </section>
 
+    <section id="backup-center-view" class="backup-center-region" aria-labelledby="backup-center-title" hidden>
+      <header class="backup-center-head">
+        <div class="backup-center-head__left">
+          <button id="backup-center-back" class="ui-btn ui-btn--ghost ui-btn--sm back-link" type="button" aria-label="返回应用列表" title="返回应用列表">
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-left"></use></svg><span>返回列表</span>
+          </button>
+          <div class="backup-center-head__copy">
+            <h2 id="backup-center-title" class="ui-title" tabindex="-1">备份中心</h2>
+            <p class="backup-center-head__sub">统一管理 S3 备份仓库、同步远端元数据并向任意就绪节点恢复快照</p>
+          </div>
+        </div>
+        <div class="backup-center-head__actions">
+          <label id="backup-center-agent-wrap" class="backup-center-agent" hidden>
+            <span class="backup-center-agent__label">执行节点</span>
+            <select id="backup-center-agent" class="ui-select" aria-label="S3 操作执行节点"></select>
+          </label>
+          <button id="backup-center-refresh" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-refresh"></use></svg><span>刷新</span>
+          </button>
+          <button id="backup-repo-add" class="ui-btn ui-btn--sm" type="button">
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg><span>添加 S3 仓库</span>
+          </button>
+        </div>
+      </header>
+      <nav id="backup-center-tabs" class="ui-tabs backup-center-tabs" role="tablist" data-ui-tabs aria-label="备份中心分区">
+        <button type="button" class="ui-tab" role="tab" id="backup-tab-snapshots" data-backup-tab="snapshots" aria-selected="true" aria-controls="backup-center-snapshots">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-database"></use></svg><span>快照列表</span>
+        </button>
+        <button type="button" class="ui-tab" role="tab" id="backup-tab-repos" data-backup-tab="repos" aria-selected="false" aria-controls="backup-center-repos">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-cloud"></use></svg><span>S3 仓库</span>
+        </button>
+      </nav>
+      <section id="backup-center-snapshots" class="backup-center-panel" role="tabpanel" aria-labelledby="backup-tab-snapshots"></section>
+      <section id="backup-center-repos" class="backup-center-panel" role="tabpanel" aria-labelledby="backup-tab-repos" hidden></section>
+    </section>
+
     <template id="app-card-template">
       <article class="ui-card app-card" tabindex="0">
         <div class="app-card-head">
@@ -504,14 +549,20 @@
           <div>
             <p class="section-kicker">WORKSPACE</p>
             <h3>应用工作区</h3>
-            <p class="section-copy">相对路径；文本文件最大 1MiB，上传仅支持 UTF-8 文本。</p>
+            <p class="section-copy">单击目录进入，单击文件直接打开；文本在线编辑上限 1MiB，支持拖拽多文件与二进制分片传输（单文件最大 32MiB）。</p>
           </div>
           <button id="files-refresh" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
             <svg class="ui-icon" aria-hidden="true"><use href="#i-refresh"></use></svg>刷新
           </button>
         </div>
         <p id="files-status" class="resource-feedback" role="status" hidden></p>
+        <div id="files-mounts" class="files-mounts" aria-label="Compose 挂载快捷区" hidden></div>
         <div id="files-browser" class="files-browser">
+          <div id="files-drop-overlay" class="files-drop-overlay" aria-hidden="true" hidden>
+            <svg class="ui-icon ui-icon--lg"><use href="#i-upload"></use></svg>
+            <strong>松开即可上传到当前目录</strong>
+            <span>支持任意文件类型，单文件最大 32MiB</span>
+          </div>
           <nav class="files-path" aria-label="工作区路径">
             <button id="files-up" type="button" class="ui-btn ui-btn--ghost ui-btn--icon" aria-label="上一级目录" hidden>
               <svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-left"></use></svg>
@@ -519,31 +570,27 @@
             <div id="files-breadcrumb" class="files-breadcrumb"></div>
           </nav>
           <div class="files-toolbar">
-            <button id="files-mkdir" type="button" class="ui-btn ui-btn--secondary ui-btn--sm">
-              <svg class="ui-icon" aria-hidden="true"><use href="#i-folder"></use></svg>新建目录
-            </button>
-            <button id="files-new-text" type="button" class="ui-btn ui-btn--secondary ui-btn--sm">
-              <svg class="ui-icon" aria-hidden="true"><use href="#i-file"></use></svg>新建文件
-            </button>
-            <button id="files-upload" type="button" class="ui-btn ui-btn--secondary ui-btn--sm">
-              <svg class="ui-icon" aria-hidden="true"><use href="#i-upload"></use></svg>上传
-            </button>
-            <input data-files-input type="file" class="ui-sr-only" tabindex="-1" aria-hidden="true">
+            <div class="files-search">
+              <span class="files-search__icon" aria-hidden="true"><svg class="ui-icon"><use href="#i-search"></use></svg></span>
+              <input id="files-search" class="ui-input" type="search" placeholder="筛选当前目录…" aria-label="筛选当前目录" autocomplete="off">
+            </div>
+            <div class="files-toolbar-actions">
+              <button id="files-mkdir" type="button" class="ui-btn ui-btn--secondary ui-btn--sm">
+                <svg class="ui-icon" aria-hidden="true"><use href="#i-folder"></use></svg><span>新建目录</span>
+              </button>
+              <button id="files-new-text" type="button" class="ui-btn ui-btn--secondary ui-btn--sm">
+                <svg class="ui-icon" aria-hidden="true"><use href="#i-file"></use></svg><span>新建文件</span>
+              </button>
+              <button id="files-upload" type="button" class="ui-btn ui-btn--secondary ui-btn--sm">
+                <svg class="ui-icon" aria-hidden="true"><use href="#i-upload"></use></svg><span>上传</span>
+              </button>
+              <input data-files-input type="file" multiple class="ui-sr-only" tabindex="-1" aria-hidden="true">
+            </div>
           </div>
-          <div id="files-selection" class="files-selection">
-            <p id="files-selected" class="hint">请选择一个文件或目录后再编辑、下载或删除。</p>
-            <button id="files-edit" type="button" class="ui-btn ui-btn--secondary ui-btn--sm" disabled>
-              <svg class="ui-icon" aria-hidden="true"><use href="#i-edit"></use></svg>编辑
-            </button>
-            <button id="files-download" type="button" class="ui-btn ui-btn--secondary ui-btn--sm" disabled>
-              <svg class="ui-icon" aria-hidden="true"><use href="#i-download"></use></svg>下载
-            </button>
-            <button id="files-delete" type="button" class="ui-btn ui-btn--danger-soft ui-btn--sm" disabled>
-              <svg class="ui-icon" aria-hidden="true"><use href="#i-trash"></use></svg>删除
-            </button>
-          </div>
+          <div id="files-transfers" class="files-transfers" role="status" aria-live="polite" hidden></div>
           <ul id="files-list" class="files-list"></ul>
-          <p class="hint files-empty" hidden>这个目录还没有相对路径文件。</p>
+          <p class="hint files-empty" hidden>这个目录还没有文件或子目录，可新建或拖拽文件到此上传。</p>
+          <p id="files-no-match" class="hint files-empty" hidden>当前目录没有匹配筛选条件的项目。</p>
         </div>
         <dialog id="files-mkdir-dialog" class="ui-dialog files-dialog" aria-labelledby="files-mkdir-title">
           <form id="files-mkdir-form" class="files-dialog-form">
@@ -583,23 +630,77 @@
             </div>
           </form>
         </dialog>
+        <dialog id="files-rename-dialog" class="ui-dialog files-dialog" aria-labelledby="files-rename-title">
+          <form id="files-rename-form" class="files-dialog-form">
+            <div class="ui-dialog__head">
+              <div>
+                <p class="section-kicker">RENAME OR MOVE</p>
+                <h3 id="files-rename-title" class="ui-dialog__title">重命名 / 移动</h3>
+              </div>
+            </div>
+            <p data-dialog-feedback class="resource-feedback" role="alert" hidden></p>
+            <p class="files-dialog-copy">输入工作区内的目标相对路径（修改目录前缀可移动到其他子目录）。</p>
+            <label class="ui-field">目标相对路径
+              <input class="ui-input" id="files-rename-target" name="target" autocomplete="off" spellcheck="false" required>
+            </label>
+            <div class="dialog-actions">
+              <button type="button" class="ui-btn ui-btn--secondary" data-dialog-close>取消</button>
+              <button type="submit" class="ui-btn">确认</button>
+            </div>
+          </form>
+        </dialog>
         <div id="files-editor" class="files-editor" hidden>
           <div class="files-editor-head">
             <svg class="ui-icon" aria-hidden="true"><use href="#i-file"></use></svg>
             <strong id="files-editor-name"></strong>
             <span id="files-dirty" class="files-dirty" hidden>未保存</span>
-            <button id="files-editor-close" type="button" class="ui-btn ui-btn--secondary ui-btn--sm">关闭</button>
+            <div class="files-editor-head-actions">
+              <button id="files-editor-expand" type="button" class="ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm" aria-pressed="false" aria-label="展开或收起编辑区" title="展开/收起编辑区">
+                <svg class="ui-icon" aria-hidden="true"><use href="#i-maximize"></use></svg>
+              </button>
+              <button id="files-editor-download" type="button" class="ui-btn ui-btn--secondary ui-btn--sm">
+                <svg class="ui-icon" aria-hidden="true"><use href="#i-download"></use></svg><span>下载</span>
+              </button>
+              <button id="files-editor-close" type="button" class="ui-btn ui-btn--secondary ui-btn--sm">关闭</button>
+            </div>
           </div>
-          <span class="code-field files-editor-field">
-            <span class="code-editor" data-lang="text">
-              <pre class="code-editor__highlight" aria-hidden="true"></pre>
-              <textarea class="code-editor__input" spellcheck="false"></textarea>
+          <div id="files-text-pane" class="files-text-pane">
+            <span class="code-field files-editor-field">
+              <span class="code-editor" data-lang="text">
+                <pre class="code-editor__highlight" aria-hidden="true"></pre>
+                <textarea class="code-editor__input" spellcheck="false"></textarea>
+              </span>
             </span>
-          </span>
-          <div class="files-editor-actions">
-            <button id="files-save" type="button" class="ui-btn">保存</button>
+            <div class="files-editor-actions">
+              <span id="files-editor-meta" class="hint">Ctrl / ⌘ + S 保存 · UTF-8 文本上限 1MiB</span>
+              <button id="files-save" type="button" class="ui-btn">保存</button>
+            </div>
           </div>
-          <p class="hint" data-files-binary hidden>该文件不适合文本编辑，请下载或重新上传。</p>
+          <div id="files-binary-card" class="files-binary-card" hidden>
+            <div class="files-binary-card__head">
+              <span class="files-binary-card__icon" aria-hidden="true"><svg class="ui-icon ui-icon--lg"><use href="#i-file"></use></svg></span>
+              <div class="files-binary-card__copy">
+                <span id="files-binary-badge" class="ui-badge ui-badge--info ui-badge--plain">二进制文件</span>
+                <p class="files-binary-card__desc" data-files-binary>该文件不适合在浏览器内直接文本编辑，可无损下载到本地或上传替换。</p>
+              </div>
+            </div>
+            <dl id="files-binary-meta" class="files-binary-meta"></dl>
+            <div class="files-binary-actions">
+              <button id="files-binary-download" type="button" class="ui-btn ui-btn--sm">
+                <svg class="ui-icon" aria-hidden="true"><use href="#i-download"></use></svg><span>下载文件</span>
+              </button>
+              <button id="files-binary-replace" type="button" class="ui-btn ui-btn--secondary ui-btn--sm">
+                <svg class="ui-icon" aria-hidden="true"><use href="#i-upload"></use></svg><span>上传替换</span>
+              </button>
+              <input data-files-replace-input type="file" class="ui-sr-only" tabindex="-1" aria-hidden="true">
+              <button id="files-binary-rename" type="button" class="ui-btn ui-btn--secondary ui-btn--sm">
+                <svg class="ui-icon" aria-hidden="true"><use href="#i-edit"></use></svg><span>重命名</span>
+              </button>
+              <button id="files-binary-delete" type="button" class="ui-btn ui-btn--danger-soft ui-btn--sm">
+                <svg class="ui-icon" aria-hidden="true"><use href="#i-trash"></use></svg><span>删除</span>
+              </button>
+            </div>
+          </div>
         </div>
       </section>
     </template>
@@ -737,8 +838,72 @@
     </form>
   </dialog>
 
+  <dialog id="backup-repo-dialog" class="ui-dialog ui-dialog--drawer backup-repo-dialog" aria-labelledby="backup-repo-dialog-title" hidden>
+    <form id="backup-repo-form" novalidate aria-describedby="backup-repo-feedback">
+      <div class="ui-dialog__head create-head">
+        <div class="create-head__copy">
+          <p class="section-kicker">S3 REPOSITORY</p>
+          <h2 id="backup-repo-dialog-title" class="ui-dialog__title">添加 S3 备份仓库</h2>
+          <p id="backup-repo-dialog-desc" class="ui-dialog__desc">支持 AWS S3、Cloudflare R2、MinIO 及内网 HTTP S3 存储；凭证通过宿主受管 Secret 存储。</p>
+        </div>
+        <button id="backup-repo-close" class="ui-btn ui-btn--ghost ui-btn--icon" type="button" aria-label="关闭仓库配置">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+      <div class="ui-dialog__body backup-repo-body">
+        <p id="backup-repo-feedback" class="form-feedback" data-form-feedback role="alert" hidden></p>
+        <div class="ui-form-grid">
+          <label class="ui-field">仓库名称
+            <input class="ui-input" id="backup-repo-name" name="name" required maxlength="64" autocomplete="off" spellcheck="false" placeholder="主存储 MinIO">
+          </label>
+          <label class="ui-field">仓库标识（ID）
+            <input class="ui-input" id="backup-repo-id" name="id" required maxlength="48" autocomplete="off" spellcheck="false" placeholder="primary-minio" pattern="^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$">
+          </label>
+          <label class="ui-field ui-field--full">S3 端点 URL
+            <input class="ui-input" id="backup-repo-endpoint" name="endpoint" type="url" required autocomplete="off" spellcheck="false" placeholder="https://s3.example.com 或 http://192.168.1.10:9000">
+          </label>
+          <div id="backup-repo-http-warning" class="backup-http-warning ui-field--full" role="note" hidden>
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+            <p>当前使用 <code>http://</code> 明文连接，备份归档与请求将不经 TLS 加密传输，仅建议在可信内网环境使用。</p>
+          </div>
+          <label class="ui-field">Bucket
+            <input class="ui-input" id="backup-repo-bucket" name="bucket" required maxlength="63" autocomplete="off" spellcheck="false" placeholder="docker-backups">
+          </label>
+          <label class="ui-field">Region（可选）
+            <input class="ui-input" id="backup-repo-region" name="region" maxlength="64" autocomplete="off" spellcheck="false" placeholder="留空自动 / us-east-1">
+          </label>
+          <label class="ui-field ui-field--full">对象前缀（可选）
+            <input class="ui-input" id="backup-repo-prefix" name="prefix" maxlength="128" autocomplete="off" spellcheck="false" placeholder="docker-app">
+          </label>
+          <label class="ui-field">
+            <span id="backup-repo-ak-label">Access Key ID</span>
+            <input class="ui-input" id="backup-repo-ak" name="access_key_id" type="password" autocomplete="new-password" spellcheck="false" placeholder="填写 Access Key">
+          </label>
+          <label class="ui-field">
+            <span id="backup-repo-sk-label">Secret Access Key</span>
+            <input class="ui-input" id="backup-repo-sk" name="secret_access_key" type="password" autocomplete="new-password" spellcheck="false" placeholder="填写 Secret Key">
+          </label>
+          <p id="backup-repo-creds-hint" class="hint ui-field--full">凭证写入宿主受管 Secret 存储，绝不明文落盘或回显。</p>
+          <label id="backup-repo-test-agent-wrap" class="ui-field ui-field--full" hidden>测试连接节点
+            <select class="ui-select" id="backup-repo-test-agent" name="test_agent_id"></select>
+          </label>
+          <label class="inline-check ui-field--full"><input id="backup-repo-default" name="is_default" type="checkbox"> 设为默认备份仓库</label>
+        </div>
+        <p id="backup-repo-test-result" class="backup-test-result" role="status" hidden></p>
+      </div>
+      <div class="ui-dialog__footer backup-repo-footer">
+        <button type="button" class="ui-btn ui-btn--secondary" id="backup-repo-test">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-pulse"></use></svg><span>测试连接</span>
+        </button>
+        <span class="ui-spacer"></span>
+        <button type="button" class="ui-btn ui-btn--secondary" id="backup-repo-cancel">取消</button>
+        <button type="submit" class="ui-btn" id="backup-repo-submit">保存仓库</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="restore-dialog" class="ui-dialog restore-dialog" aria-labelledby="restore-title">
-    <form method="dialog" id="restore-form" class="files-dialog-form">
+    <form id="restore-form" class="files-dialog-form" novalidate>
       <div class="ui-dialog__head">
         <div>
           <p class="section-kicker">BACKUP RESTORE</p>
@@ -747,14 +912,27 @@
         </div>
       </div>
       <div class="ui-dialog__body">
-        <label class="ui-field">目标 Agent
-          <select class="ui-select" id="restore-agent" name="agent"></select>
+        <p id="restore-feedback" class="form-feedback" data-form-feedback role="alert" hidden></p>
+        <dl id="restore-summary" class="restore-summary"></dl>
+        <label class="ui-field">目标节点（在线就绪节点，支持空节点跨节点恢复）
+          <select class="ui-select" id="restore-agent" name="target_agent_id"></select>
         </label>
-        <p class="hint">恢复会在目标 Agent 上重建工作区与数据卷并启动应用。覆盖同名应用需要再次确认。</p>
+        <p id="restore-agent-hint" class="hint"></p>
+        <p id="restore-fresh-note" class="restore-fresh-note" hidden>该应用当前不存在，将直接在目标节点上重建工作区、恢复命名卷并启动应用。</p>
+        <div id="restore-overwrite-box" class="restore-overwrite-box" hidden>
+          <div class="restore-overwrite-box__head">
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+            <strong>覆盖现有同名应用</strong>
+          </div>
+          <p id="restore-overwrite-desc" class="restore-overwrite-box__desc"></p>
+          <label class="ui-field">输入应用 ID 确认覆盖
+            <input class="ui-input" id="restore-confirm-input" name="confirm" autocomplete="off" spellcheck="false" placeholder="输入应用 ID">
+          </label>
+        </div>
       </div>
       <div class="ui-dialog__footer dialog-actions">
-        <button type="submit" value="cancel" class="ui-btn ui-btn--secondary" id="restore-cancel">取消</button>
-        <button type="submit" value="ok" class="ui-btn" id="restore-confirm">继续</button>
+        <button type="button" class="ui-btn ui-btn--secondary" id="restore-cancel">取消</button>
+        <button type="submit" class="ui-btn" id="restore-confirm">开始恢复</button>
       </div>
     </form>
   </dialog>

@@ -3998,31 +3998,49 @@ func assertFilesManagerPage(t *testing.T) {
 		t.Fatal("files template is missing")
 	}
 	template := html[templateStart:]
+	if end := strings.Index(template, "</template>"); end > 0 {
+		template = template[:end+len("</template>")]
+	}
+	mountsStart := strings.Index(template, `id="files-mounts"`)
 	toolbarStart := strings.Index(template, `class="files-toolbar"`)
-	selectionStart := strings.Index(template, `id="files-selection"`)
+	transfersStart := strings.Index(template, `id="files-transfers"`)
 	listStart := strings.Index(template, `id="files-list"`)
 	editorStart := strings.Index(template, `id="files-editor"`)
-	if toolbarStart < 0 || selectionStart < 0 || listStart < 0 || editorStart < 0 || !(toolbarStart < selectionStart && selectionStart < listStart && listStart < editorStart) {
-		t.Fatal("files create toolbar is not separate from selection actions and the current directory list")
+	if mountsStart < 0 || toolbarStart < 0 || transfersStart < 0 || listStart < 0 || editorStart < 0 ||
+		!(mountsStart < toolbarStart && toolbarStart < transfersStart && transfersStart < listStart && listStart < editorStart) {
+		t.Fatal("files mounts/toolbar/transfers/list/editor layout order is invalid")
 	}
-	createToolbar := template[toolbarStart:selectionStart]
-	if strings.Contains(createToolbar, `id="files-edit"`) || strings.Contains(createToolbar, `id="files-download"`) || strings.Contains(createToolbar, `id="files-delete"`) {
-		t.Fatal("file toolbar still puts 编辑/下载/删除 next to blank mkdir/new-file inputs")
+	if strings.Contains(template, `id="files-selection"`) {
+		t.Fatal("legacy intermediate files-selection bar should be removed in favor of direct-click and inline row actions")
 	}
-	selection := template[selectionStart:listStart]
-	for _, want := range []string{`id="files-selected"`, `id="files-edit"`, `id="files-download"`, `id="files-delete"`} {
-		if !strings.Contains(selection, want) {
-			t.Fatalf("selection actions missing %q", want)
+	for _, want := range []string{
+		`id="files-breadcrumb"`,
+		`aria-label="工作区路径"`,
+		`id="files-up"`,
+		"上一级",
+		`id="files-search"`,
+		`id="files-mkdir"`,
+		`id="files-new-text"`,
+		`id="files-upload"`,
+		`multiple`,
+		`id="files-drop-overlay"`,
+		`<dialog id="files-mkdir-dialog" class="ui-dialog files-dialog"`,
+		`id="files-new-dialog"`,
+		`id="files-rename-dialog"`,
+		`id="files-editor-expand"`,
+		`id="files-editor-download"`,
+		`id="files-editor-close"`,
+		`id="files-text-pane"`,
+		`id="files-binary-card"`,
+		`id="files-binary-download"`,
+		`id="files-binary-replace"`,
+		`id="files-binary-rename"`,
+		`id="files-binary-delete"`,
+		`id="files-save"`,
+	} {
+		if !strings.Contains(template, want) {
+			t.Fatalf("files template missing %q", want)
 		}
-	}
-	if !strings.Contains(template, `id="files-breadcrumb"`) || !strings.Contains(template, `aria-label="工作区路径"`) {
-		t.Fatal("files browser is missing a path breadcrumb")
-	}
-	if !strings.Contains(template, `id="files-up"`) || !strings.Contains(template, "上一级") {
-		t.Fatal("files breadcrumb is missing 上一级")
-	}
-	if !strings.Contains(template, `id="files-editor-close"`) || !strings.Contains(template, "关闭") {
-		t.Fatal("text editor is missing a close control")
 	}
 
 	parentStart := strings.Index(js, "const parentWorkspacePath = (path) => {")
@@ -4054,32 +4072,27 @@ func assertFilesManagerPage(t *testing.T) {
 		t.Fatal("上一级 does not open the parent workspace directory")
 	}
 
-	loadStart := strings.Index(js, "const loadList = async (path) => {")
-	loadEnd := strings.Index(js, "const requestList = async (path) => {")
-	if loadStart < 0 || loadEnd <= loadStart {
-		t.Fatal("loadList is missing")
+	renderEntriesStart := strings.Index(js, "const renderEntries = () => {")
+	renderEntriesEnd := strings.Index(js, "const loadList = async (path, options = {}) => {")
+	if renderEntriesStart < 0 || renderEntriesEnd <= renderEntriesStart {
+		t.Fatal("renderEntries is missing")
 	}
-	loadFn := js[loadStart:loadEnd]
-	if !strings.Contains(loadFn, "if (!entryPath) return;") {
-		t.Fatal("file list does not skip non-relative paths")
-	}
-	if strings.Contains(loadFn, `textContent = "编辑"`) || strings.Contains(loadFn, `textContent = "下载"`) || strings.Contains(loadFn, `textContent = "删除"`) {
-		t.Fatal("file list still repeats edit/download/delete on every row")
-	}
-	if !strings.Contains(loadFn, "selectEntry(entryPath") {
-		t.Fatal("clicking a file no longer selects without reading")
-	}
-	if strings.Contains(loadFn, "openFile(") {
-		t.Fatal("selecting a file still reads and opens the editor")
-	}
-	if !strings.Contains(loadFn, "if (entry.dir) requestList(entryPath)") {
-		t.Fatal("directories cannot be opened from the current listing")
-	}
-	if !strings.Contains(loadFn, "openEntry(entryPath") {
-		t.Fatal("file rows do not route a picked file through the editor guard")
+	renderEntriesFn := js[renderEntriesStart:renderEntriesEnd]
+	for _, want := range []string{
+		"if (!entryPath) return;",
+		"if (entry.dir) requestList(entryPath)",
+		"openEntry(entryPath",
+		`dataset.fileAction = "rename"`,
+		`dataset.fileAction = "download"`,
+		`dataset.fileAction = "delete"`,
+		"entry.mod_time",
+	} {
+		if !strings.Contains(renderEntriesFn, want) {
+			t.Fatalf("renderEntries missing %q", want)
+		}
 	}
 
-	// R6: the editor owns the path it opened, so switching files while editing
+	// The editor owns the path it opened, so switching files while editing
 	// never writes one file's draft into another path.
 	if !strings.Contains(js, `let editorPath = "";`) {
 		t.Fatal("the files editor does not record the path it opened")
@@ -4116,8 +4129,8 @@ func assertFilesManagerPage(t *testing.T) {
 		t.Fatal("hideEditor leaves the files section or resets the current path")
 	}
 
-	showStart := strings.Index(js, "const showEditor = (path, name, content) => {")
-	showEnd := strings.Index(js, "const renderBreadcrumb = () => {")
+	showStart := strings.Index(js, "const showEditor = (path, name, content, meta = {}) => {")
+	showEnd := strings.Index(js, "const renderMounts = () => {")
 	if showStart < 0 || showEnd <= showStart {
 		t.Fatal("showEditor is missing")
 	}
@@ -4136,7 +4149,7 @@ func assertFilesManagerPage(t *testing.T) {
 		t.Fatal("files editor close handler is missing")
 	}
 	closeFn := closeRest[:closeEnd]
-	if !strings.Contains(closeFn, "confirmLeave") || !strings.Contains(closeFn, "browser.hidden = false") || !strings.Contains(closeFn, "loadList(currentPath)") {
+	if !strings.Contains(closeFn, "confirmLeave") || !strings.Contains(closeFn, "browser.hidden = false") || !strings.Contains(closeFn, "loadList(currentPath") {
 		t.Fatal("closing the editor does not stay on the current files directory")
 	}
 	if strings.Contains(closeFn, "leaveDetail") || strings.Contains(closeFn, "setDetailSection") {
@@ -4144,16 +4157,23 @@ func assertFilesManagerPage(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"请先选择一个文件再编辑",
-		"请先选择一个文件再下载",
-		"请先选择要删除的文件或目录",
-		"syncSelectionActions",
 		"relativeWorkspacePath",
-		`id="files-edit"`,
 		"openFile(",
+		"showBinaryCard(",
+		"downloadWorkspaceFile",
+		"/files/download",
+		`action: "rename"`,
+		`action: "upload-init"`,
+		`action: "upload-chunk"`,
+		`action: "upload-commit"`,
+		`action: "upload-abort"`,
+		"MAX_WORKSPACE_BINARY_BYTES",
+		"files-mkdir-dialog",
+		"files-new-dialog",
+		"files-rename-dialog",
 	} {
 		if !strings.Contains(html+js, want) {
-			t.Fatalf("selection-based files manager missing %q", want)
+			t.Fatalf("redesigned files manager missing %q", want)
 		}
 	}
 
@@ -4166,35 +4186,8 @@ func assertFilesManagerPage(t *testing.T) {
 	if !strings.Contains(setBusyFn, `node.disabled = node.dataset.beforeBusy === "true"`) {
 		t.Fatal("setBusy(false) must restore controls that were already disabled")
 	}
-	if !strings.Contains(setBusyFn, "if (!next) syncSelectionActions()") {
-		t.Fatal("setBusy(false) does not restore selection-based disabled flags")
-	}
 	if !strings.Contains(setBusyFn, "node.disabled = true") {
 		t.Fatal("setBusy no longer toggles workspace controls")
-	}
-
-	syncBodyStart := strings.Index(js, "const hasFile = selectionCurrent() && Boolean(selectedPath) && !selectedDir;")
-	if syncBodyStart < 0 {
-		t.Fatal("syncSelectionActions is missing")
-	}
-	syncBody := js[syncBodyStart:]
-	if end := strings.Index(syncBody, "};"); end > 0 {
-		syncBody = syncBody[:end]
-	}
-	if !strings.Contains(syncBody, "editBtn.disabled = busy || !hasFile") || !strings.Contains(syncBody, "downloadBtn.disabled = busy || !hasFile") || !strings.Contains(syncBody, "deleteBtn.disabled = busy || !hasTarget") {
-		t.Fatal("syncSelectionActions no longer disables edit/download/delete when nothing is selected")
-	}
-	if !strings.Contains(js, `let selectedPath = "";`) {
-		t.Fatal("files manager does not start with no file selected")
-	}
-	for _, markup := range []string{
-		`id="files-edit" type="button" class="ui-btn ui-btn--secondary ui-btn--sm" disabled`,
-		`id="files-download" type="button" class="ui-btn ui-btn--secondary ui-btn--sm" disabled`,
-		`id="files-delete" type="button" class="ui-btn ui-btn--danger-soft ui-btn--sm" disabled`,
-	} {
-		if !strings.Contains(template, markup) {
-			t.Fatalf("selection action is not disabled before a file is selected: %s", markup)
-		}
 	}
 
 	mkdirStart := strings.Index(js, "if (mkdirBtn) {")
@@ -4206,26 +4199,11 @@ func assertFilesManagerPage(t *testing.T) {
 	if !strings.Contains(mkdirFn, "openNamedDialog") && !strings.Contains(js, "showModal") {
 		t.Fatal("new directory is not opened from a dialog")
 	}
-	mkdirPost := strings.Index(js, `action: "mkdir"`)
-	if mkdirPost < 0 {
+	if !strings.Contains(js, `action: "mkdir"`) {
 		t.Fatal("mkdir does not write a workspace directory")
 	}
-	mkdirWindow := mkdirFn
-	if !strings.Contains(mkdirWindow, "setBusy(true)") || !strings.Contains(mkdirWindow, "setBusy(false)") {
+	if !strings.Contains(mkdirFn, "setBusy(true)") || !strings.Contains(mkdirFn, "setBusy(false)") {
 		t.Fatal("mkdir does not go through setBusy")
-	}
-	if !strings.Contains(js, "files-new-dialog") || !strings.Contains(js, "files-mkdir-dialog") {
-		t.Fatal("new file/directory dialogs are missing")
-	}
-
-	uploadStart := strings.Index(js, "if (uploadBtn && uploadInput) {")
-	uploadEnd := strings.Index(js, "if (downloadBtn) {")
-	if uploadStart < 0 || uploadEnd <= uploadStart {
-		t.Fatal("upload handler is missing")
-	}
-	uploadFn := js[uploadStart:uploadEnd]
-	if !strings.Contains(uploadFn, "setBusy(true)") || !strings.Contains(uploadFn, "setBusy(false)") {
-		t.Fatal("upload does not go through setBusy")
 	}
 
 	runStart := strings.Index(js, "const runAppAction = async (app, action) => {")
@@ -4243,19 +4221,13 @@ func assertFilesManagerPage(t *testing.T) {
 	if strings.Contains(js, "/mnt/data/komga") {
 		t.Fatal("files UI lists an absolute host mount")
 	}
-	for _, want := range []string{".files-breadcrumb", ".files-path", ".files-selection", ".files-browser", `li[aria-selected="true"]`} {
+	for _, want := range []string{".files-mounts", ".files-breadcrumb", ".files-path", ".files-browser", ".files-transfers", ".files-binary-card", `li[aria-selected="true"]`} {
 		if !strings.Contains(style, want) {
 			t.Fatalf("stylesheet missing files-manager rule %q", want)
 		}
 	}
 	if !strings.Contains(cssRule(style, `.files-list li[aria-selected="true"]`), "var(--ui-primary") {
 		t.Fatal("selected file row does not use theme variables")
-	}
-	if strings.Contains(cssRule(style, ".files-toolbar"), "flex-wrap: wrap") || strings.Contains(cssRule(style, ".files-toolbar label"), "flex: 1 1") {
-		t.Fatal("files toolbar is still a wrapping junk drawer of fields")
-	}
-	if !strings.Contains(cssRule(style, ".files-selection"), "flex-wrap: nowrap") {
-		t.Fatal("selection toolbar is not a contextual action row")
 	}
 	if !strings.Contains(cssRule(style, ".files-path"), "var(--ui-sunken)") || !strings.Contains(cssRule(style, ".files-browser"), "var(--ui-surface)") {
 		t.Fatal("file browser chrome does not keep theme variables")
@@ -4286,6 +4258,9 @@ func TestPageWorkspaceFiles(t *testing.T) {
 	if appID, action, ok := parseAppAPIPath("/api/apps/media/files"); !ok || appID != "media" || action != "files" {
 		t.Fatalf("parseAppAPIPath files = %q %q %t", appID, action, ok)
 	}
+	if appID, action, ok := parseAppAPIPath("/api/apps/media/files/download"); !ok || appID != "media" || action != "files/download" {
+		t.Fatalf("parseAppAPIPath files/download = %q %q %t", appID, action, ok)
+	}
 	page := httptest.NewRecorder()
 	newUIController(t).ServeHTTP(page, uiRequest(http.MethodGet, "/", ""))
 	html := page.Body.String()
@@ -4295,25 +4270,25 @@ func TestPageWorkspaceFiles(t *testing.T) {
 	combined := html + script
 	for _, token := range []string{
 		`id="app-files"`,
+		`id="files-mounts"`,
 		`id="files-breadcrumb"`,
 		`id="files-up"`,
 		"上一级",
-		`id="files-selection"`,
-		`id="files-selected"`,
+		`id="files-search"`,
 		`id="files-list"`,
 		`id="files-mkdir"`,
 		`id="files-upload"`,
-		`id="files-download"`,
+		`id="files-transfers"`,
 		`id="files-editor"`,
 		`id="files-editor-close"`,
-		`id="files-delete"`,
+		`id="files-binary-card"`,
+		`id="files-rename-dialog"`,
 		`id="files-save"`,
-		`id="files-edit"`,
 		`id="files-new-text"`,
 		"目录名称",
 		"新建文本文件",
-		"编辑",
 		"/files",
+		"/files/download",
 		"postAppFiles",
 		"relativeWorkspacePath",
 		"parentWorkspacePath",
@@ -4328,6 +4303,77 @@ func TestPageWorkspaceFiles(t *testing.T) {
 	}
 	if strings.Contains(script, "/mnt/data/komga") {
 		t.Fatal("files UI lists an absolute host mount")
+	}
+}
+
+func TestAppUIBackupCenterAndS3PoolContract(t *testing.T) {
+	t.Parallel()
+	htmlBytes, err := appUIAssets.ReadFile("assets/ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scriptBytes, err := appUIAssets.ReadFile("assets/ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cssBytes, err := appUIAssets.ReadFile("assets/ui/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(htmlBytes)
+	js := string(scriptBytes)
+	css := string(cssBytes)
+
+	for _, want := range []string{
+		`id="backup-center-toggle"`,
+		`id="backup-center-view"`,
+		`id="backup-tab-snapshots"`,
+		`id="backup-tab-repos"`,
+		`id="backup-repo-dialog"`,
+		`id="backup-repo-http-warning"`,
+		`id="backup-repo-test"`,
+		`id="restore-dialog"`,
+		`id="restore-overwrite-box"`,
+		`id="restore-confirm-input"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html missing backup redesign hook %q", want)
+		}
+	}
+	for _, want := range []string{
+		`api/backup/center`,
+		`api/backup/repositories`,
+		`api/backup/repositories/test`,
+		`/sync`,
+		`api/backup/run`,
+		`api/backup/restore`,
+		`api/backup/delete`,
+		`backup_scope`,
+		`plaintext_http`,
+		`app_exists`,
+		`openBackupCenter`,
+		`openRestoreDialog`,
+		`openBackupRepoDialog`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("app.js missing backup redesign API/handler %q", want)
+		}
+	}
+	// Legacy node-backup and single-slot settings must be completely absent from UI assets.
+	combined := html + "\n" + js + "\n" + css
+	for _, forbidden := range []string{
+		"backup-settings-form",
+		"api/backup-settings",
+		"node_enabled",
+		"managed_agents",
+		"/backup-run",
+		"/backup-restore",
+		"/backup-delete",
+		"backup-node-toggle",
+	} {
+		if strings.Contains(combined, forbidden) {
+			t.Fatalf("UI assets still contain legacy node-backup/single-slot token %q", forbidden)
+		}
 	}
 }
 
@@ -4546,7 +4592,8 @@ func TestAppUIListDetailFilesLogsAndConfirm(t *testing.T) {
 		"Compose",
 		"HTTP 入口",
 		"新建文本文件",
-		`id="files-edit"`,
+		`id="files-mounts"`,
+		`id="files-rename-dialog"`,
 		"自动刷新",
 		`id="compose-form"`,
 		`id="create-cancel"`,
@@ -4630,14 +4677,11 @@ func TestAppUIListDetailFilesLogsAndConfirm(t *testing.T) {
 	if strings.Contains(js, "openCreate(app)") || strings.Contains(js, `loadLogs.textContent = "查看日志"`) {
 		t.Fatal("list still opens the deploy form for existing apps or gates logs behind 查看日志")
 	}
-	if strings.Contains(js, "else openFile(") {
-		t.Fatal("selecting a file still reads and opens the editor")
+	if !strings.Contains(js, "openFile(") || !strings.Contains(html, `id="files-rename-dialog"`) {
+		t.Fatal("workspace files are missing direct open or rename support")
 	}
-	if !strings.Contains(js, "openFile(") || !strings.Contains(html, `id="files-edit"`) {
-		t.Fatal("workspace files are missing an explicit edit entry")
-	}
-	if !strings.Contains(js, "selectEntry(entryPath") {
-		t.Fatal("clicking a file no longer selects without reading")
+	if !strings.Contains(js, "openEntry(entryPath") {
+		t.Fatal("clicking a file does not route through openEntry")
 	}
 	if !strings.Contains(js, "改动尚未保存") || !strings.Contains(js, "取消则保留输入和当前位置") || !strings.Contains(js, `confirmDiscardDrafts(["file"])`) {
 		t.Fatal("unsaved editor leave confirmation is missing")
@@ -4788,14 +4832,17 @@ func TestAppUIListDetailFilesLogsAndConfirm(t *testing.T) {
 			t.Fatalf("cleanup result copy missing %q", want)
 		}
 	}
-	// Backup panel: a detail section with a restore dialog carrying a target
-	// agent select, confirm-gated delete/restore, and host-injected
-	// destination settings.
+	// Backup Center & App Backup Tab: top-level Backup Center with global S3
+	// repository pool, Compose backup scope preview, single-layer restore
+	// dialog with inline overwrite confirm, and confirm-gated delete.
 	if !strings.Contains(html, `data-section="backup"`) || !strings.Contains(html, `id="detail-backup"`) {
 		t.Fatal("detail page is missing the backup section")
 	}
-	if !strings.Contains(html, `id="restore-dialog"`) || !strings.Contains(html, `id="restore-agent"`) {
-		t.Fatal("restore dialog with a target agent select is missing")
+	if !strings.Contains(html, `id="backup-center-toggle"`) || !strings.Contains(html, `id="backup-center-view"`) {
+		t.Fatal("page is missing the top-level Backup Center view")
+	}
+	if !strings.Contains(html, `id="restore-dialog"`) || !strings.Contains(html, `id="restore-agent"`) || !strings.Contains(html, `id="restore-overwrite-box"`) {
+		t.Fatal("unified restore dialog with target agent select and inline overwrite confirm is missing")
 	}
 	backupStart := strings.Index(js, "const renderBackup = (app) => {")
 	backupEnd := strings.Index(js, "const fillLogServices = (app) => {")
@@ -4803,32 +4850,31 @@ func TestAppUIListDetailFilesLogsAndConfirm(t *testing.T) {
 		t.Fatal("renderBackup is missing")
 	}
 	backupFn := js[backupStart:backupEnd]
-	for _, want := range []string{"backup-run", "backup-delete", "backup-restore", "api/backup-settings", "destination_label"} {
+	for _, want := range []string{"api/backup/center", "api/backup/repositories", "api/backup/run", "api/backup/restore", "api/backup/delete", "renderBackupScopeCard"} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("backup panel missing %q wiring", want)
 		}
 	}
-	for _, fn := range []string{"const runBackupRestore", "const runBackupDelete"} {
-		start := strings.Index(js, fn)
-		if start < 0 {
-			t.Fatalf("%s is missing", fn)
-		}
-		body := js[start : start+4000]
-		ask := strings.Index(body, "askConfirm")
-		dispatch := strings.Index(body, "sendPluginJSON")
-		if ask < 0 || dispatch < 0 || dispatch < ask {
-			t.Fatalf("%s does not confirm before dispatching", fn)
-		}
+	if !strings.Contains(backupFn, "renderBackupScopeCard(app.backup_scope") {
+		t.Fatal("app backup tab does not render Compose backup_scope preview")
 	}
-	if !strings.Contains(js, "confirm: app.id,\n      record: record.id") && !strings.Contains(js, "record: record.id, target_agent: agentID, confirm: app.id") && !strings.Contains(js, "record: record.id, confirm: app.id") {
-		t.Fatal("backup actions do not carry the server-side confirm token")
+	if strings.Contains(backupFn, "node_enabled") || strings.Contains(backupFn, "backup-settings-form") {
+		t.Fatal("app backup tab still embeds legacy node-backup or global settings form")
 	}
-	// Node-destination entries (target agent choice, node option) render only
-	// while the destination is enabled; the default keeps them out.
-	if !strings.Contains(backupFn, "settings.node_enabled") {
-		t.Fatal("backup panel does not gate node entries on the destination switch")
+	delStart := strings.Index(js, "const runBackupDelete")
+	if delStart < 0 {
+		t.Fatal("runBackupDelete is missing")
 	}
-	for _, want := range []string{".backup-run-form", ".backup-list", ".backup-settings-form", ".backup-node-toggle"} {
+	delBody := js[delStart : delStart+2500]
+	delAsk := strings.Index(delBody, "askConfirm")
+	delDispatch := strings.Index(delBody, "sendPluginJSON")
+	if delAsk < 0 || delDispatch < 0 || delDispatch < delAsk {
+		t.Fatal("runBackupDelete does not confirm before dispatching")
+	}
+	if !strings.Contains(delBody, "confirm: record.app_id") {
+		t.Fatal("runBackupDelete does not carry the server-side confirm token")
+	}
+	for _, want := range []string{".backup-center-region", ".backup-repo-grid", ".backup-scope-card", ".backup-run-form", ".backup-list", ".restore-overwrite-box"} {
 		if !strings.Contains(style, want) {
 			t.Fatalf("stylesheet missing backup rule %q", want)
 		}
@@ -4840,7 +4886,7 @@ func TestAppUIListDetailFilesLogsAndConfirm(t *testing.T) {
 			t.Fatalf("management page grew %q copy", forbidden)
 		}
 	}
-	for _, want := range []string{".app-card", ".detail-nav", ".logs-terminal", ".files-browser", ".files-breadcrumb", ".files-path", ".files-selection", `li[aria-selected="true"]`, "--ui-focus-ring", ".detail-head", ".http-rule-open", ".create-templates", ".ui-page", ".ui-tab"} {
+	for _, want := range []string{".app-card", ".detail-nav", ".logs-terminal", ".files-browser", ".files-breadcrumb", ".files-path", ".files-mounts", ".files-transfers", ".files-row-actions", ".files-binary-card", `li[aria-selected="true"]`, "--ui-focus-ring", ".detail-head", ".http-rule-open", ".create-templates", ".ui-page", ".ui-tab"} {
 		if !strings.Contains(style, want) {
 			t.Fatalf("stylesheet missing workspace rule %q", want)
 		}
