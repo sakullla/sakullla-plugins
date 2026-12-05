@@ -2307,8 +2307,8 @@ func projectAppView(app App, running bool, deployment Deployment, latestDigest s
 }
 
 func appLifecycleStatus(running, unhealthy bool, deployment Deployment) AppStatus {
-	if deployment.Phase != "" && deployment.Phase != PhaseActive {
-		return AppStatusPublishing
+	if status := deployment.publicationStatus(); status != "" {
+		return status
 	}
 	if unhealthy {
 		return AppStatusUnhealthy
@@ -2329,6 +2329,9 @@ func appImageUpdateAvailable(deployment Deployment, latestDigest string) bool {
 
 func appViewActions(status, notice string, deployment Deployment) []OpsAction {
 	configure := OpsAction{ID: OpsActionConfigure, Label: OpsConfigEntry}
+	if deployment.Phase != "" && deployment.Phase != PhaseActive {
+		return []OpsAction{configure}
+	}
 	var actions []OpsAction
 	switch status {
 	case OpsStatusRunning:

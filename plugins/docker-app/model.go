@@ -19,7 +19,7 @@ import (
 
 const (
 	PluginID                 = "docker-app"
-	PluginVersion            = "0.1.70"
+	PluginVersion            = "0.1.71"
 	DeclaredResourceGroupRef = "resource-group/docker-app"
 	MaxApps                  = 128
 	MaxDiscoveries           = 512
@@ -77,6 +77,7 @@ type App struct {
 	WorkDir            string              `json:"-"`
 	Env                string              `json:"env,omitempty"`
 	observationService string
+	restoredGeneration string // catalog generation before the host rebound this app
 }
 
 func (app App) Validate() error {

@@ -101,7 +101,10 @@ func composeJSONOutput(output []byte) []byte {
 
 func (r Rollout) composeRecoveryService(app App, deployment Deployment) string {
 	if _, ok := r.Executor.(composeImageInspector); !ok || deployment.PriorDigest == "" ||
-		(deployment.Generation != "" && deployment.Generation != app.Generation) {
+		deployment.AppID != app.ID || deployment.AgentID != app.AgentID {
+		return ""
+	}
+	if deployment.Generation != "" && deployment.Generation != app.Generation && deployment.Generation != app.restoredGeneration {
 		return ""
 	}
 	// Previously installed versions used the Compose project name as the

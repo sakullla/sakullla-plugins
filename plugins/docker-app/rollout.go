@@ -252,9 +252,20 @@ func ProjectUpdate(policy UpdatePolicy, currentDigest, latestDigest string) Roll
 	return RolloutNotice{UpdateAvailable: true, Digest: latestDigest}
 }
 
+func (d Deployment) publicationStatus() AppStatus {
+	if d.Phase == "" || d.Phase == PhaseActive {
+		return ""
+	}
+	if (d.Phase == PhaseCleanupPending || d.Phase == PhaseRouteReconcile) && d.LastFailure != "" &&
+		(d.Lease == "" || !d.LeaseUntil.After(time.Now())) {
+		return AppStatusUnhealthy
+	}
+	return AppStatusPublishing
+}
+
 func ProjectManagedStatus(running, unhealthy bool, deployment Deployment, policy UpdatePolicy, latestDigest string) AppStatus {
-	if deployment.Phase != "" && deployment.Phase != PhaseActive {
-		return AppStatusPublishing
+	if status := deployment.publicationStatus(); status != "" {
+		return status
 	}
 	if unhealthy {
 		return AppStatusUnhealthy

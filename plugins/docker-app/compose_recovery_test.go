@@ -147,6 +147,47 @@ func TestExpiredLegacyComposePublicationCompletesFromRunningImage(t *testing.T) 
 	}
 }
 
+func TestComposeRecoveryAfterCatalogGenerationRebind(t *testing.T) {
+	app := App{ID: "sample", AgentID: "agent-1", Generation: "previous-generation",
+		Compose: "services:\n  web:\n    image: example/web:latest\n  helper:\n    image: example/helper:1\n"}
+	digest := "sha256:" + strings.Repeat("a", 64)
+	executor := &composeRecoveryExecutor{observed: "example/web:latest@" + digest}
+	store := NewDeploymentStore()
+	pending := Deployment{AppID: app.ID, AgentID: app.AgentID, Generation: app.Generation,
+		Phase: PhaseCleanupPending, LastFailure: "failed", PendingInstance: app.ID,
+		Image: "example/web:latest", PriorImage: "example/web:latest", ImageDigest: digest, PriorDigest: "sha256:" + strings.Repeat("b", 64)}
+	store.Put(pending)
+	controller := newUIControllerWithOptions(t, uiControllerOptions{
+		appState: &uiMemoryAppState{apps: []App{app}, found: true}, rollout: executor, deployments: store,
+	})
+	restored := controller.Apps()[0]
+	if restored.Generation == app.Generation {
+		t.Fatal("expected the restored catalog to be bound to the new generation")
+	}
+	for _, mutate := range []func(*Deployment){
+		func(d *Deployment) { d.Generation = "unrelated" },
+		func(d *Deployment) { d.AgentID = "another-node" },
+		func(d *Deployment) { d.AppID = "another-project" },
+	} {
+		other := pending
+		mutate(&other)
+		if service := controller.uiRollout.composeRecoveryService(restored, other); service != "" {
+			t.Fatalf("unrelated record selected service %q", service)
+		}
+	}
+	view := projectAppView(restored, true, pending, "", nil, nil)
+	if view.Status != OpsStatusUnhealthy || len(view.Actions) != 1 || view.Actions[0].ID != OpsActionConfigure {
+		t.Fatalf("failed release view: status=%q actions=%v", view.Status, view.Actions)
+	}
+	if err := controller.reconcileAppUpdate(t.Context(), app.ID); err != nil {
+		t.Fatal(err)
+	}
+	active, _ := store.Get(app.ID)
+	if active.Phase != PhaseActive || active.Generation != restored.Generation || active.Service != "web" || len(executor.calls) != 0 {
+		t.Fatalf("recovered state=%+v Docker calls=%v", active, executor.calls)
+	}
+}
+
 func TestComposeRollbackUsesHistoryServiceAndItsRunningDigest(t *testing.T) {
 	old := "sha256:" + strings.Repeat("a", 64)
 	running := "sha256:" + strings.Repeat("b", 64)

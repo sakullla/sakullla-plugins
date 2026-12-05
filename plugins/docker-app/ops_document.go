@@ -125,6 +125,10 @@ func ProjectOpsDocumentFromRuntime(app App, running, unhealthy bool, deployment 
 	status := ProjectManagedStatus(running, unhealthy, deployment, policy, latestDigest)
 	document := ProjectOpsDocument(app, status)
 	document.Version = displayImageVersion(app.Image, deployment.ImageDigest)
+	if deployment.Phase != "" && deployment.Phase != PhaseActive {
+		document.Actions = opsActions(AppStatusPublishing)
+		return document
+	}
 	if canRollback(deployment) && document.Status != OpsStatusPublishing {
 		document.Actions = append(document.Actions, OpsAction{ID: OpsActionRollback, Label: "回滚"})
 	}
