@@ -50,6 +50,7 @@ type RouteRule struct {
 	Classification pluginsdk.DatasetClassification `json:"classification"`
 	Action         string                          `json:"action"`
 	UpstreamID     string                          `json:"upstream_id,omitempty"`
+	Disabled       bool                            `json:"disabled,omitempty"`
 }
 
 type RoutingConfiguration struct {
@@ -217,6 +218,7 @@ type RouteStatus struct {
 	Action         string `json:"action"`
 	Exit           string `json:"exit,omitempty"`
 	DomainSource   string `json:"domain_source"`
+	Disabled       bool   `json:"disabled,omitempty"`
 	Failure        string `json:"failure,omitempty"`
 }
 
@@ -232,6 +234,18 @@ func (snapshot *routeSnapshot) statuses() []RouteStatus {
 	}
 	result := make([]RouteStatus, 0, len(snapshot.configuration.Rules))
 	for _, rule := range snapshot.configuration.Rules {
+		if rule.Disabled {
+			result = append(result, RouteStatus{
+				RuleID:         rule.ID,
+				SourceID:       rule.SourceID,
+				Classification: rule.Classification.Name,
+				Action:         rule.Action,
+				Exit:           "disabled",
+				DomainSource:   "none",
+				Disabled:       true,
+			})
+			continue
+		}
 		status := RouteStatus{RuleID: rule.ID, SourceID: rule.SourceID, Classification: rule.Classification.Name, Action: rule.Action, Exit: rule.Action, DomainSource: "none"}
 		if rule.Action == RouteUpstream {
 			status.Exit = rule.UpstreamID
@@ -255,13 +269,23 @@ func prepareRouteSnapshot(ctx context.Context, configuration RoutingConfiguratio
 		return nil, err
 	}
 	snapshot := &routeSnapshot{configuration: cloneRouting(configuration), references: map[string]pluginsdk.DatasetReference{}, datasets: client}
-	if len(configuration.Rules) == 0 {
+	hasEnabledRule := false
+	for _, rule := range configuration.Rules {
+		if !rule.Disabled {
+			hasEnabledRule = true
+			break
+		}
+	}
+	if !hasEnabledRule {
 		return snapshot, nil
 	}
 	if client == nil {
 		return nil, ErrRouteDatasetUnavailable
 	}
 	for _, rule := range configuration.Rules {
+		if rule.Disabled {
+			continue
+		}
 		if _, ok := snapshot.references[rule.SourceID]; ok {
 			continue
 		}
@@ -272,6 +296,9 @@ func prepareRouteSnapshot(ctx context.Context, configuration RoutingConfiguratio
 		snapshot.references[rule.SourceID] = reference
 	}
 	for _, rule := range snapshot.configuration.Rules {
+		if rule.Disabled {
+			continue
+		}
 		groups := &snapshot.addressGroups
 		if rule.Classification.Kind == pluginsdk.DatasetClassificationDomain {
 			groups = &snapshot.domainGroups

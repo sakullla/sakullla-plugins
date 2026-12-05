@@ -600,6 +600,9 @@ func (b *boundListen) routeStatuses() []RouteStatus {
 	b.mu.Unlock()
 	statuses := routes.statuses()
 	for index := range statuses {
+		if statuses[index].Disabled {
+			continue
+		}
 		if failures[statuses[index].RuleID] != "" {
 			statuses[index].Failure = failures[statuses[index].RuleID]
 		}
@@ -1046,12 +1049,13 @@ const (
 	upstreamProbeStreamTimeout = 3 * time.Second
 )
 
-// upstreamTestRequest carries the saved upstream to probe on one Agent. The
-// secret reference is opaque; the Agent resolves the material locally and the
-// result never echoes any key material back.
+// upstreamTestRequest carries the upstream to probe on one Agent. For saved
+// upstreams Password is empty and only the opaque secret reference is sent;
+// pre-save probes pass a one-shot Password that is never persisted or echoed.
 type upstreamTestRequest struct {
 	AgentID  string   `json:"agent_id"`
 	Upstream Upstream `json:"upstream"`
+	Password string   `json:"password,omitempty"`
 }
 
 // upstreamTestResult is the classified probe outcome for one upstream.
@@ -1081,7 +1085,7 @@ func (exec *listenExecutor) testUpstream(ctx context.Context, payload []byte) ([
 		return nil, errors.New("listen payload is invalid")
 	}
 	result := upstreamTestResult{AgentID: agentID, UpstreamID: request.Upstream.ID}
-	exec.probeUpstream(ctx, request.Upstream, &result)
+	exec.probeUpstreamWithPassword(ctx, request.Upstream, request.Password, &result)
 	return json.Marshal(result)
 }
 
@@ -1094,8 +1098,12 @@ func (exec *listenExecutor) testUpstream(ctx context.Context, payload []byte) ([
 // stable upstream-auth-failed code. The probe never touches listen bindings,
 // sessions, or stored configuration, and disabled upstreams stay testable.
 func (exec *listenExecutor) probeUpstream(ctx context.Context, upstream Upstream, result *upstreamTestResult) {
+	exec.probeUpstreamWithPassword(ctx, upstream, "", result)
+}
+
+func (exec *listenExecutor) probeUpstreamWithPassword(ctx context.Context, upstream Upstream, password string, result *upstreamTestResult) {
 	if upstream.AnyTLS() {
-		exec.probeAnyTLSUpstream(ctx, upstream, result)
+		exec.probeAnyTLSUpstreamWithPassword(ctx, upstream, password, result)
 		return
 	}
 	if !upstream.TCP {
@@ -1110,17 +1118,36 @@ func (exec *listenExecutor) probeUpstream(ctx context.Context, upstream Upstream
 		resolver = managed
 		dialer = managedNetworkDialer{runtime: managed}
 	}
-	valid := resolver != nil && refPattern.MatchString(upstream.ID) && refPattern.MatchString(upstream.SecretRef) &&
-		refPattern.MatchString(upstream.SecretVersion) && SupportedMethod(upstream.Method) &&
-		strings.TrimSpace(upstream.Host) != "" && upstream.Port >= 1 && upstream.Port <= 65535
-	if !valid {
-		result.Failure = "upstream-unavailable"
-		return
-	}
-	engine, err := upstreamProbeEngine(ctx, resolver, upstream)
-	if err != nil {
-		result.Failure = "upstream-unavailable"
-		return
+	var (
+		engine *ProtocolEngine
+		err    error
+	)
+	if password != "" {
+		if strings.ContainsAny(password, "\r\n\x00") || !SupportedMethod(upstream.Method) ||
+			strings.TrimSpace(upstream.Host) == "" || upstream.Port < 1 || upstream.Port > 65535 {
+			result.Failure = "upstream-unavailable"
+			return
+		}
+		material := []byte(password)
+		engine, err = NewProtocolEngine(upstream.Method, material)
+		clear(material)
+		if err != nil {
+			result.Failure = "upstream-unavailable"
+			return
+		}
+	} else {
+		valid := resolver != nil && refPattern.MatchString(upstream.ID) && refPattern.MatchString(upstream.SecretRef) &&
+			refPattern.MatchString(upstream.SecretVersion) && SupportedMethod(upstream.Method) &&
+			strings.TrimSpace(upstream.Host) != "" && upstream.Port >= 1 && upstream.Port <= 65535
+		if !valid {
+			result.Failure = "upstream-unavailable"
+			return
+		}
+		engine, err = upstreamProbeEngine(ctx, resolver, upstream)
+		if err != nil {
+			result.Failure = "upstream-unavailable"
+			return
+		}
 	}
 	started := time.Now()
 	dialCtx, cancel := context.WithTimeout(ctx, upstreamProbeDialTimeout)

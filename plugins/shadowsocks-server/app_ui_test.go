@@ -1180,3 +1180,419 @@ func TestControlAPIBoundariesNoAggregateSubscriptionOrSecretEcho(t *testing.T) {
 		}
 	}
 }
+
+func TestControlAPIUserRenameUpdatesSSAndAnyTLSShareAndValidates(t *testing.T) {
+	fake := &managedRuntimeFake{certificates: []pluginsdk.PublicCertificateProjection{{ID: 7, Domain: "cert.example", Enabled: true, MaterialAvailable: true}}}
+	host := &uiListenHost{online: true, node: NodeAddresses{DDNS: "ss.example.com"}}
+	state := &uiMemoryListenState{}
+	controller := newAnyTLSUIController(t, newHostCapabilityRuntime(fake), host, state)
+
+	createdSS := uiJSON(t, controller, http.MethodPost, "/api/listens", `{"agent_id":"agent-1","name":"旧名称"}`)
+	if createdSS.Code != http.StatusOK {
+		t.Fatalf("create ss=%d %s", createdSS.Code, createdSS.Body.String())
+	}
+	ssListen := decodeListenAPI(t, createdSS).Listen
+	if ssListen == nil || len(ssListen.Users) != 1 {
+		t.Fatalf("ss listen=%+v", ssListen)
+	}
+	appended := uiJSON(t, controller, http.MethodPost, "/api/listens/"+ssListen.ID+"/users", `{"agent_id":"agent-1","name":"同行账号"}`)
+	if appended.Code != http.StatusOK {
+		t.Fatalf("append ss=%d %s", appended.Code, appended.Body.String())
+	}
+	ssListen = decodeListenAPI(t, appended).Listen
+	user1Before, _ := controller.directory().User(ssListen.Users[0].ID)
+	user2Before, _ := controller.directory().User(ssListen.Users[1].ID)
+
+	// Rename SS2022 user with surrounding spaces and Chinese text.
+	renamed := uiJSON(t, controller, http.MethodPost, "/api/users/"+user1Before.ID+"/rename", `{"agent_id":"agent-1","name":"  我的电脑  "}`)
+	if renamed.Code != http.StatusOK {
+		t.Fatalf("rename ss=%d %s", renamed.Code, renamed.Body.String())
+	}
+	payload := decodeListenAPI(t, renamed)
+	if !payload.Ready || payload.Listen == nil || payload.User == nil {
+		t.Fatalf("rename payload=%+v", payload)
+	}
+	if payload.User.ID != user1Before.ID || payload.User.Name != "我的电脑" || !payload.User.Enabled || !payload.User.ShareAvailable {
+		t.Fatalf("renamed user=%+v", payload.User)
+	}
+	if !strings.HasPrefix(payload.User.URI, "ss://") || !strings.HasSuffix(payload.User.URI, "#%E6%88%91%E7%9A%84%E7%94%B5%E8%84%91") || payload.User.QRContent != payload.User.URI {
+		t.Fatalf("renamed ss share=%+v", payload.User)
+	}
+	pngBytes, err := base64.StdEncoding.DecodeString(payload.User.QRPNGBase64)
+	if err != nil || len(pngBytes) == 0 {
+		t.Fatalf("qr b64 err=%v", err)
+	}
+	if _, err := png.Decode(bytes.NewReader(pngBytes)); err != nil {
+		t.Fatalf("qr png decode=%v", err)
+	}
+	if len(payload.Listen.Users) != 2 || payload.Listen.Users[0].Name != "我的电脑" || payload.Listen.Users[1].Name != "同行账号" {
+		t.Fatalf("listen users after rename=%+v", payload.Listen.Users)
+	}
+	user1After, _ := controller.directory().User(user1Before.ID)
+	user2After, _ := controller.directory().User(user2Before.ID)
+	if user1After.ID != user1Before.ID || user1After.SecretRef != user1Before.SecretRef || user1After.SecretVersion != user1Before.SecretVersion || user1After.Enabled != user1Before.Enabled {
+		t.Fatalf("rename mutated immutable user fields: before=%+v after=%+v", user1Before, user1After)
+	}
+	if user2After != user2Before {
+		t.Fatalf("rename mutated peer user: before=%+v after=%+v", user2Before, user2After)
+	}
+
+	// Rename AnyTLS user and verify anytls:// URI and QR refresh.
+	createdAny := uiJSON(t, controller, http.MethodPost, "/api/listens", `{"agent_id":"agent-1","protocol":"anytls","certificate_id":7,"name":"old-any","password":"anytls-password"}`)
+	if createdAny.Code != http.StatusOK {
+		t.Fatalf("create anytls=%d %s", createdAny.Code, createdAny.Body.String())
+	}
+	anyListen := decodeListenAPI(t, createdAny).Listen
+	anyUserBefore, _ := controller.directory().User(anyListen.Users[0].ID)
+	renamedAny := uiJSON(t, controller, http.MethodPost, "/api/users/"+anyUserBefore.ID+"/rename", `{"agent_id":"agent-1","name":"家庭平板"}`)
+	if renamedAny.Code != http.StatusOK {
+		t.Fatalf("rename anytls=%d %s", renamedAny.Code, renamedAny.Body.String())
+	}
+	anyPayload := decodeListenAPI(t, renamedAny)
+	if anyPayload.User == nil || anyPayload.Listen == nil || anyPayload.User.Name != "家庭平板" || !strings.HasPrefix(anyPayload.User.URI, "anytls://") || !strings.Contains(anyPayload.User.URI, "sni=cert.example") || !strings.HasSuffix(anyPayload.User.URI, "#%E5%AE%B6%E5%BA%AD%E5%B9%B3%E6%9D%BF") || anyPayload.User.QRContent != anyPayload.User.URI || anyPayload.User.QRPNGBase64 == "" {
+		t.Fatalf("renamed anytls=%+v", anyPayload)
+	}
+	anyUserAfter, _ := controller.directory().User(anyUserBefore.ID)
+	if anyUserAfter.SecretRef != anyUserBefore.SecretRef || anyUserAfter.SecretVersion != anyUserBefore.SecretVersion || anyUserAfter.Enabled != anyUserBefore.Enabled {
+		t.Fatalf("anytls rename mutated secret/enabled: before=%+v after=%+v", anyUserBefore, anyUserAfter)
+	}
+
+	// Validation error cases.
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantErr string
+	}{
+		{"empty", `{"agent_id":"agent-1","name":""}`, "请填写显示名称"},
+		{"spaces", `{"agent_id":"agent-1","name":"   "}`, "请填写显示名称"},
+		{"newline", `{"agent_id":"agent-1","name":"a\nb"}`, "名称过长或包含非法字符"},
+		{"cr", `{"agent_id":"agent-1","name":"a\rb"}`, "名称过长或包含非法字符"},
+		{"nul", `{"agent_id":"agent-1","name":"a\u0000b"}`, "名称过长或包含非法字符"},
+		{"too-long", fmt.Sprintf(`{"agent_id":"agent-1","name":%q}`, strings.Repeat("a", maxUserNameBytes+1)), "名称过长或包含非法字符"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := uiJSON(t, controller, http.MethodPost, "/api/users/"+user1Before.ID+"/rename", tc.body)
+			if resp.Code != http.StatusBadRequest {
+				t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+			}
+			if got := decodeListenAPI(t, resp).Error; got != tc.wantErr {
+				t.Fatalf("error=%q want=%q", got, tc.wantErr)
+			}
+		})
+	}
+	// Exact maxUserNameBytes length succeeds.
+	maxName := strings.Repeat("b", maxUserNameBytes)
+	if resp := uiJSON(t, controller, http.MethodPost, "/api/users/"+user1Before.ID+"/rename", fmt.Sprintf(`{"agent_id":"agent-1","name":%q}`, maxName)); resp.Code != http.StatusOK {
+		t.Fatalf("max len rename=%d %s", resp.Code, resp.Body.String())
+	}
+
+	// Method, auth, unknown user, wrong agent, offline agent checks.
+	if resp := uiJSON(t, controller, http.MethodGet, "/api/users/"+user1Before.ID+"/rename", ""); resp.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("get rename=%d", resp.Code)
+	}
+	unauthReq := httptest.NewRequest(http.MethodPost, "/api/users/"+user1Before.ID+"/rename", strings.NewReader(`{"agent_id":"agent-1","name":"x"}`))
+	unauthRec := httptest.NewRecorder()
+	controller.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusForbidden {
+		t.Fatalf("unauth rename=%d", unauthRec.Code)
+	}
+	if resp := uiJSON(t, controller, http.MethodPost, "/api/users/acct-missing/rename", `{"agent_id":"agent-1","name":"x"}`); resp.Code != http.StatusNotFound {
+		t.Fatalf("missing user=%d", resp.Code)
+	}
+	if resp := uiJSON(t, controller, http.MethodPost, "/api/users/"+user1Before.ID+"/rename", `{"agent_id":"agent-2","name":"x"}`); resp.Code != http.StatusNotFound {
+		t.Fatalf("wrong agent=%d", resp.Code)
+	}
+	host.mu.Lock()
+	host.online = false
+	host.mu.Unlock()
+	if resp := uiJSON(t, controller, http.MethodPost, "/api/users/"+user1Before.ID+"/rename", `{"agent_id":"agent-1","name":"x"}`); resp.Code != http.StatusConflict {
+		t.Fatalf("offline rename=%d %s", resp.Code, resp.Body.String())
+	}
+
+	// Persisted state keeps the renamed values.
+	storedListens, found, _ := state.LoadListens(t.Context())
+	if !found || len(storedListens) != 2 {
+		t.Fatalf("persisted listens=%+v", storedListens)
+	}
+}
+
+func TestControlAPIListenUpdateShadowsocksAndAnyTLSWithRollback(t *testing.T) {
+	fake := &managedRuntimeFake{certificates: []pluginsdk.PublicCertificateProjection{
+		{ID: 7, Domain: "cert.example", Enabled: true, MaterialAvailable: true},
+		{ID: 8, Domain: "new.example", Enabled: true, MaterialAvailable: true},
+		{ID: 9, Domain: "disabled.example", Enabled: false, MaterialAvailable: true},
+	}}
+	host := &uiListenHost{online: true, node: NodeAddresses{DDNS: "ss.example.com"}}
+	state := &uiMemoryListenState{}
+	controller := newAnyTLSUIController(t, newHostCapabilityRuntime(fake), host, state)
+
+	// Create two Shadowsocks listens on agent-1.
+	firstResp := uiJSON(t, controller, http.MethodPost, "/api/listens", `{"agent_id":"agent-1","port":8388,"name":"alice"}`)
+	if firstResp.Code != http.StatusOK {
+		t.Fatalf("create first=%d %s", firstResp.Code, firstResp.Body.String())
+	}
+	first := decodeListenAPI(t, firstResp).Listen
+	if resp := uiJSON(t, controller, http.MethodPost, "/api/listens/"+first.ID+"/users", `{"agent_id":"agent-1","name":"bob"}`); resp.Code != http.StatusOK {
+		t.Fatalf("append bob=%d %s", resp.Code, resp.Body.String())
+	}
+	secondResp := uiJSON(t, controller, http.MethodPost, "/api/listens", `{"agent_id":"agent-1","port":8389,"method":"aes-256-gcm","name":"carol"}`)
+	if secondResp.Code != http.StatusOK {
+		t.Fatalf("create second=%d %s", secondResp.Code, secondResp.Body.String())
+	}
+	beforeRule, _ := controller.directory().Listen(first.ID)
+
+	// Update SS2022 listen port while preserving method, server PSK, and all users + secrets.
+	updatedResp := uiJSON(t, controller, http.MethodPost, "/api/listens/"+first.ID+"/update", `{"agent_id":"agent-1","port":9388,"protocol":"shadowsocks","method":"2022-blake3-aes-128-gcm"}`)
+	if updatedResp.Code != http.StatusOK {
+		t.Fatalf("update ss=%d %s", updatedResp.Code, updatedResp.Body.String())
+	}
+	updated := decodeListenAPI(t, updatedResp).Listen
+	if updated == nil || updated.Port != 9388 || updated.HostPort != "ss.example.com:9388" || len(updated.Users) != 2 {
+		t.Fatalf("updated ss=%+v", updated)
+	}
+	for _, user := range updated.Users {
+		if !user.ShareAvailable || !strings.Contains(user.URI, ":9388") {
+			t.Fatalf("updated user share=%+v", user)
+		}
+	}
+	afterRule, _ := controller.directory().Listen(first.ID)
+	if afterRule.Port != 9388 || afterRule.Method != beforeRule.Method || afterRule.ServerSecretRef != beforeRule.ServerSecretRef || afterRule.ServerSecretVersion != beforeRule.ServerSecretVersion || len(afterRule.Users) != len(beforeRule.Users) {
+		t.Fatalf("ss update changed immutable fields: before=%+v after=%+v", beforeRule, afterRule)
+	}
+	for i := range beforeRule.Users {
+		if afterRule.Users[i] != beforeRule.Users[i] {
+			t.Fatalf("user %d mutated: before=%+v after=%+v", i, beforeRule.Users[i], afterRule.Users[i])
+		}
+	}
+
+	// Port conflict on same agent returns 409 without changing state.
+	conflict := uiJSON(t, controller, http.MethodPost, "/api/listens/"+first.ID+"/update", `{"agent_id":"agent-1","port":8389}`)
+	if conflict.Code != http.StatusConflict || !strings.Contains(conflict.Body.String(), duplicatePortText) {
+		t.Fatalf("conflict=%d %s", conflict.Code, conflict.Body.String())
+	}
+
+	// Invalid ports and mismatched protocol/method rejected with 400.
+	for _, body := range []string{
+		`{"agent_id":"agent-1","port":0}`,
+		`{"agent_id":"agent-1","port":65536}`,
+		`{"agent_id":"agent-1","port":9388,"protocol":"anytls"}`,
+		`{"agent_id":"agent-1","port":9388,"method":"aes-256-gcm"}`,
+		`{"agent_id":"agent-1","port":9388,"certificate_id":7}`,
+	} {
+		if resp := uiJSON(t, controller, http.MethodPost, "/api/listens/"+first.ID+"/update", body); resp.Code != http.StatusBadRequest {
+			t.Fatalf("invalid update %s=%d %s", body, resp.Code, resp.Body.String())
+		}
+	}
+
+	// Rollback on Agent bind failure restores directory and persisted state.
+	host.mu.Lock()
+	host.applyErr = ErrListenBind
+	host.mu.Unlock()
+	bindFail := uiJSON(t, controller, http.MethodPost, "/api/listens/"+first.ID+"/update", `{"agent_id":"agent-1","port":9399}`)
+	if bindFail.Code != http.StatusConflict || !strings.Contains(bindFail.Body.String(), bindFailedText) {
+		t.Fatalf("bind fail=%d %s", bindFail.Code, bindFail.Body.String())
+	}
+	host.mu.Lock()
+	host.applyErr = nil
+	host.mu.Unlock()
+	rolledBack, _ := controller.directory().Listen(first.ID)
+	if rolledBack.Port != 9388 {
+		t.Fatalf("directory not rolled back: port=%d", rolledBack.Port)
+	}
+	persisted, _, _ := state.LoadListens(t.Context())
+	for _, item := range persisted {
+		if item.ID == first.ID && item.Port != 9388 {
+			t.Fatalf("persisted state not rolled back: port=%d", item.Port)
+		}
+	}
+
+	// AnyTLS listen update: port, certificate_id, and padding_scheme.
+	anyCreate := uiJSON(t, controller, http.MethodPost, "/api/listens", `{"agent_id":"agent-1","protocol":"anytls","port":8443,"certificate_id":7,"name":"any-alice","password":"any-password"}`)
+	if anyCreate.Code != http.StatusOK {
+		t.Fatalf("create anytls=%d %s", anyCreate.Code, anyCreate.Body.String())
+	}
+	anyListen := decodeListenAPI(t, anyCreate).Listen
+	anyBefore, _ := controller.directory().Listen(anyListen.ID)
+
+	customPadding := "stop=1\n0=30-30"
+	anyUpdateBody := fmt.Sprintf(`{"agent_id":"agent-1","port":8444,"certificate_id":8,"padding_scheme":%q}`, customPadding)
+	anyUpdated := uiJSON(t, controller, http.MethodPost, "/api/listens/"+anyListen.ID+"/update", anyUpdateBody)
+	if anyUpdated.Code != http.StatusOK {
+		t.Fatalf("update anytls=%d %s", anyUpdated.Code, anyUpdated.Body.String())
+	}
+	anyView := decodeListenAPI(t, anyUpdated).Listen
+	if anyView == nil || anyView.Port != 8444 || anyView.CertificateID != 8 || anyView.CertificateDomain != "new.example" || anyView.PaddingScheme != customPadding {
+		t.Fatalf("updated anytls=%+v", anyView)
+	}
+	if len(anyView.Users) != 1 || !strings.Contains(anyView.Users[0].URI, ":8444/?sni=new.example") {
+		t.Fatalf("updated anytls share=%+v", anyView.Users)
+	}
+	anyAfter, _ := controller.directory().Listen(anyListen.ID)
+	if anyAfter.Users[0] != anyBefore.Users[0] {
+		t.Fatalf("anytls update mutated user: before=%+v after=%+v", anyBefore.Users[0], anyAfter.Users[0])
+	}
+
+	// Empty padding_scheme resets to defaultAnyTLSPaddingScheme.
+	anyReset := uiJSON(t, controller, http.MethodPost, "/api/listens/"+anyListen.ID+"/update", `{"agent_id":"agent-1","port":8444,"padding_scheme":""}`)
+	if anyReset.Code != http.StatusOK {
+		t.Fatalf("reset padding=%d %s", anyReset.Code, anyReset.Body.String())
+	}
+	if got := decodeListenAPI(t, anyReset).Listen.PaddingScheme; got != defaultAnyTLSPaddingScheme {
+		t.Fatalf("padding=%q want default", got)
+	}
+
+	// Invalid padding_scheme and unavailable certificate rejected with 400.
+	if resp := uiJSON(t, controller, http.MethodPost, "/api/listens/"+anyListen.ID+"/update", `{"agent_id":"agent-1","port":8444,"padding_scheme":"bad"}`); resp.Code != http.StatusBadRequest {
+		t.Fatalf("bad padding=%d %s", resp.Code, resp.Body.String())
+	}
+	if resp := uiJSON(t, controller, http.MethodPost, "/api/listens/"+anyListen.ID+"/update", `{"agent_id":"agent-1","port":8444,"certificate_id":9}`); resp.Code != http.StatusBadRequest {
+		t.Fatalf("disabled cert=%d %s", resp.Code, resp.Body.String())
+	}
+
+	// Auth, method, unknown listen, wrong agent, offline checks.
+	if resp := uiJSON(t, controller, http.MethodGet, "/api/listens/"+first.ID+"/update", ""); resp.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("get update=%d", resp.Code)
+	}
+	unauthReq := httptest.NewRequest(http.MethodPost, "/api/listens/"+first.ID+"/update", strings.NewReader(`{"agent_id":"agent-1","port":9388}`))
+	unauthRec := httptest.NewRecorder()
+	controller.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusForbidden {
+		t.Fatalf("unauth update=%d", unauthRec.Code)
+	}
+	if resp := uiJSON(t, controller, http.MethodPost, "/api/listens/listen-missing/update", `{"agent_id":"agent-1","port":9388}`); resp.Code != http.StatusNotFound {
+		t.Fatalf("missing listen=%d", resp.Code)
+	}
+	if resp := uiJSON(t, controller, http.MethodPost, "/api/listens/"+first.ID+"/update", `{"agent_id":"agent-2","port":9388}`); resp.Code != http.StatusNotFound {
+		t.Fatalf("wrong agent=%d", resp.Code)
+	}
+	host.mu.Lock()
+	host.online = false
+	host.mu.Unlock()
+	if resp := uiJSON(t, controller, http.MethodPost, "/api/listens/"+first.ID+"/update", `{"agent_id":"agent-1","port":9388}`); resp.Code != http.StatusConflict {
+		t.Fatalf("offline update=%d", resp.Code)
+	}
+}
+
+func TestControlAPIUpstreamDraftTestPreSaveAndReuse(t *testing.T) {
+	fake := &managedRuntimeFake{}
+	host := &uiListenHost{online: true, node: NodeAddresses{DDNS: "ss.example.com"}}
+	state := &uiMemoryListenState{}
+	controller := newAnyTLSUIController(t, newHostCapabilityRuntime(fake), host, state)
+
+	// 1) Pre-save Shadowsocks draft probe with inline password: never persists routing or secrets.
+	host.mu.Lock()
+	host.testResult = upstreamTestResult{Reachable: true, RTTMillis: 15}
+	host.mu.Unlock()
+	draftResp := uiJSON(t, controller, http.MethodPost, "/api/upstreams/test", `{"agent_id":"agent-1","protocol":"shadowsocks","host":"203.0.113.10","port":8388,"method":"aes-256-gcm","password":"draft-secret-value","tcp":true,"udp":true}`)
+	if draftResp.Code != http.StatusOK {
+		t.Fatalf("draft ss test=%d %s", draftResp.Code, draftResp.Body.String())
+	}
+	if bytes.Contains(draftResp.Body.Bytes(), []byte("draft-secret-value")) {
+		t.Fatalf("draft test echoed password: %s", draftResp.Body.String())
+	}
+	payload := decodeListenAPI(t, draftResp)
+	if !payload.Ready || payload.Test == nil || !payload.Test.Reachable || payload.Test.RTTMillis != 15 || payload.Test.AgentID != "agent-1" || payload.Test.Failure != "" {
+		t.Fatalf("draft ss payload=%+v", payload)
+	}
+	if fake.createCalls != 0 || state.routingFound || len(controller.directory().Routing.Upstreams) != 0 {
+		t.Fatalf("draft probe persisted state: creates=%d routingFound=%v upstreams=%d", fake.createCalls, state.routingFound, len(controller.directory().Routing.Upstreams))
+	}
+	host.mu.Lock()
+	if len(host.tests) != 1 || host.tests[0].Password != "draft-secret-value" || host.tests[0].Upstream.Host != "203.0.113.10" || host.tests[0].Upstream.Port != 8388 {
+		host.mu.Unlock()
+		t.Fatalf("recorded draft probe=%+v", host.tests)
+	}
+	host.mu.Unlock()
+
+	// 2) Pre-save AnyTLS draft probe with domain host auto-filling SNI and default padding.
+	anyDraftResp := uiJSON(t, controller, http.MethodPost, "/api/upstreams/test", `{"agent_id":"agent-1","protocol":"anytls","host":"edge.example.com","port":443,"password":"anytls-draft-secret","tcp":true,"udp":false}`)
+	if anyDraftResp.Code != http.StatusOK {
+		t.Fatalf("draft anytls test=%d %s", anyDraftResp.Code, anyDraftResp.Body.String())
+	}
+	if bytes.Contains(anyDraftResp.Body.Bytes(), []byte("anytls-draft-secret")) {
+		t.Fatalf("draft anytls echoed password: %s", anyDraftResp.Body.String())
+	}
+	host.mu.Lock()
+	if len(host.tests) != 2 || host.tests[1].Upstream.Protocol != ProtocolAnyTLS || host.tests[1].Upstream.SNI != "edge.example.com" || host.tests[1].Password != "anytls-draft-secret" {
+		host.mu.Unlock()
+		t.Fatalf("recorded anytls draft probe=%+v", host.tests)
+	}
+	host.mu.Unlock()
+
+	// 3) Existing upstream edit with blank password reuses stored secret reference without sending plaintext or mutating saved upstream.
+	created := uiJSON(t, controller, http.MethodPost, "/api/upstreams", `{"id":"edge","host":"203.0.113.10","port":8388,"method":"aes-256-gcm","password":"saved-edge-secret","tcp":true,"udp":true}`)
+	if created.Code != http.StatusOK {
+		t.Fatalf("create upstream=%d %s", created.Code, created.Body.String())
+	}
+	saved := decodeListenAPI(t, created).Routing.Upstreams[0]
+	createsBefore := fake.createCalls
+
+	reuseResp := uiJSON(t, controller, http.MethodPost, "/api/upstreams/test", `{"agent_id":"agent-1","id":"edge","host":"198.51.100.22","port":9443,"method":"aes-256-gcm","password":"","tcp":true,"udp":false}`)
+	if reuseResp.Code != http.StatusOK {
+		t.Fatalf("reuse test=%d %s", reuseResp.Code, reuseResp.Body.String())
+	}
+	if fake.createCalls != createsBefore {
+		t.Fatalf("reuse probe created secret: %d -> %d", createsBefore, fake.createCalls)
+	}
+	if got := controller.directory().Routing.Upstreams[0]; got.Host != "203.0.113.10" || got.Port != 8388 {
+		t.Fatalf("reuse probe mutated saved upstream=%+v", got)
+	}
+	host.mu.Lock()
+	last := host.tests[len(host.tests)-1]
+	host.mu.Unlock()
+	if last.Password != "" || last.Upstream.SecretRef != saved.SecretRef || last.Upstream.SecretVersion != saved.SecretVersion || last.Upstream.Host != "198.51.100.22" || last.Upstream.Port != 9443 {
+		t.Fatalf("reuse probe request=%+v", last)
+	}
+
+	// Incompatible method change when reusing existing legacy secret is rejected with 400.
+	incompat := uiJSON(t, controller, http.MethodPost, "/api/upstreams/test", `{"agent_id":"agent-1","id":"edge","host":"198.51.100.22","port":9443,"method":"2022-blake3-aes-128-gcm","password":"","tcp":true,"udp":false}`)
+	if incompat.Code != http.StatusBadRequest {
+		t.Fatalf("incompatible reuse=%d %s", incompat.Code, incompat.Body.String())
+	}
+
+	// 4) Offline node degrades cleanly to test.failure="agent-offline".
+	host.mu.Lock()
+	host.testErr = ErrAgentOffline
+	host.mu.Unlock()
+	offline := uiJSON(t, controller, http.MethodPost, "/api/upstreams/test", `{"agent_id":"agent-1","id":"edge","host":"203.0.113.10","port":8388,"method":"aes-256-gcm","tcp":true,"udp":true}`)
+	if offline.Code != http.StatusOK {
+		t.Fatalf("offline draft test=%d %s", offline.Code, offline.Body.String())
+	}
+	if p := decodeListenAPI(t, offline); p.Test == nil || p.Test.Reachable || p.Test.Failure != "agent-offline" {
+		t.Fatalf("offline draft payload=%+v", p)
+	}
+	host.mu.Lock()
+	host.testErr = nil
+	host.mu.Unlock()
+
+	// 5) Input validation errors.
+	for name, body := range map[string]string{
+		"missing-agent":      `{"host":"203.0.113.10","port":8388,"method":"aes-256-gcm","password":"p","tcp":true,"udp":true}`,
+		"bad-host":           `{"agent_id":"agent-1","host":"","port":8388,"method":"aes-256-gcm","password":"p","tcp":true,"udp":true}`,
+		"bad-port-zero":      `{"agent_id":"agent-1","host":"203.0.113.10","port":0,"method":"aes-256-gcm","password":"p","tcp":true,"udp":true}`,
+		"bad-port-high":      `{"agent_id":"agent-1","host":"203.0.113.10","port":70000,"method":"aes-256-gcm","password":"p","tcp":true,"udp":true}`,
+		"tcp-disabled":       `{"agent_id":"agent-1","host":"203.0.113.10","port":8388,"method":"aes-256-gcm","password":"p","tcp":false,"udp":true}`,
+		"bad-method":         `{"agent_id":"agent-1","host":"203.0.113.10","port":8388,"method":"rc4-md5","password":"p","tcp":true,"udp":true}`,
+		"bad-ss2022-key":     `{"agent_id":"agent-1","host":"203.0.113.10","port":8388,"method":"2022-blake3-aes-128-gcm","password":"short","tcp":true,"udp":true}`,
+		"anytls-ip-no-sni":   `{"agent_id":"agent-1","protocol":"anytls","host":"203.0.113.10","port":443,"password":"p","tcp":true,"udp":false}`,
+		"blank-pass-no-id":   `{"agent_id":"agent-1","host":"203.0.113.10","port":8388,"method":"aes-256-gcm","password":"","tcp":true,"udp":true}`,
+		"blank-pass-unknown": `{"agent_id":"agent-1","id":"ghost","host":"203.0.113.10","port":8388,"method":"aes-256-gcm","password":"","tcp":true,"udp":true}`,
+		"unknown-field":      `{"agent_id":"agent-1","host":"203.0.113.10","port":8388,"method":"aes-256-gcm","password":"p","tcp":true,"extra":1}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp := uiJSON(t, controller, http.MethodPost, "/api/upstreams/test", body)
+			if resp.Code != http.StatusBadRequest {
+				t.Fatalf("%s=%d %s", name, resp.Code, resp.Body.String())
+			}
+		})
+	}
+	if resp := uiJSON(t, controller, http.MethodGet, "/api/upstreams/test", ""); resp.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("get draft test=%d", resp.Code)
+	}
+	unauthReq := httptest.NewRequest(http.MethodPost, "/api/upstreams/test", strings.NewReader(`{"agent_id":"agent-1"}`))
+	unauthRec := httptest.NewRecorder()
+	controller.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusForbidden {
+		t.Fatalf("unauth draft test=%d", unauthRec.Code)
+	}
+}

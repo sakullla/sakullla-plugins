@@ -157,10 +157,46 @@
 
     document.addEventListener("click", function (event) {
       var toggle = event.target.closest ? event.target.closest("[data-ui-theme-toggle]") : null;
-      if (!toggle) return;
-      event.preventDefault();
-      toggleTheme();
+      if (toggle) {
+        event.preventDefault();
+        toggleTheme();
+        return;
+      }
+      var passwordToggle = event.target.closest ? event.target.closest("[data-ui-password-toggle]") : null;
+      if (passwordToggle) {
+        handlePasswordToggle(passwordToggle, event);
+      }
     });
+  }
+
+  function handlePasswordToggle(toggle, event) {
+    if (toggle.disabled) return;
+    var input = null;
+    var targetId = toggle.getAttribute("aria-controls") || toggle.getAttribute("data-ui-password-toggle");
+    if (targetId) input = document.getElementById(targetId);
+    if (!input) {
+      var group = toggle.closest ? toggle.closest(".ui-input-group") : null;
+      if (group) input = group.querySelector("input");
+    }
+    if (!input) return;
+    if (event) event.preventDefault();
+    var showing = input.type === "password";
+    input.type = showing ? "text" : "password";
+    toggle.setAttribute("aria-pressed", showing ? "true" : "false");
+    var showLabel = toggle.getAttribute("data-label-show") || "显示密码";
+    var hideLabel = toggle.getAttribute("data-label-hide") || "隐藏密码";
+    if (toggle.hasAttribute("aria-label") || toggle.hasAttribute("data-label-show") || toggle.hasAttribute("data-label-hide")) {
+      toggle.setAttribute("aria-label", showing ? hideLabel : showLabel);
+    }
+    if (toggle.hasAttribute("title") || toggle.hasAttribute("data-label-show") || toggle.hasAttribute("data-label-hide")) {
+      toggle.setAttribute("title", showing ? hideLabel : showLabel);
+    }
+    if (typeof global.CustomEvent === "function") {
+      toggle.dispatchEvent(new global.CustomEvent("ui-password-toggle", {
+        bubbles: true,
+        detail: { visible: showing, input: input }
+      }));
+    }
   }
 
   function focusable(container) {

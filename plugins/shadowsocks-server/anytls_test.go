@@ -743,6 +743,84 @@ func TestAnyTLSProbeStaysReadOnly(t *testing.T) {
 	}
 }
 
+func TestAnyTLSAndShadowsocksDraftProbeWithInlinePassword(t *testing.T) {
+	// AnyTLS inline-password probe without any stored secret reference.
+	cert, pool := testAnyTLSCertificate(t)
+	anyListener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer anyListener.Close()
+	go func() {
+		conn, err := anyListener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		buffer := make([]byte, 64)
+		_, _ = io.ReadFull(conn, buffer)
+		_, _ = io.Copy(io.Discard, conn)
+	}()
+	anyPort := anyListener.Addr().(*net.TCPAddr).Port
+	exec := newListenExecutor(netListenBinder{})
+	exec.clientRoots = pool
+	anyPayload, err := json.Marshal(upstreamTestRequest{
+		AgentID:  "agent-1",
+		Upstream: Upstream{Host: "127.0.0.1", Port: anyPort, Protocol: ProtocolAnyTLS, SNI: "anytls.example", PaddingScheme: defaultAnyTLSPaddingScheme, TCP: true},
+		Password: "inline-anytls-password",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := exec.testUpstream(context.Background(), anyPayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var anyResult upstreamTestResult
+	if err := json.Unmarshal(raw, &anyResult); err != nil {
+		t.Fatal(err)
+	}
+	if !anyResult.Reachable || anyResult.Failure != "" || strings.Contains(string(raw), "inline-anytls-password") {
+		t.Fatalf("anytls draft probe = %s", raw)
+	}
+
+	// Shadowsocks inline-password probe: reachable with matching password, auth-failed with wrong password.
+	ssHost, ssPort := splitProbeAddress(t, serveProbeUpstream(t, "aes-256-gcm", "inline-ss-secret"))
+	goodPayload, _ := json.Marshal(upstreamTestRequest{
+		AgentID:  "agent-1",
+		Upstream: Upstream{Host: ssHost, Port: ssPort, Method: "aes-256-gcm", TCP: true},
+		Password: "inline-ss-secret",
+	})
+	rawGood, err := exec.testUpstream(context.Background(), goodPayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var goodResult upstreamTestResult
+	if err := json.Unmarshal(rawGood, &goodResult); err != nil {
+		t.Fatal(err)
+	}
+	if !goodResult.Reachable || goodResult.Failure != "" || strings.Contains(string(rawGood), "inline-ss-secret") {
+		t.Fatalf("ss good draft probe = %s", rawGood)
+	}
+
+	badPayload, _ := json.Marshal(upstreamTestRequest{
+		AgentID:  "agent-1",
+		Upstream: Upstream{Host: ssHost, Port: ssPort, Method: "aes-256-gcm", TCP: true},
+		Password: "wrong-ss-secret",
+	})
+	rawBad, err := exec.testUpstream(context.Background(), badPayload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var badResult upstreamTestResult
+	if err := json.Unmarshal(rawBad, &badResult); err != nil {
+		t.Fatal(err)
+	}
+	if badResult.Reachable || badResult.Failure != "upstream-auth-failed" {
+		t.Fatalf("ss wrong draft probe = %s", rawBad)
+	}
+}
+
 func newAnyTLSUIController(t *testing.T, managed *hostCapabilityRuntime, host *uiListenHost, state ListenCatalogStore) *Controller {
 	t.Helper()
 	return startManagedUIController(t, managed, host, state, "generation-a")

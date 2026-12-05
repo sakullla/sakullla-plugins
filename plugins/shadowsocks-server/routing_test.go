@@ -765,3 +765,78 @@ func runUDPUpstreamRoundTrip(t *testing.T, method, password string) {
 		t.Fatal(err)
 	}
 }
+
+type selectiveResolveDatasetFake struct {
+	routeDatasetFake
+	unavailable map[string]bool
+}
+
+func (fake *selectiveResolveDatasetFake) ResolveDataset(_ context.Context, request pluginsdk.DatasetResolveRequest) (pluginsdk.DatasetReference, error) {
+	if fake.unavailable[request.SourceID] {
+		return pluginsdk.DatasetReference{}, ErrRouteDatasetUnavailable
+	}
+	return fake.routeDatasetFake.ResolveDataset(context.Background(), request)
+}
+
+func TestRouteSnapshotSkipsDisabledRulesAndAvoidsFailClosed(t *testing.T) {
+	// Backwards compatibility: rule JSON without "disabled" decodes as enabled.
+	var legacy RouteRule
+	if err := json.Unmarshal([]byte(`{"id":"r1","source_id":"geosite","classification":{"name":"cn","kind":"domain"},"action":"direct"}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Disabled {
+		t.Fatal("omitted disabled field decoded as true")
+	}
+
+	// Disabled higher-priority rule pointing to a missing dataset and disabled upstream
+	// must be skipped cleanly without failing snapshot preparation or matching traffic.
+	routing := RoutingConfiguration{
+		Upstreams: []Upstream{
+			{ID: "dead-up", Host: "192.0.2.20", Port: 8388, Method: "aes-256-gcm", SecretRef: "secret/dead", SecretVersion: "v1", Enabled: false, TCP: true, UDP: true},
+		},
+		Rules: []RouteRule{
+			{ID: "disabled-broken", SourceID: "missing-source", Classification: pluginsdk.DatasetClassification{Name: "category-ai", Kind: pluginsdk.DatasetClassificationDomain}, Action: RouteUpstream, UpstreamID: "dead-up", Disabled: true},
+			{ID: "enabled-direct", SourceID: "geosite", Classification: pluginsdk.DatasetClassification{Name: "category-ai", Kind: pluginsdk.DatasetClassificationDomain}, Action: RouteDirect},
+		},
+		DefaultAction: RouteReject,
+	}
+	fake := &selectiveResolveDatasetFake{
+		routeDatasetFake: routeDatasetFake{matches: map[string]bool{"category-ai": true}},
+		unavailable:      map[string]bool{"missing-source": true},
+	}
+	snapshot, err := prepareRouteSnapshot(t.Context(), routing, fake)
+	if err != nil {
+		t.Fatalf("prepareRouteSnapshot failed for disabled missing-source rule: %v", err)
+	}
+	decision, err := snapshot.decide(t.Context(), "tcp", "chat.example.com:443")
+	if err != nil || decision.Action != RouteDirect || decision.RuleID != "enabled-direct" {
+		t.Fatalf("decision=%+v err=%v", decision, err)
+	}
+	if len(fake.queries) != 1 || fake.queries[0].Reference.SourceID != "geosite" {
+		t.Fatalf("unexpected dataset queries=%+v", fake.queries)
+	}
+	statuses := snapshot.statuses()
+	if len(statuses) != 2 {
+		t.Fatalf("statuses=%+v", statuses)
+	}
+	if !statuses[0].Disabled || statuses[0].Failure != "" || statuses[0].Exit != "disabled" || statuses[0].RuleID != "disabled-broken" {
+		t.Fatalf("disabled rule status=%+v", statuses[0])
+	}
+	if statuses[1].Disabled || statuses[1].Failure != "" || statuses[1].Exit != RouteDirect {
+		t.Fatalf("enabled rule status=%+v", statuses[1])
+	}
+
+	// All rules disabled: prepareRouteSnapshot succeeds even with nil dataset client,
+	// and decide falls straight through to DefaultAction.
+	allDisabled := cloneRouting(routing)
+	allDisabled.Rules[1].Disabled = true
+	allDisabled.DefaultAction = RouteDirect
+	nilClientSnap, err := prepareRouteSnapshot(t.Context(), allDisabled, nil)
+	if err != nil {
+		t.Fatalf("all-disabled prepareRouteSnapshot with nil client: %v", err)
+	}
+	decision, err = nilClientSnap.decide(t.Context(), "tcp", "chat.example.com:443")
+	if err != nil || decision.Action != RouteDirect || decision.RuleID != "" {
+		t.Fatalf("all-disabled decision=%+v err=%v", decision, err)
+	}
+}

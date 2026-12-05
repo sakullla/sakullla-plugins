@@ -16,7 +16,7 @@ import (
 
 const (
 	PluginID             = "shadowsocks-server"
-	PluginVersion        = "0.1.35"
+	PluginVersion        = "0.1.36"
 	MaxConfigBytes       = 1 << 20
 	MaxListeners         = 256
 	MaxUsers             = 256
@@ -844,6 +844,90 @@ func (c Configuration) SetAccountEnabled(id string, enabled bool) (Configuration
 	}
 	next.Listeners[listenerIdx].Users[userIdx].Enabled = enabled
 	return next, nil
+}
+
+// RenameUser updates one account's display name without changing its ID,
+// secret reference, secret version, or enabled state.
+func (c Configuration) RenameUser(id, name string) (Configuration, error) {
+	if strings.ContainsAny(name, "\r\n\x00") {
+		return Configuration{}, ErrInvalid
+	}
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || len(trimmed) > maxUserNameBytes {
+		return Configuration{}, ErrInvalid
+	}
+	next := clone(c)
+	listenerIdx, userIdx, _, ok := next.lookupUser(id)
+	if !ok {
+		return Configuration{}, ErrDenied
+	}
+	next.Listeners[listenerIdx].Users[userIdx].Name = trimmed
+	return next, nil
+}
+
+// UpdateListen updates an existing listen's mutable transport fields (port, and
+// for AnyTLS, certificate and padding scheme) while preserving protocol,
+// method, server PSK, and all users intact.
+func (c Configuration) UpdateListen(listenID string, spec ListenSpec) (Configuration, ListenRule, error) {
+	next := clone(c)
+	index := -1
+	for i, listener := range next.Listeners {
+		if listener.ID == listenID {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return Configuration{}, ListenRule{}, ErrDenied
+	}
+	existing := next.Listeners[index]
+	if spec.AgentID != "" && spec.AgentID != existing.AgentID {
+		return Configuration{}, ListenRule{}, ErrDenied
+	}
+	if spec.Port < 1 || spec.Port > 65535 {
+		return Configuration{}, ListenRule{}, ErrInvalid
+	}
+	if spec.Port != existing.Port && next.PortConflict(existing.AgentID, spec.Port, listenID) {
+		return Configuration{}, ListenRule{}, ErrPortConflict
+	}
+	if existing.AnyTLS() {
+		if spec.Protocol != "" && spec.Protocol != ProtocolAnyTLS {
+			return Configuration{}, ListenRule{}, ErrInvalid
+		}
+		if spec.Method != "" {
+			return Configuration{}, ListenRule{}, ErrInvalid
+		}
+		if spec.CertificateID <= 0 || !validCertificateDomain(spec.CertificateDomain) {
+			return Configuration{}, ListenRule{}, ErrPublicCertificate
+		}
+		scheme, err := canonicalPaddingScheme(spec.PaddingScheme)
+		if err != nil {
+			return Configuration{}, ListenRule{}, err
+		}
+		existing.Port = spec.Port
+		existing.CertificateID = spec.CertificateID
+		existing.CertificateDomain = spec.CertificateDomain
+		existing.PaddingScheme = scheme
+	} else {
+		if spec.Protocol != "" && spec.Protocol != ProtocolShadowsocks {
+			return Configuration{}, ListenRule{}, ErrInvalid
+		}
+		if spec.Method != "" && spec.Method != existing.Method {
+			return Configuration{}, ListenRule{}, ErrInvalid
+		}
+		if spec.CertificateID != 0 || spec.CertificateDomain != "" || strings.TrimSpace(spec.PaddingScheme) != "" {
+			return Configuration{}, ListenRule{}, ErrInvalid
+		}
+		existing.Port = spec.Port
+	}
+	next.Listeners[index] = existing
+	if err := next.Validate(); err != nil {
+		if next.PortConflict(existing.AgentID, existing.Port, listenID) {
+			return Configuration{}, ListenRule{}, ErrPortConflict
+		}
+		return Configuration{}, ListenRule{}, err
+	}
+	return next, next.Listeners[index], nil
 }
 
 // ReplaceUserSecret CAS-updates one account secret and leaves Generation intact.

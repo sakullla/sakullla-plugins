@@ -29,6 +29,20 @@ type upstreamWriteRequest struct {
 	UDP           bool   `json:"udp"`
 }
 
+type upstreamDraftTestRequest struct {
+	AgentID       string `json:"agent_id"`
+	ID            string `json:"id,omitempty"`
+	Host          string `json:"host"`
+	Port          int    `json:"port"`
+	Protocol      string `json:"protocol,omitempty"`
+	Method        string `json:"method,omitempty"`
+	SNI           string `json:"sni,omitempty"`
+	PaddingScheme string `json:"padding_scheme,omitempty"`
+	Password      string `json:"password,omitempty"`
+	TCP           bool   `json:"tcp"`
+	UDP           bool   `json:"udp"`
+}
+
 type routingWriteRequest struct {
 	Rules             []RouteRule `json:"rules"`
 	DefaultAction     string      `json:"default_action"`
@@ -551,6 +565,9 @@ func (c *Controller) refreshDatasets(ctx context.Context, onlySource string) (*d
 		if rule.SourceID == onlySource {
 			referenced = true
 		}
+		if onlySource == "" && rule.Disabled {
+			continue
+		}
 		if onlySource != "" && rule.SourceID != onlySource {
 			continue
 		}
@@ -732,6 +749,9 @@ func (c *Controller) routeSourceStatuses(ctx context.Context, routing RoutingCon
 	result := make([]RouteSourceStatus, 0)
 	seen := map[string]bool{}
 	for _, rule := range routing.Rules {
+		if rule.Disabled {
+			continue
+		}
 		if seen[rule.SourceID] {
 			continue
 		}
@@ -764,6 +784,18 @@ func mergeRouteStatuses(routing RoutingConfiguration, sources []RouteSourceStatu
 	}
 	result := make([]RouteStatus, 0, len(routing.Rules))
 	for _, rule := range routing.Rules {
+		if rule.Disabled {
+			result = append(result, RouteStatus{
+				RuleID:         rule.ID,
+				SourceID:       rule.SourceID,
+				Classification: rule.Classification.Name,
+				Action:         rule.Action,
+				Exit:           "disabled",
+				DomainSource:   "none",
+				Disabled:       true,
+			})
+			continue
+		}
 		status, ok := byRule[rule.ID]
 		if !ok {
 			status = RouteStatus{RuleID: rule.ID, SourceID: rule.SourceID, Classification: rule.Classification.Name, Action: rule.Action, Exit: rule.Action, DomainSource: "none"}
@@ -887,6 +919,139 @@ func (c *Controller) serveUpstreamTest(writer http.ResponseWriter, request *http
 		return
 	}
 	writeListenJSON(writer, http.StatusOK, listenAPIResponse{Ready: true, Test: result, Access: readWriteAccess()})
+}
+
+// serveUpstreamDraftTest probes an unsaved (or edited) upstream configuration
+// from the selected Agent without persisting anything to storage or scoped
+// secrets. When password is blank and id matches a saved upstream, its existing
+// secret reference is reused on the Agent.
+func (c *Controller) serveUpstreamDraftTest(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodPost {
+		writer.Header().Set("Allow", "POST")
+		writeListenJSON(writer, http.StatusMethodNotAllowed, listenAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := c.uiIdentity(request); err != nil {
+		writeListenJSON(writer, http.StatusForbidden, listenAPIResponse{Error: "无权访问"})
+		return
+	}
+	var body upstreamDraftTestRequest
+	if err := decodeRoutingWrite(request, &body); err != nil {
+		writeListenJSON(writer, http.StatusBadRequest, listenAPIResponse{Error: publicListenError(err)})
+		return
+	}
+	agentID := strings.TrimSpace(body.AgentID)
+	if agentID == "" {
+		agentID = strings.TrimSpace(request.URL.Query().Get("agent_id"))
+	}
+	if !validAgentID(agentID) {
+		writeListenJSON(writer, http.StatusBadRequest, listenAPIResponse{Error: agentRequiredText})
+		return
+	}
+	result, err := c.testDraftUpstream(request.Context(), agentID, body)
+	if err != nil {
+		writeUpstreamError(writer, err)
+		return
+	}
+	writeListenJSON(writer, http.StatusOK, listenAPIResponse{Ready: true, Test: result, Access: readWriteAccess()})
+}
+
+func (c *Controller) testDraftUpstream(ctx context.Context, agentID string, body upstreamDraftTestRequest) (*upstreamTestResult, error) {
+	if c.listenHost == nil {
+		return nil, ErrExecutionUnavailable
+	}
+	host := strings.TrimSpace(body.Host)
+	endpoint := pluginsdk.ManagedNetworkEndpoint{Host: host, Port: body.Port}
+	if endpoint.Validate() != nil {
+		return nil, upstreamRejected("请填写有效的上游地址和端口（1–65535）")
+	}
+	if !body.TCP {
+		return nil, upstreamRejected("连通性测试仅支持已启用 TCP 的上游")
+	}
+	draftID := strings.TrimSpace(body.ID)
+	upstream := Upstream{
+		ID:            draftID,
+		Host:          host,
+		Port:          body.Port,
+		Protocol:      strings.TrimSpace(body.Protocol),
+		Method:        strings.TrimSpace(body.Method),
+		SNI:           strings.TrimSpace(body.SNI),
+		PaddingScheme: body.PaddingScheme,
+		Enabled:       true,
+		TCP:           body.TCP,
+		UDP:           body.UDP,
+	}
+	if err := normalizeUpstream(&upstream); err != nil {
+		return nil, err
+	}
+	var probePassword string
+	if strings.TrimSpace(body.Password) != "" {
+		if strings.ContainsAny(body.Password, "\r\n\x00") {
+			return nil, ErrInvalid
+		}
+		if !upstream.AnyTLS() {
+			engine, err := NewProtocolEngine(upstream.Method, []byte(body.Password))
+			if err != nil {
+				return nil, upstreamRejected("连接密钥与加密方式不匹配，请核对后重试")
+			}
+			engine.Destroy()
+		}
+		probePassword = body.Password
+	} else {
+		if draftID == "" {
+			return nil, upstreamRejected("请填写连接密钥后再测试连通性")
+		}
+		var existing *Upstream
+		routing := c.directory().Routing
+		for index := range routing.Upstreams {
+			if routing.Upstreams[index].ID == draftID {
+				existing = &routing.Upstreams[index]
+				break
+			}
+		}
+		if existing == nil {
+			return nil, upstreamRejected("请填写连接密钥后再测试连通性")
+		}
+		if !upstream.AnyTLS() && (upstream.Method != existing.Method || existing.AnyTLS()) {
+			if c.managedRuntime == nil {
+				return nil, ErrInvalid
+			}
+			material, err := c.managedRuntime.Resolve(ctx, existing.SecretRef, existing.SecretVersion)
+			if err != nil {
+				return nil, upstreamRejected("无法沿用现有凭据，请补填连接密钥")
+			}
+			engine, err := NewProtocolEngine(upstream.Method, material)
+			clear(material)
+			if err != nil {
+				return nil, upstreamRejected("现有凭据与加密方式不兼容，请补填连接密钥")
+			}
+			engine.Destroy()
+		}
+		upstream.SecretRef = existing.SecretRef
+		upstream.SecretVersion = existing.SecretVersion
+	}
+	var (
+		result upstreamTestResult
+		err    error
+	)
+	if probePassword != "" {
+		result, err = c.listenHost.TestUpstreamWithPassword(ctx, agentID, upstream, probePassword)
+	} else {
+		result, err = c.listenHost.TestUpstream(ctx, agentID, upstream)
+	}
+	if err != nil {
+		result.Failure = "probe-failed"
+		if errors.Is(err, ErrAgentOffline) {
+			result.Failure = "agent-offline"
+		}
+	}
+	if result.AgentID == "" {
+		result.AgentID = agentID
+	}
+	if result.UpstreamID == "" {
+		result.UpstreamID = upstream.ID
+	}
+	return &result, nil
 }
 
 // testUpstream routes a read-only connectivity probe for the saved upstream

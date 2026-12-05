@@ -114,7 +114,21 @@ func TestControllerServesPanelAssetsFromManifestTree(t *testing.T) {
 		`id="route-upstreams-empty"`,
 		`id="open-route-dialog"`,
 		`id="open-upstream-dialog"`,
-		`class="ui-dialog"`,
+		`id="open-remote-source-dialog"`,
+		`id="remote-source-dialog"`,
+		`id="listen-edit-form"`,
+		`id="listen-edit-error"`,
+		`id="route-reorder-bar"`,
+		`id="upstream-test-draft"`,
+		`id="upstream-probe-agent"`,
+		`id="qr-uri-preview"`,
+		`id="qr-download"`,
+		`class="ui-dialog`,
+		`ui-dialog--drawer`,
+		`ui-metric-grid`,
+		`ui-segmented`,
+		`ui-input-group`,
+		`data-ui-password-toggle`,
 		`class="ui-table`,
 		`ui-empty`,
 		`ui-error-state`,
@@ -130,7 +144,7 @@ func TestControllerServesPanelAssetsFromManifestTree(t *testing.T) {
 			t.Fatalf("panel page missing %q", required)
 		}
 	}
-	if strings.Count(page, "data-ui-dialog") < 7 {
+	if strings.Count(page, "data-ui-dialog") < 8 {
 		t.Fatal("short-task dialogs must all opt into the kit dialog behaviour")
 	}
 	for _, required := range []string{
@@ -165,13 +179,17 @@ func TestControllerServesPanelAssetsFromManifestTree(t *testing.T) {
 		}
 	}
 
-	// The three first-screen controls live in the page header; the list follows.
+	// The primary CTA leads in the page header; node scope controls precede the listen list.
 	headerEnd := strings.Index(page, "</header>")
 	listIndex := strings.Index(page, `id="listen-list"`)
-	for _, control := range []string{`id="agent-select"`, `id="share-host"`, `id="create-toggle"`} {
+	createIndex := strings.Index(page, `id="create-toggle"`)
+	if createIndex < 0 || headerEnd < 0 || createIndex > headerEnd || listIndex < 0 || headerEnd > listIndex {
+		t.Fatal("first screen must lead with #create-toggle in the header before the listen list")
+	}
+	for _, control := range []string{`id="agent-select"`, `id="listen-filter"`, `id="share-host"`} {
 		index := strings.Index(page, control)
-		if index < 0 || index > headerEnd || listIndex < 0 || headerEnd > listIndex {
-			t.Fatalf("first screen must lead with %s in the header before the listen list", control)
+		if index < 0 || index > listIndex {
+			t.Fatalf("node toolbar must render %s before the listen list", control)
 		}
 	}
 	mainEnd := strings.Index(page, "</main>")
@@ -227,6 +245,18 @@ func TestControllerServesPanelAssetsFromManifestTree(t *testing.T) {
 		"selectedUserIDs",
 		"syncBatchActions",
 		"已选",
+		"refreshWorkspaceInPlace",
+		"renameUser",
+		"/rename",
+		"/update",
+		"api/upstreams/test",
+		"parseAnyTLSURI",
+		"testDraftUpstream",
+		"toggleRuleEnabled",
+		"reorderRulesLocally",
+		"switchRoutingTab",
+		"switchDetailTab",
+		"ui-switch",
 	} {
 		if !strings.Contains(script, required) {
 			t.Fatalf("panel script missing %q", required)
@@ -247,13 +277,19 @@ func TestControllerServesPanelAssetsFromManifestTree(t *testing.T) {
 	}
 
 	for _, required := range []string{
-		".page-console",
+		".node-toolbar",
+		".workspace-metrics",
+		".filter-chip",
 		".listen-grid",
 		".listen-card",
 		".listen-binding-note",
+		".drawer-segmented",
+		".account-rename-form",
 		".routing-grid",
 		".routing-table",
 		".routing-presets",
+		".route-drag-handle",
+		".route-reorder-bar",
 		".status-line",
 		".agent-search-select",
 		".agent-search-select__status--offline",
@@ -654,7 +690,7 @@ func TestPanelDialogsGuardDirtyStateAndReportErrors(t *testing.T) {
 			t.Fatalf("in-dialog error handling missing %q", want)
 		}
 	}
-	for _, want := range []string{`title: "停用用户"`, `title: "停用上游节点"`, "删除后不能恢复"} {
+	for _, want := range []string{`title: "停用用户"`, `title: "停用上游节点"`, `title: "更改监听端口"`, "删除后不能恢复"} {
 		if !strings.Contains(source, want) {
 			t.Fatalf("destructive confirmation copy missing %q", want)
 		}
@@ -680,7 +716,8 @@ func TestPanelDialogsGuardDirtyStateAndReportErrors(t *testing.T) {
 		t.Fatal("stylesheet is missing the 480px touch-target block")
 	}
 	for _, want := range []string{
-		".workspace-metrics .ui-badge",
+		".workspace-metrics .ui-metric",
+		".filter-chip",
 		".agent-search-select__trigger",
 		".agent-search-select__search-input",
 		".agent-search-select__chip",

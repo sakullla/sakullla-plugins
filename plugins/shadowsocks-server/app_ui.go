@@ -172,6 +172,10 @@ func (c *Controller) serveControlAPI(writer http.ResponseWriter, request *http.R
 		c.serveUpstreamCollection(writer, request)
 		return true
 	}
+	if path == "/api/upstreams/test" {
+		c.serveUpstreamDraftTest(writer, request)
+		return true
+	}
 	if rest, found := strings.CutPrefix(path, "/api/upstreams/"); found {
 		id, action, cut := strings.Cut(rest, "/")
 		if cut && (action == "enable" || action == "disable" || action == "delete" || action == "update" || action == "test") {
@@ -203,7 +207,7 @@ func parseListenAPI(path string) (listenID, action string, ok bool) {
 	if !cut {
 		return decoded, "get", true
 	}
-	if action == "users" || action == "delete" || action == "rotate-server" {
+	if action == "users" || action == "delete" || action == "rotate-server" || action == "update" {
 		return decoded, action, true
 	}
 	return "", "", false
@@ -223,7 +227,7 @@ func parseUserAPI(path string) (userID, action string, ok bool) {
 		return decoded, "get", true
 	}
 	switch action {
-	case "enable", "disable", "delete", "rotate", "qr.png":
+	case "enable", "disable", "delete", "rotate", "rename", "qr.png":
 		return decoded, action, true
 	default:
 		return "", "", false
@@ -462,6 +466,28 @@ func (c *Controller) serveListenItem(writer http.ResponseWriter, request *http.R
 			return
 		}
 		writeListenJSON(writer, http.StatusOK, listenAPIResponse{Ready: true, Access: readWriteAccess()})
+	case "update":
+		if request.Method != http.MethodPost {
+			writer.Header().Set("Allow", "POST")
+			writeListenJSON(writer, http.StatusMethodNotAllowed, listenAPIResponse{Error: "method not allowed"})
+			return
+		}
+		body, err := decodeListenWrite(request)
+		if err != nil {
+			writeListenJSON(writer, http.StatusBadRequest, listenAPIResponse{Error: publicListenError(ErrInvalid)})
+			return
+		}
+		ctx, err := listenerMutationContext(request, "")
+		if err != nil {
+			writeListenJSON(writer, listenStatus(err), listenAPIResponse{Error: publicListenError(err)})
+			return
+		}
+		view, err := c.updateListen(ctx, listenID, body)
+		if err != nil {
+			writeListenJSON(writer, listenStatus(err), listenAPIResponse{Error: publicListenError(err)})
+			return
+		}
+		writeListenJSON(writer, http.StatusOK, listenAPIResponse{Ready: true, Listen: &view, Access: readWriteAccess()})
 	case "rotate-server":
 		if request.Method != http.MethodPost {
 			writer.Header().Set("Allow", "POST")
@@ -528,6 +554,23 @@ func (c *Controller) serveUserItem(writer http.ResponseWriter, request *http.Req
 		if request.Method != http.MethodHead {
 			_, _ = writer.Write(png)
 		}
+	case "rename":
+		if request.Method != http.MethodPost {
+			writer.Header().Set("Allow", "POST")
+			writeListenJSON(writer, http.StatusMethodNotAllowed, listenAPIResponse{Error: "method not allowed"})
+			return
+		}
+		body, err := decodeListenWrite(request)
+		if err != nil {
+			writeListenJSON(writer, http.StatusBadRequest, listenAPIResponse{Error: publicListenError(ErrInvalid)})
+			return
+		}
+		listenView, userView, err := c.renameUser(request.Context(), userID, body)
+		if err != nil {
+			writeListenJSON(writer, listenStatus(err), listenAPIResponse{Error: publicListenError(err)})
+			return
+		}
+		writeListenJSON(writer, http.StatusOK, listenAPIResponse{Ready: true, Listen: &listenView, User: &userView, Access: readWriteAccess()})
 	case "enable", "disable", "delete", "rotate":
 		if request.Method != http.MethodPost {
 			writer.Header().Set("Allow", "POST")
@@ -1201,6 +1244,155 @@ func (c *Controller) appendListenUser(ctx context.Context, listenID string, body
 	return c.projectListen(ctx, listenID)
 }
 
+func (c *Controller) renameUser(ctx context.Context, userID string, body listenWriteRequest) (listenAPIView, listenUserView, error) {
+	current := c.directory()
+	listener, _, ok := current.userListener(userID)
+	if !ok {
+		return listenAPIView{}, listenUserView{}, ErrDenied
+	}
+	agentID := strings.TrimSpace(body.AgentID)
+	if agentID == "" {
+		agentID = listener.AgentID
+	}
+	if agentID != listener.AgentID {
+		return listenAPIView{}, listenUserView{}, ErrDenied
+	}
+	if err := c.requireMutableAgent(ctx, agentID); err != nil {
+		return listenAPIView{}, listenUserView{}, err
+	}
+	if strings.ContainsAny(body.Name, "\r\n\x00") {
+		return listenAPIView{}, listenUserView{}, listenRejected("名称过长或包含非法字符")
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		return listenAPIView{}, listenUserView{}, listenRejected("请填写显示名称")
+	}
+	if len(name) > maxUserNameBytes {
+		return listenAPIView{}, listenUserView{}, listenRejected("名称过长或包含非法字符")
+	}
+	c.rememberRequestNode(ctx, agentID, requestNode(body))
+	next, err := current.RenameUser(userID, name)
+	if err != nil {
+		return listenAPIView{}, listenUserView{}, err
+	}
+	if err := c.commitDirectory(ctx, next); err != nil {
+		return listenAPIView{}, listenUserView{}, err
+	}
+	c.reconcileAgentListens(ctx, agentID)
+	listenView, err := c.projectListen(ctx, listener.ID)
+	if err != nil {
+		return listenAPIView{}, listenUserView{}, err
+	}
+	for _, candidate := range listenView.Users {
+		if candidate.ID == userID {
+			return listenView, candidate, nil
+		}
+	}
+	userView, err := c.projectUser(ctx, userID)
+	if err != nil {
+		return listenAPIView{}, listenUserView{}, err
+	}
+	return listenView, userView, nil
+}
+
+func (c *Controller) updateListen(ctx context.Context, listenID string, body listenWriteRequest) (listenAPIView, error) {
+	current := c.directory()
+	listener, ok := current.Listen(listenID)
+	if !ok {
+		return listenAPIView{}, ErrDenied
+	}
+	agentID := strings.TrimSpace(body.AgentID)
+	if agentID == "" {
+		agentID = listener.AgentID
+	}
+	if agentID != listener.AgentID {
+		return listenAPIView{}, ErrDenied
+	}
+	if err := c.requireMutableAgent(ctx, agentID); err != nil {
+		return listenAPIView{}, err
+	}
+	c.rememberRequestNode(ctx, agentID, requestNode(body))
+	reqProtocol := strings.TrimSpace(body.Protocol)
+	reqMethod := strings.TrimSpace(body.Method)
+	var spec ListenSpec
+	if listener.AnyTLS() {
+		if reqProtocol != "" && reqProtocol != ProtocolAnyTLS {
+			return listenAPIView{}, ErrInvalid
+		}
+		if reqMethod != "" {
+			return listenAPIView{}, ErrInvalid
+		}
+		grant, granted := ctx.Value(listenerGrantContextKey{}).(listenerGrant)
+		if granted && grant.id != listenID {
+			return listenAPIView{}, ErrDenied
+		}
+		certID, certDomain := listener.CertificateID, listener.CertificateDomain
+		if body.CertificateID < 0 {
+			return listenAPIView{}, ErrPublicCertificate
+		}
+		if granted {
+			if body.CertificateID > 0 {
+				certID = body.CertificateID
+			}
+			certDomain = grant.domain
+		} else if body.CertificateID > 0 && body.CertificateID != listener.CertificateID {
+			certificates, err := c.publicCertificates(ctx, agentID)
+			if err != nil {
+				return listenAPIView{}, err
+			}
+			selected, err := selectableCertificate(certificates, body.CertificateID)
+			if err != nil {
+				return listenAPIView{}, err
+			}
+			certID, certDomain = selected.ID, selected.Domain
+		}
+		scheme, err := canonicalPaddingScheme(body.PaddingScheme)
+		if err != nil {
+			return listenAPIView{}, err
+		}
+		spec = ListenSpec{
+			AgentID:           agentID,
+			Protocol:          ProtocolAnyTLS,
+			Port:              body.Port,
+			CertificateID:     certID,
+			CertificateDomain: certDomain,
+			PaddingScheme:     scheme,
+		}
+	} else {
+		if _, granted := ctx.Value(listenerGrantContextKey{}).(listenerGrant); granted {
+			return listenAPIView{}, ErrDenied
+		}
+		if reqProtocol != "" && reqProtocol != ProtocolShadowsocks {
+			return listenAPIView{}, ErrInvalid
+		}
+		if reqMethod != "" && reqMethod != listener.Method {
+			return listenAPIView{}, ErrInvalid
+		}
+		if body.CertificateID != 0 || strings.TrimSpace(body.PaddingScheme) != "" {
+			return listenAPIView{}, ErrInvalid
+		}
+		spec = ListenSpec{
+			AgentID:  agentID,
+			Protocol: reqProtocol,
+			Method:   reqMethod,
+			Port:     body.Port,
+		}
+	}
+	next, _, err := current.UpdateListen(listenID, spec)
+	if err != nil {
+		return listenAPIView{}, err
+	}
+	previous := current
+	if err := c.commitDirectory(ctx, next); err != nil {
+		return listenAPIView{}, err
+	}
+	if err := c.applyAgentListens(ctx, agentID); err != nil {
+		_ = c.commitDirectory(ctx, previous)
+		return listenAPIView{}, err
+	}
+	return c.projectListen(ctx, listenID)
+}
+
 func (c *Controller) setUserEnabled(ctx context.Context, userID, agentID string, enabled bool) error {
 	current := c.directory()
 	listener, user, ok := current.userListener(userID)
@@ -1776,7 +1968,19 @@ func readWriteAccess() struct {
 	}{CanRead: true, CanWrite: true}
 }
 
+type listenRequestError struct{ message string }
+
+func (err *listenRequestError) Error() string { return err.message }
+
+func listenRejected(message string) error {
+	return &listenRequestError{message: message}
+}
+
 func listenStatus(err error) int {
+	var rejected *listenRequestError
+	if errors.As(err, &rejected) {
+		return http.StatusBadRequest
+	}
 	switch {
 	case errors.Is(err, ErrRevoked), errors.Is(err, ErrTypedHandlesUnavailable), errors.Is(err, ErrExecutionUnavailable), errors.Is(err, ErrDatasetRefreshFailed):
 		return http.StatusServiceUnavailable
@@ -1794,6 +1998,10 @@ func listenStatus(err error) int {
 }
 
 func publicListenError(err error) string {
+	var rejected *listenRequestError
+	if errors.As(err, &rejected) {
+		return rejected.message
+	}
 	switch {
 	case errors.Is(err, ErrRevoked):
 		return serviceNotReady

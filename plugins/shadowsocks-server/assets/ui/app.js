@@ -6,12 +6,22 @@ const unavailableNode = document.querySelector("#app-unavailable");
 const unavailableDescNode = document.querySelector("#app-unavailable-desc");
 const deniedNode = document.querySelector("#app-denied");
 const contextNode = document.querySelector("#app-context");
+const nodeContextNode = document.querySelector("#node-context");
 const workspaceNode = document.querySelector("#app-workspace");
 const workspaceMetrics = document.querySelector("#workspace-metrics");
 const metricListens = document.querySelector("#metric-listens");
+const metricListensHint = document.querySelector("#metric-listens-hint");
 const metricUsers = document.querySelector("#metric-users");
+const metricUsersHint = document.querySelector("#metric-users-hint");
+const metricPending = document.querySelector("#metric-pending");
+const metricPendingLabel = document.querySelector("#metric-pending-label");
+const metricPendingCount = document.querySelector("#metric-pending-count");
+const metricPendingHint = document.querySelector("#metric-pending-hint");
 const metricRouting = document.querySelector("#metric-routing");
+const metricRoutingValue = document.querySelector("#metric-routing-value");
 const metricRoutingBtn = document.querySelector("#metric-routing-btn");
+const workspaceScopeBadge = document.querySelector("#workspace-scope-badge");
+const workspaceScopeHint = document.querySelector("#workspace-scope-hint");
 const listPanel = document.querySelector("#app-list-panel");
 const routingPanel = document.querySelector("#routing-panel");
 const tabBtnListens = document.querySelector("#tab-btn-listens");
@@ -26,17 +36,42 @@ const createSubmit = document.querySelector("#create-submit");
 const createCancel = document.querySelector("#create-cancel");
 const createToggle = document.querySelector("#create-toggle");
 const emptyCreate = document.querySelector("#empty-create");
+const listenRefreshBtn = document.querySelector("#listen-refresh");
+const listenFilterChips = document.querySelector("#listen-filter-chips");
+const listenFilterReset = document.querySelector("#listen-filter-reset");
 const shareHostInput = document.querySelector("#share-host");
 const shareHostSave = document.querySelector("#share-host-save");
 const shareHostAuto = document.querySelector("#share-host-auto");
+const shareHostCancel = document.querySelector("#share-host-cancel");
 const shareHostSource = document.querySelector("#share-host-source");
 const shareHostBar = document.querySelector(".share-host-bar");
+const shareHostSummary = document.querySelector("#share-host-summary");
+const shareHostDisplay = document.querySelector("#share-host-display");
+const shareHostSourceChip = document.querySelector("#share-host-source-chip");
+const shareHostEditToggle = document.querySelector("#share-host-edit-toggle");
+const shareHostEditor = document.querySelector("#share-host-editor");
 const detailPanel = document.querySelector("#listen-detail");
 const detailTitle = document.querySelector("#detail-title");
+const detailBadges = document.querySelector("#detail-badges");
 const detailMeta = document.querySelector("#detail-meta");
 const detailUsers = document.querySelector("#detail-users");
 const detailActions = document.querySelector("#detail-actions");
 const detailClose = document.querySelector("#detail-close");
+const detailTabUsers = document.querySelector("#detail-tab-users");
+const detailTabConfig = document.querySelector("#detail-tab-config");
+const detailPaneUsers = document.querySelector("#detail-pane-users");
+const detailPaneConfig = document.querySelector("#detail-pane-config");
+const listenConfigReadonly = document.querySelector("#listen-config-readonly");
+const listenEditForm = document.querySelector("#listen-edit-form");
+const listenEditError = document.querySelector("#listen-edit-error");
+const listenEditPortLabel = document.querySelector("#listen-edit-port-label");
+const listenEditPort = document.querySelector("#listen-edit-port");
+const listenEditAnyTLSFields = document.querySelector("#listen-edit-anytls-fields");
+const listenEditCertificate = document.querySelector("#listen-edit-certificate");
+const listenEditPadding = document.querySelector("#listen-edit-padding");
+const listenEditReset = document.querySelector("#listen-edit-reset");
+const listenEditSubmit = document.querySelector("#listen-edit-submit");
+const listenDangerZone = document.querySelector("#listen-danger-zone");
 const agentSelect = document.querySelector("#agent-select");
 const agentPickerRoot = document.querySelector('[data-agent-picker="workspace"]');
 const nodeEmpty = document.querySelector("#app-node-empty");
@@ -54,6 +89,8 @@ const qrDialog = document.querySelector("#qr-dialog");
 const qrTitle = document.querySelector("#qr-title");
 const qrCaption = document.querySelector("#qr-caption");
 const qrImage = document.querySelector("#qr-image");
+const qrURIPreview = document.querySelector("#qr-uri-preview");
+const qrDownload = document.querySelector("#qr-download");
 const qrCopy = document.querySelector("#qr-copy");
 const advancedKeys = document.querySelector("#advanced-keys");
 const createProtocol = document.querySelector("#create-protocol");
@@ -72,6 +109,9 @@ const upstreamImportField = document.querySelector("#upstream-import-field");
 const upstreamAnyTLS = document.querySelector("#upstream-anytls");
 const upstreamSNI = document.querySelector("#upstream-sni");
 const upstreamPadding = document.querySelector("#upstream-padding");
+const upstreamTestDraftBtn = document.querySelector("#upstream-test-draft");
+const upstreamDraftTestResult = document.querySelector("#upstream-draft-test-result");
+const upstreamProbeAgentSelect = document.querySelector("#upstream-probe-agent");
 const DEFAULT_ANYTLS_PADDING = "stop=8\n0=30-30\n1=100-400\n2=400-500,c,500-1000,c,500-1000,c,500-1000,c,500-1000\n3=9-9,500-1000\n4=500-1000\n5=500-1000\n6=500-1000\n7=500-1000";
 let publicCertificates = [];
 let upstreamSNITouched = false;
@@ -89,6 +129,18 @@ const openRouteDialogBtn = document.querySelector("#open-route-dialog");
 const routeList = document.querySelector("#route-rules");
 const routeEmpty = document.querySelector("#route-rules-empty");
 const routeBadge = document.querySelector("#route-rules-badge");
+const routeRulesDot = document.querySelector("#route-rules-dot");
+const routeUpstreamsDot = document.querySelector("#route-upstreams-dot");
+const remoteSourcesDot = document.querySelector("#remote-sources-dot");
+const routingSubtabRules = document.querySelector("#routing-subtab-rules");
+const routingSubtabUpstreams = document.querySelector("#routing-subtab-upstreams");
+const routingSubtabSources = document.querySelector("#routing-subtab-sources");
+const routingPaneRules = document.querySelector("#routing-pane-rules");
+const routingPaneUpstreams = document.querySelector("#routing-pane-upstreams");
+const routingPaneSources = document.querySelector("#routing-pane-sources");
+const routeReorderBar = document.querySelector("#route-reorder-bar");
+const routeReorderReset = document.querySelector("#route-reorder-reset");
+const routeReorderSave = document.querySelector("#route-reorder-save");
 const routeKindSelect = document.querySelector("#route-kind-select");
 const routeSourceInput = document.querySelector("#route-source-input");
 const routeClassInput = document.querySelector("#route-class-input");
@@ -135,8 +187,6 @@ const detailBatchCount = document.querySelector("#detail-batch-count");
 const detailBatchEnable = document.querySelector("#detail-batch-enable");
 const detailBatchDisable = document.querySelector("#detail-batch-disable");
 const detailBatchDelete = document.querySelector("#detail-batch-delete");
-const metricPending = document.querySelector("#metric-pending");
-const metricPendingCount = document.querySelector("#metric-pending-count");
 const listenFilterField = document.querySelector("#listen-filter-field");
 const listenFilterInput = document.querySelector("#listen-filter");
 const listenFilterEmpty = document.querySelector("#listen-filter-empty");
@@ -159,7 +209,9 @@ const routeImportSummary = document.querySelector("#route-import-summary");
 const routeImportList = document.querySelector("#route-import-upstreams");
 const routeImportCancel = document.querySelector("#route-import-cancel");
 const routeImportSubmit = document.querySelector("#route-import-submit");
-const remoteSourceFormWrap = document.querySelector("#remote-source-form-wrap");
+const openRemoteSourceDialogBtn = document.querySelector("#open-remote-source-dialog");
+const remoteSourceDialog = document.querySelector("#remote-source-dialog");
+const remoteSourceCancel = document.querySelector("#remote-source-cancel");
 const remoteSourceForm = document.querySelector("#remote-source-form");
 const remoteSourceID = document.querySelector("#remote-source-id");
 const remoteSourceName = document.querySelector("#remote-source-name");
@@ -181,8 +233,6 @@ const remoteSourceEmpty = document.querySelector("#remote-sources-empty");
 const remoteSourceBadge = document.querySelector("#remote-sources-badge");
 const remoteSourcesTable = document.querySelector("#remote-sources-table");
 const routeSourceOptions = document.querySelector("#route-source-options");
-
-const LISTEN_FILTER_MIN = 4;
 
 const METHOD_LABELS = {
   "2022-blake3-aes-128-gcm": "SS2022 · AES-128",
@@ -393,7 +443,7 @@ document.addEventListener(
 );
 
 window.addEventListener("beforeunload", (event) => {
-  if (!openDirtyDialog()) return;
+  if (!openDirtyDialog() && !hasPendingRuleOrder()) return;
   event.preventDefault();
   event.returnValue = "";
 });
@@ -422,14 +472,24 @@ let busyControl = null;
 let busyControlLabel = "";
 let busyScope = null;
 let activeTab = "listens";
+let activeRoutingTab = "rules";
+let activeDetailTab = "users";
+let listenFilterKind = "all";
+let shareHostExpanded = false;
 let selectedAgentID = "";
+let selectedProbeAgentID = "";
 let agentsCache = [];
 let listensCache = [];
 let routingCache = { upstreams: [], rules: [], default_action: "direct" };
 let routeStatusCache = [];
 let remoteSourceCache = [];
+let savedRulesSnapshot = [];
+let draggingRuleIndex = -1;
 let openListenID = "";
+let renamingUserID = "";
+let listenEditBaseline = "";
 const selectedUserIDs = new Set();
+const upstreamTestResults = new Map();
 let pendingAppendListen = null;
 let executionReady = false;
 let agentOnline = false;
@@ -530,6 +590,9 @@ const showDetailStatus = (message, isError) => {
 const showFeedback = (message, isError) => {
   if (detailPanel && detailPanel.open && detailStatus) {
     showDetailStatus(message, isError);
+    if (!isError && message && window.NREUI && typeof window.NREUI.toast === "function") {
+      window.NREUI.toast(message, "success");
+    }
     return;
   }
   showStatus(message, isError);
@@ -625,38 +688,114 @@ const switchWorkspaceTab = (tab) => {
   }
   if (listPanel) listPanel.hidden = isRouting;
   if (routingPanel) routingPanel.hidden = !isRouting;
+  if (workspaceScopeBadge) {
+    workspaceScopeBadge.className = isRouting ? "ui-badge ui-badge--plain" : "ui-badge ui-badge--info";
+    workspaceScopeBadge.textContent = isRouting ? "全局生效 · 所有节点共用" : "单节点生效";
+  }
+  if (workspaceScopeHint) {
+    workspaceScopeHint.textContent = isRouting
+      ? "规则、上游与远程规则集对所有已部署节点同步生效。"
+      : "监听是客户端入口，按当前节点独立管理。";
+  }
   syncListPanel();
+};
+
+const switchRoutingTab = (tab) => {
+  activeRoutingTab = ["rules", "upstreams", "sources"].includes(tab) ? tab : "rules";
+  const entries = [
+    ["rules", routingSubtabRules, routingPaneRules],
+    ["upstreams", routingSubtabUpstreams, routingPaneUpstreams],
+    ["sources", routingSubtabSources, routingPaneSources],
+  ];
+  entries.forEach(([key, button, pane]) => {
+    const selected = key === activeRoutingTab;
+    if (button) button.setAttribute("aria-selected", selected ? "true" : "false");
+    if (pane) pane.hidden = !selected;
+  });
+};
+
+const switchDetailTab = (tab) => {
+  activeDetailTab = tab === "config" ? "config" : "users";
+  const isConfig = activeDetailTab === "config";
+  if (detailTabUsers) detailTabUsers.setAttribute("aria-selected", isConfig ? "false" : "true");
+  if (detailTabConfig) detailTabConfig.setAttribute("aria-selected", isConfig ? "true" : "false");
+  if (detailPaneUsers) detailPaneUsers.hidden = isConfig;
+  if (detailPaneConfig) detailPaneConfig.hidden = !isConfig;
+  if (detailActions) detailActions.hidden = isConfig;
 };
 
 if (tabBtnListens) tabBtnListens.addEventListener("click", () => switchWorkspaceTab("listens"));
 if (tabBtnRouting) tabBtnRouting.addEventListener("click", () => switchWorkspaceTab("routing"));
 if (metricRoutingBtn) metricRoutingBtn.addEventListener("click", () => switchWorkspaceTab("routing"));
+if (routingSubtabRules) routingSubtabRules.addEventListener("click", () => switchRoutingTab("rules"));
+if (routingSubtabUpstreams) routingSubtabUpstreams.addEventListener("click", () => switchRoutingTab("upstreams"));
+if (routingSubtabSources) routingSubtabSources.addEventListener("click", () => switchRoutingTab("sources"));
+if (detailTabUsers) detailTabUsers.addEventListener("click", () => switchDetailTab("users"));
+if (detailTabConfig) detailTabConfig.addEventListener("click", () => switchDetailTab("config"));
 
 const updateOverviewMetrics = () => {
   const visible = Boolean(selectedAgentID && agentOnline && executionReady === true);
   if (workspaceMetrics) workspaceMetrics.hidden = !visible;
   if (!visible) return;
-  if (metricListens) metricListens.textContent = String(listensCache.length);
-  if (metricUsers) {
-    let totalEnabled = 0;
-    listensCache.forEach((listen) => {
-      ((listen && listen.users) || []).forEach((user) => {
-        if (user && user.enabled) totalEnabled += 1;
-      });
+  const totalListens = listensCache.length;
+  const boundListens = listensCache.filter((listen) => listen && listen.bound).length;
+  const pendingListens = totalListens - boundListens;
+  if (metricListens) metricListens.textContent = String(totalListens);
+  if (metricListensHint) {
+    metricListensHint.textContent = totalListens === 0
+      ? "点击右上角新增监听"
+      : pendingListens > 0
+        ? `运行中 ${boundListens} · 待生效 ${pendingListens}`
+        : `全部 ${boundListens} 个运行中`;
+  }
+  let totalUsers = 0;
+  let totalEnabled = 0;
+  let ssCount = 0;
+  let anytlsCount = 0;
+  listensCache.forEach((listen) => {
+    if (!listen) return;
+    if (isAnyTLSListen(listen)) anytlsCount += 1;
+    else ssCount += 1;
+    ((listen.users) || []).forEach((user) => {
+      if (!user) return;
+      totalUsers += 1;
+      if (user.enabled) totalEnabled += 1;
     });
-    metricUsers.textContent = String(totalEnabled);
+  });
+  if (metricUsers) metricUsers.textContent = String(totalEnabled);
+  if (metricUsersHint) {
+    metricUsersHint.textContent = totalUsers === 0
+      ? "暂无客户端账号"
+      : totalEnabled === totalUsers
+        ? `共 ${totalUsers} 个账号，全部启用`
+        : `共 ${totalUsers} 个账号（${totalUsers - totalEnabled} 个停用）`;
   }
   if (metricPending) {
-    const pending = listensCache.filter((listen) => listen && !listen.bound).length;
-    metricPending.hidden = pending === 0;
-    if (metricPendingCount) metricPendingCount.textContent = String(pending);
+    if (pendingListens > 0) {
+      metricPending.dataset.tone = "warning";
+      if (metricPendingLabel) metricPendingLabel.textContent = "待生效提醒";
+      if (metricPendingCount) metricPendingCount.textContent = String(pendingListens);
+      if (metricPendingHint) metricPendingHint.textContent = "等待节点绑定端口或确认证书";
+    } else {
+      delete metricPending.dataset.tone;
+      if (metricPendingLabel) metricPendingLabel.textContent = "协议分布";
+      const parts = [];
+      if (ssCount > 0) parts.push(`SS ${ssCount}`);
+      if (anytlsCount > 0) parts.push(`AnyTLS ${anytlsCount}`);
+      if (metricPendingCount) metricPendingCount.textContent = parts.length ? parts.join(" / ") : "—";
+      if (metricPendingHint) metricPendingHint.textContent = totalListens ? "所有监听均已生效" : "支持 SS2022 与 AnyTLS";
+    }
+  }
+  const rules = routingCache.rules || [];
+  const enabledRules = rules.filter((rule) => rule && !rule.disabled).length;
+  const disabledRules = rules.length - enabledRules;
+  const defAction = ACTION_LABELS[routingCache.default_action || "direct"] || "直连";
+  if (metricRoutingValue) {
+    metricRoutingValue.textContent = enabledRules > 0 ? `${enabledRules} 条规则` : `默认${defAction}`;
   }
   if (metricRouting) {
-    const rulesCount = (routingCache.rules || []).length;
-    const defAction = ACTION_LABELS[routingCache.default_action || "direct"] || "直连";
-    metricRouting.textContent = rulesCount
-      ? `${rulesCount} 条规则 · 默认${defAction}`
-      : `默认${defAction}`;
+    const suffix = disabledRules > 0 ? ` · ${disabledRules} 条停用` : "";
+    metricRouting.textContent = `默认${defAction}${suffix} · 全局生效`;
   }
 };
 
@@ -667,9 +806,12 @@ const syncSelectionActions = () => {
   if (shareHostSave) shareHostSave.disabled = blocked || !shareHostDirty();
   if (shareHostAuto) shareHostAuto.disabled = blocked;
   if (shareHostInput) shareHostInput.disabled = blocked;
+  if (shareHostEditToggle) shareHostEditToggle.disabled = blocked;
+  if (listenRefreshBtn) listenRefreshBtn.disabled = busy || !selectedAgentID || !agentOnline;
   document.querySelectorAll("[data-mutate=true]").forEach((node) => {
     node.disabled = blocked;
   });
+  syncListenEditButtons();
   syncDefaultRouteState();
   syncBatchActions();
 };
@@ -685,7 +827,7 @@ const syncBatchActions = () => {
   });
   const count = selectedUserIDs.size;
   const blocked = busy || !selectedAgentID || !agentOnline || executionReady !== true;
-  detailBatch.hidden = !users.length;
+  detailBatch.hidden = users.length < 2;
   if (detailBatchCount) detailBatchCount.textContent = count ? `已选 ${count} 个` : "";
   [detailBatchEnable, detailBatchDisable, detailBatchDelete].forEach((button) => {
     if (button) button.disabled = blocked || !count;
@@ -721,7 +863,7 @@ const setBusy = (next, control = null, label = "") => {
     busyScope = null;
   }
   // 只锁住原本可用的控件，解锁时原样还原；本身禁用的（如首条规则的上移）保持禁用。
-  const roots = [workspaceNode, contextNode, createDialog, appendDialog, detailPanel, upstreamDialog, routeDialog, routeImportDialog].filter(Boolean);
+  const roots = [workspaceNode, contextNode, createDialog, appendDialog, detailPanel, upstreamDialog, routeDialog, routeImportDialog, remoteSourceDialog].filter(Boolean);
   roots.forEach((root) => {
     root.querySelectorAll("button, input, textarea, select").forEach((node) => {
       if (node === agentSelect) return;
@@ -854,6 +996,7 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
     sortBy: "last_seen",
     search: "",
     selected: "",
+    highlightedIndex: -1,
     onChange: null,
     close() {},
     setValue() {},
@@ -915,6 +1058,7 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
     button.dataset.status = opt.value;
     button.addEventListener("click", () => {
       picker.statusFilter = opt.value;
+      picker.highlightedIndex = -1;
       renderList();
     });
     filters.append(button);
@@ -938,6 +1082,7 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
     button.dataset.sort = opt.value;
     button.addEventListener("click", () => {
       picker.sortBy = opt.value;
+      picker.highlightedIndex = -1;
       renderList();
     });
     sortBar.append(button);
@@ -1009,6 +1154,22 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
     if (typeof picker.onChange === "function") picker.onChange(value);
   };
 
+  const optionNodes = () => Array.from(list.querySelectorAll(".agent-search-select__option"));
+
+  const syncHighlight = () => {
+    const options = optionNodes();
+    if (!options.length) {
+      picker.highlightedIndex = -1;
+      return;
+    }
+    if (picker.highlightedIndex >= options.length) picker.highlightedIndex = options.length - 1;
+    options.forEach((option, index) => {
+      const active = index === picker.highlightedIndex;
+      option.dataset.highlighted = active ? "true" : "false";
+      if (active) option.scrollIntoView({ block: "nearest" });
+    });
+  };
+
   const renderList = () => {
     filterButtons.forEach((button) => {
       button.setAttribute("aria-pressed", button.dataset.status === picker.statusFilter ? "true" : "false");
@@ -1037,6 +1198,7 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
       empty.className = "agent-search-select__empty";
       empty.textContent = agentsCache.length ? "没有匹配的节点" : "请先在插件详情页部署执行面";
       list.append(empty);
+      picker.highlightedIndex = -1;
       return;
     }
     items.forEach((agent) => {
@@ -1060,6 +1222,7 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
       option.addEventListener("click", () => emitChange(agent.id));
       list.append(option);
     });
+    syncHighlight();
   };
 
   picker.close = () => {
@@ -1067,6 +1230,7 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
     picker.search = "";
     picker.statusFilter = "";
     picker.sortBy = "last_seen";
+    picker.highlightedIndex = -1;
     searchInput.value = "";
     dropdown.hidden = true;
     trigger.setAttribute("aria-expanded", "false");
@@ -1089,13 +1253,10 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
     if (picker.open) renderList();
   };
 
-  trigger.addEventListener("click", () => {
+  const openDropdown = () => {
     if (picker.disabled) return;
-    if (picker.open) {
-      picker.close();
-      return;
-    }
     picker.open = true;
+    picker.highlightedIndex = -1;
     dropdown.hidden = false;
     trigger.setAttribute("aria-expanded", "true");
     renderList();
@@ -1104,20 +1265,79 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
       if (picker.open) renderList();
       syncTrigger();
     });
+  };
+
+  trigger.addEventListener("click", () => {
+    if (picker.disabled) return;
+    if (picker.open) {
+      picker.close();
+      return;
+    }
+    openDropdown();
+  });
+
+  trigger.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!picker.open) openDropdown();
+    }
   });
 
   searchInput.addEventListener("input", () => {
     picker.search = searchInput.value;
+    picker.highlightedIndex = 0;
     renderList();
   });
 
-  searchInput.addEventListener("keydown", (event) => {
+  const handleDropdownKeydown = (event) => {
+    if (!picker.open) return;
+    const options = optionNodes();
     if (event.key === "Escape") {
       event.preventDefault();
       picker.close();
       trigger.focus();
+      return;
     }
-  });
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (!options.length) return;
+      picker.highlightedIndex = picker.highlightedIndex < options.length - 1 ? picker.highlightedIndex + 1 : 0;
+      syncHighlight();
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!options.length) return;
+      picker.highlightedIndex = picker.highlightedIndex > 0 ? picker.highlightedIndex - 1 : options.length - 1;
+      syncHighlight();
+      return;
+    }
+    if (event.key === "Home" && document.activeElement !== searchInput) {
+      event.preventDefault();
+      if (!options.length) return;
+      picker.highlightedIndex = 0;
+      syncHighlight();
+      return;
+    }
+    if (event.key === "End" && document.activeElement !== searchInput) {
+      event.preventDefault();
+      if (!options.length) return;
+      picker.highlightedIndex = options.length - 1;
+      syncHighlight();
+      return;
+    }
+    if (event.key === "Enter" && !event.isComposing) {
+      const target = picker.highlightedIndex >= 0 ? options[picker.highlightedIndex] : options[0];
+      if (target && document.activeElement === searchInput) {
+        event.preventDefault();
+        target.click();
+        trigger.focus();
+      }
+    }
+  };
+
+  searchInput.addEventListener("keydown", handleDropdownKeydown);
+  dropdown.addEventListener("keydown", handleDropdownKeydown);
 
   document.addEventListener("mousedown", (event) => {
     if (!picker.open) return;
@@ -1132,6 +1352,42 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
 const agentPicker = mountAgentSearchSelect(agentPickerRoot, agentSelect, "选择节点");
 
 const selectedAgent = () => agentsCache.find((agent) => agent.id === selectedAgentID) || null;
+
+const syncProbeAgentSelect = () => {
+  if (!upstreamProbeAgentSelect) return;
+  const onlineAgents = agentsCache.filter(isAgentOnline);
+  const pool = onlineAgents.length ? onlineAgents : agentsCache;
+  if (!pool.some((agent) => agent && agent.id === selectedProbeAgentID)) {
+    selectedProbeAgentID = (selectedAgentID && pool.some((agent) => agent.id === selectedAgentID))
+      ? selectedAgentID
+      : (pool[0] ? pool[0].id : "");
+  }
+  upstreamProbeAgentSelect.replaceChildren();
+  if (!pool.length) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "暂无可用探测节点";
+    upstreamProbeAgentSelect.append(opt);
+    upstreamProbeAgentSelect.disabled = true;
+    return;
+  }
+  upstreamProbeAgentSelect.disabled = false;
+  pool.forEach((agent) => {
+    const opt = document.createElement("option");
+    opt.value = agent.id;
+    opt.textContent = agentLabel(agent);
+    upstreamProbeAgentSelect.append(opt);
+  });
+  upstreamProbeAgentSelect.value = selectedProbeAgentID;
+};
+
+if (upstreamProbeAgentSelect) {
+  upstreamProbeAgentSelect.addEventListener("change", () => {
+    selectedProbeAgentID = upstreamProbeAgentSelect.value || "";
+  });
+}
+
+const probeAgentID = () => selectedProbeAgentID || selectedAgentID || "";
 
 const isSS2022 = (method) => String(method || "").startsWith("2022-");
 const isAnyTLSListen = (listen) => Boolean(listen && (listen.protocol === "anytls" || listen.family === "anytls"));
@@ -1186,10 +1442,12 @@ const markCopied = (button) => {
 };
 
 const showContext = (kind) => {
-  if (!contextNode) return;
-  contextNode.hidden = !kind;
+  const isUndeployed = kind === "undeployed";
+  if (contextNode) contextNode.hidden = !isUndeployed;
+  if (undeployedNode) undeployedNode.hidden = !isUndeployed;
+  const isNodeContext = Boolean(kind && !isUndeployed);
+  if (nodeContextNode) nodeContextNode.hidden = !isNodeContext;
   if (nodeEmpty) nodeEmpty.hidden = kind !== "empty";
-  if (undeployedNode) undeployedNode.hidden = kind !== "undeployed";
   if (offlineNode) offlineNode.hidden = kind !== "offline";
   if (executionUnavailableNode) executionUnavailableNode.hidden = kind !== "execution-unavailable";
 };
@@ -1227,6 +1485,11 @@ const hideRoutingError = () => {
 
 const methodLabel = (method) => METHOD_LABELS[String(method || "")] || String(method || "");
 const listenMethodLabel = (listen) => (isAnyTLSListen(listen) ? "AnyTLS" : methodLabel(listen && listen.method));
+const listenProtocolBadge = (listen) => {
+  if (isAnyTLSListen(listen)) return { text: "AnyTLS", tone: "info" };
+  if (isSS2022(listen && listen.method)) return { text: "SS2022", tone: "info" };
+  return { text: "Shadowsocks", tone: "plain" };
+};
 
 const defaultUserName = (id) => {
   const value = String(id || "");
@@ -1287,7 +1550,10 @@ const markSelectedCards = () => {
 };
 
 const resetDetailPrompt = () => {
+  renamingUserID = "";
+  listenEditBaseline = "";
   if (detailTitle) detailTitle.textContent = "监听详情";
+  if (detailBadges) detailBadges.replaceChildren();
   if (detailMeta) {
     detailMeta.textContent = "";
     detailMeta.hidden = true;
@@ -1305,19 +1571,25 @@ const resetDetailPrompt = () => {
     detailSummary.replaceChildren();
     detailSummary.hidden = true;
   }
-  if (detailUsersCount) detailUsersCount.textContent = "";
+  if (detailUsersCount) detailUsersCount.textContent = "0";
   if (detailUsersHint) detailUsersHint.hidden = true;
+  if (listenConfigReadonly) listenConfigReadonly.replaceChildren();
+  if (listenDangerZone) listenDangerZone.replaceChildren();
+  if (listenEditForm) listenEditForm.reset();
+  showModalError(listenEditError, "");
+  clearFormErrors(listenEditForm);
   showDetailStatus("", false);
 };
 
 const syncListPanel = () => {
   const hasListens = listNode && listNode.children.length > 0;
   const isRouting = activeTab === "routing";
-  const canOperate = Boolean(selectedAgentID && agentOnline);
+  const canOperate = Boolean(selectedAgentID && agentOnline && executionReady === true);
   const loading = Boolean(listenLoading && !listenLoading.hidden);
   const failed = Boolean(listenError && !listenError.hidden);
-  if (emptyNode) emptyNode.hidden = isRouting || !canOperate || hasListens || loading || failed;
-  if (createToggle) createToggle.hidden = isRouting || !canOperate;
+  const nodeBlocked = Boolean(nodeContextNode && !nodeContextNode.hidden);
+  if (emptyNode) emptyNode.hidden = isRouting || !canOperate || hasListens || loading || failed || nodeBlocked;
+  if (createToggle) createToggle.hidden = isRouting || !Boolean(selectedAgentID && agentOnline);
 };
 
 const closeCreate = () => {
@@ -1339,20 +1611,31 @@ const syncServerPskField = () => {
   if (serverPskField) serverPskField.hidden = !isSS2022(method);
 };
 
-const renderCertificateOptions = (errorMessage = "") => {
-  if (!createCertificate) return;
-  createCertificate.replaceChildren();
+const populateCertificateSelect = (select, selectedID = "", errorMessage = "") => {
+  if (!select) return;
+  select.replaceChildren();
   const usable = publicCertificates.filter((item) => item && item.enabled && item.material_available);
   const prompt = document.createElement("option");
   prompt.value = "";
   prompt.textContent = usable.length ? "请选择服务端证书" : errorMessage || "没有可选服务端证书";
-  createCertificate.append(prompt);
+  select.append(prompt);
   usable.forEach((item) => {
     const option = document.createElement("option");
     option.value = String(item.id);
     option.textContent = `${item.domain} (#${item.id})`;
-    createCertificate.append(option);
+    select.append(option);
   });
+  if (selectedID && !usable.some((item) => String(item.id) === String(selectedID))) {
+    const current = document.createElement("option");
+    current.value = String(selectedID);
+    current.textContent = `当前证书 (#${selectedID})`;
+    select.append(current);
+  }
+  if (selectedID) select.value = String(selectedID);
+};
+
+const renderCertificateOptions = (errorMessage = "") => {
+  populateCertificateSelect(createCertificate, "", errorMessage);
 };
 
 const loadPublicCertificates = async () => {
@@ -1436,6 +1719,7 @@ const qrDataURL = (user) => {
 const qrFallbackURL = (user) => (user && user.id ? `api/users/${encodeURIComponent(user.id)}/qr.png` : "");
 
 let pendingQRURI = "";
+let pendingQRUser = null;
 
 const bindQRImage = (img, user) => {
   if (!img) return;
@@ -1472,20 +1756,44 @@ const qrButton = (user) => {
 
 const openQR = (user) => {
   if (!qrDialog || typeof qrDialog.showModal !== "function") return;
+  pendingQRUser = user || null;
   pendingQRURI = user && user.uri ? String(user.uri) : "";
   if (qrTitle) qrTitle.textContent = (user && (user.name || user.id)) || "二维码";
   if (qrCaption) {
     qrCaption.textContent = (user && user.host_port) || "";
     qrCaption.hidden = !qrCaption.textContent;
   }
+  if (qrURIPreview) {
+    qrURIPreview.value = pendingQRURI;
+    qrURIPreview.hidden = !pendingQRURI;
+  }
   if (qrImage) {
     delete qrImage.dataset.fallbackUsed;
     bindQRImage(qrImage, user);
   }
   if (qrCopy) qrCopy.textContent = pendingQRURI.startsWith("anytls://") ? "复制 anytls://" : "复制 ss://";
+  if (qrDownload) qrDownload.hidden = !qrDataURL(user) && !qrFallbackURL(user);
   if (qrDialog.open) qrDialog.close();
   qrDialog.showModal();
 };
+
+if (qrURIPreview) {
+  qrURIPreview.addEventListener("click", () => qrURIPreview.select());
+}
+if (qrDownload) {
+  qrDownload.addEventListener("click", () => {
+    if (!pendingQRUser) return;
+    const href = qrDataURL(pendingQRUser) || (qrImage && !qrImage.hidden ? qrImage.src : "") || qrFallbackURL(pendingQRUser);
+    if (!href) return;
+    const safeName = String(pendingQRUser.name || pendingQRUser.id || "qrcode").replace(/[^a-zA-Z0-9._-]+/g, "-");
+    const anchor = document.createElement("a");
+    anchor.href = href;
+    anchor.download = `${safeName}-qr.png`;
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+  });
+}
 
 const renderStatusPill = (text, on, tone = "") => {
   const status = document.createElement("span");
@@ -1495,11 +1803,13 @@ const renderStatusPill = (text, on, tone = "") => {
   return status;
 };
 
-const copyURIButton = (user) => {
+const copyURIButton = (user, customLabel = "") => {
   const copy = document.createElement("button");
   copy.type = "button";
   copy.className = "ui-btn ui-btn--sm";
-  copy.textContent = String(user && user.uri || "").startsWith("anytls://") ? "复制 anytls://" : "复制 ss://";
+  const isAnyTLS = String(user && user.uri || "").startsWith("anytls://");
+  copy.textContent = customLabel || (isAnyTLS ? "复制 anytls://" : "复制 ss://");
+  copy.title = `复制用户 ${user && (user.name || user.id) || ""} 的 ${isAnyTLS ? "anytls://" : "ss://"} 链接`;
   copy.addEventListener("click", async () => {
     try {
       await copyText(user.uri);
@@ -1531,15 +1841,48 @@ const renderShare = (user) => {
   return wrap;
 };
 
+const renameUser = async (user, nextName, control = null) => {
+  if (busy || !canMutate()) return;
+  const trimmed = String(nextName || "").trim();
+  if (!trimmed) {
+    showFeedback("请填写显示名称。", true);
+    return;
+  }
+  if (trimmed === String(user.name || "").trim()) {
+    renamingUserID = "";
+    refreshOpenDetail();
+    return;
+  }
+  setBusy(true, control, "保存中…");
+  try {
+    await sendPluginJSON(`api/users/${encodeURIComponent(user.id)}/rename`, mutateBody({ name: trimmed }));
+    renamingUserID = "";
+    await refreshWorkspaceInPlace();
+    showFeedback(`已重命名为「${trimmed}」。`, false);
+  } catch (error) {
+    showFeedback(errorText(error, "重命名失败，请检查名称后重试。"), true);
+  } finally {
+    setBusy(false);
+  }
+};
+
 const userManageButtons = (user, listen = null) => {
   const actions = document.createElement("div");
   actions.className = "account-actions";
-  const toggle = document.createElement("button");
-  toggle.type = "button";
-  toggle.className = "ui-btn ui-btn--ghost ui-btn--sm";
-  toggle.dataset.mutate = "true";
-  toggle.textContent = user.enabled ? "停用" : "再启用";
-  toggle.addEventListener("click", (event) => mutateUser(user, user.enabled ? "disable" : "enable", false, event.currentTarget));
+  const rename = document.createElement("button");
+  rename.type = "button";
+  rename.className = "ui-btn ui-btn--ghost ui-btn--sm";
+  rename.dataset.mutate = "true";
+  rename.textContent = "重命名";
+  rename.addEventListener("click", () => {
+    renamingUserID = user.id;
+    refreshOpenDetail();
+    const input = detailUsers ? detailUsers.querySelector(`[data-rename-input="${CSS.escape(user.id)}"]`) : null;
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  });
   const rotate = document.createElement("button");
   rotate.type = "button";
   rotate.className = "ui-btn ui-btn--ghost ui-btn--sm";
@@ -1553,7 +1896,7 @@ const userManageButtons = (user, listen = null) => {
   remove.textContent = "删除用户";
   const lastUser = Boolean(listen && (listen.users || []).length <= 1);
   remove.addEventListener("click", (event) => mutateUser(user, "delete", true, event.currentTarget, { lastUser }));
-  actions.append(toggle, rotate, remove);
+  actions.append(rename, rotate, remove);
   return actions;
 };
 
@@ -1566,7 +1909,7 @@ const renderUser = (user, { manage = false, compact = false, listen = null } = {
   head.className = "account-head";
   const identity = document.createElement("div");
   identity.className = "account-identity";
-  if (manage) {
+  if (manage && listen && (listen.users || []).length >= 2) {
     const box = document.createElement("input");
     box.type = "checkbox";
     box.className = "account-select";
@@ -1579,10 +1922,74 @@ const renderUser = (user, { manage = false, compact = false, listen = null } = {
     });
     identity.append(box);
   }
-  const name = document.createElement("strong");
-  name.textContent = user.name || user.id;
-  identity.append(name, renderStatusPill(user.enabled ? "启用" : "已停用", user.enabled));
+  if (manage && renamingUserID === user.id) {
+    const form = document.createElement("form");
+    form.className = "account-rename-form";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "ui-input";
+    input.value = user.name || "";
+    input.placeholder = "显示名称";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.dataset.renameInput = user.id;
+    input.setAttribute("aria-label", "用户新显示名称");
+    const save = document.createElement("button");
+    save.type = "submit";
+    save.className = "ui-btn ui-btn--sm";
+    save.textContent = "保存";
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "ui-btn ui-btn--ghost ui-btn--sm";
+    cancel.textContent = "取消";
+    cancel.addEventListener("click", () => {
+      renamingUserID = "";
+      refreshOpenDetail();
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        renamingUserID = "";
+        refreshOpenDetail();
+      }
+    });
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      renameUser(user, input.value, save);
+    });
+    form.append(input, save, cancel);
+    identity.append(form);
+  } else {
+    const name = document.createElement("strong");
+    name.textContent = user.name || user.id;
+    identity.append(name, renderStatusPill(user.enabled ? "启用" : "已停用", user.enabled, user.enabled ? "success" : "plain"));
+  }
   head.append(identity);
+  if (manage) {
+    const right = document.createElement("div");
+    right.className = "account-head__right";
+    const sw = document.createElement("label");
+    sw.className = "ui-switch ui-switch--sm";
+    sw.title = user.enabled ? `停用 ${user.name || user.id}` : `启用 ${user.name || user.id}`;
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.className = "ui-switch__input";
+    input.setAttribute("role", "switch");
+    input.checked = Boolean(user.enabled);
+    input.dataset.mutate = "true";
+    input.setAttribute("aria-label", `${user.enabled ? "停用" : "启用"}用户 ${user.name || user.id}`);
+    input.addEventListener("change", () => {
+      const nextAction = input.checked ? "enable" : "disable";
+      mutateUser(user, nextAction, false, null, { instantToggle: true, checkbox: input });
+    });
+    const track = document.createElement("span");
+    track.className = "ui-switch__track";
+    track.setAttribute("aria-hidden", "true");
+    sw.append(input, track);
+    right.append(sw);
+    head.append(right);
+  }
   article.append(head);
   if (manage) {
     const ops = document.createElement("div");
@@ -1641,6 +2048,7 @@ const renderListen = (listen) => {
   card.className = "ui-card listen-card";
   card.dataset.id = listen.id;
   card.dataset.bound = listen.bound ? "true" : "false";
+  card.dataset.protocol = isAnyTLSListen(listen) ? "anytls" : "shadowsocks";
   const selected = Boolean(openListenID) && listen.id === openListenID;
   card.dataset.selected = selected ? "true" : "false";
   if (selected) card.setAttribute("aria-current", "true");
@@ -1652,7 +2060,16 @@ const renderListen = (listen) => {
   const title = document.createElement("h3");
   title.className = "listen-card__title";
   title.textContent = listenTitle(listen);
-  titleRow.append(title, renderStatusPill(listen.bound ? "运行中" : "未生效", listen.bound));
+  const badges = document.createElement("div");
+  badges.className = "listen-card__badges";
+  const protoBadge = listenProtocolBadge(listen);
+  const protoNode = document.createElement("span");
+  protoNode.className = `ui-badge ui-badge--${protoBadge.tone}`;
+  protoNode.textContent = protoBadge.text;
+  const statusLabel = listen.bound ? "运行中" : (listen.certificate_pending ? "等待证书" : "未生效");
+  badges.append(protoNode, renderStatusPill(statusLabel, listen.bound));
+  titleRow.append(title, badges);
+
   const meta = document.createElement("p");
   meta.className = "listen-card__meta";
   const users = listen.users || [];
@@ -1672,11 +2089,41 @@ const renderListen = (listen) => {
   address.className = "listen-endpoint__address";
   address.textContent = listenHostPort(listen) || `0.0.0.0:${listen.port}`;
   address.title = address.textContent;
+  const tags = document.createElement("div");
+  tags.className = "listen-endpoint__tags";
   const protocol = document.createElement("span");
   protocol.className = "ui-badge ui-badge--plain listen-endpoint__protocol";
   protocol.textContent = isAnyTLSListen(listen) ? "仅 TCP" : "TCP + UDP";
-  endpoint.append(address, protocol);
+  tags.append(protocol);
+  if (isAnyTLSListen(listen) && listen.certificate_domain) {
+    const cert = document.createElement("span");
+    cert.className = "ui-badge ui-badge--plain listen-endpoint__cert";
+    cert.textContent = listen.certificate_domain;
+    cert.title = `服务端证书域名：${listen.certificate_domain}`;
+    tags.append(cert);
+  }
+  endpoint.append(address, tags);
   card.append(endpoint);
+
+  if (users.length > 0) {
+    const preview = document.createElement("div");
+    preview.className = "listen-card__users";
+    users.slice(0, 3).forEach((user) => {
+      const chip = document.createElement("span");
+      chip.className = "listen-user-chip";
+      chip.dataset.enabled = user.enabled ? "true" : "false";
+      chip.textContent = user.name || user.id;
+      chip.title = `${user.name || user.id}${user.enabled ? "" : "（已停用）"}`;
+      preview.append(chip);
+    });
+    if (users.length > 3) {
+      const more = document.createElement("span");
+      more.className = "listen-user-chip";
+      more.textContent = `+${users.length - 3}`;
+      preview.append(more);
+    }
+    card.append(preview);
+  }
 
   if (!listen.bound) {
     const note = document.createElement("p");
@@ -1688,8 +2135,10 @@ const renderListen = (listen) => {
   const actions = document.createElement("div");
   actions.className = "listen-card__actions";
   const first = primaryUser(listen);
+  const multiUser = users.length > 1;
   if (first && first.share_available && first.uri) {
-    const copy = copyURIButton(first);
+    const copyLabel = multiUser ? `复制 ${first.name || first.id}` : "";
+    const copy = copyURIButton(first, copyLabel);
     copy.addEventListener("click", (event) => event.stopPropagation());
     const qr = qrButton(first);
     qr.addEventListener("click", (event) => event.stopPropagation());
@@ -1705,7 +2154,7 @@ const renderListen = (listen) => {
   const open = document.createElement("button");
   open.type = "button";
   open.className = "ui-btn ui-btn--ghost ui-btn--sm listen-card__manage";
-  open.textContent = "管理";
+  open.textContent = multiUser ? `管理 ${users.length} 个用户` : "管理";
   open.setAttribute("aria-label", `管理 ${listenTitle(listen)}`);
   open.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -1723,6 +2172,7 @@ const renderListen = (listen) => {
 
 const closeDetail = () => {
   openListenID = "";
+  activeDetailTab = "users";
   resetDetailPrompt();
   markSelectedCards();
   if (detailPanel && detailPanel.open) detailPanel.close();
@@ -1734,8 +2184,11 @@ const renderDetailSummary = (listen) => {
   const hostPort = listenHostPort(listen) || `0.0.0.0:${listen.port}`;
   const rows = [
     ["连接地址", hostPort, true],
-    ["协议", isAnyTLSListen(listen) ? "仅 TCP" : "TCP + UDP", false],
+    ["传输协议", isAnyTLSListen(listen) ? "仅 TCP" : "TCP + UDP", false],
   ];
+  if (isAnyTLSListen(listen) && listen.certificate_domain) {
+    rows.push(["服务端证书", listen.certificate_domain, true]);
+  }
   const list = document.createElement("dl");
   list.className = "detail-summary__list";
   rows.forEach(([term, value, mono]) => {
@@ -1772,10 +2225,126 @@ const renderDetailSummary = (listen) => {
   detailSummary.hidden = false;
 };
 
-const renderDetail = (listen) => {
+// 直接读取控件值，避免 setBusy(true) 临时禁用表单字段时 FormData 忽略值导致基准变空。
+const listenEditSnapshot = () => JSON.stringify({
+  port: String(listenEditPort ? listenEditPort.value : "").trim(),
+  certificate_id: listenEditAnyTLSFields && !listenEditAnyTLSFields.hidden && listenEditCertificate ? String(listenEditCertificate.value || "") : "",
+  padding_scheme: listenEditAnyTLSFields && !listenEditAnyTLSFields.hidden && listenEditPadding ? String(listenEditPadding.value || "") : "",
+});
+
+const syncListenEditButtons = () => {
+  if (!listenEditForm || !listenEditSubmit) return;
+  const dirty = Boolean(listenEditBaseline) && listenEditSnapshot() !== listenEditBaseline;
+  const blocked = busy || !selectedAgentID || !agentOnline || executionReady !== true;
+  listenEditSubmit.disabled = blocked || !dirty;
+  if (listenEditReset) listenEditReset.disabled = busy || !dirty;
+};
+
+const populateListenConfig = (listen) => {
+  if (!listen) return;
+  const anytls = isAnyTLSListen(listen);
+  if (listenConfigReadonly) {
+    listenConfigReadonly.replaceChildren();
+    const grid = document.createElement("dl");
+    grid.className = "drawer-info-card__grid";
+    const items = [
+      ["协议类型", anytls ? "AnyTLS" : "Shadowsocks"],
+      [anytls ? "证书域名" : "加密方式", anytls ? (listen.certificate_domain || `#${listen.certificate_id || "—"}`) : methodLabel(listen.method)],
+    ];
+    items.forEach(([term, value]) => {
+      const wrap = document.createElement("div");
+      wrap.className = "detail-summary__item";
+      const dt = document.createElement("dt");
+      dt.textContent = term;
+      const dd = document.createElement("dd");
+      dd.textContent = value;
+      wrap.append(dt, dd);
+      grid.append(wrap);
+    });
+    const note = document.createElement("p");
+    note.className = "ui-help-text drawer-info-card__note";
+    note.textContent = "协议与加密方式创建后不可修改；如需切换协议或加密算法，请新增监听。";
+    listenConfigReadonly.append(grid, note);
+  }
+  if (listenEditPortLabel) listenEditPortLabel.textContent = anytls ? "监听端口（仅 TCP）" : "监听端口（TCP + UDP）";
+  if (listenEditPort) listenEditPort.value = listen.port != null ? String(listen.port) : "";
+  if (listenEditAnyTLSFields) listenEditAnyTLSFields.hidden = !anytls;
+  if (anytls) {
+    populateCertificateSelect(listenEditCertificate, listen.certificate_id ? String(listen.certificate_id) : "");
+    if (listenEditPadding) listenEditPadding.value = listen.padding_scheme || DEFAULT_ANYTLS_PADDING;
+  }
+  showModalError(listenEditError, "");
+  clearFormErrors(listenEditForm);
+  listenEditBaseline = listenEditSnapshot();
+  syncListenEditButtons();
+
+  if (listenDangerZone) {
+    listenDangerZone.replaceChildren();
+    if (isSS2022(listen.method)) {
+      const row = document.createElement("div");
+      row.className = "drawer-danger-item";
+      const copy = document.createElement("div");
+      copy.className = "drawer-danger-item__copy";
+      const h = document.createElement("p");
+      h.className = "drawer-danger-item__title";
+      h.textContent = "轮换 Server PSK";
+      const p = document.createElement("p");
+      p.className = "drawer-danger-item__desc";
+      p.textContent = "生成新的服务端密钥，该端口所有用户的旧链接会立即失效。";
+      copy.append(h, p);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+      btn.dataset.mutate = "true";
+      btn.textContent = "轮换 Server PSK";
+      btn.addEventListener("click", (event) => rotateServerPSK(listen, event.currentTarget));
+      row.append(copy, btn);
+      listenDangerZone.append(row);
+    }
+    const delRow = document.createElement("div");
+    delRow.className = "drawer-danger-item";
+    const delCopy = document.createElement("div");
+    delCopy.className = "drawer-danger-item__copy";
+    const dh = document.createElement("p");
+    dh.className = "drawer-danger-item__title";
+    dh.textContent = "删除此监听";
+    const dp = document.createElement("p");
+    dp.className = "drawer-danger-item__desc";
+    dp.textContent = `移除端口 ${listen.port} 及其全部 ${(listen.users || []).length} 个用户，删除后无法恢复。`;
+    delCopy.append(dh, dp);
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "ui-btn ui-btn--danger-soft ui-btn--sm";
+    delBtn.dataset.mutate = "true";
+    delBtn.textContent = "删除监听";
+    delBtn.addEventListener("click", (event) => deleteListen(listen, event.currentTarget));
+    delRow.append(delCopy, delBtn);
+    listenDangerZone.append(delRow);
+  }
+};
+
+const renderDetail = (listen, { preserveTab = false } = {}) => {
   if (!detailPanel || !listen) return;
+  const switchingListen = openListenID !== listen.id;
   openListenID = listen.id;
+  if (switchingListen) {
+    renamingUserID = "";
+    selectedUserIDs.clear();
+    showDetailStatus("", false);
+    if (!preserveTab) activeDetailTab = "users";
+  }
+  switchDetailTab(activeDetailTab);
+
   if (detailTitle) detailTitle.textContent = listenTitle(listen);
+  if (detailBadges) {
+    detailBadges.replaceChildren();
+    const protoBadge = listenProtocolBadge(listen);
+    const protoNode = document.createElement("span");
+    protoNode.className = `ui-badge ui-badge--${protoBadge.tone}`;
+    protoNode.textContent = protoBadge.text;
+    const statusLabel = listen.bound ? "运行中" : (listen.certificate_pending ? "等待证书" : "未生效");
+    detailBadges.append(protoNode, renderStatusPill(statusLabel, listen.bound));
+  }
   if (detailMeta) {
     const parts = [listenMethodLabel(listen), listenShareHost(listen), listen.bound ? "运行中" : "未生效"].filter(Boolean);
     detailMeta.textContent = parts.join(" · ");
@@ -1786,14 +2355,15 @@ const renderDetail = (listen) => {
   if (detailUsersCount) detailUsersCount.textContent = String(users.length);
   if (detailUsersHint) {
     detailUsersHint.textContent = users.length
-      ? (isAnyTLSListen(listen) ? "同一端口的用户共用证书与填充方案，停用或轮换只影响该用户。" : isSS2022(listen.method) ? "每个用户有独立密钥与链接，停用或轮换只影响该用户。" : "传统加密方式只支持单用户；需要多人共用请新建 SS2022 监听。")
-      : (isSS2022(listen.method) || isAnyTLSListen(listen) ? "还没有用户，追加后即可分享链接。" : "该监听没有可用账号，可删除后重新创建。");
+      ? (isAnyTLSListen(listen) ? "同一端口的用户共用证书与填充方案，停用、重命名或轮换只影响该用户。" : isSS2022(listen.method) ? "每个用户有独立密钥与链接，停用、重命名或轮换只影响该用户。" : "传统加密方式只支持单用户；需要多人共用请新建 SS2022 监听。")
+      : (isSS2022(listen.method) || isAnyTLSListen(listen) ? "还没有用户，点击下方「追加用户」后即可分享链接。" : "该监听没有可用账号，可删除后重新创建。");
     detailUsersHint.hidden = false;
   }
   if (detailUsers) {
     detailUsers.replaceChildren();
     users.forEach((user) => detailUsers.append(renderUser(user, { manage: true, listen })));
   }
+  populateListenConfig(listen);
   if (detailActions) {
     const footer = listenFooterActions(listen);
     detailActions.replaceChildren(...Array.from(footer.children));
@@ -1805,39 +2375,146 @@ const renderDetail = (listen) => {
   syncSelectionActions();
 };
 
-const openDetail = (listen) => {
+const openDetail = async (listen) => {
   renderDetail(listen);
+  if (isAnyTLSListen(listen) && !publicCertificates.length && selectedAgentID) {
+    await loadPublicCertificates();
+    if (openListenID === listen.id) {
+      populateCertificateSelect(listenEditCertificate, listen.certificate_id ? String(listen.certificate_id) : "");
+      listenEditBaseline = listenEditSnapshot();
+      syncListenEditButtons();
+    }
+  }
 };
 
 const refreshOpenDetail = () => {
   if (!openListenID) return;
   const listen = listensCache.find((item) => item && item.id === openListenID);
-  if (listen) renderDetail(listen);
+  if (listen) renderDetail(listen, { preserveTab: true });
   else closeDetail();
 };
+
+if (listenEditForm) {
+  listenEditForm.addEventListener("input", syncListenEditButtons);
+  listenEditForm.addEventListener("change", syncListenEditButtons);
+  listenEditForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (busy || !canMutate()) return;
+    const listen = listensCache.find((item) => item && item.id === openListenID);
+    if (!listen) return;
+    clearFormErrors(listenEditForm);
+    showModalError(listenEditError, "");
+    const data = new FormData(listenEditForm);
+    const port = Number(String(data.get("port") || "").trim());
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      markFieldError(listenEditPort, "端口需为 1-65535 的整数。");
+      if (listenEditPort) listenEditPort.focus();
+      return;
+    }
+    const anytls = isAnyTLSListen(listen);
+    const body = mutateBody({ port });
+    if (anytls) {
+      const certID = Number(data.get("certificate_id") || 0);
+      if (!certID) {
+        showModalError(listenEditError, "请选择有效的服务端证书。");
+        return;
+      }
+      body.protocol = "anytls";
+      body.certificate_id = certID;
+      body.padding_scheme = String(data.get("padding_scheme") || "");
+    } else {
+      body.method = listen.method;
+    }
+    if (port !== Number(listen.port)) {
+      const ok = await askConfirm({
+        title: "更改监听端口",
+        body: `端口将从 ${listen.port} 更改为 ${port}。节点将重新绑定端口，所有用户的分享链接会同步更新，已有客户端需重新导入。`,
+        confirm: "确认更改端口",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    setBusy(true, listenEditSubmit, "正在保存…");
+    try {
+      await sendPluginJSON(`api/listens/${encodeURIComponent(listen.id)}/update`, body);
+      await refreshWorkspaceInPlace();
+      showFeedback("已保存监听配置。", false);
+    } catch (error) {
+      showModalError(listenEditError, errorText(error, "保存监听配置失败，请检查端口或证书后重试。"));
+      if (/端口/.test(String((error && error.message) || ""))) {
+        markFieldError(listenEditPort, "该节点已使用此端口或端口不可用，请换一个端口后重试。");
+        if (listenEditPort) listenEditPort.focus();
+      }
+    } finally {
+      setBusy(false);
+    }
+  });
+}
+
+if (listenEditReset) {
+  listenEditReset.addEventListener("click", () => {
+    const listen = listensCache.find((item) => item && item.id === openListenID);
+    if (listen) populateListenConfig(listen);
+  });
+}
 
 const listenSearchText = (listen) => [
   listenTitle(listen),
   listen && listen.port,
   listenHostPort(listen),
   listenMethodLabel(listen),
+  listen && listen.certificate_domain,
+  isAnyTLSListen(listen) ? "anytls" : "shadowsocks ss",
   ...((listen && listen.users) || []).map((user) => user && (user.name || user.id)),
 ].filter(Boolean).join(" ").toLowerCase();
 
+const matchesListenQuickFilter = (listen) => {
+  if (!listen || listenFilterKind === "all") return true;
+  if (listenFilterKind === "bound") return Boolean(listen.bound);
+  if (listenFilterKind === "pending") return !listen.bound;
+  if (listenFilterKind === "anytls") return isAnyTLSListen(listen);
+  if (listenFilterKind === "shadowsocks") return !isAnyTLSListen(listen);
+  return true;
+};
+
 const applyListenFilter = () => {
   if (!listNode) return;
-  const showFilter = listensCache.length >= LISTEN_FILTER_MIN;
-  if (listenFilterField) listenFilterField.hidden = !showFilter;
-  const query = showFilter && listenFilterInput ? listenFilterInput.value.trim().toLowerCase() : "";
+  const query = listenFilterInput ? listenFilterInput.value.trim().toLowerCase() : "";
+  const filtering = Boolean(query) || listenFilterKind !== "all";
   let visible = 0;
   listNode.querySelectorAll(".listen-card").forEach((card) => {
     const listen = listensCache.find((item) => item && item.id === card.dataset.id);
-    const match = !query || (listen && listenSearchText(listen).includes(query));
+    const match = Boolean(listen) && matchesListenQuickFilter(listen) && (!query || listenSearchText(listen).includes(query));
     card.hidden = !match;
     if (match) visible += 1;
   });
-  if (listenFilterEmpty) listenFilterEmpty.hidden = !query || visible > 0;
+  if (listenFilterEmpty) listenFilterEmpty.hidden = !filtering || !listensCache.length || visible > 0;
 };
+
+if (listenFilterChips) {
+  listenFilterChips.querySelectorAll("[data-listen-filter]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      listenFilterKind = chip.dataset.listenFilter || "all";
+      listenFilterChips.querySelectorAll("[data-listen-filter]").forEach((btn) => {
+        btn.setAttribute("aria-pressed", btn.dataset.listenFilter === listenFilterKind ? "true" : "false");
+      });
+      applyListenFilter();
+    });
+  });
+}
+
+if (listenFilterReset) {
+  listenFilterReset.addEventListener("click", () => {
+    if (listenFilterInput) listenFilterInput.value = "";
+    listenFilterKind = "all";
+    if (listenFilterChips) {
+      listenFilterChips.querySelectorAll("[data-listen-filter]").forEach((btn) => {
+        btn.setAttribute("aria-pressed", btn.dataset.listenFilter === "all" ? "true" : "false");
+      });
+    }
+    applyListenFilter();
+  });
+}
 
 if (listenFilterInput) {
   listenFilterInput.addEventListener("input", applyListenFilter);
@@ -1867,22 +2544,28 @@ const renderListens = (listens, options = {}) => {
   if (busy) setBusy(true);
 };
 
-const mutateUser = async (user, action, confirmDelete = false, control = null, { lastUser = false } = {}) => {
-  if (busy || !canMutate()) return;
+const mutateUser = async (user, action, confirmDelete = false, control = null, { lastUser = false, instantToggle = false, checkbox = null } = {}) => {
+  if (busy || !canMutate()) {
+    if (checkbox) checkbox.checked = Boolean(user.enabled);
+    return;
+  }
   const label = user.name || user.id;
-  if (action === "disable") {
+  if (action === "disable" && !instantToggle) {
     const ok = await askConfirm({
       title: "停用用户",
-      body: `停用「${label}」后，该用户的 ss:// 链接立即无法连接；可随时再启用。`,
+      body: `停用「${label}」后，该用户的分享链接立即无法连接；可随时再启用。`,
       confirm: "停用",
       danger: true,
     });
-    if (!ok) return;
+    if (!ok) {
+      if (checkbox) checkbox.checked = Boolean(user.enabled);
+      return;
+    }
   } else if (confirmDelete || action === "rotate") {
     const rotating = action === "rotate";
     const deleteBody = lastUser
       ? `「${label}」是该监听的最后一个用户。删除后不能恢复，端口仍保留但没人能连接；不再需要时可直接删除监听。`
-      : `删除「${label}」后不能恢复，其 ss:// 链接会一起失效。`;
+      : `删除「${label}」后不能恢复，其分享链接会一起失效。`;
     const ok = await askConfirm(rotating
       ? { title: "轮换用户密钥", body: `轮换后「${label}」的旧链接和二维码立即失效，需要把新链接重新发给客户端。`, confirm: "轮换", danger: true }
       : { title: "删除用户", body: deleteBody, confirm: "删除", danger: true });
@@ -1891,10 +2574,17 @@ const mutateUser = async (user, action, confirmDelete = false, control = null, {
   setBusy(true, control);
   try {
     await sendPluginJSON(`api/users/${encodeURIComponent(user.id)}/${action}`, mutateBody());
-    await renderWorkspace();
-    const message = action === "enable" ? "已启用该用户。" : action === "disable" ? "已停用该用户，链接已失效。" : action === "rotate" ? "已轮换用户密钥，旧分享已失效。" : "已删除用户。";
+    await refreshWorkspaceInPlace();
+    const message = action === "enable"
+      ? `已启用用户「${label}」。`
+      : action === "disable"
+        ? `已停用用户「${label}」，链接已失效。`
+        : action === "rotate"
+          ? "已轮换用户密钥，旧分享已失效。"
+          : "已删除用户。";
     showFeedback(message, false);
   } catch (error) {
+    if (checkbox) checkbox.checked = Boolean(user.enabled);
     showFeedback(errorText(error), true);
   } finally {
     setBusy(false);
@@ -1918,8 +2608,8 @@ const batchMutateUsers = async (action, control = null) => {
     const ok = await askConfirm({
       title: `批量${label}用户`,
       body: action === "delete"
-        ? `将删除 ${targets.length} 个用户：${names}。删除后不能恢复，对应 ss:// 链接一起失效。${allUsers}`
-        : `将停用 ${targets.length} 个用户：${names}。停用后这些 ss:// 链接立即无法连接，可随时再启用。`,
+        ? `将删除 ${targets.length} 个用户：${names}。删除后不能恢复，对应分享链接一起失效。${allUsers}`
+        : `将停用 ${targets.length} 个用户：${names}。停用后这些分享链接立即无法连接，可随时再启用。`,
       confirm: `${label} ${targets.length} 个用户`,
       danger: true,
     });
@@ -1937,7 +2627,7 @@ const batchMutateUsers = async (action, control = null) => {
         results.push({ user, ok: false, error });
       }
     }
-    await renderWorkspace();
+    await refreshWorkspaceInPlace();
     reportBatchResult(action, results);
   } finally {
     setBusy(false);
@@ -2035,7 +2725,7 @@ const rotateServerPSK = async (listen, control = null) => {
   setBusy(true, control);
   try {
     await sendPluginJSON(`api/listens/${encodeURIComponent(listen.id)}/rotate-server`, mutateBody());
-    await renderWorkspace();
+    await refreshWorkspaceInPlace();
     showFeedback("已轮换 Server PSK，旧分享已失效。", false);
   } catch (error) {
     showFeedback(errorText(error), true);
@@ -2081,27 +2771,57 @@ const shareHostSourceLabel = (source) => {
   return "";
 };
 
+const shareHostSourceChipLabel = (source) => {
+  if (source === "override") return "手动指定";
+  if (source === "ddns") return "来自节点域名";
+  if (source === "ipv4") return "来自节点 IPv4";
+  if (source === "ipv6") return "来自节点 IPv6";
+  return "";
+};
+
+const setShareHostExpanded = (expanded) => {
+  shareHostExpanded = Boolean(expanded);
+  if (shareHostEditor) shareHostEditor.hidden = !shareHostExpanded;
+  if (shareHostEditToggle) {
+    shareHostEditToggle.setAttribute("aria-expanded", shareHostExpanded ? "true" : "false");
+    shareHostEditToggle.textContent = shareHostExpanded ? "收起" : "修改";
+  }
+};
+
 const fillShareHost = (execution, listens) => {
   if (!shareHostInput) return;
-  shareHostInput.value = String(
+  const hostValue = String(
     (execution && execution.share_host) ||
       listenShareHost((listens || [])[0] || null) ||
       agentShareHost(selectedAgent()) ||
       ""
   );
-  shareHostInput.dataset.saved = shareHostInput.value.trim();
+  shareHostInput.value = hostValue;
+  shareHostInput.dataset.saved = hostValue.trim();
   const source = String((execution && execution.share_host_source) || "");
   const autoHost = String((execution && execution.share_host_auto) || "").trim();
   let note = shareHostSourceLabel(source);
   if (source === "override" && autoHost) note = `${note}；自动地址为 ${autoHost}`;
-  if (!source && !shareHostInput.value) note = "节点没有可用的域名或 IP，填写后客户端才能导入链接。";
+  if (!source && !hostValue) note = "节点没有可用的域名或 IP，填写后客户端才能导入链接。";
   if (shareHostSource) {
     shareHostSource.textContent = note;
     shareHostSource.hidden = !note;
   }
+  if (shareHostDisplay) {
+    shareHostDisplay.textContent = hostValue || "未设置";
+    shareHostDisplay.title = hostValue || "点击修改以填写对外连接地址";
+  }
+  if (shareHostSourceChip) {
+    const chip = shareHostSourceChipLabel(source);
+    shareHostSourceChip.textContent = chip;
+    shareHostSourceChip.hidden = !chip;
+  }
   if (shareHostAuto) {
     shareHostAuto.hidden = source !== "override";
     shareHostAuto.title = autoHost ? `恢复为 ${autoHost}` : "恢复为节点自动地址";
+  }
+  if (!hostValue && selectedAgentID && agentOnline && executionReady) {
+    setShareHostExpanded(true);
   }
   syncSelectionActions();
 };
@@ -2113,18 +2833,39 @@ const shareHostDirty = () => {
 
 const syncShareHostBar = (visible) => {
   if (shareHostBar) shareHostBar.hidden = !visible;
-  if (!visible && shareHostAuto) shareHostAuto.hidden = true;
-  if (!visible && shareHostSource) {
-    shareHostSource.hidden = true;
-    shareHostSource.textContent = "";
+  if (!visible) {
+    setShareHostExpanded(false);
+    if (shareHostAuto) shareHostAuto.hidden = true;
+    if (shareHostSource) {
+      shareHostSource.hidden = true;
+      shareHostSource.textContent = "";
+    }
   }
 };
+
+if (shareHostEditToggle) {
+  shareHostEditToggle.addEventListener("click", () => {
+    setShareHostExpanded(!shareHostExpanded);
+    if (shareHostExpanded && shareHostInput) {
+      shareHostInput.focus();
+      shareHostInput.select();
+    }
+  });
+}
+if (shareHostCancel) {
+  shareHostCancel.addEventListener("click", () => {
+    if (shareHostInput) shareHostInput.value = String(shareHostInput.dataset.saved || "");
+    setShareHostExpanded(false);
+    syncSelectionActions();
+  });
+}
 
 const clearWorkspace = (kind) => {
   executionReady = false;
   lastExecution = null;
-  workspaceNode.hidden = true;
-  emptyNode.hidden = true;
+  const isUndeployed = kind === "undeployed";
+  if (workspaceNode) workspaceNode.hidden = isUndeployed;
+  if (emptyNode) emptyNode.hidden = true;
   if (workspaceMetrics) workspaceMetrics.hidden = true;
   setListenLoading(false);
   hideListenError();
@@ -2134,6 +2875,7 @@ const clearWorkspace = (kind) => {
   showContext(kind);
   fillShareHost(null, []);
   syncShareHostBar(Boolean(selectedAgentID));
+  syncListPanel();
 };
 
 const escapeHTML = (value) => String(value || "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[character]));
@@ -2197,6 +2939,7 @@ const syncDefaultRouteState = () => {
 };
 
 const routingIssue = (rule) => {
+  if (rule.disabled) return "";
   if (rule.action !== "upstream") return "";
   const upstream = (routingCache.upstreams || []).find((item) => item.id === rule.upstream_id);
   if (!upstream) return "上游不存在";
@@ -2275,7 +3018,7 @@ const sip002Base64Decode = (encoded) => {
     const binary = atob(normalized);
     const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch (error) {
+  } catch (_error) {
     return null;
   }
 };
@@ -2284,8 +3027,12 @@ const parseSIP002URI = (input) => {
   const raw = String(input || "").trim();
   if (!raw.startsWith("ss://")) return { error: "不是有效的 ss:// 链接。" };
   let rest = raw.slice("ss://".length);
+  let tag = "";
   const hash = rest.indexOf("#");
-  if (hash >= 0) rest = rest.slice(0, hash);
+  if (hash >= 0) {
+    try { tag = decodeURIComponent(rest.slice(hash + 1)).trim(); } catch (_err) { tag = rest.slice(hash + 1).trim(); }
+    rest = rest.slice(0, hash);
+  }
   const queryIndex = rest.indexOf("?");
   if (queryIndex >= 0) {
     const params = new URLSearchParams(rest.slice(queryIndex + 1));
@@ -2333,7 +3080,51 @@ const parseSIP002URI = (input) => {
   const port = /^\d+$/.test(portText) ? Number(portText) : NaN;
   if (!Number.isInteger(port) || port < 1 || port > 65535) return { error: "端口需为 1-65535 的整数。" };
   if (!Object.prototype.hasOwnProperty.call(METHOD_LABELS, method)) return { error: `不支持的加密方式「${method}」。` };
-  return { method, password, host, port };
+  return { protocol: "shadowsocks", method, password, host, port, tag };
+};
+
+const parseAnyTLSURI = (input) => {
+  const raw = String(input || "").trim();
+  if (!raw.startsWith("anytls://")) return { error: "不是有效的 anytls:// 链接。" };
+  let rest = raw.slice("anytls://".length);
+  let tag = "";
+  const hash = rest.indexOf("#");
+  if (hash >= 0) {
+    try { tag = decodeURIComponent(rest.slice(hash + 1)).trim(); } catch (_err) { tag = rest.slice(hash + 1).trim(); }
+    rest = rest.slice(0, hash);
+  }
+  let sni = "";
+  const queryIndex = rest.indexOf("?");
+  if (queryIndex >= 0) {
+    const params = new URLSearchParams(rest.slice(queryIndex + 1));
+    sni = String(params.get("sni") || "").trim();
+    rest = rest.slice(0, queryIndex);
+  }
+  const at = rest.lastIndexOf("@");
+  if (at <= 0 || at === rest.length - 1) return { error: "anytls:// 链接缺少密码或服务器地址。" };
+  let password = rest.slice(0, at);
+  try { password = decodeURIComponent(password); } catch (_err) { /* keep raw */ }
+  let hostport = rest.slice(at + 1);
+  const slash = hostport.indexOf("/");
+  if (slash >= 0) hostport = hostport.slice(0, slash);
+  let host = "";
+  let portText = "";
+  if (hostport.startsWith("[")) {
+    const close = hostport.indexOf("]");
+    if (close < 0 || hostport[close + 1] !== ":") return { error: "服务器地址或端口不完整。" };
+    host = hostport.slice(1, close);
+    portText = hostport.slice(close + 2);
+  } else {
+    const colon = hostport.lastIndexOf(":");
+    if (colon <= 0 || hostport.indexOf(":") !== colon) return { error: "服务器地址或端口不完整。" };
+    host = hostport.slice(0, colon);
+    portText = hostport.slice(colon + 1);
+  }
+  if (!host) return { error: "链接缺少服务器地址。" };
+  const port = /^\d+$/.test(portText) ? Number(portText) : NaN;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return { error: "端口需为 1-65535 的整数。" };
+  if (!password) return { error: "链接缺少密码。" };
+  return { protocol: "anytls", host, port, password, sni, tag };
 };
 
 const showUpstreamImportHint = (message) => {
@@ -2342,26 +3133,44 @@ const showUpstreamImportHint = (message) => {
   upstreamImportHint.textContent = message || "";
 };
 
+const suggestUpstreamID = (tag) => String(tag || "")
+  .toLowerCase()
+  .replace(/[^a-z0-9._-]+/g, "-")
+  .replace(/^[^a-z0-9]+|-+$/g, "")
+  .slice(0, 64);
+
 const fillUpstreamFromSIP002 = (parsed) => {
-  const assignments = { method: parsed.method, host: parsed.host, port: parsed.port, password: parsed.password };
+  if (upstreamProtocol) upstreamProtocol.value = parsed.protocol === "anytls" ? "anytls" : "shadowsocks";
+  syncUpstreamProtocol();
+  const assignments = parsed.protocol === "anytls"
+    ? { host: parsed.host, port: parsed.port, password: parsed.password }
+    : { method: parsed.method, host: parsed.host, port: parsed.port, password: parsed.password };
   Object.entries(assignments).forEach(([name, value]) => {
     const input = formField(upstreamForm, name);
     if (input) input.value = value;
   });
+  if (parsed.protocol === "anytls" && upstreamSNI) {
+    upstreamSNI.value = parsed.sni || (!isIPAddress(parsed.host) ? parsed.host : "");
+    upstreamSNITouched = Boolean(parsed.sni);
+    if (parsed.sni && upstreamAnyTLS) upstreamAnyTLS.open = true;
+  }
+  const idInput = formField(upstreamForm, "id");
+  if (!editingUpstreamID && idInput && !idInput.value.trim() && parsed.tag) {
+    const candidate = suggestUpstreamID(parsed.tag);
+    if (candidate) idInput.value = candidate;
+  }
   if (upstreamImportInput) {
     // The pasted URI embeds the password; clear it so the secret only lives
     // in the password field until the admin submits the normal create flow.
     upstreamImportInput.value = "";
     clearFieldError(upstreamImportInput);
   }
-  showUpstreamImportHint("已从 ss:// 链接填充加密方式、地址、端口与密钥，请核对后提交。");
+  showUpstreamImportHint(parsed.protocol === "anytls"
+    ? "已从 anytls:// 链接切换协议并填充地址、端口、SNI 与密码，请核对后提交。"
+    : "已从 ss:// 链接填充加密方式、地址、端口与密钥，请核对后提交。");
 };
 
 const applySIP002Paste = () => {
-  if (upstreamProtocol && upstreamProtocol.value === "anytls") {
-    if (upstreamImportInput) upstreamImportInput.value = "";
-    return true;
-  }
   if (!upstreamImportInput) return true;
   const value = upstreamImportInput.value.trim();
   if (!value) {
@@ -2369,7 +3178,11 @@ const applySIP002Paste = () => {
     showUpstreamImportHint("");
     return true;
   }
-  const parsed = parseSIP002URI(value);
+  const parsed = value.startsWith("anytls://")
+    ? parseAnyTLSURI(value)
+    : value.startsWith("ss://")
+      ? parseSIP002URI(value)
+      : { error: "请粘贴有效的 ss:// 或 anytls:// 链接。" };
   if (parsed.error) {
     markFieldError(upstreamImportInput, parsed.error);
     showUpstreamImportHint("");
@@ -2382,12 +3195,10 @@ const applySIP002Paste = () => {
 const syncUpstreamProtocol = () => {
   const anytls = upstreamProtocol && upstreamProtocol.value === "anytls";
   if (upstreamMethodField) upstreamMethodField.hidden = anytls;
-  if (upstreamImportField) upstreamImportField.hidden = anytls;
   if (upstreamAnyTLS) {
     upstreamAnyTLS.hidden = !anytls;
     if (!anytls) upstreamAnyTLS.open = false;
   }
-  if (!anytls && upstreamImportInput) upstreamImportInput.value = "";
 };
 
 const rememberUpstreamSNI = () => {
@@ -2396,12 +3207,19 @@ const rememberUpstreamSNI = () => {
   if (upstreamProtocol && upstreamProtocol.value === "anytls" && host && !isIPAddress(host)) upstreamSNI.value = host;
 };
 
+const showUpstreamDraftTestResult = (message, isError) => {
+  if (!upstreamDraftTestResult) return;
+  upstreamDraftTestResult.hidden = !message;
+  upstreamDraftTestResult.textContent = message || "";
+  upstreamDraftTestResult.dataset.error = isError ? "true" : "false";
+};
+
 const setUpstreamModalMode = (editing) => {
   if (upstreamDialogTitle) upstreamDialogTitle.textContent = editing ? "编辑上游节点" : "添加上游节点";
   if (upstreamDialogDesc) {
     upstreamDialogDesc.textContent = editing
       ? "修改上游节点地址、端口、加密方式或协议；连接密钥留空则沿用现有值。"
-      : "配置远端 Shadowsocks 节点，供分流规则或默认路由转发使用。";
+      : "配置远端 Shadowsocks 或 AnyTLS 节点，供分流规则或默认路由转发使用。";
   }
   if (upstreamSubmit) upstreamSubmit.textContent = editing ? "保存上游" : "添加上游";
   const idInput = formField(upstreamForm, "id");
@@ -2419,6 +3237,7 @@ const openUpstreamModal = (upstream = null) => {
   if (upstreamProtocol) upstreamProtocol.value = upstream && upstream.protocol === "anytls" ? "anytls" : "shadowsocks";
   resetAnyTLSPadding(upstreamPadding);
   upstreamSNITouched = false;
+  showUpstreamDraftTestResult("", false);
   if (upstream) {
     const fields = { id: upstream.id, host: upstream.host, port: upstream.port, method: upstream.method || "2022-blake3-aes-128-gcm" };
     Object.entries(fields).forEach(([name, value]) => {
@@ -2447,6 +3266,7 @@ const closeUpstreamModal = () => {
   releaseDraft(upstreamDialog);
   showModalError(upstreamError, "");
   showUpstreamImportHint("");
+  showUpstreamDraftTestResult("", false);
   clearFormErrors(upstreamForm);
   if (upstreamForm) upstreamForm.reset();
   editingUpstreamID = "";
@@ -2520,6 +3340,29 @@ const closeRouteModal = () => {
 
 const requestCloseRouteModal = () => requestCloseDraft(routeDialog, closeRouteModal);
 
+const closeRemoteSourceModal = () => {
+  releaseDraft(remoteSourceDialog);
+  showModalError(remoteSourceError, "");
+  clearFormErrors(remoteSourceForm);
+  if (remoteSourceForm) remoteSourceForm.reset();
+  syncRemoteSourceModeFields();
+  if (remoteSourceDialog && remoteSourceDialog.open) remoteSourceDialog.close();
+};
+
+const requestCloseRemoteSourceModal = () => requestCloseDraft(remoteSourceDialog, closeRemoteSourceModal);
+
+const openRemoteSourceModal = () => {
+  if (!remoteSourceDialog) return;
+  if (remoteSourceForm) remoteSourceForm.reset();
+  syncRemoteSourceModeFields();
+  clearFormErrors(remoteSourceForm);
+  showModalError(remoteSourceError, "");
+  trackDraft(remoteSourceDialog, remoteSourceForm, closeRemoteSourceModal);
+  if (remoteSourceDialog.open) remoteSourceDialog.close();
+  if (typeof remoteSourceDialog.showModal === "function") remoteSourceDialog.showModal();
+  if (remoteSourceID) remoteSourceID.focus();
+};
+
 let routeImportDocument = null;
 
 const resetRouteImportDialog = () => {
@@ -2555,6 +3398,7 @@ bindDraftDialog(createDialog, createForm, closeCreate);
 bindDraftDialog(appendDialog, appendForm, closeAppend);
 bindDraftDialog(upstreamDialog, upstreamForm, closeUpstreamModal);
 bindDraftDialog(routeDialog, routeForm, closeRouteModal);
+bindDraftDialog(remoteSourceDialog, remoteSourceForm, closeRemoteSourceModal);
 bindDraftDialog(routeImportDialog, routeImportForm, closeRouteImportModal);
 
 const tableCell = (text, className = "", label = "") => {
@@ -2565,11 +3409,60 @@ const tableCell = (text, className = "", label = "") => {
   return cell;
 };
 
-const renderRouting = (routing, routeStatus = []) => {
+const hasPendingRuleOrder = () => {
+  const current = (routingCache.rules || []).map((rule) => rule && rule.id);
+  if (current.length !== savedRulesSnapshot.length) return false;
+  return current.some((id, index) => id !== savedRulesSnapshot[index]);
+};
+
+const syncReorderBar = () => {
+  if (!routeReorderBar) return;
+  routeReorderBar.hidden = !hasPendingRuleOrder();
+};
+
+const syncRoutingWarningDots = () => {
+  const rules = routingCache.rules || [];
+  const hasRuleIssue = rules.some((rule) => {
+    if (!rule || rule.disabled) return false;
+    const applied = routeStatusCache.find((item) => item.rule_id === rule.id) || {};
+    return Boolean(applied.failure || routingIssue(rule));
+  });
+  if (routeRulesDot) routeRulesDot.hidden = !hasRuleIssue;
+  const hasUpstreamIssue = (routingCache.upstreams || []).some((upstream) => upstream && !upstream.enabled && upstreamReferences(upstream.id).total > 0);
+  if (routeUpstreamsDot) routeUpstreamsDot.hidden = !hasUpstreamIssue;
+  const hasSourceIssue = remoteSourceCache.some((view) => view && Boolean(view.error));
+  if (remoteSourcesDot) remoteSourcesDot.hidden = !hasSourceIssue;
+};
+
+const applyUpstreamTestUI = (id) => {
+  const record = upstreamTestResults.get(id);
+  const badge = upstreamList ? upstreamList.querySelector(`[data-upstream-rtt="${CSS.escape(id)}"]`) : null;
+  const hint = upstreamList ? upstreamList.querySelector(`[data-upstream-test="${CSS.escape(id)}"]`) : null;
+  if (badge) {
+    if (record && record.reachable && Number.isFinite(record.rtt_ms)) {
+      badge.hidden = false;
+      badge.textContent = `${record.rtt_ms} ms`;
+    } else {
+      badge.hidden = true;
+      badge.textContent = "";
+    }
+  }
+  if (hint) {
+    const message = record ? record.message : "";
+    hint.hidden = !message;
+    hint.textContent = message;
+    hint.dataset.error = record && record.isError ? "true" : "false";
+  }
+};
+
+const renderRouting = (routing, routeStatus = [], { preserveOrderSnapshot = false } = {}) => {
   routingCache = routing || { upstreams: [], rules: [], default_action: "direct" };
   routingCache.upstreams ||= [];
   routingCache.rules ||= [];
   if (routeStatus && routeStatus.length) routeStatusCache = routeStatus;
+  if (!preserveOrderSnapshot) {
+    savedRulesSnapshot = routingCache.rules.map((rule) => rule && rule.id);
+  }
 
   const rulesCount = routingCache.rules.length;
   const upstreamsCount = routingCache.upstreams.length;
@@ -2577,8 +3470,8 @@ const renderRouting = (routing, routeStatus = []) => {
     routingCountNode.hidden = !rulesCount;
     routingCountNode.textContent = rulesCount ? `${rulesCount}` : "";
   }
-  if (routeBadge) routeBadge.textContent = `${rulesCount} 条`;
-  if (upstreamBadge) upstreamBadge.textContent = `${upstreamsCount} 个`;
+  if (routeBadge) routeBadge.textContent = String(rulesCount);
+  if (upstreamBadge) upstreamBadge.textContent = String(upstreamsCount);
   if (routeEmpty) routeEmpty.hidden = rulesCount > 0;
   if (upstreamEmpty) upstreamEmpty.hidden = upstreamsCount > 0;
   if (rulesTable) rulesTable.hidden = rulesCount === 0;
@@ -2622,15 +3515,22 @@ const renderRouting = (routing, routeStatus = []) => {
       capability.append(methodText, protocolText);
 
       const status = document.createElement("td");
-      status.dataset.label = "状态";
+      status.dataset.label = "状态与探测";
       const statusWrap = document.createElement("div");
       statusWrap.className = "route-status";
-      statusWrap.append(renderStatusPill(upstream.enabled ? "启用" : "停用", upstream.enabled));
+      const statusRow = document.createElement("div");
+      statusRow.className = "route-status__row";
+      statusRow.append(renderStatusPill(upstream.enabled ? "启用" : "停用", upstream.enabled, upstream.enabled ? "success" : "warning"));
+      const rttBadge = document.createElement("span");
+      rttBadge.className = "ui-badge ui-badge--info route-test-rtt";
+      rttBadge.dataset.upstreamRtt = upstream.id;
+      rttBadge.hidden = true;
+      statusRow.append(rttBadge);
       const testResult = document.createElement("span");
       testResult.className = "ui-help-text route-status__hint route-test-result";
       testResult.dataset.upstreamTest = upstream.id;
       testResult.hidden = true;
-      statusWrap.append(testResult);
+      statusWrap.append(statusRow, testResult);
       status.append(statusWrap);
 
       const actions = document.createElement("td");
@@ -2641,7 +3541,7 @@ const renderRouting = (routing, routeStatus = []) => {
       probe.className = "ui-btn ui-btn--ghost ui-btn--sm";
       probe.textContent = "测试";
       probe.setAttribute("aria-label", `测试上游 ${upstream.id} 连通性`);
-      probe.title = `从当前节点探测上游 ${upstream.id}`;
+      probe.title = `从所选探测节点测试上游 ${upstream.id}`;
       probe.onclick = (event) => testUpstream(upstream.id, event.currentTarget);
       const edit = document.createElement("button");
       edit.type = "button";
@@ -2665,6 +3565,7 @@ const renderRouting = (routing, routeStatus = []) => {
 
       row.append(identity, address, capability, status, actions);
       upstreamList.append(row);
+      applyUpstreamTestUI(upstream.id);
     });
   }
 
@@ -2682,8 +3583,79 @@ const renderRouting = (routing, routeStatus = []) => {
       const row = document.createElement("tr");
       row.className = "route-row";
       row.dataset.id = rule.id;
+      row.dataset.index = String(index);
+      row.dataset.disabled = rule.disabled ? "true" : "false";
+      row.draggable = true;
 
-      const order = tableCell(`#${index + 1}`, "route-order", "顺序");
+      row.addEventListener("dragstart", (event) => {
+        if (busy) {
+          event.preventDefault();
+          return;
+        }
+        draggingRuleIndex = index;
+        row.dataset.dragging = "true";
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("text/plain", String(index));
+        }
+      });
+      row.addEventListener("dragend", () => {
+        draggingRuleIndex = -1;
+        row.dataset.dragging = "false";
+        routeList.querySelectorAll("[data-drop-target]").forEach((node) => {
+          delete node.dataset.dropTarget;
+        });
+      });
+      row.addEventListener("dragover", (event) => {
+        if (draggingRuleIndex < 0 || draggingRuleIndex === index) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+        row.dataset.dropTarget = "true";
+      });
+      row.addEventListener("dragleave", () => {
+        delete row.dataset.dropTarget;
+      });
+      row.addEventListener("drop", (event) => {
+        event.preventDefault();
+        delete row.dataset.dropTarget;
+        if (draggingRuleIndex < 0 || draggingRuleIndex === index) return;
+        reorderRulesLocally(draggingRuleIndex, index);
+        draggingRuleIndex = -1;
+      });
+
+      const order = document.createElement("td");
+      order.className = "route-order";
+      order.dataset.label = "顺序";
+      const orderWrap = document.createElement("div");
+      orderWrap.className = "route-order-cell";
+      const grip = document.createElement("span");
+      grip.className = "route-drag-handle";
+      grip.setAttribute("aria-hidden", "true");
+      grip.title = "拖动调整顺序";
+      grip.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><circle cx="5" cy="4" r="1.2"/><circle cx="11" cy="4" r="1.2"/><circle cx="5" cy="8" r="1.2"/><circle cx="11" cy="8" r="1.2"/><circle cx="5" cy="12" r="1.2"/><circle cx="11" cy="12" r="1.2"/></svg>';
+      const num = document.createElement("span");
+      num.textContent = `#${index + 1}`;
+      orderWrap.append(grip, num);
+      order.append(orderWrap);
+
+      const toggleCell = document.createElement("td");
+      toggleCell.className = "route-toggle-cell";
+      toggleCell.dataset.label = "启用";
+      const sw = document.createElement("label");
+      sw.className = "ui-switch ui-switch--sm";
+      const swInput = document.createElement("input");
+      swInput.type = "checkbox";
+      swInput.className = "ui-switch__input";
+      swInput.setAttribute("role", "switch");
+      swInput.checked = !rule.disabled;
+      swInput.setAttribute("aria-label", `${rule.disabled ? "启用" : "停用"}规则 ${rule.id}`);
+      swInput.addEventListener("change", () => toggleRuleEnabled(index, swInput.checked, swInput));
+      const swTrack = document.createElement("span");
+      swTrack.className = "ui-switch__track";
+      swTrack.setAttribute("aria-hidden", "true");
+      sw.append(swInput, swTrack);
+      toggleCell.append(sw);
+
       const identity = document.createElement("td");
       identity.dataset.label = "规则";
       const idText = document.createElement("strong");
@@ -2722,27 +3694,31 @@ const renderRouting = (routing, routeStatus = []) => {
       }
 
       const applied = (routeStatus.length ? routeStatus : routeStatusCache).find((item) => item.rule_id === rule.id) || {};
-      const rawIssue = applied.failure || routingIssue(rule);
-      const issueLabel = FAILURE_LABELS[rawIssue] || rawIssue;
       const status = document.createElement("td");
       status.dataset.label = "状态";
       const statusWrap = document.createElement("div");
       statusWrap.className = "route-status";
-      const issueTone = PARTIAL_FAILURES.has(rawIssue) ? "warning" : "danger";
-      statusWrap.append(renderStatusPill(issueLabel || "规则就绪", !issueLabel, issueLabel ? issueTone : "success"));
-      if (applied.version_digest) {
-        const version = document.createElement("span");
-        version.className = "ui-help-text route-status__hint";
-        version.textContent = `版本 ${shortDigest(applied.version_digest)}`;
-        version.title = applied.version_digest;
-        statusWrap.append(version);
-      }
-      const hintText = rawIssue ? FAILURE_HINTS[rawIssue] || "" : "";
-      if (hintText) {
-        const hint = document.createElement("span");
-        hint.className = "ui-help-text route-status__hint";
-        hint.textContent = hintText;
-        statusWrap.append(hint);
+      if (rule.disabled || applied.disabled) {
+        statusWrap.append(renderStatusPill("已停用", false, "plain"));
+      } else {
+        const rawIssue = applied.failure || routingIssue(rule);
+        const issueLabel = FAILURE_LABELS[rawIssue] || rawIssue;
+        const issueTone = PARTIAL_FAILURES.has(rawIssue) ? "warning" : "danger";
+        statusWrap.append(renderStatusPill(issueLabel || "规则就绪", !issueLabel, issueLabel ? issueTone : "success"));
+        if (applied.version_digest) {
+          const version = document.createElement("span");
+          version.className = "ui-help-text route-status__hint";
+          version.textContent = `版本 ${shortDigest(applied.version_digest)}`;
+          version.title = applied.version_digest;
+          statusWrap.append(version);
+        }
+        const hintText = rawIssue ? FAILURE_HINTS[rawIssue] || "" : "";
+        if (hintText) {
+          const hint = document.createElement("span");
+          hint.className = "ui-help-text route-status__hint";
+          hint.textContent = hintText;
+          statusWrap.append(hint);
+        }
       }
       status.append(statusWrap);
 
@@ -2750,8 +3726,8 @@ const renderRouting = (routing, routeStatus = []) => {
       actions.className = "ui-table__actions";
       actions.dataset.label = "操作";
       const buttons = [
-        { text: "↑", label: `上移规则 ${rule.id}`, title: "上移", run: (event) => moveRoute(index, -1, event.currentTarget), disabled: index === 0, icon: true },
-        { text: "↓", label: `下移规则 ${rule.id}`, title: "下移", run: (event) => moveRoute(index, 1, event.currentTarget), disabled: index === routingCache.rules.length - 1, icon: true },
+        { text: "↑", label: `上移规则 ${rule.id}`, title: "上移", run: () => moveRoute(index, -1), disabled: index === 0, icon: true },
+        { text: "↓", label: `下移规则 ${rule.id}`, title: "下移", run: () => moveRoute(index, 1), disabled: index === routingCache.rules.length - 1, icon: true },
         { text: "编辑", label: `编辑规则 ${rule.id}`, run: () => openRouteModal("", index), disabled: false },
         { text: "删除", label: `删除规则 ${rule.id}`, run: (event) => removeRoute(index, event.currentTarget), disabled: false, danger: true },
       ];
@@ -2767,13 +3743,15 @@ const renderRouting = (routing, routeStatus = []) => {
         actions.append(button);
       });
 
-      row.append(order, identity, match, actionCell, status, actions);
+      row.append(order, toggleCell, identity, match, actionCell, status, actions);
       routeList.append(row);
     });
   }
 
   syncPresetButtons();
   syncDefaultRouteState();
+  syncReorderBar();
+  syncRoutingWarningDots();
   updateOverviewMetrics();
   if (busy) setBusy(true);
 };
@@ -2804,7 +3782,11 @@ const refreshRouteStatus = async () => {
 };
 
 const saveRoutingRules = async () => {
-  const payload = await sendPluginJSON("api/routing", { rules: routingCache.rules, default_action: routingCache.default_action || "direct", default_upstream_id: routingCache.default_upstream_id || "" });
+  const payload = await sendPluginJSON("api/routing", {
+    rules: routingCache.rules,
+    default_action: routingCache.default_action || "direct",
+    default_upstream_id: routingCache.default_upstream_id || "",
+  });
   renderRouting(payload.routing);
   renderRemoteSources();
   await refreshRouteStatus();
@@ -2908,9 +3890,10 @@ const renderRemoteSources = () => {
   const views = remoteSourceCache;
   const referenced = referencedSourceIDs();
   const count = views.length;
-  if (remoteSourceBadge) remoteSourceBadge.textContent = `${count} 个`;
+  if (remoteSourceBadge) remoteSourceBadge.textContent = String(count);
   if (remoteSourceEmpty) remoteSourceEmpty.hidden = count > 0;
   if (remoteSourcesTable) remoteSourcesTable.hidden = count === 0;
+  syncRoutingWarningDots();
   if (!remoteSourceList) return;
   remoteSourceList.replaceChildren();
   views.forEach((view) => {
@@ -3062,9 +4045,7 @@ const submitRemoteSource = async (event) => {
       refresh_interval_seconds: interval,
     });
     applyRemoteSources(payload);
-    remoteSourceForm.reset();
-    syncRemoteSourceModeFields();
-    if (remoteSourceFormWrap) remoteSourceFormWrap.open = false;
+    closeRemoteSourceModal();
     showRemoteSourceMessage(`已注册规则集 ${sourceID}，可在分流规则中引用。`, false);
     showStatus(`已注册规则集 ${sourceID}。`, false);
   } catch (error) {
@@ -3125,6 +4106,13 @@ const removeRemoteSource = async (view, control) => {
   }
 };
 
+if (openRemoteSourceDialogBtn) openRemoteSourceDialogBtn.addEventListener("click", openRemoteSourceModal);
+if (remoteSourceCancel) remoteSourceCancel.addEventListener("click", requestCloseRemoteSourceModal);
+if (remoteSourceDialog) {
+  remoteSourceDialog.addEventListener("click", (event) => {
+    if (event.target === remoteSourceDialog) closeRemoteSourceModal();
+  });
+}
 if (remoteSourceForm) remoteSourceForm.addEventListener("submit", submitRemoteSource);
 if (remoteSourceMode) remoteSourceMode.addEventListener("change", syncRemoteSourceModeFields);
 syncRemoteSourceModeFields();
@@ -3307,20 +4295,66 @@ if (routeImportForm) {
   });
 }
 
-const moveRoute = async (index, delta, control = null) => {
+const reorderRulesLocally = (fromIndex, toIndex) => {
+  if (busy) return;
+  const rules = routingCache.rules || [];
+  if (fromIndex < 0 || toIndex < 0 || fromIndex >= rules.length || toIndex >= rules.length || fromIndex === toIndex) return;
+  const [moved] = rules.splice(fromIndex, 1);
+  rules.splice(toIndex, 0, moved);
+  renderRouting(routingCache, routeStatusCache, { preserveOrderSnapshot: true });
+};
+
+const moveRoute = (index, delta) => {
   if (busy) return;
   const next = index + delta;
-  if (next < 0 || next >= routingCache.rules.length) return;
-  const previous = routingCache.rules.slice();
-  [routingCache.rules[index], routingCache.rules[next]] = [routingCache.rules[next], routingCache.rules[index]];
-  const movedID = routingCache.rules[next].id;
-  setBusy(true, control, "…");
+  if (next < 0 || next >= (routingCache.rules || []).length) return;
+  reorderRulesLocally(index, next);
+};
+
+if (routeReorderReset) {
+  routeReorderReset.addEventListener("click", () => {
+    if (busy || !hasPendingRuleOrder()) return;
+    const byID = new Map((routingCache.rules || []).map((rule) => [rule.id, rule]));
+    const restored = savedRulesSnapshot.map((id) => byID.get(id)).filter(Boolean);
+    if (restored.length === (routingCache.rules || []).length) {
+      routingCache.rules = restored;
+      renderRouting(routingCache, routeStatusCache);
+    }
+  });
+}
+
+if (routeReorderSave) {
+  routeReorderSave.addEventListener("click", async () => {
+    if (busy || !hasPendingRuleOrder()) return;
+    setBusy(true, routeReorderSave, "正在保存…");
+    try {
+      await saveRoutingRules();
+      showStatus("已保存规则优先级顺序。", false);
+    } catch (error) {
+      showStatus(errorText(error, "保存顺序失败，请稍后重试。"), true);
+    } finally {
+      setBusy(false);
+    }
+  });
+}
+
+const toggleRuleEnabled = async (index, enabled, checkbox) => {
+  if (busy) {
+    if (checkbox) checkbox.checked = !enabled;
+    return;
+  }
+  const rule = (routingCache.rules || [])[index];
+  if (!rule) return;
+  const prevDisabled = Boolean(rule.disabled);
+  rule.disabled = !enabled;
+  setBusy(true);
   try {
     await saveRoutingRules();
-    showStatus(`已把规则「${movedID}」移到第 ${next + 1} 位。`, false);
+    showStatus(enabled ? `已启用规则「${rule.id}」。` : `已停用规则「${rule.id}」。`, false);
   } catch (error) {
-    routingCache.rules = previous;
-    renderRouting(routingCache);
+    rule.disabled = prevDisabled;
+    if (checkbox) checkbox.checked = !prevDisabled;
+    renderRouting(routingCache, routeStatusCache, { preserveOrderSnapshot: true });
     showStatus(errorText(error), true);
   } finally {
     setBusy(false);
@@ -3365,37 +4399,130 @@ const UPSTREAM_TEST_LABELS = {
   "probe-failed": "探测未能完成",
 };
 
-const showUpstreamTestResult = (id, message, isError) => {
-  const node = upstreamList ? upstreamList.querySelector(`[data-upstream-test="${CSS.escape(id)}"]`) : null;
-  if (!node) return;
-  node.hidden = !message;
-  node.textContent = message || "";
-  node.dataset.error = isError ? "true" : "false";
+const showUpstreamTestResult = (id, { message = "", isError = false, reachable = false, rtt_ms = NaN } = {}) => {
+  upstreamTestResults.set(id, { message, isError, reachable, rtt_ms });
+  applyUpstreamTestUI(id);
 };
 
 const testUpstream = async (id, control = null) => {
   if (busy) return;
+  const targetAgent = probeAgentID();
+  if (!targetAgent) {
+    showStatus("请先选择一台在线探测节点。", true);
+    return;
+  }
   setBusy(true, control, "测试中…");
-  showUpstreamTestResult(id, "正在从节点探测上游…", false);
+  showUpstreamTestResult(id, { message: "正在从节点探测上游…", isError: false });
   try {
-    const payload = await sendPluginJSON(`api/upstreams/${encodeURIComponent(id)}/test`, { agent_id: selectedAgentID });
+    const payload = await sendPluginJSON(`api/upstreams/${encodeURIComponent(id)}/test`, { agent_id: targetAgent });
     const result = payload.test || {};
     if (result.reachable) {
       const latency = Number.isFinite(result.rtt_ms) ? `，往返约 ${result.rtt_ms} ms` : "";
-      showUpstreamTestResult(id, `可达${latency}`, false);
-      showStatus(`上游「${id}」从该节点可达${latency}。`, false);
+      showUpstreamTestResult(id, { message: "探测可达", isError: false, reachable: true, rtt_ms: result.rtt_ms });
+      showStatus(`上游「${id}」从探测节点可达${latency}。`, false);
       return;
     }
     const label = UPSTREAM_TEST_LABELS[result.failure] || result.failure || "不可达";
-    showUpstreamTestResult(id, label, true);
+    showUpstreamTestResult(id, { message: label, isError: true, reachable: false });
     showStatus(`上游「${id}」不可达：${label}`, true);
   } catch (error) {
-    showUpstreamTestResult(id, errorText(error, "测试失败"), true);
+    showUpstreamTestResult(id, { message: errorText(error, "测试失败"), isError: true, reachable: false });
     showStatus(errorText(error), true);
   } finally {
     setBusy(false);
   }
 };
+
+const testDraftUpstream = async (control = null) => {
+  if (busy || !upstreamForm) return;
+  clearFormErrors(upstreamForm);
+  showModalError(upstreamError, "");
+  showUpstreamDraftTestResult("", false);
+  if (!applySIP002Paste()) {
+    if (upstreamImportInput) upstreamImportInput.focus();
+    return;
+  }
+  const targetAgent = probeAgentID();
+  if (!targetAgent) {
+    showModalError(upstreamError, "没有可用的在线探测节点，请确认至少有一台节点在线。");
+    return;
+  }
+  const form = new FormData(upstreamForm);
+  const editing = editingUpstreamID !== "";
+  const host = String(form.get("host") || "").trim();
+  const port = Number(form.get("port") || 0);
+  const protocol = String(form.get("protocol") || "shadowsocks");
+  const anytls = protocol === "anytls";
+  const method = anytls ? "" : String(form.get("method") || "");
+  const password = String(form.get("password") || "").trim();
+  const sni = String(form.get("sni") || "").trim();
+  const padding = String(form.get("padding_scheme") || "");
+  const tcp = form.get("tcp") === "on";
+  const udp = form.get("udp") === "on";
+  const hostInput = formField(upstreamForm, "host");
+  const portInput = formField(upstreamForm, "port");
+  const passwordInput = formField(upstreamForm, "password");
+  if (!host) {
+    markFieldError(hostInput, "请填写服务器地址。");
+    if (hostInput) hostInput.focus();
+    return;
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    markFieldError(portInput, "端口需为 1-65535 的整数。");
+    if (portInput) portInput.focus();
+    return;
+  }
+  if (!editing && !password) {
+    markFieldError(passwordInput, "请填写连接密钥后再测试连通性。");
+    if (passwordInput) passwordInput.focus();
+    return;
+  }
+  if (!tcp) {
+    showModalError(upstreamError, "仅 UDP 上游不支持 TCP 探测。");
+    return;
+  }
+  if (anytls && isIPAddress(host) && !sni) {
+    markFieldError(upstreamSNI, "地址是 IP 时必须填写 SNI。");
+    if (upstreamAnyTLS) upstreamAnyTLS.open = true;
+    if (upstreamSNI) upstreamSNI.focus();
+    return;
+  }
+  setBusy(true, control, "测试中…");
+  try {
+    const request = {
+      agent_id: targetAgent,
+      id: editing ? editingUpstreamID : String(form.get("id") || "").trim(),
+      protocol,
+      host,
+      port,
+      method,
+      tcp,
+      udp,
+      password,
+    };
+    if (anytls) {
+      request.sni = sni || (!isIPAddress(host) ? host.replace(/^\[|\]$/g, "") : "");
+      request.padding_scheme = padding;
+    }
+    const payload = await sendPluginJSON("api/upstreams/test", request);
+    const result = payload.test || {};
+    if (result.reachable) {
+      const latency = Number.isFinite(result.rtt_ms) ? ` · 往返约 ${result.rtt_ms} ms` : "";
+      showUpstreamDraftTestResult(`连通性测试通过${latency}`, false);
+    } else {
+      const label = UPSTREAM_TEST_LABELS[result.failure] || result.failure || "不可达";
+      showUpstreamDraftTestResult(`探测失败：${label}`, true);
+    }
+  } catch (error) {
+    showUpstreamDraftTestResult(errorText(error, "连通性测试失败，请检查参数后重试。"), true);
+  } finally {
+    setBusy(false);
+  }
+};
+
+if (upstreamTestDraftBtn) {
+  upstreamTestDraftBtn.addEventListener("click", (event) => testDraftUpstream(event.currentTarget));
+}
 
 const mutateUpstream = async (id, action, control = null) => {
   if (busy) return;
@@ -3420,6 +4547,7 @@ const mutateUpstream = async (id, action, control = null) => {
   setBusy(true, control);
   try {
     const payload = await sendPluginJSON(`api/upstreams/${encodeURIComponent(id)}/${action}`, {});
+    if (action === "delete") upstreamTestResults.delete(id);
     renderRouting(payload.routing);
     await refreshRouteStatus();
     const message = action === "delete" ? "已删除上游节点。" : action === "disable" ? "已停用上游节点。" : "已启用上游节点。";
@@ -3594,7 +4722,15 @@ if (routeForm) routeForm.addEventListener("submit", async (event) => {
     if (routeUpstreamSelect && !routeUpstreamSelect.disabled) routeUpstreamSelect.focus();
     return;
   }
-  const nextRule = { id: ruleID, source_id: sourceID, classification, action, ...(action === "upstream" ? { upstream_id: String(form.get("upstream_id") || "") } : {}) };
+  const existingRule = editing ? routingCache.rules[editingRuleIndex] : null;
+  const nextRule = {
+    id: ruleID,
+    source_id: sourceID,
+    classification,
+    action,
+    ...(action === "upstream" ? { upstream_id: String(form.get("upstream_id") || "") } : {}),
+    ...(existingRule && existingRule.disabled ? { disabled: true } : {}),
+  };
   const previous = routingCache.rules.slice();
   if (editing) routingCache.rules[editingRuleIndex] = nextRule;
   else routingCache.rules.push(nextRule);
@@ -3648,6 +4784,42 @@ if (routeSaveDefault) routeSaveDefault.addEventListener("click", async () => {
 });
 if (routeDefaultUpstream) routeDefaultUpstream.addEventListener("change", syncDefaultRouteState);
 
+// 原地静默刷新：变更用户、编辑监听、更新对外地址时直接更新数据，不清空列表也不闪骨架屏。
+const refreshWorkspaceInPlace = async () => {
+  if (!selectedAgentID || !agentOnline) return;
+  const seq = workspaceSeq;
+  const [execution, payload] = await Promise.all([
+    loadExecution().catch(() => lastExecution),
+    panelJSON(`api/listens?agent_id=${encodeURIComponent(selectedAgentID)}`),
+  ]);
+  if (seq !== workspaceSeq) return;
+  if (execution) {
+    lastExecution = execution;
+    executionReady = execution?.ready === true;
+    renderExecutionBadge(execution);
+  }
+  hideListenError();
+  renderListens(payload.listens);
+  fillShareHost(lastExecution, payload.listens);
+  syncShareHostBar(true);
+  if (payload.error) showStatus(payload.error, true);
+};
+
+if (listenRefreshBtn) {
+  listenRefreshBtn.addEventListener("click", async () => {
+    if (busy || !selectedAgentID || !agentOnline) return;
+    setBusy(true, listenRefreshBtn, "刷新中…");
+    try {
+      await refreshWorkspaceInPlace();
+      showStatus("已刷新监听列表。", false);
+    } catch (error) {
+      showStatus(errorText(error, "刷新监听失败，请稍后重试。"), true);
+    } finally {
+      setBusy(false);
+    }
+  });
+}
+
 const renderWorkspace = async () => {
   const seq = workspaceSeq + 1;
   workspaceSeq = seq;
@@ -3656,6 +4828,7 @@ const renderWorkspace = async () => {
   closeCreate();
   if (!selectedAgentID) {
     clearWorkspace(agentsCache.length ? "empty" : "undeployed");
+    if (agentsCache.length) await loadRouting();
     return;
   }
   if (!agentOnline) {
@@ -3668,6 +4841,7 @@ const renderWorkspace = async () => {
     if (seq !== workspaceSeq) return;
     clearWorkspace("offline");
     fillShareHost(execution, []);
+    await loadRouting();
     return;
   }
   showContext("");
@@ -3679,6 +4853,7 @@ const renderWorkspace = async () => {
     if (error && error.denied) throw error;
     if (error && error.message === "暂时无法管理 Shadowsocks 服务。") throw error;
     clearWorkspace("execution-unavailable");
+    await loadRouting();
     return;
   }
   if (seq !== workspaceSeq) return;
@@ -3732,6 +4907,7 @@ const loadAgents = async () => {
     ? requested
     : (agentsCache.length === 1 ? agentsCache[0].id : "");
   agentPicker.refresh(selectedAgentID);
+  syncProbeAgentSelect();
 };
 
 agentPicker.onChange = async (value) => {
@@ -3757,6 +4933,8 @@ agentPicker.onChange = async (value) => {
     releaseDraft(dirty);
   }
   selectedAgentID = next;
+  publicCertificates = [];
+  syncProbeAgentSelect();
   const url = new URL(window.location.href);
   if (selectedAgentID) url.searchParams.set("agent_id", selectedAgentID);
   else url.searchParams.delete("agent_id");
@@ -3766,6 +4944,7 @@ agentPicker.onChange = async (value) => {
   closeAppend();
   closeUpstreamModal();
   closeRouteModal();
+  closeRemoteSourceModal();
   fillShareHost(null, []);
   syncShareHostBar(Boolean(selectedAgentID));
   try {
@@ -3810,6 +4989,7 @@ if (detailPanel) {
   detailPanel.addEventListener("close", () => {
     if (!openListenID) return;
     openListenID = "";
+    activeDetailTab = "users";
     resetDetailPrompt();
     markSelectedCards();
   });
@@ -3873,7 +5053,8 @@ const saveShareHost = async (host, message, control = null) => {
   setBusy(true, control);
   try {
     await sendPluginJSON("api/share-host", mutateBody({ host }));
-    await renderWorkspace();
+    await refreshWorkspaceInPlace();
+    setShareHostExpanded(false);
     showStatus(message, false);
   } catch (error) {
     showStatus(errorText(error), true);
@@ -3894,9 +5075,10 @@ if (shareHostInput) {
     if (event.key === "Enter" && !event.isComposing) {
       event.preventDefault();
       if (shareHostSave && !shareHostSave.disabled) shareHostSave.click();
-    } else if (event.key === "Escape" && shareHostDirty()) {
+    } else if (event.key === "Escape") {
       event.preventDefault();
       shareHostInput.value = String(shareHostInput.dataset.saved || "");
+      setShareHostExpanded(false);
       syncSelectionActions();
     }
   });
@@ -3929,7 +5111,7 @@ if (appendForm) {
       await sendPluginJSON(`api/listens/${encodeURIComponent(listen.id)}/users`, body);
       const listenID = listen.id;
       closeAppend();
-      await renderWorkspace();
+      await refreshWorkspaceInPlace();
       const updated = listensCache.find((item) => item && item.id === listenID);
       if (updated) openDetail(updated);
       showFeedback(isAnyTLSListen(listen) ? "已追加用户，新的 anytls:// 链接已生成。" : "已追加用户，新的 ss:// 链接已生成。", false);
@@ -3980,7 +5162,7 @@ if (createForm) {
     try {
       const result = await sendPluginJSON("api/listens", body);
       closeCreate();
-      await renderWorkspace();
+      await refreshWorkspaceInPlace();
       showStatus(result.listen?.certificate_pending ? "已保存监听，等待节点确认证书后即可分享。" : "已保存监听，可在卡片上复制链接或查看二维码。", false);
     } catch (error) {
       showModalError(createError, errorText(error, "新增监听失败，请检查端口和密钥后重试。"));

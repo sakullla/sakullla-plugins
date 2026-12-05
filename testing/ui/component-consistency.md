@@ -61,10 +61,10 @@
 | reverse-l4 | mappings | 对话框 | dialog#mapping-dialog.ui-dialog | 是 | 是 | 已消除 |
 | reverse-l4 | empty | 空状态 | div#map-empty.ui-empty | 是 | 是 | 已消除 |
 | shadowsocks-server | listens | 主按钮 | button#create-toggle.ui-btn | 是 | 是 | 已消除 |
-| shadowsocks-server | listens | 输入 | input#share-host.ui-input | 是 | 是 | 已消除 |
+| shadowsocks-server | listens | 输入 | input#listen-filter.ui-input | 是 | 是 | 已消除 |
 | shadowsocks-server | routing | 表格 | table.ui-table.routing-table.routing-table--rules | 是 | 是 | 已消除（布局类：routing-table、routing-table--rules） |
-| shadowsocks-server | listens | 徽章 | span.ui-badge.ui-badge--plain | 是 | 是 | 已消除 |
-| shadowsocks-server | listens | 对话框 | dialog#listen-detail.ui-dialog | 是 | 是 | 已消除 |
+| shadowsocks-server | listens | 徽章 | span#listen-count.ui-badge.ui-badge--plain.tab-badge | 是 | 是 | 已消除（布局类：tab-badge） |
+| shadowsocks-server | listens | 对话框 | dialog#listen-detail.ui-dialog.ui-dialog--drawer | 是 | 是 | 已消除 |
 | shadowsocks-server | listens | 空状态 | div#app-empty.ui-empty（测量时临时解除 hidden） | 是 | 是 | 已消除 |
 | waf | overview | 主按钮 | button.ui-btn | 是 | 是 | 已消除 |
 | waf | events | 输入 | input#event-query.ui-input | 是 | 是 | 已消除 |
@@ -84,8 +84,8 @@
 - 主按钮：9/9 页存在；类名与 token 检查全部通过；kit 变体：ui-btn--block、ui-btn--lg；页面布局类：doh-copy、ip-rule-submit、topbar__deploy。
 - 输入：8/9 页存在；类名与 token 检查全部通过；token 变体：大尺寸变体（--ui-control-height-lg、--ui-text-base）；不适用：doh。
 - 表格：5/9 页存在；类名与 token 检查全部通过；页面布局类：ip-rule-table、listing、routing-table、routing-table--rules、waf-events-table；不适用：accelerator-sources、docker-app、doh、reverse-l4。
-- 徽章：9/9 页存在；类名与 token 检查全部通过；kit 变体：ui-badge--info、ui-badge--plain、ui-badge--success；页面布局类：app-card-status。
-- 对话框：7/9 页存在；类名与 token 检查全部通过；页面布局类：files-dialog；不适用：accelerator-sources、doh。
+- 徽章：9/9 页存在；类名与 token 检查全部通过；kit 变体：ui-badge--info、ui-badge--plain、ui-badge--success；页面布局类：app-card-status、tab-badge。
+- 对话框：7/9 页存在；类名与 token 检查全部通过；kit 变体：ui-dialog--drawer；页面布局类：files-dialog；不适用：accelerator-sources、doh。
 - 空状态：8/9 页存在；类名与 token 检查全部通过；页面布局类：app-empty、ip-province-empty；不适用：doh。
 
 ## 结论

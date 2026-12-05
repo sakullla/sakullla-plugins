@@ -661,8 +661,16 @@ func (runtime *hostCapabilityRuntime) Stop(ctx context.Context, agentID string, 
 // the Agent resolves the material locally and the result contains no secret
 // material.
 func (runtime *hostCapabilityRuntime) TestUpstream(ctx context.Context, agentID string, upstream Upstream) (upstreamTestResult, error) {
+	return runtime.TestUpstreamWithPassword(ctx, agentID, upstream, "")
+}
+
+// TestUpstreamWithPassword routes a one-shot connectivity probe to the target
+// Agent. When password is empty, the Agent resolves upstream.SecretRef locally;
+// otherwise the Agent uses the provided password directly without persisting
+// anything to storage or scoped secrets.
+func (runtime *hostCapabilityRuntime) TestUpstreamWithPassword(ctx context.Context, agentID string, upstream Upstream, password string) (upstreamTestResult, error) {
 	result := upstreamTestResult{AgentID: agentID, UpstreamID: upstream.ID}
-	err := runtime.pluginCall(ctx, agentID, pluginCallUpstreamTest, upstreamTestRequest{AgentID: agentID, Upstream: upstream}, &result)
+	err := runtime.pluginCall(ctx, agentID, pluginCallUpstreamTest, upstreamTestRequest{AgentID: agentID, Upstream: upstream, Password: password}, &result)
 	return result, err
 }
 

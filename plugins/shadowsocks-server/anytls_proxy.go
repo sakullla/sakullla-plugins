@@ -521,6 +521,10 @@ func (b *boundListen) upstreamPassword(ctx context.Context, upstream Upstream) (
 }
 
 func (exec *listenExecutor) probeAnyTLSUpstream(ctx context.Context, upstream Upstream, result *upstreamTestResult) {
+	exec.probeAnyTLSUpstreamWithPassword(ctx, upstream, "", result)
+}
+
+func (exec *listenExecutor) probeAnyTLSUpstreamWithPassword(ctx context.Context, upstream Upstream, password string, result *upstreamTestResult) {
 	if !upstream.TCP {
 		result.Failure = "tcp-unsupported"
 		return
@@ -533,15 +537,29 @@ func (exec *listenExecutor) probeAnyTLSUpstream(ctx context.Context, upstream Up
 		resolver = managed
 		dialer = managedNetworkDialer{runtime: managed}
 	}
-	if resolver == nil || !refPattern.MatchString(upstream.ID) || !refPattern.MatchString(upstream.SecretRef) || !refPattern.MatchString(upstream.SecretVersion) || strings.TrimSpace(upstream.tlsServerName()) == "" {
-		result.Failure = "upstream-unavailable"
-		return
-	}
-	material, err := resolver.Resolve(ctx, upstream.SecretRef, upstream.SecretVersion)
-	if err != nil || len(material) == 0 {
-		clear(material)
-		result.Failure = "upstream-unavailable"
-		return
+	var (
+		material []byte
+		err      error
+	)
+	if password != "" {
+		if strings.ContainsAny(password, "\r\n\x00") || strings.TrimSpace(password) == "" ||
+			strings.TrimSpace(upstream.Host) == "" || upstream.Port < 1 || upstream.Port > 65535 ||
+			strings.TrimSpace(upstream.tlsServerName()) == "" {
+			result.Failure = "upstream-unavailable"
+			return
+		}
+		material = []byte(password)
+	} else {
+		if resolver == nil || !refPattern.MatchString(upstream.ID) || !refPattern.MatchString(upstream.SecretRef) || !refPattern.MatchString(upstream.SecretVersion) || strings.TrimSpace(upstream.tlsServerName()) == "" {
+			result.Failure = "upstream-unavailable"
+			return
+		}
+		material, err = resolver.Resolve(ctx, upstream.SecretRef, upstream.SecretVersion)
+		if err != nil || len(material) == 0 {
+			clear(material)
+			result.Failure = "upstream-unavailable"
+			return
+		}
 	}
 	defer clear(material)
 	started := time.Now()

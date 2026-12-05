@@ -943,3 +943,56 @@ func TestDatasetSourceDeleteDeniedKeepsRegistry(t *testing.T) {
 		t.Fatalf("failed delete dropped registry=%+v", views)
 	}
 }
+
+func TestRoutingAPIDisabledRuleStatusAndExportImportPreservation(t *testing.T) {
+	controller, fake, _ := routingRefreshFixture(t)
+	if response := uiJSON(t, controller, "POST", "/api/upstreams", `{"id":"edge","host":"203.0.113.10","port":8388,"method":"aes-256-gcm","password":"edge-secret","tcp":true,"udp":true}`); response.Code != 200 {
+		t.Fatalf("create upstream=%d %s", response.Code, response.Body.String())
+	}
+	if response := uiJSON(t, controller, "POST", "/api/upstreams/edge/disable", `{}`); response.Code != 200 {
+		t.Fatalf("disable upstream=%d %s", response.Code, response.Body.String())
+	}
+	fake.unavailable = map[string]bool{"ghost-source": true}
+
+	rulesBody := `{"rules":[` +
+		`{"id":"paused-rule","source_id":"ghost-source","classification":{"name":"ads","kind":"domain"},"action":"upstream","upstream_id":"edge","disabled":true},` +
+		`{"id":"active-cn","source_id":"geosite","classification":{"name":"cn","kind":"domain"},"action":"direct"}` +
+		`],"default_action":"direct"}`
+	if response := uiJSON(t, controller, "POST", "/api/routing", rulesBody); response.Code != 200 {
+		t.Fatalf("save rules=%d %s", response.Code, response.Body.String())
+	}
+
+	get := decodeListenAPI(t, uiJSON(t, controller, "GET", "/api/routing?agent_id=agent-1", ""))
+	if get.Routing == nil || len(get.Routing.Rules) != 2 || !get.Routing.Rules[0].Disabled || get.Routing.Rules[1].Disabled {
+		t.Fatalf("routing rules=%+v", get.Routing)
+	}
+	if len(get.RouteStatus) != 2 {
+		t.Fatalf("route status=%+v", get.RouteStatus)
+	}
+	if !get.RouteStatus[0].Disabled || get.RouteStatus[0].Exit != "disabled" || get.RouteStatus[0].Failure != "" {
+		t.Fatalf("disabled rule status=%+v", get.RouteStatus[0])
+	}
+	if get.RouteStatus[1].Disabled || get.RouteStatus[1].Exit != RouteDirect || get.RouteStatus[1].Failure != "" {
+		t.Fatalf("enabled rule status=%+v", get.RouteStatus[1])
+	}
+	// Source referenced only by disabled rule is not flagged as an unavailable active source.
+	if len(get.RouteSources) != 1 || get.RouteSources[0].SourceID != "geosite" || get.RouteSources[0].Error != "" {
+		t.Fatalf("route sources=%+v", get.RouteSources)
+	}
+
+	// Export preserves disabled flag on the disabled rule.
+	exported := exportRoutingDoc(t, controller)
+	if len(exported.Rules) != 2 || !exported.Rules[0].Disabled || exported.Rules[1].Disabled {
+		t.Fatalf("exported rules=%+v", exported.Rules)
+	}
+
+	// Import into another instance preserves disabled flag cleanly.
+	target, _ := importExportFixture(t)
+	if code := postRoutingImport(t, target, importRequest(exported, map[string]string{"edge": "edge-secret"})); code != 200 {
+		t.Fatalf("import=%d", code)
+	}
+	reexported := exportRoutingDoc(t, target)
+	if !reflect.DeepEqual(exported, reexported) {
+		t.Fatalf("export/import disabled mismatch:\nsource=%+v\ntarget=%+v", exported, reexported)
+	}
+}
