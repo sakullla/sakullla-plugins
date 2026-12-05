@@ -194,6 +194,9 @@ const server = createServer(async (request, response) => {
       return json({ apps: apps.filter((app) => app.agent_id === record.agent).map(appSummary) });
     }
     if (url.pathname === "/api/disk-cleanup") return json({ cleanup: { steps: [] } });
+    if (suite === "experience" && request.method === "POST" && url.pathname === "/api/apps/alpha/logs") {
+      return json({ logs: "2026-12-05T07:30:00Z snapshot\nalpha | ready\n\x1b[2;30;47mANSI details\x1b[0m\n" });
+    }
     if (request.method === "POST" && url.pathname === "/api/apps/alpha/delete") {
       apps = apps.filter((app) => app.id !== "alpha");
       return json({ accepted: true });

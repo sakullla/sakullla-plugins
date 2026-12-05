@@ -47,6 +47,8 @@
   --app-terminal-error: #fca5a5;
   --app-terminal-warn: #fcd34d;
   --app-terminal-ok: #86efac;
+  --app-terminal-selection-bg: #315584;
+  --app-terminal-selection-text: #f8fafc;
   --app-terminal-border: color-mix(in srgb, #93a3bb 22%, transparent);
 
   /* Application monogram tones, derived from kit status colours. */
@@ -3213,6 +3215,12 @@ main.deck {
   line-height: 1.7;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.logs-terminal::selection,
+.logs-terminal ::selection {
+  background-color: var(--app-terminal-selection-bg);
+  color: var(--app-terminal-selection-text);
 }
 
 .log-line { display: block; padding: 0 0.35rem; margin: 0 -0.35rem; border-radius: 0.25rem; }

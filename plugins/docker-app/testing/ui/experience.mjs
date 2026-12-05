@@ -123,6 +123,40 @@ export async function runExperience({page,test,navigate,capture,eventually,origi
     await capture("logs-toolbar", 1440);
   });
 
+  await test("selected log text stays readable on the terminal in every theme", async () => {
+    const themes = ["light", "dark", "fresh-green", "sakura-day", "sakura-night", "neko-dark", "business"];
+    const previousTheme = await page.evaluate('localStorage.getItem("theme")');
+    try {
+      for (const theme of themes) {
+        await page.evaluate(`localStorage.setItem("theme", ${JSON.stringify(theme)})`);
+        await navigate("?agent_id=node-a&app=alpha&section=logs");
+        await page.waitVisible("#logs-view .log-line:last-child span");
+        const selected = await page.evaluate(`(() => {
+          const terminal = document.querySelector("#logs-view");
+          const range = document.createRange();
+          range.selectNodeContents(terminal);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          const colors = [".log-time", ".log-line[data-level=ok]", ".log-line:last-child span"].map((selector) => {
+            const style = getComputedStyle(terminal.querySelector(selector), "::selection");
+            return { foreground: style.color, background: style.backgroundColor };
+          });
+          return { theme: document.documentElement.dataset.theme, text: selection.toString(), colors };
+        })()`);
+        assert.equal(selected.theme, theme);
+        assert.match(selected.text, /snapshot[\s\S]+ready[\s\S]+ANSI details/);
+        for (const { foreground, background } of selected.colors) {
+          assert.match(background, /^rgb\(/, `log selection should have an opaque background in ${theme}: ${background}`);
+          assert.ok(contrast(foreground, background) >= 4.5, `log selection contrast in ${theme}: ${foreground} on ${background}`);
+        }
+      }
+    } finally {
+      await page.evaluate(`window.getSelection()?.removeAllRanges();
+        ${previousTheme === null ? 'localStorage.removeItem("theme")' : `localStorage.setItem("theme", ${JSON.stringify(previousTheme)})`}`);
+    }
+  });
+
   await test("light/dark and narrow/desktop layouts keep readable text and reachable controls",async () => {
     await navigate("?agent_id=node-a");
     for (const theme of ["light","dark"]) {
