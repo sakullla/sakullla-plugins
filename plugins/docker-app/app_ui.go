@@ -2,11 +2,16 @@ package dockerapp
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
+	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -59,6 +64,7 @@ type appView struct {
 	Ports         []uint16            `json:"ports,omitempty"`
 	Services      []string            `json:"services,omitempty"`
 	ServiceImages []appServiceView    `json:"service_images,omitempty"`
+	Mounts        []appMountView      `json:"mounts,omitempty"`
 	Actions       []OpsAction         `json:"actions,omitempty"`
 	Rules         []appHTTPRuleView   `json:"rules,omitempty"`
 	RulesError    string              `json:"rules_error,omitempty"`
@@ -66,6 +72,16 @@ type appView struct {
 	BackupScope   *backupScopeView    `json:"backup_scope,omitempty"`
 	Backups       []backupRecordView  `json:"backups,omitempty"`
 	BackupsError  string              `json:"backups_error,omitempty"`
+}
+
+// appMountView projects one classified Compose volume mount onto appView for
+// the Overview storage section and Workspace Files mount shortcut strip.
+type appMountView struct {
+	Service       string `json:"service"`
+	Source        string `json:"source"`
+	Target        string `json:"target,omitempty"`
+	Kind          string `json:"kind"`
+	WorkspacePath string `json:"workspace_path,omitempty"`
 }
 
 // backupRepositoryView projects one named S3 repository for the management
@@ -150,9 +166,28 @@ type appWriteRequest struct {
 }
 
 type appFilesRequest struct {
-	Action  string `json:"action"`
+	Action   string `json:"action"`
+	Path     string `json:"path"`
+	Target   string `json:"target"`
+	Content  string `json:"content"`
+	UploadID string `json:"upload_id"`
+	Size     int64  `json:"size"`
+	Offset   int64  `json:"offset"`
+	Data     string `json:"data"`
+	SHA256   string `json:"sha256"`
+}
+
+type appFilesDownloadRequest struct {
+	Path string `json:"path"`
+}
+
+type workspaceReadChunkResult struct {
 	Path    string `json:"path"`
-	Content string `json:"content"`
+	Size    int64  `json:"size"`
+	ModTime string `json:"mod_time,omitempty"`
+	Offset  int64  `json:"offset"`
+	Data    []byte `json:"data"`
+	EOF     bool   `json:"eof"`
 }
 
 type backupRepositoryWriteRequest struct {
@@ -239,7 +274,14 @@ type appAPIResponse struct {
 	Rules        []HostHTTPRule       `json:"rules,omitempty"`
 	Path         string               `json:"path,omitempty"`
 	Content      string               `json:"content,omitempty"`
+	Size         *int64               `json:"size,omitempty"`
+	ModTime      string               `json:"mod_time,omitempty"`
+	Binary       bool                 `json:"binary,omitempty"`
+	TooLarge     bool                 `json:"too_large,omitempty"`
 	Entries      []workspaceFileEntry `json:"entries,omitempty"`
+	UploadID     string               `json:"upload_id,omitempty"`
+	ChunkSize    int                  `json:"chunk_size,omitempty"`
+	Offset       *int64               `json:"offset,omitempty"`
 	Accepted     bool                 `json:"accepted,omitempty"`
 	Preview          *riskPreviewView      `json:"preview,omitempty"`
 	Cleanup          *DiskCleanupReport    `json:"cleanup,omitempty"`
@@ -750,7 +792,7 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		controller.serveImageUpdateStatus(writer, appID, request.URL.Query().Get("job"))
 		return
 	}
-	if action != "get" && action != "logs" && action != "files" && controller.imageUpdateRunning(appID) {
+	if action != "get" && action != "logs" && action != "files" && action != "files/download" && controller.imageUpdateRunning(appID) {
 		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "正在更新镜像，请等待当前操作完成。"})
 		return
 	}
@@ -921,6 +963,8 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		writeAppJSON(writer, http.StatusOK, appAPIResponse{Logs: text})
 	case "files":
 		controller.serveAppFiles(writer, request, app)
+	case "files/download":
+		controller.serveAppFilesDownload(writer, request, app)
 	default:
 		http.Error(writer, "Docker 应用页未找到", http.StatusNotFound)
 	}
@@ -1320,30 +1364,113 @@ func (controller *Controller) serveAppFiles(writer http.ResponseWriter, request 
 	}
 	action := strings.TrimSpace(body.Action)
 	switch action {
-	case "list", "mkdir", "read", "write", "delete":
+	case "list", "mkdir", "read", "write", "delete", "rename", "upload-init", "upload-chunk", "upload-commit", "upload-abort":
 	default:
 		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "未知的文件操作"})
 		return
 	}
 	filePath := strings.TrimSpace(body.Path)
-	if filePath == "" {
+	if filePath == "" && (action == "list" || action == "mkdir") {
 		filePath = "."
 	}
-	if rejectedWorkspaceAPIPath(filePath) {
-		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: errWorkspaceFilePath.Error()})
-		return
+	switch action {
+	case "rename", "upload-init", "upload-chunk", "upload-commit", "upload-abort":
+		if rejectedWorkspaceTargetPath(filePath) {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: errWorkspaceFilePath.Error()})
+			return
+		}
+	default:
+		if rejectedWorkspaceAPIPath(filePath) {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: errWorkspaceFilePath.Error()})
+			return
+		}
 	}
 	if controller.uiFiles == nil {
 		writeAppJSON(writer, appStatus(ErrTypedHandlesUnavailable), appAPIResponse{Error: publicAppActionError(ErrTypedHandlesUnavailable, "files")})
 		return
 	}
 	payload := map[string]any{"action": action, "path": filePath}
-	if action == "write" {
-		if len(body.Content) > MaxConfigBytes {
+	switch action {
+	case "write":
+		if len(body.Content) > MaxWorkspaceTextBytes {
 			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "文件超过 1MiB 上限"})
 			return
 		}
 		payload["content"] = body.Content
+	case "rename":
+		targetPath := strings.TrimSpace(body.Target)
+		if rejectedWorkspaceTargetPath(targetPath) {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: errWorkspaceFilePath.Error()})
+			return
+		}
+		payload["target"] = targetPath
+	case "upload-init":
+		if body.Size < 0 {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "上传文件大小无效"})
+			return
+		}
+		if body.Size > MaxWorkspaceBinaryBytes {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "文件超过 32MiB 上限"})
+			return
+		}
+		payload["size"] = body.Size
+	case "upload-chunk":
+		uploadID := strings.TrimSpace(body.UploadID)
+		if !validWorkspaceUploadID(uploadID) {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "上传会话标识无效"})
+			return
+		}
+		if body.Offset < 0 || body.Offset > MaxWorkspaceBinaryBytes {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "上传分片偏移量不匹配"})
+			return
+		}
+		decoded, decodeErr := base64.StdEncoding.DecodeString(body.Data)
+		if decodeErr != nil {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "文件内容无效"})
+			return
+		}
+		if len(decoded) > WorkspaceTransferChunkBytes {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "上传分片超过 512KiB 上限"})
+			return
+		}
+		if int64(len(decoded)) > MaxWorkspaceBinaryBytes-body.Offset {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "文件超过 32MiB 上限"})
+			return
+		}
+		payload["upload_id"] = uploadID
+		payload["offset"] = body.Offset
+		payload["data"] = base64.StdEncoding.EncodeToString(decoded)
+	case "upload-commit":
+		uploadID := strings.TrimSpace(body.UploadID)
+		if !validWorkspaceUploadID(uploadID) {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "上传会话标识无效"})
+			return
+		}
+		if body.Size < 0 {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "上传文件大小无效"})
+			return
+		}
+		if body.Size > MaxWorkspaceBinaryBytes {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "文件超过 32MiB 上限"})
+			return
+		}
+		checksum := strings.ToLower(strings.TrimSpace(body.SHA256))
+		if checksum != "" && !validWorkspaceSHA256(checksum) {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "上传文件校验和不匹配"})
+			return
+		}
+		payload["upload_id"] = uploadID
+		payload["size"] = body.Size
+		if checksum != "" {
+			payload["sha256"] = checksum
+		}
+	case "upload-abort":
+		uploadID := strings.TrimSpace(body.UploadID)
+		if !validWorkspaceUploadID(uploadID) {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "上传会话标识无效"})
+			return
+		}
+		payload["upload_id"] = uploadID
 	}
 	var result map[string]any
 	if err := controller.uiFiles.Files(request.Context(), app, payload, &result); err != nil {
@@ -1351,6 +1478,107 @@ func (controller *Controller) serveAppFiles(writer http.ResponseWriter, request 
 		return
 	}
 	writeAppJSON(writer, http.StatusOK, projectAppFilesResponse(result))
+}
+
+func (controller *Controller) serveAppFilesDownload(writer http.ResponseWriter, request *http.Request, app App) {
+	body, err := decodeStrictJSON[appFilesDownloadRequest](request)
+	if err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "files payload is invalid"})
+		return
+	}
+	filePath := strings.TrimSpace(body.Path)
+	if rejectedWorkspaceTargetPath(filePath) {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: errWorkspaceFilePath.Error()})
+		return
+	}
+	if controller.uiFiles == nil {
+		writeAppJSON(writer, appStatus(ErrTypedHandlesUnavailable), appAPIResponse{Error: publicAppActionError(ErrTypedHandlesUnavailable, "files")})
+		return
+	}
+	var first workspaceReadChunkResult
+	if err := controller.uiFiles.Files(request.Context(), app, map[string]any{
+		"action": "read-chunk",
+		"path":   filePath,
+		"offset": int64(0),
+		"limit":  WorkspaceTransferChunkBytes,
+	}, &first); err != nil {
+		writeAppJSON(writer, filesStatus(err), appAPIResponse{Error: publicAppActionError(filesCallError(err), "files")})
+		return
+	}
+	if first.Size < 0 || first.Size > MaxWorkspaceBinaryBytes {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "文件超过 32MiB 上限"})
+		return
+	}
+	if first.Offset != 0 || int64(len(first.Data)) > first.Size {
+		writeAppJSON(writer, http.StatusBadGateway, appAPIResponse{Error: publicAppActionError(ErrOperationFailed, "files")})
+		return
+	}
+	totalSize := first.Size
+	filename := workspaceDownloadFilename(filePath)
+	writer.Header().Set("Content-Type", "application/octet-stream")
+	writer.Header().Set("Content-Length", strconv.FormatInt(totalSize, 10))
+	writer.Header().Set("Content-Disposition", workspaceContentDisposition(filename))
+	writer.Header().Set("X-Content-Type-Options", "nosniff")
+	writer.WriteHeader(http.StatusOK)
+
+	flusher, _ := writer.(http.Flusher)
+	if len(first.Data) > 0 {
+		if _, err := writer.Write(first.Data); err != nil {
+			return
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	offset := int64(len(first.Data))
+	eof := first.EOF
+	for offset < totalSize && !eof {
+		limit := min(int64(WorkspaceTransferChunkBytes), totalSize-offset)
+		var next workspaceReadChunkResult
+		if err := controller.uiFiles.Files(request.Context(), app, map[string]any{
+			"action": "read-chunk",
+			"path":   filePath,
+			"offset": offset,
+			"limit":  int(limit),
+		}, &next); err != nil {
+			return
+		}
+		if next.Size != totalSize || next.Offset != offset || len(next.Data) == 0 || offset+int64(len(next.Data)) > totalSize {
+			return
+		}
+		if _, err := writer.Write(next.Data); err != nil {
+			return
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		offset += int64(len(next.Data))
+		eof = next.EOF
+	}
+}
+
+func workspaceDownloadFilename(filePath string) string {
+	normalized := strings.ReplaceAll(strings.TrimSpace(filePath), "\\", "/")
+	base := path.Base(normalized)
+	base = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '"' || r == '/' || r == '\\' {
+			return -1
+		}
+		return r
+	}, base)
+	base = strings.TrimSpace(base)
+	if base == "" || base == "." || base == ".." {
+		return "download"
+	}
+	return base
+}
+
+func workspaceContentDisposition(filename string) string {
+	formatted := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
+	if formatted != "" {
+		return formatted
+	}
+	return `attachment; filename="download"`
 }
 
 func rejectedWorkspaceAPIPath(filePath string) bool {
@@ -1362,6 +1590,14 @@ func rejectedWorkspaceAPIPath(filePath string) bool {
 	return err != nil
 }
 
+func rejectedWorkspaceTargetPath(filePath string) bool {
+	if rejectedWorkspaceAPIPath(filePath) {
+		return true
+	}
+	cleaned := path.Clean(strings.ReplaceAll(strings.TrimSpace(filePath), "\\", "/"))
+	return cleaned == "" || cleaned == "." || cleaned == "/" || cleaned == ".." || strings.HasPrefix(cleaned, "../")
+}
+
 func projectAppFilesResponse(result map[string]any) appAPIResponse {
 	if len(result) == 0 {
 		return appAPIResponse{}
@@ -1371,17 +1607,24 @@ func projectAppFilesResponse(result map[string]any) appAPIResponse {
 		return appAPIResponse{}
 	}
 	var decoded struct {
-		Path     string               `json:"path"`
-		Content  string               `json:"content"`
-		Entries  []workspaceFileEntry `json:"entries"`
-		Accepted bool                 `json:"accepted"`
+		Path      string               `json:"path"`
+		Content   string               `json:"content"`
+		Size      *int64               `json:"size"`
+		ModTime   string               `json:"mod_time"`
+		Binary    bool                 `json:"binary"`
+		TooLarge  bool                 `json:"too_large"`
+		Entries   []workspaceFileEntry `json:"entries"`
+		UploadID  string               `json:"upload_id"`
+		ChunkSize int                  `json:"chunk_size"`
+		Offset    *int64               `json:"offset"`
+		Accepted  bool                 `json:"accepted"`
 	}
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		return appAPIResponse{}
 	}
-	path := strings.TrimSpace(decoded.Path)
-	if path != "" && rejectedWorkspaceAPIPath(path) {
-		path = ""
+	filePath := strings.TrimSpace(decoded.Path)
+	if filePath != "" && rejectedWorkspaceAPIPath(filePath) {
+		filePath = ""
 	}
 	entries := make([]workspaceFileEntry, 0, len(decoded.Entries))
 	for _, entry := range decoded.Entries {
@@ -1398,10 +1641,37 @@ func projectAppFilesResponse(result map[string]any) appAPIResponse {
 	if len(entries) == 0 {
 		entries = nil
 	}
-	return appAPIResponse{Path: path, Content: decoded.Content, Entries: entries, Accepted: decoded.Accepted}
+	content := decoded.Content
+	if decoded.Binary || decoded.TooLarge {
+		content = ""
+	}
+	return appAPIResponse{
+		Path:      filePath,
+		Content:   content,
+		Size:      decoded.Size,
+		ModTime:   strings.TrimSpace(decoded.ModTime),
+		Binary:    decoded.Binary,
+		TooLarge:  decoded.TooLarge,
+		Entries:   entries,
+		UploadID:  strings.TrimSpace(decoded.UploadID),
+		ChunkSize: decoded.ChunkSize,
+		Offset:    decoded.Offset,
+		Accepted:  decoded.Accepted,
+	}
 }
 
 func filesStatus(err error) int {
+	if err != nil {
+		text := err.Error()
+		if strings.Contains(text, "target path already exists") {
+			return http.StatusConflict
+		}
+		if strings.Contains(text, "file does not exist") ||
+			strings.Contains(text, "source path does not exist") ||
+			strings.Contains(text, "upload session not found") {
+			return http.StatusNotFound
+		}
+	}
 	if filesPublicMessage(err) != "" {
 		return http.StatusBadRequest
 	}
@@ -2372,12 +2642,32 @@ func projectAppView(app App, running bool, deployment Deployment, latestDigest s
 	ports, _ := ListPublishedPorts(app, nil)
 	return appView{
 		ID: app.ID, AgentID: app.AgentID, Name: name, Status: status, Notice: notice,
-		Version:    displayAppVersion(app, deployment.ImageDigest, hasUpdate),
-		AutoUpdate: AutoUpdateEnabled(app.AutoUpdate),
-		Ports:      ports, Services: composeServiceNames(app.Compose),
+		Version:       displayAppVersion(app, deployment.ImageDigest, hasUpdate),
+		AutoUpdate:    AutoUpdateEnabled(app.AutoUpdate),
+		Ports:         ports,
+		Services:      composeServiceNames(app.Compose),
 		ServiceImages: services,
+		Mounts:        projectAppMounts(app.Compose),
 		Actions:       appViewActions(status, notice, deployment),
 	}
+}
+
+func projectAppMounts(compose string) []appMountView {
+	mounts, err := ClassifyComposeMounts(compose)
+	if err != nil || len(mounts) == 0 {
+		return nil
+	}
+	views := make([]appMountView, 0, len(mounts))
+	for _, mount := range mounts {
+		views = append(views, appMountView{
+			Service:       mount.Service,
+			Source:        mount.Source,
+			Target:        mount.Target,
+			Kind:          mount.Kind,
+			WorkspacePath: mount.WorkspacePath,
+		})
+	}
+	return views
 }
 
 func appLifecycleStatus(running, unhealthy bool, deployment Deployment) AppStatus {
@@ -2479,7 +2769,7 @@ func parseAppAPIPath(path string) (appID, action string, ok bool) {
 		return decoded, "get", true
 	}
 	switch action {
-	case "delete", "start", "stop", "restart", "update", "rollback", "http-rule", "http-rule-delete", "logs", "files":
+	case "delete", "start", "stop", "restart", "update", "rollback", "http-rule", "http-rule-delete", "logs", "files", "files/download":
 		return decoded, action, true
 	default:
 		return "", "", false
@@ -2487,7 +2777,7 @@ func parseAppAPIPath(path string) (appID, action string, ok bool) {
 }
 
 func decodeAppFiles(request *http.Request) (appFilesRequest, error) {
-	decoder := json.NewDecoder(http.MaxBytesReader(nil, request.Body, MaxConfigBytes))
+	decoder := json.NewDecoder(http.MaxBytesReader(nil, request.Body, MaxWorkspaceTextBytes+(64<<10)))
 	decoder.DisallowUnknownFields()
 	var body appFilesRequest
 	if err := decoder.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
@@ -3736,23 +4026,50 @@ func filesPublicMessage(err error) string {
 	if errors.Is(err, errWorkspaceFilePath) {
 		return errWorkspaceFilePath.Error()
 	}
-	if errors.Is(err, ErrBoundExceeded) {
-		return "文件超过 1MiB 上限"
-	}
 	text := err.Error()
 	switch {
 	case strings.Contains(text, "file path is not relative"), strings.Contains(text, "relative bind escapes"):
 		return errWorkspaceFilePath.Error()
-	case strings.Contains(text, "file exceeds"):
+	case strings.Contains(text, fmt.Sprintf("file exceeds %d", MaxWorkspaceBinaryBytes)):
+		return "文件超过 32MiB 上限"
+	case strings.Contains(text, "upload chunk exceeds"):
+		return "上传分片超过 512KiB 上限"
+	case strings.Contains(text, "file exceeds"), errors.Is(err, ErrBoundExceeded):
 		return "文件超过 1MiB 上限"
 	case strings.Contains(text, "file content is invalid"):
 		return "文件内容无效"
+	case strings.Contains(text, "file does not exist"):
+		return "文件不存在"
+	case strings.Contains(text, "source path does not exist"):
+		return "源文件或目录不存在"
+	case strings.Contains(text, "target path already exists"):
+		return "目标路径已存在"
+	case strings.Contains(text, "cannot move directory into itself"):
+		return "不能将目录移动到其自身子目录中"
 	case strings.Contains(text, "path is not a directory"):
 		return "路径不是目录"
 	case strings.Contains(text, "path is a directory"):
 		return "路径是目录"
 	case strings.Contains(text, "app workdir cannot be deleted"):
 		return "不能删除应用工作区根目录"
+	case strings.Contains(text, "app workdir cannot be renamed"):
+		return "不能重命名应用工作区根目录"
+	case strings.Contains(text, "upload id is invalid"):
+		return "上传会话标识无效"
+	case strings.Contains(text, "upload size is invalid"):
+		return "上传文件大小无效"
+	case strings.Contains(text, "upload offset mismatch"):
+		return "上传分片偏移量不匹配"
+	case strings.Contains(text, "upload size mismatch"):
+		return "上传文件大小校验失败"
+	case strings.Contains(text, "upload checksum mismatch"):
+		return "上传文件校验和不匹配"
+	case strings.Contains(text, "upload session not found"):
+		return "上传会话不存在或已过期"
+	case strings.Contains(text, "read offset is invalid"):
+		return "读取偏移量无效"
+	case strings.Contains(text, "read limit is invalid"):
+		return "读取分片大小无效"
 	case strings.Contains(text, "files action"):
 		return "未知的文件操作"
 	default:

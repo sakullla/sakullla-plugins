@@ -425,6 +425,40 @@ func TestAbsoluteAndParentBindsRemainHostMounts(t *testing.T) {
 	}
 }
 
+func TestClassifyComposeMountsIntegration(t *testing.T) {
+	compose := strings.Join([]string{
+		"services:",
+		"  web:",
+		"    image: nginx:1.27",
+		"    volumes:",
+		"      - ./data:/data",
+		"      - type: bind",
+		"        source: ./cfg/app.yaml",
+		"        target: /etc/app.yaml",
+		"      - cache:/var/cache",
+		"      - /srv/media:/media:ro",
+		"",
+	}, "\n")
+	mounts, err := dockerapp.ClassifyComposeMounts(compose)
+	if err != nil {
+		t.Fatalf("ClassifyComposeMounts err=%v", err)
+	}
+	want := []dockerapp.ComposeMount{
+		{Service: "web", Source: "./data", Target: "/data", Kind: dockerapp.ComposeMountRelative, WorkspacePath: "data"},
+		{Service: "web", Source: "./cfg/app.yaml", Target: "/etc/app.yaml", Kind: dockerapp.ComposeMountRelative, WorkspacePath: "cfg/app.yaml"},
+		{Service: "web", Source: "cache", Target: "/var/cache", Kind: dockerapp.ComposeMountNamed},
+		{Service: "web", Source: "/srv/media", Target: "/media", Kind: dockerapp.ComposeMountHost},
+	}
+	if len(mounts) != len(want) {
+		t.Fatalf("mounts=%#v want=%#v", mounts, want)
+	}
+	for i := range want {
+		if mounts[i] != want[i] {
+			t.Fatalf("mounts[%d]=%#v want=%#v", i, mounts[i], want[i])
+		}
+	}
+}
+
 func mustPreview(t *testing.T, plan dockerapp.ComposePlan) dockerapp.RiskPreview {
 	t.Helper()
 	preview, err := dockerapp.PreviewCompose(plan)

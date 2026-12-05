@@ -3,7 +3,9 @@ package dockerapp
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -14,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDefaultExecutionWorkDirRootIsDurableOutsideTempDir(t *testing.T) {
@@ -1289,8 +1292,22 @@ func TestControllerCallFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 		raw, err := callFiles(t, controller, map[string]any{"action": "read", "app_id": "media", "path": "huge.txt"})
-		if err == nil {
-			t.Fatal("oversize read succeeded")
+		if err != nil {
+			t.Fatalf("oversize read returned err=%v, want metadata with too_large=true", err)
+		}
+		var meta struct {
+			Path     string `json:"path"`
+			Size     int64  `json:"size"`
+			ModTime  string `json:"mod_time"`
+			Binary   bool   `json:"binary"`
+			TooLarge bool   `json:"too_large"`
+			Content  []byte `json:"content"`
+		}
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			t.Fatal(err)
+		}
+		if !meta.TooLarge || meta.Binary || meta.Size != MaxWorkspaceTextBytes+1 || len(meta.Content) != 0 || meta.ModTime == "" {
+			t.Fatalf("oversize read meta=%+v raw=%s", meta, raw)
 		}
 		if strings.Contains(string(raw), "xxxxx") {
 			t.Fatalf("oversize read returned truncated content: %q", raw)
@@ -1377,7 +1394,7 @@ func TestControllerCallFiles(t *testing.T) {
 		assertFileContent(t, read, string(want))
 	})
 
-	t.Run("write-read-nul-base64", func(t *testing.T) {
+	t.Run("write-read-binary-and-read-chunk-base64", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 		controller := newCallController(t, root, unusedDockerRunner(t), nil)
@@ -1397,17 +1414,429 @@ func TestControllerCallFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var decoded struct {
-			Content []byte `json:"content"`
+		var meta struct {
+			Path     string `json:"path"`
+			Size     int64  `json:"size"`
+			ModTime  string `json:"mod_time"`
+			Binary   bool   `json:"binary"`
+			TooLarge bool   `json:"too_large"`
+			Content  []byte `json:"content"`
 		}
-		if err := json.Unmarshal(read, &decoded); err != nil {
+		if err := json.Unmarshal(read, &meta); err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Equal(decoded.Content, want) {
-			t.Fatalf("content=%q want %q", decoded.Content, want)
+		if !meta.Binary || meta.TooLarge || meta.Size != int64(len(want)) || len(meta.Content) != 0 || meta.ModTime == "" {
+			t.Fatalf("binary read meta=%+v raw=%s", meta, read)
 		}
-		if !strings.Contains(string(read), base64.StdEncoding.EncodeToString(want)) {
-			t.Fatalf("read did not use base64 content: %s", read)
+		chunkRaw, err := callFiles(t, controller, map[string]any{
+			"action": "read-chunk", "app_id": "media", "path": "blob.bin", "offset": 0, "limit": 64,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var chunk struct {
+			Size   int64  `json:"size"`
+			Offset int64  `json:"offset"`
+			Data   []byte `json:"data"`
+			EOF    bool   `json:"eof"`
+		}
+		if err := json.Unmarshal(chunkRaw, &chunk); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(chunk.Data, want) || chunk.Size != int64(len(want)) || chunk.Offset != 0 || !chunk.EOF {
+			t.Fatalf("read-chunk=%+v want %q", chunk, want)
+		}
+		if !strings.Contains(string(chunkRaw), base64.StdEncoding.EncodeToString(want)) {
+			t.Fatalf("read-chunk did not use base64 data: %s", chunkRaw)
+		}
+	})
+
+	t.Run("list-directory-first-modtime-and-internal-filtering", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		controller := newCallController(t, root, unusedDockerRunner(t), nil)
+		workdir := filepath.Join(root, "media")
+		for _, dir := range []string{
+			"Zeta", "alpha", "backups", "backup-staging", ".nre-used-images", ".nre-published-images",
+			filepath.Join("sub", "backups"),
+		} {
+			if err := os.MkdirAll(filepath.Join(workdir, dir), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for name, body := range map[string]string{
+			"beta.txt":                                "b",
+			"Alpha.txt":                               "a",
+			".nre-files-temp123":                      "tmp",
+			".nre-upload-0123456789abcdef0123456789ab.part": "part",
+			filepath.Join("sub", ".nre-upload-0123456789abcdef0123456789ab.part"): "part",
+			filepath.Join("sub", ".nre-files-temp456"):                            "tmp",
+			filepath.Join("sub", "keep.txt"):                                      "keep",
+		} {
+			if err := os.WriteFile(filepath.Join(workdir, name), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		listed, err := callFiles(t, controller, map[string]any{"action": "list", "app_id": "media", "path": "."})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rootResp struct {
+			Path    string               `json:"path"`
+			Entries []workspaceFileEntry `json:"entries"`
+		}
+		if err := json.Unmarshal(listed, &rootResp); err != nil {
+			t.Fatal(err)
+		}
+		wantOrder := []struct {
+			name string
+			dir  bool
+		}{
+			{"alpha", true},
+			{"sub", true},
+			{"Zeta", true},
+			{"Alpha.txt", false},
+			{"beta.txt", false},
+		}
+		if len(rootResp.Entries) != len(wantOrder) {
+			t.Fatalf("root entries = %#v, want %d entries", rootResp.Entries, len(wantOrder))
+		}
+		for i, want := range wantOrder {
+			got := rootResp.Entries[i]
+			if got.Name != want.name || got.Dir != want.dir {
+				t.Fatalf("entry[%d] = %#v, want %+v", i, got, want)
+			}
+			if _, err := time.Parse(time.RFC3339, got.ModTime); err != nil {
+				t.Fatalf("entry[%d] mod_time %q invalid RFC3339: %v", i, got.ModTime, err)
+			}
+		}
+
+		subListed, err := callFiles(t, controller, map[string]any{"action": "list", "app_id": "media", "path": "sub"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertFileEntries(t, subListed, []fileListEntry{
+			{Name: "backups", Dir: true},
+			{Name: "keep.txt", Dir: false},
+		})
+	})
+
+	t.Run("rename-move-collisions-traversal-and-symlinks", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		controller := newCallController(t, root, unusedDockerRunner(t), nil)
+		workdir := filepath.Join(root, "media")
+		if err := os.MkdirAll(filepath.Join(workdir, "dir"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workdir, "a.txt"), []byte("hello"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workdir, "exists.txt"), []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Successful cross-directory move creating parent dir.
+		raw, err := callFiles(t, controller, map[string]any{
+			"action": "rename", "app_id": "media", "path": "a.txt", "target": "nested/b.txt",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var renamed struct {
+			Accepted bool   `json:"accepted"`
+			Path     string `json:"path"`
+		}
+		if err := json.Unmarshal(raw, &renamed); err != nil || !renamed.Accepted || renamed.Path != "nested/b.txt" {
+			t.Fatalf("rename resp = %s err=%v", raw, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(workdir, "nested", "b.txt")); err != nil || string(got) != "hello" {
+			t.Fatalf("moved file = %q err=%v", got, err)
+		}
+		// Collision rejected without overwriting target.
+		if _, err := callFiles(t, controller, map[string]any{
+			"action": "rename", "app_id": "media", "path": "nested/b.txt", "target": "exists.txt",
+		}); err == nil || !strings.Contains(err.Error(), "target path already exists") {
+			t.Fatalf("collision err = %v", err)
+		}
+		if got, err := os.ReadFile(filepath.Join(workdir, "exists.txt")); err != nil || string(got) != "keep" {
+			t.Fatalf("existing file mutated = %q err=%v", got, err)
+		}
+		// Root, self-nested directory move, missing source, traversal rejected.
+		for _, tc := range []struct {
+			src, dst string
+		}{
+			{".", "renamed-root"},
+			{"nested/b.txt", "."},
+			{"dir", "dir/sub"},
+			{"missing.txt", "other.txt"},
+			{"nested/b.txt", "../escape.txt"},
+			{"nested/b.txt", "/tmp/escape.txt"},
+			{"../escape.txt", "safe.txt"},
+		} {
+			if _, err := callFiles(t, controller, map[string]any{
+				"action": "rename", "app_id": "media", "path": tc.src, "target": tc.dst,
+			}); err == nil {
+				t.Fatalf("rename %q -> %q unexpectedly succeeded", tc.src, tc.dst)
+			}
+		}
+		// Symlink traversal rejected.
+		outsideDir := t.TempDir()
+		if err := os.Symlink(outsideDir, filepath.Join(workdir, "link")); err == nil {
+			if _, err := callFiles(t, controller, map[string]any{
+				"action": "rename", "app_id": "media", "path": "nested/b.txt", "target": "link/pwned.txt",
+			}); err == nil {
+				t.Fatal("rename into symlink directory succeeded")
+			}
+			if _, err := callFiles(t, controller, map[string]any{
+				"action": "rename", "app_id": "media", "path": "link", "target": "moved-link",
+			}); err == nil {
+				t.Fatal("rename of symlink succeeded")
+			}
+		}
+	})
+
+	t.Run("chunked-binary-upload-and-read-chunk-roundtrip-sha256", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		controller := newCallController(t, root, unusedDockerRunner(t), nil)
+		const total = (1 << 20) + (256 << 10) + 137 // > 1 MiB, non-aligned tail
+		payload := make([]byte, total)
+		for i := range payload {
+			payload[i] = byte((i*31 + (i >> 8)) & 0xff)
+		}
+		payload[0] = 0x00
+		payload[1] = 0xff
+		wantSum := sha256.Sum256(payload)
+		wantHex := hex.EncodeToString(wantSum[:])
+
+		initRaw, err := callFiles(t, controller, map[string]any{
+			"action": "upload-init", "app_id": "media", "path": "bin/payload.bin", "size": int64(total),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var initResp struct {
+			Accepted  bool   `json:"accepted"`
+			UploadID  string `json:"upload_id"`
+			ChunkSize int    `json:"chunk_size"`
+		}
+		if err := json.Unmarshal(initRaw, &initResp); err != nil {
+			t.Fatal(err)
+		}
+		if !initResp.Accepted || initResp.UploadID == "" || initResp.ChunkSize != WorkspaceTransferChunkBytes {
+			t.Fatalf("upload-init = %s", initRaw)
+		}
+
+		for offset := 0; offset < total; offset += initResp.ChunkSize {
+			end := min(offset+initResp.ChunkSize, total)
+			chunkRaw, err := callFiles(t, controller, map[string]any{
+				"action":    "upload-chunk",
+				"app_id":    "media",
+				"path":      "bin/payload.bin",
+				"upload_id": initResp.UploadID,
+				"offset":    int64(offset),
+				"data":      base64.StdEncoding.EncodeToString(payload[offset:end]),
+			})
+			if err != nil {
+				t.Fatalf("upload-chunk offset=%d err=%v", offset, err)
+			}
+			var chunkResp struct {
+				Accepted bool  `json:"accepted"`
+				Offset   int64 `json:"offset"`
+			}
+			if err := json.Unmarshal(chunkRaw, &chunkResp); err != nil || !chunkResp.Accepted || chunkResp.Offset != int64(end) {
+				t.Fatalf("upload-chunk resp=%s err=%v", chunkRaw, err)
+			}
+		}
+
+		commitRaw, err := callFiles(t, controller, map[string]any{
+			"action":    "upload-commit",
+			"app_id":    "media",
+			"path":      "bin/payload.bin",
+			"upload_id": initResp.UploadID,
+			"size":      int64(total),
+			"sha256":    wantHex,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var commitResp struct {
+			Accepted bool   `json:"accepted"`
+			Path     string `json:"path"`
+			Size     int64  `json:"size"`
+			ModTime  string `json:"mod_time"`
+		}
+		if err := json.Unmarshal(commitRaw, &commitResp); err != nil || !commitResp.Accepted || commitResp.Path != "bin/payload.bin" || commitResp.Size != int64(total) || commitResp.ModTime == "" {
+			t.Fatalf("upload-commit resp=%s err=%v", commitRaw, err)
+		}
+		if leftovers := leftoverTempFiles(t, filepath.Join(root, "media", "bin")); len(leftovers) != 0 {
+			t.Fatalf("commit left temp files: %v", leftovers)
+		}
+
+		// Read metadata reports binary + too_large without content.
+		readRaw, err := callFiles(t, controller, map[string]any{
+			"action": "read", "app_id": "media", "path": "bin/payload.bin",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var readMeta struct {
+			Binary   bool   `json:"binary"`
+			TooLarge bool   `json:"too_large"`
+			Size     int64  `json:"size"`
+			Content  []byte `json:"content"`
+		}
+		if err := json.Unmarshal(readRaw, &readMeta); err != nil || !readMeta.Binary || !readMeta.TooLarge || readMeta.Size != int64(total) || len(readMeta.Content) != 0 {
+			t.Fatalf("read meta = %+v raw=%s", readMeta, readRaw)
+		}
+
+		// Multi-chunk read-chunk round-trip SHA-256 parity.
+		var downloaded bytes.Buffer
+		var offset int64
+		for {
+			raw, err := callFiles(t, controller, map[string]any{
+				"action": "read-chunk", "app_id": "media", "path": "bin/payload.bin", "offset": offset, "limit": WorkspaceTransferChunkBytes,
+			})
+			if err != nil {
+				t.Fatalf("read-chunk offset=%d err=%v", offset, err)
+			}
+			var part struct {
+				Size   int64  `json:"size"`
+				Offset int64  `json:"offset"`
+				Data   []byte `json:"data"`
+				EOF    bool   `json:"eof"`
+			}
+			if err := json.Unmarshal(raw, &part); err != nil {
+				t.Fatal(err)
+			}
+			if part.Size != int64(total) || part.Offset != offset {
+				t.Fatalf("unexpected chunk header: %+v", part)
+			}
+			downloaded.Write(part.Data)
+			offset += int64(len(part.Data))
+			if part.EOF {
+				break
+			}
+		}
+		gotSum := sha256.Sum256(downloaded.Bytes())
+		if gotSum != wantSum {
+			t.Fatalf("round-trip SHA-256 mismatch: got %x want %x (len=%d want=%d)", gotSum, wantSum, downloaded.Len(), total)
+		}
+	})
+
+	t.Run("chunked-upload-rejects-over-32mib-and-abort-cleans-temp", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		controller := newCallController(t, root, unusedDockerRunner(t), nil)
+		workdir := filepath.Join(root, "media")
+		if err := os.MkdirAll(workdir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workdir, "keep.bin"), []byte("original"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// > 32 MiB upload-init rejected.
+		if _, err := callFiles(t, controller, map[string]any{
+			"action": "upload-init", "app_id": "media", "path": "too-big.bin", "size": int64(MaxWorkspaceBinaryBytes + 1),
+		}); err == nil || !strings.Contains(err.Error(), "file exceeds") {
+			t.Fatalf("over-32mib init err = %v", err)
+		}
+
+		// Start upload, write one chunk, then abort -> temp file removed & idempotent.
+		initRaw, err := callFiles(t, controller, map[string]any{
+			"action": "upload-init", "app_id": "media", "path": "keep.bin", "size": int64(16),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var initResp struct {
+			UploadID string `json:"upload_id"`
+		}
+		if err := json.Unmarshal(initRaw, &initResp); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := callFiles(t, controller, map[string]any{
+			"action": "upload-chunk", "app_id": "media", "path": "keep.bin", "upload_id": initResp.UploadID,
+			"offset": int64(0), "data": base64.StdEncoding.EncodeToString([]byte("partial-")),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Mismatched offset rejected.
+		if _, err := callFiles(t, controller, map[string]any{
+			"action": "upload-chunk", "app_id": "media", "path": "keep.bin", "upload_id": initResp.UploadID,
+			"offset": int64(0), "data": base64.StdEncoding.EncodeToString([]byte("dup")),
+		}); err == nil || !strings.Contains(err.Error(), "upload offset mismatch") {
+			t.Fatalf("bad offset err = %v", err)
+		}
+		if len(leftoverTempFiles(t, workdir)) != 1 {
+			t.Fatalf("expected 1 temp part file before abort, got %v", leftoverTempFiles(t, workdir))
+		}
+		if _, err := callFiles(t, controller, map[string]any{
+			"action": "upload-abort", "app_id": "media", "path": "keep.bin", "upload_id": initResp.UploadID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if leftovers := leftoverTempFiles(t, workdir); len(leftovers) != 0 {
+			t.Fatalf("abort left temp files: %v", leftovers)
+		}
+		// Second abort is idempotent.
+		if _, err := callFiles(t, controller, map[string]any{
+			"action": "upload-abort", "app_id": "media", "path": "keep.bin", "upload_id": initResp.UploadID,
+		}); err != nil {
+			t.Fatalf("second upload-abort failed: %v", err)
+		}
+		if got, err := os.ReadFile(filepath.Join(workdir, "keep.bin")); err != nil || string(got) != "original" {
+			t.Fatalf("aborted upload mutated existing file: %q err=%v", got, err)
+		}
+
+		// Bad checksum on commit cleans up temp file and preserves existing target.
+		init2Raw, err := callFiles(t, controller, map[string]any{
+			"action": "upload-init", "app_id": "media", "path": "keep.bin", "size": int64(4),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var init2 struct {
+			UploadID string `json:"upload_id"`
+		}
+		if err := json.Unmarshal(init2Raw, &init2); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := callFiles(t, controller, map[string]any{
+			"action": "upload-chunk", "app_id": "media", "path": "keep.bin", "upload_id": init2.UploadID,
+			"offset": int64(0), "data": base64.StdEncoding.EncodeToString([]byte("abcd")),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := callFiles(t, controller, map[string]any{
+			"action": "upload-commit", "app_id": "media", "path": "keep.bin", "upload_id": init2.UploadID,
+			"size": int64(4), "sha256": strings.Repeat("0", 64),
+		}); err == nil || !strings.Contains(err.Error(), "upload checksum mismatch") {
+			t.Fatalf("bad checksum commit err = %v", err)
+		}
+		if leftovers := leftoverTempFiles(t, workdir); len(leftovers) != 0 {
+			t.Fatalf("failed commit left temp files: %v", leftovers)
+		}
+		if got, err := os.ReadFile(filepath.Join(workdir, "keep.bin")); err != nil || string(got) != "original" {
+			t.Fatalf("failed commit mutated existing file: %q err=%v", got, err)
+		}
+
+		// > 32 MiB sparse file rejected by read-chunk.
+		hugePath := filepath.Join(workdir, "oversize.bin")
+		hugeFile, err := os.Create(hugePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := hugeFile.Truncate(MaxWorkspaceBinaryBytes + 1); err != nil {
+			_ = hugeFile.Close()
+			t.Fatal(err)
+		}
+		_ = hugeFile.Close()
+		if _, err := callFiles(t, controller, map[string]any{
+			"action": "read-chunk", "app_id": "media", "path": "oversize.bin", "offset": int64(0), "limit": WorkspaceTransferChunkBytes,
+		}); err == nil || !strings.Contains(err.Error(), "file exceeds") {
+			t.Fatalf("over-32mib read-chunk err = %v", err)
 		}
 	})
 
@@ -1647,7 +2076,7 @@ func leftoverTempFiles(t *testing.T, dir string) []string {
 	var leftovers []string
 	for _, item := range items {
 		name := item.Name()
-		if strings.HasPrefix(name, ".nre-files-") || strings.HasPrefix(name, ".file-") {
+		if strings.HasPrefix(name, ".nre-files-") || strings.HasPrefix(name, ".nre-upload-") || strings.HasPrefix(name, ".file-") {
 			leftovers = append(leftovers, name)
 		}
 	}

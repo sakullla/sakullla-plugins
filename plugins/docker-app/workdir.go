@@ -19,9 +19,27 @@ var (
 )
 
 const (
-	ComposeFileName   = "compose.yaml"
-	usedImagesDirName = ".nre-used-images"
+	ComposeFileName             = "compose.yaml"
+	usedImagesDirName           = ".nre-used-images"
+	publishedImagesDirName      = ".nre-published-images"
+	MaxWorkspaceTextBytes       = 1 << 20
+	MaxWorkspaceBinaryBytes     = 32 << 20
+	WorkspaceTransferChunkBytes = 512 << 10
+
+	ComposeMountRelative = "relative"
+	ComposeMountNamed    = "named"
+	ComposeMountHost     = "host"
 )
+
+// ComposeMount describes one classified Compose volume mount from either short
+// scalar syntax or long mapping syntax.
+type ComposeMount struct {
+	Service       string `json:"service"`
+	Source        string `json:"source"`
+	Target        string `json:"target,omitempty"`
+	Kind          string `json:"kind"`
+	WorkspacePath string `json:"workspace_path,omitempty"`
+}
 
 type bindClass int
 
@@ -605,11 +623,65 @@ func workspaceDisplayPath(workdir, resolved string) (string, error) {
 	return filepath.ToSlash(rel), nil
 }
 
+// ClassifyComposeMounts parses a Compose document (supporting both short scalar
+// and long mapping volume syntax) and classifies every declared volume mount
+// into relative, named, or host mounts in deterministic service order.
+func ClassifyComposeMounts(document string) ([]ComposeMount, error) {
+	if strings.TrimSpace(document) == "" {
+		return nil, nil
+	}
+	var file composeBindDocument
+	if err := yaml.Unmarshal([]byte(document), &file); err != nil {
+		return nil, ErrInvalidCompose
+	}
+	serviceNames := make([]string, 0, len(file.Services))
+	for name := range file.Services {
+		serviceNames = append(serviceNames, name)
+	}
+	sort.Strings(serviceNames)
+	mounts := make([]ComposeMount, 0)
+	for _, serviceName := range serviceNames {
+		service := file.Services[serviceName]
+		for _, entry := range service.Volumes {
+			source := strings.TrimSpace(entry.Source)
+			if source == "" {
+				continue
+			}
+			mount := ComposeMount{
+				Service: serviceName,
+				Source:  source,
+				Target:  strings.TrimSpace(entry.Target),
+			}
+			switch classifyBindSource(source) {
+			case bindRelative:
+				mount.Kind = ComposeMountRelative
+				mount.WorkspacePath = workspaceRelativeDisplayPath(source)
+			case bindHost:
+				mount.Kind = ComposeMountHost
+			default:
+				mount.Kind = ComposeMountNamed
+			}
+			mounts = append(mounts, mount)
+		}
+	}
+	return mounts, nil
+}
+
+func workspaceRelativeDisplayPath(source string) string {
+	normalized := strings.ReplaceAll(strings.TrimSpace(source), "\\", "/")
+	cleaned := path.Clean(normalized)
+	if cleaned == "" || cleaned == "/" || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return ""
+	}
+	return cleaned
+}
+
 type workspaceFileEntry struct {
-	Name string `json:"name"`
-	Path string `json:"path"`
-	Dir  bool   `json:"dir"`
-	Size int64  `json:"size,omitempty"`
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	Dir     bool   `json:"dir"`
+	Size    int64  `json:"size,omitempty"`
+	ModTime string `json:"mod_time,omitempty"`
 }
 
 func rewriteComposeServiceTags(document string, serviceTags map[string]string) string {

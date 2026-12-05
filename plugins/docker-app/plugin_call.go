@@ -3,6 +3,9 @@ package dockerapp
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +20,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 )
@@ -76,12 +81,19 @@ type imageCallRequest struct {
 }
 
 type filesCallRequest struct {
-	Action  string `json:"action"`
-	AgentID string `json:"agent_id"`
-	AppID   string `json:"app_id"`
-	WorkDir string `json:"workdir"`
-	Path    string `json:"path"`
-	Content []byte `json:"content"`
+	Action   string `json:"action"`
+	AgentID  string `json:"agent_id"`
+	AppID    string `json:"app_id"`
+	WorkDir  string `json:"workdir"`
+	Path     string `json:"path"`
+	Target   string `json:"target,omitempty"`
+	Content  []byte `json:"content,omitempty"`
+	UploadID string `json:"upload_id,omitempty"`
+	Size     int64  `json:"size,omitempty"`
+	Offset   int64  `json:"offset,omitempty"`
+	Limit    int    `json:"limit,omitempty"`
+	Data     []byte `json:"data,omitempty"`
+	SHA256   string `json:"sha256,omitempty"`
 }
 
 type fileListEntry struct {
@@ -1379,22 +1391,26 @@ func executeWorkspaceFiles(root string, request filesCallRequest) ([]byte, error
 	case "mkdir":
 		return marshalFilesAccepted(mkdirWorkspacePath(resolved))
 	case "read":
-		content, err := readWorkspaceFile(resolved)
-		if err != nil {
-			return nil, err
-		}
-		display, err := workspaceDisplayPath(workdir, resolved)
-		if err != nil {
-			return nil, err
-		}
-		return json.Marshal(map[string]any{"path": display, "content": content})
+		return marshalWorkspaceRead(workdir, resolved)
+	case "read-chunk":
+		return marshalWorkspaceReadChunk(workdir, resolved, request.Offset, request.Limit)
 	case "write":
-		if len(request.Content) > MaxConfigBytes {
-			return nil, fmt.Errorf("%w: file exceeds %d bytes", ErrBoundExceeded, MaxConfigBytes)
+		if len(request.Content) > MaxWorkspaceTextBytes {
+			return nil, fmt.Errorf("%w: file exceeds %d bytes", ErrBoundExceeded, MaxWorkspaceTextBytes)
 		}
 		return marshalFilesAccepted(writeWorkspaceFile(workdir, resolved, request.Content))
 	case "delete":
 		return marshalFilesAccepted(deleteWorkspacePath(workdir, resolved))
+	case "rename":
+		return marshalWorkspaceRename(root, request.AppID, workdir, resolved, request.Target)
+	case "upload-init":
+		return marshalWorkspaceUploadInit(workdir, resolved, request.Size)
+	case "upload-chunk":
+		return marshalWorkspaceUploadChunk(workdir, resolved, request.UploadID, request.Offset, request.Data)
+	case "upload-commit":
+		return marshalWorkspaceUploadCommit(workdir, resolved, request.UploadID, request.Size, request.SHA256)
+	case "upload-abort":
+		return marshalFilesAccepted(abortWorkspaceUpload(workdir, resolved, request.UploadID))
 	default:
 		return nil, fmt.Errorf("files action %q is unknown", action)
 	}
@@ -1407,9 +1423,31 @@ func marshalFilesAccepted(err error) ([]byte, error) {
 	return json.Marshal(map[string]any{"accepted": true})
 }
 
+func isWorkspaceTempName(name string) bool {
+	return strings.HasPrefix(name, ".nre-files-") || strings.HasPrefix(name, ".nre-upload-")
+}
+
+func isWorkspaceInternalEntry(isRoot bool, name string) bool {
+	if isWorkspaceTempName(name) {
+		return true
+	}
+	if !isRoot {
+		return false
+	}
+	switch name {
+	case "backups", "backup-staging", usedImagesDirName, publishedImagesDirName:
+		return true
+	default:
+		return false
+	}
+}
+
 func marshalWorkspaceList(workdir, resolved string) ([]byte, error) {
 	info, err := os.Lstat(resolved)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("file does not exist")
+		}
 		return nil, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
@@ -1426,22 +1464,39 @@ func marshalWorkspaceList(workdir, resolved string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	isRoot := filepath.Clean(resolved) == filepath.Clean(workdir)
 	entries := make([]workspaceFileEntry, 0, len(items))
 	for _, item := range items {
+		if isWorkspaceInternalEntry(isRoot, item.Name()) {
+			continue
+		}
 		child := filepath.Join(resolved, item.Name())
 		childRel, err := workspaceDisplayPath(workdir, child)
 		if err != nil {
 			return nil, err
 		}
 		entry := workspaceFileEntry{Name: item.Name(), Path: childRel, Dir: item.IsDir()}
-		if !item.IsDir() {
-			if details, err := item.Info(); err == nil {
+		if details, err := item.Info(); err == nil {
+			if !item.IsDir() {
 				entry.Size = details.Size()
+			}
+			if !details.ModTime().IsZero() {
+				entry.ModTime = details.ModTime().UTC().Format(time.RFC3339)
 			}
 		}
 		entries = append(entries, entry)
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Dir != entries[j].Dir {
+			return entries[i].Dir
+		}
+		left := strings.ToLower(entries[i].Name)
+		right := strings.ToLower(entries[j].Name)
+		if left != right {
+			return left < right
+		}
+		return entries[i].Name < entries[j].Name
+	})
 	return json.Marshal(map[string]any{"path": display, "entries": entries})
 }
 
@@ -1462,9 +1517,12 @@ func mkdirWorkspacePath(resolved string) error {
 	return os.MkdirAll(resolved, 0o755)
 }
 
-func readWorkspaceFile(resolved string) ([]byte, error) {
+func marshalWorkspaceRead(workdir, resolved string) ([]byte, error) {
 	info, err := os.Lstat(resolved)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("file does not exist")
+		}
 		return nil, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
@@ -1473,22 +1531,174 @@ func readWorkspaceFile(resolved string) ([]byte, error) {
 	if info.IsDir() {
 		return nil, errors.New("path is a directory")
 	}
-	if info.Size() > MaxConfigBytes {
-		return nil, fmt.Errorf("%w: file exceeds %d bytes", ErrBoundExceeded, MaxConfigBytes)
-	}
-	payload, err := os.ReadFile(resolved)
+	display, err := workspaceDisplayPath(workdir, resolved)
 	if err != nil {
 		return nil, err
 	}
-	if len(payload) > MaxConfigBytes {
-		return nil, fmt.Errorf("%w: file exceeds %d bytes", ErrBoundExceeded, MaxConfigBytes)
+	modTime := ""
+	if !info.ModTime().IsZero() {
+		modTime = info.ModTime().UTC().Format(time.RFC3339)
 	}
-	return payload, nil
+	size := info.Size()
+	file, err := os.Open(resolved)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("file does not exist")
+		}
+		return nil, err
+	}
+	defer file.Close()
+	if size > MaxWorkspaceTextBytes {
+		sample, err := io.ReadAll(io.LimitReader(file, 8192))
+		if err != nil {
+			return nil, err
+		}
+		binary := isBinaryWorkspacePrefix(sample, size > int64(len(sample)))
+		return json.Marshal(map[string]any{
+			"path":      display,
+			"size":      size,
+			"mod_time":  modTime,
+			"binary":    binary,
+			"too_large": true,
+		})
+	}
+	payload, err := io.ReadAll(io.LimitReader(file, MaxWorkspaceTextBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(payload)) > MaxWorkspaceTextBytes {
+		sample := payload[:min(len(payload), 8192)]
+		binary := isBinaryWorkspacePrefix(sample, true)
+		return json.Marshal(map[string]any{
+			"path":      display,
+			"size":      int64(len(payload)),
+			"mod_time":  modTime,
+			"binary":    binary,
+			"too_large": true,
+		})
+	}
+	size = int64(len(payload))
+	binary := isBinaryWorkspaceContent(payload)
+	response := map[string]any{
+		"path":      display,
+		"size":      size,
+		"mod_time":  modTime,
+		"binary":    binary,
+		"too_large": false,
+	}
+	if !binary {
+		if payload == nil {
+			payload = []byte{}
+		}
+		response["content"] = payload
+	}
+	return json.Marshal(response)
+}
+
+func isBinaryWorkspaceContent(data []byte) bool {
+	if bytes.IndexByte(data, 0) >= 0 {
+		return true
+	}
+	return !utf8.Valid(data)
+}
+
+func isBinaryWorkspacePrefix(sample []byte, truncated bool) bool {
+	if bytes.IndexByte(sample, 0) >= 0 {
+		return true
+	}
+	if truncated {
+		for trim := 0; trim < 3 && len(sample) > 0; trim++ {
+			if utf8.Valid(sample) {
+				return false
+			}
+			if sample[len(sample)-1] < 0x80 {
+				break
+			}
+			sample = sample[:len(sample)-1]
+		}
+	}
+	return !utf8.Valid(sample)
+}
+
+func marshalWorkspaceReadChunk(workdir, resolved string, offset int64, limit int) ([]byte, error) {
+	info, err := os.Lstat(resolved)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("file does not exist")
+		}
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("file path is not relative to app workdir")
+	}
+	if info.IsDir() {
+		return nil, errors.New("path is a directory")
+	}
+	if info.Size() > MaxWorkspaceBinaryBytes {
+		return nil, fmt.Errorf("%w: file exceeds %d bytes", ErrBoundExceeded, MaxWorkspaceBinaryBytes)
+	}
+	if offset < 0 {
+		return nil, errors.New("read offset is invalid")
+	}
+	if limit == 0 {
+		limit = WorkspaceTransferChunkBytes
+	}
+	if limit < 0 || limit > WorkspaceTransferChunkBytes {
+		return nil, errors.New("read limit is invalid")
+	}
+	display, err := workspaceDisplayPath(workdir, resolved)
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.Open(resolved)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("file does not exist")
+		}
+		return nil, err
+	}
+	defer file.Close()
+	stat, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := stat.Size()
+	if size > MaxWorkspaceBinaryBytes {
+		return nil, fmt.Errorf("%w: file exceeds %d bytes", ErrBoundExceeded, MaxWorkspaceBinaryBytes)
+	}
+	if offset > size {
+		return nil, errors.New("read offset is invalid")
+	}
+	modTime := ""
+	if !stat.ModTime().IsZero() {
+		modTime = stat.ModTime().UTC().Format(time.RFC3339)
+	}
+	toRead := min(int64(limit), size-offset)
+	buf := make([]byte, toRead)
+	if toRead > 0 {
+		n, readErr := file.ReadAt(buf, offset)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return nil, readErr
+		}
+		buf = buf[:n]
+	}
+	eof := offset+int64(len(buf)) >= size
+	return json.Marshal(map[string]any{
+		"path":     display,
+		"size":     size,
+		"mod_time": modTime,
+		"offset":   offset,
+		"data":     buf,
+		"eof":      eof,
+	})
 }
 
 func writeWorkspaceFile(workdir, resolved string, content []byte) error {
 	if filepath.Clean(resolved) == filepath.Clean(workdir) {
 		return errors.New("path is a directory")
+	}
+	if isWorkspaceTempName(filepath.Base(resolved)) {
+		return errors.New("file path is not relative to app workdir")
 	}
 	if info, err := os.Lstat(resolved); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
@@ -1532,15 +1742,22 @@ func writeWorkspaceFile(workdir, resolved string, content []byte) error {
 	if err := temporary.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpName, resolved); err != nil {
-		if removeErr := os.Remove(resolved); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+	if err := atomicReplaceWorkspaceFile(tmpName, resolved); err != nil {
+		return err
+	}
+	success = true
+	return nil
+}
+
+func atomicReplaceWorkspaceFile(tmpName, target string) error {
+	if err := os.Rename(tmpName, target); err != nil {
+		if removeErr := os.Remove(target); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
 			return err
 		}
-		if err := os.Rename(tmpName, resolved); err != nil {
+		if err := os.Rename(tmpName, target); err != nil {
 			return err
 		}
 	}
-	success = true
 	return nil
 }
 
@@ -1550,12 +1767,357 @@ func deleteWorkspacePath(workdir, resolved string) error {
 	}
 	info, err := os.Lstat(resolved)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New("file does not exist")
+		}
 		return err
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
 		return errors.New("file path is not relative to app workdir")
 	}
 	return os.RemoveAll(resolved)
+}
+
+func marshalWorkspaceRename(root, appID, workdir, srcResolved, targetPath string) ([]byte, error) {
+	_, dstResolved, err := resolveWorkspaceFilePath(root, appID, targetPath)
+	if err != nil {
+		return nil, err
+	}
+	cleanWorkdir := filepath.Clean(workdir)
+	cleanSrc := filepath.Clean(srcResolved)
+	cleanDst := filepath.Clean(dstResolved)
+	if cleanSrc == cleanWorkdir || cleanDst == cleanWorkdir {
+		return nil, errors.New("app workdir cannot be renamed")
+	}
+	if isWorkspaceTempName(filepath.Base(cleanSrc)) || isWorkspaceTempName(filepath.Base(cleanDst)) {
+		return nil, errors.New("file path is not relative to app workdir")
+	}
+	if cleanSrc == cleanDst {
+		return nil, errors.New("target path already exists")
+	}
+	if rel, err := filepath.Rel(cleanSrc, cleanDst); err == nil && rel != "." && relativePathInside(rel) {
+		return nil, errors.New("cannot move directory into itself")
+	}
+	srcInfo, err := os.Lstat(cleanSrc)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("source path does not exist")
+		}
+		return nil, err
+	}
+	if srcInfo.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("file path is not relative to app workdir")
+	}
+	if _, err := os.Lstat(cleanDst); err == nil {
+		return nil, errors.New("target path already exists")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	dstParent := filepath.Dir(cleanDst)
+	if err := os.MkdirAll(dstParent, 0o755); err != nil {
+		return nil, err
+	}
+	if parentRel, err := filepath.Rel(cleanWorkdir, dstParent); err != nil || !relativePathInside(parentRel) {
+		return nil, errors.New("file path is not relative to app workdir")
+	} else if err := rejectSymlinkTraversal(cleanWorkdir, parentRel); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(cleanSrc, cleanDst); err != nil {
+		return nil, err
+	}
+	display, err := workspaceDisplayPath(workdir, cleanDst)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"accepted": true, "path": display})
+}
+
+func newWorkspaceUploadID() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+
+func validWorkspaceUploadID(uploadID string) bool {
+	if len(uploadID) < 16 || len(uploadID) > 64 {
+		return false
+	}
+	for i := 0; i < len(uploadID); i++ {
+		c := uploadID[i]
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validWorkspaceSHA256(sum string) bool {
+	if len(sum) != 64 {
+		return false
+	}
+	return isHexDigest(sum)
+}
+
+func workspaceUploadPartPath(workdir, resolved, uploadID string) (string, error) {
+	if filepath.Clean(resolved) == filepath.Clean(workdir) {
+		return "", errors.New("path is a directory")
+	}
+	if isWorkspaceTempName(filepath.Base(resolved)) {
+		return "", errors.New("file path is not relative to app workdir")
+	}
+	if !validWorkspaceUploadID(uploadID) {
+		return "", errors.New("upload id is invalid")
+	}
+	return filepath.Join(filepath.Dir(resolved), ".nre-upload-"+uploadID+".part"), nil
+}
+
+func marshalWorkspaceUploadInit(workdir, resolved string, size int64) ([]byte, error) {
+	if filepath.Clean(resolved) == filepath.Clean(workdir) {
+		return nil, errors.New("path is a directory")
+	}
+	if isWorkspaceTempName(filepath.Base(resolved)) {
+		return nil, errors.New("file path is not relative to app workdir")
+	}
+	if size < 0 {
+		return nil, errors.New("upload size is invalid")
+	}
+	if size > MaxWorkspaceBinaryBytes {
+		return nil, fmt.Errorf("%w: file exceeds %d bytes", ErrBoundExceeded, MaxWorkspaceBinaryBytes)
+	}
+	if info, err := os.Lstat(resolved); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, errors.New("file path is not relative to app workdir")
+		}
+		if info.IsDir() {
+			entries, readErr := os.ReadDir(resolved)
+			if readErr != nil || len(entries) > 0 {
+				return nil, errors.New("path is a directory")
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	dir := filepath.Dir(resolved)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	uploadID, err := newWorkspaceUploadID()
+	if err != nil {
+		return nil, err
+	}
+	partPath, err := workspaceUploadPartPath(workdir, resolved, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(partPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(partPath)
+		return nil, err
+	}
+	display, err := workspaceDisplayPath(workdir, resolved)
+	if err != nil {
+		_ = os.Remove(partPath)
+		return nil, err
+	}
+	return json.Marshal(map[string]any{
+		"accepted":   true,
+		"path":       display,
+		"upload_id":  uploadID,
+		"chunk_size": WorkspaceTransferChunkBytes,
+	})
+}
+
+func marshalWorkspaceUploadChunk(workdir, resolved, uploadID string, offset int64, data []byte) ([]byte, error) {
+	partPath, err := workspaceUploadPartPath(workdir, resolved, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	if offset < 0 || offset > MaxWorkspaceBinaryBytes {
+		return nil, errors.New("upload offset mismatch")
+	}
+	if len(data) > WorkspaceTransferChunkBytes {
+		return nil, fmt.Errorf("%w: upload chunk exceeds %d bytes", ErrBoundExceeded, WorkspaceTransferChunkBytes)
+	}
+	if int64(len(data)) > MaxWorkspaceBinaryBytes-offset {
+		return nil, fmt.Errorf("%w: file exceeds %d bytes", ErrBoundExceeded, MaxWorkspaceBinaryBytes)
+	}
+	info, err := os.Lstat(partPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("upload session not found")
+		}
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+		return nil, errors.New("upload id is invalid")
+	}
+	if info.Size() != offset {
+		return nil, errors.New("upload offset mismatch")
+	}
+	if len(data) > 0 {
+		file, err := os.OpenFile(partPath, os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		written, writeErr := file.Write(data)
+		closeErr := file.Close()
+		if writeErr != nil {
+			return nil, writeErr
+		}
+		if closeErr != nil {
+			return nil, closeErr
+		}
+		if written != len(data) {
+			return nil, io.ErrShortWrite
+		}
+	}
+	display, err := workspaceDisplayPath(workdir, resolved)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{
+		"accepted":  true,
+		"path":      display,
+		"upload_id": uploadID,
+		"offset":    offset + int64(len(data)),
+	})
+}
+
+func marshalWorkspaceUploadCommit(workdir, resolved, uploadID string, expectedSize int64, expectedSHA256 string) ([]byte, error) {
+	partPath, err := workspaceUploadPartPath(workdir, resolved, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	if expectedSize < 0 {
+		return nil, errors.New("upload size is invalid")
+	}
+	if expectedSize > MaxWorkspaceBinaryBytes {
+		return nil, fmt.Errorf("%w: file exceeds %d bytes", ErrBoundExceeded, MaxWorkspaceBinaryBytes)
+	}
+	checksum := strings.ToLower(strings.TrimSpace(expectedSHA256))
+	if checksum != "" && !validWorkspaceSHA256(checksum) {
+		return nil, errors.New("upload checksum mismatch")
+	}
+	info, err := os.Lstat(partPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("upload session not found")
+		}
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+		return nil, errors.New("upload id is invalid")
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(partPath)
+		}
+	}()
+	if info.Size() > MaxWorkspaceBinaryBytes {
+		return nil, fmt.Errorf("%w: file exceeds %d bytes", ErrBoundExceeded, MaxWorkspaceBinaryBytes)
+	}
+	if info.Size() != expectedSize {
+		return nil, errors.New("upload size mismatch")
+	}
+	if checksum != "" {
+		actual, err := hashWorkspaceFileSHA256(partPath)
+		if err != nil {
+			return nil, err
+		}
+		if actual != checksum {
+			return nil, errors.New("upload checksum mismatch")
+		}
+	}
+	if targetInfo, err := os.Lstat(resolved); err == nil {
+		if targetInfo.Mode()&os.ModeSymlink != 0 {
+			return nil, errors.New("file path is not relative to app workdir")
+		}
+		if targetInfo.IsDir() {
+			if err := ensureBindFilePath(resolved); err != nil {
+				return nil, errors.New("path is a directory")
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	file, err := os.OpenFile(partPath, os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if err := file.Chmod(0o644); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if err := file.Close(); err != nil {
+		return nil, err
+	}
+	if err := atomicReplaceWorkspaceFile(partPath, resolved); err != nil {
+		return nil, err
+	}
+	committed = true
+	display, err := workspaceDisplayPath(workdir, resolved)
+	if err != nil {
+		return nil, err
+	}
+	modTime := ""
+	finalSize := expectedSize
+	if finalInfo, err := os.Lstat(resolved); err == nil {
+		finalSize = finalInfo.Size()
+		if !finalInfo.ModTime().IsZero() {
+			modTime = finalInfo.ModTime().UTC().Format(time.RFC3339)
+		}
+	}
+	return json.Marshal(map[string]any{
+		"accepted": true,
+		"path":     display,
+		"size":     finalSize,
+		"mod_time": modTime,
+	})
+}
+
+func hashWorkspaceFileSHA256(filePath string) (string, error) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, file); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+func abortWorkspaceUpload(workdir, resolved, uploadID string) error {
+	partPath, err := workspaceUploadPartPath(workdir, resolved, uploadID)
+	if err != nil {
+		return err
+	}
+	info, err := os.Lstat(partPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+		return errors.New("upload id is invalid")
+	}
+	if err := os.Remove(partPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func (controller *Controller) dockerServerVersion(ctx context.Context) (string, error) {
@@ -1748,9 +2310,23 @@ func filesPublicCauseAllowed(text string) bool {
 		strings.Contains(text, "relative bind escapes") ||
 		strings.Contains(text, "file exceeds") ||
 		strings.Contains(text, "file content is invalid") ||
+		strings.Contains(text, "file does not exist") ||
 		strings.Contains(text, "path is not a directory") ||
 		strings.Contains(text, "path is a directory") ||
-		strings.Contains(text, "app workdir cannot be deleted")
+		strings.Contains(text, "app workdir cannot be deleted") ||
+		strings.Contains(text, "app workdir cannot be renamed") ||
+		strings.Contains(text, "target path already exists") ||
+		strings.Contains(text, "source path does not exist") ||
+		strings.Contains(text, "cannot move directory into itself") ||
+		strings.Contains(text, "upload id is invalid") ||
+		strings.Contains(text, "upload size is invalid") ||
+		strings.Contains(text, "upload offset mismatch") ||
+		strings.Contains(text, "upload size mismatch") ||
+		strings.Contains(text, "upload checksum mismatch") ||
+		strings.Contains(text, "upload chunk exceeds") ||
+		strings.Contains(text, "upload session not found") ||
+		strings.Contains(text, "read offset is invalid") ||
+		strings.Contains(text, "read limit is invalid")
 }
 
 func writeAppEnvironment(dir, value string) error {

@@ -729,6 +729,11 @@ func filesPluginCallPayload(payload map[string]any) map[string]any {
 		copy(copied, content)
 		out["content"] = copied
 	}
+	if data, ok := out["data"].([]byte); ok {
+		copied := make([]byte, len(data))
+		copy(copied, data)
+		out["data"] = copied
+	}
 	return out
 }
 
@@ -1020,7 +1025,7 @@ func decodePluginCallPayload(node any) any {
 
 func skipLocalDockerValueKey(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(key)) {
-	case "compose", "env", "content", "path", "name", "entries", "images", "keep_images", "builder_cache":
+	case "compose", "env", "content", "data", "path", "target", "name", "entries", "images", "keep_images", "builder_cache":
 		return true
 	default:
 		return false

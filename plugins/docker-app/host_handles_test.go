@@ -419,6 +419,74 @@ func TestHostCapabilityRuntimeSendsFilesContentWithoutTreatingItAsLocalEngine(t 
 	}
 }
 
+func TestHostCapabilityRuntimeForwardsFilesRenameAndChunkedDataWithoutLocalEngineFalsePositive(t *testing.T) {
+	t.Parallel()
+	var requests []pluginsdk.PluginCallRequest
+	chunkBytes := []byte("prefix\x00unix:///var/run/docker.sock\xffsuffix")
+	client := hostCallFunc(func(_ context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+		req := decodePluginCallRequest(t, call)
+		requests = append(requests, req)
+		inner := decodePluginCallInner(t, req)
+		switch inner["action"] {
+		case "rename":
+			return copyHostResult(map[string]any{"accepted": true, "path": inner["target"]}, target)
+		case "upload-chunk":
+			return copyHostResult(map[string]any{"accepted": true, "offset": int64(len(chunkBytes))}, target)
+		case "read-chunk":
+			return copyHostResult(map[string]any{
+				"path":     inner["path"],
+				"size":     int64(len(chunkBytes)),
+				"mod_time": "2026-12-05T00:00:00Z",
+				"offset":   int64(0),
+				"data":     base64.StdEncoding.EncodeToString(chunkBytes),
+				"eof":      true,
+			}, target)
+		default:
+			t.Fatalf("unexpected files action %v", inner["action"])
+			return nil
+		}
+	})
+	runtime := newHostCapabilityRuntime(client)
+	app := App{ID: "media", AgentID: "agent-1", WorkDir: "/apps"}
+
+	var renameResult map[string]any
+	if err := runtime.Files(context.Background(), app, map[string]any{
+		"action": "rename", "path": "old.txt", "target": "notes/docker.sock.bak",
+	}, &renameResult); err != nil {
+		t.Fatalf("rename through host runtime err = %v", err)
+	}
+	if renameResult["accepted"] != true || renameResult["path"] != "notes/docker.sock.bak" {
+		t.Fatalf("rename result = %#v", renameResult)
+	}
+
+	var uploadResult map[string]any
+	if err := runtime.Files(context.Background(), app, map[string]any{
+		"action":    "upload-chunk",
+		"path":      "blob.bin",
+		"upload_id": "0123456789abcdef0123456789abcdef",
+		"offset":    int64(0),
+		"data":      chunkBytes,
+	}, &uploadResult); err != nil {
+		t.Fatalf("upload-chunk through host runtime err = %v", err)
+	}
+	if uploadResult["accepted"] != true {
+		t.Fatalf("upload-chunk result = %#v", uploadResult)
+	}
+
+	var readChunk workspaceReadChunkResult
+	if err := runtime.Files(context.Background(), app, map[string]any{
+		"action": "read-chunk", "path": "blob.bin", "offset": int64(0), "limit": WorkspaceTransferChunkBytes,
+	}, &readChunk); err != nil {
+		t.Fatalf("read-chunk through host runtime err = %v", err)
+	}
+	if string(readChunk.Data) != string(chunkBytes) || !readChunk.EOF || readChunk.Size != int64(len(chunkBytes)) {
+		t.Fatalf("read-chunk decoded = %+v", readChunk)
+	}
+	if len(requests) != 3 {
+		t.Fatalf("plugin calls = %d want 3", len(requests))
+	}
+}
+
 func TestHostCapabilityRuntimeSendsFilesThroughPluginCall(t *testing.T) {
 	t.Parallel()
 	var calls []pluginsdk.HostRuntimeCall

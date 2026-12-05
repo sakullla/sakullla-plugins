@@ -3,6 +3,9 @@ package dockerapp
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -5047,11 +5050,25 @@ func TestAppUIFilesProductionHandleMapsOversizeReadToSizeError(t *testing.T) {
 
 	oversize := httptest.NewRecorder()
 	controller.ServeHTTP(oversize, uiJSONRequest(http.MethodPost, "/api/apps/media/files", `{"action":"read","path":"huge.txt"}`))
-	if oversize.Code != http.StatusBadRequest || !strings.Contains(oversize.Body.String(), "文件超过 1MiB 上限") {
+	if oversize.Code != http.StatusOK {
 		t.Fatalf("oversize read status=%d body=%s", oversize.Code, oversize.Body.String())
 	}
-	if strings.Contains(oversize.Body.String(), ErrTypedHandlesUnavailable.Error()) {
-		t.Fatalf("oversize read leaked generic handle error: %s", oversize.Body.String())
+	var oversizeResp appAPIResponse
+	if err := json.Unmarshal(oversize.Body.Bytes(), &oversizeResp); err != nil {
+		t.Fatal(err)
+	}
+	if !oversizeResp.TooLarge || oversizeResp.Binary || oversizeResp.Content != "" || oversizeResp.Size == nil || *oversizeResp.Size != MaxWorkspaceTextBytes+1 || oversizeResp.ModTime == "" {
+		t.Fatalf("oversize read resp=%+v body=%s", oversizeResp, oversize.Body.String())
+	}
+	if strings.Contains(oversize.Body.String(), "xxxxx") || strings.Contains(oversize.Body.String(), ErrTypedHandlesUnavailable.Error()) {
+		t.Fatalf("oversize read leaked content or generic handle error: %s", oversize.Body.String())
+	}
+
+	oversizeWrite := httptest.NewRecorder()
+	writeBody, _ := json.Marshal(map[string]any{"action": "write", "path": "too-big.txt", "content": strings.Repeat("x", MaxWorkspaceTextBytes+1)})
+	controller.ServeHTTP(oversizeWrite, uiJSONRequest(http.MethodPost, "/api/apps/media/files", string(writeBody)))
+	if oversizeWrite.Code != http.StatusBadRequest || !strings.Contains(oversizeWrite.Body.String(), "文件超过 1MiB 上限") {
+		t.Fatalf("oversize write status=%d body=%s", oversizeWrite.Code, oversizeWrite.Body.String())
 	}
 
 	directory := httptest.NewRecorder()
@@ -5062,8 +5079,326 @@ func TestAppUIFilesProductionHandleMapsOversizeReadToSizeError(t *testing.T) {
 
 	missing := httptest.NewRecorder()
 	controller.ServeHTTP(missing, uiJSONRequest(http.MethodPost, "/api/apps/media/files", `{"action":"read","path":"missing.txt"}`))
+	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), "文件不存在") {
+		t.Fatalf("missing read status=%d body=%s", missing.Code, missing.Body.String())
+	}
 	if strings.Contains(missing.Body.String(), workdir) || strings.Contains(missing.Body.String(), agentRoot) {
 		t.Fatalf("missing read leaked a host path: %s", missing.Body.String())
+	}
+}
+
+func TestAppUIDetailProjectsComposeMounts(t *testing.T) {
+	t.Parallel()
+	controller := newUIController(t)
+	compose := strings.Join([]string{
+		"services:",
+		"  web:",
+		"    image: nginx:1.27",
+		"    volumes:",
+		"      - ./config:/etc/nginx/conf.d",
+		"      - ./data/db.sqlite:/app/db.sqlite",
+		"      - appdata:/var/lib/app",
+		"      - /host/var:/var/host",
+		"",
+	}, "\n")
+	created := uiDeployCompose(t, controller, "media", "agent-1", compose)
+	if created.Code != http.StatusOK {
+		t.Fatalf("deploy status=%d body=%s", created.Code, created.Body.String())
+	}
+	detail := httptest.NewRecorder()
+	controller.ServeHTTP(detail, uiRequest(http.MethodGet, "/api/apps/media", ""))
+	if detail.Code != http.StatusOK {
+		t.Fatalf("detail status=%d body=%s", detail.Code, detail.Body.String())
+	}
+	view := decodeAppDetail(t, detail.Body.Bytes())
+	want := []appMountView{
+		{Service: "web", Source: "./config", Target: "/etc/nginx/conf.d", Kind: ComposeMountRelative, WorkspacePath: "config"},
+		{Service: "web", Source: "./data/db.sqlite", Target: "/app/db.sqlite", Kind: ComposeMountRelative, WorkspacePath: "data/db.sqlite"},
+		{Service: "web", Source: "appdata", Target: "/var/lib/app", Kind: ComposeMountNamed},
+		{Service: "web", Source: "/host/var", Target: "/var/host", Kind: ComposeMountHost},
+	}
+	if len(view.Mounts) != len(want) {
+		t.Fatalf("mounts = %#v want %#v", view.Mounts, want)
+	}
+	for i := range want {
+		if view.Mounts[i] != want[i] {
+			t.Fatalf("mounts[%d] = %#v want %#v", i, view.Mounts[i], want[i])
+		}
+	}
+
+	// Long-syntax YAML mounts also project cleanly onto appView.Mounts.
+	longCompose := strings.Join([]string{
+		"services:",
+		"  app:",
+		"    image: nginx:1.27",
+		"    volumes:",
+		"      - type: bind",
+		"        source: ./cfg/app.toml",
+		"        target: /etc/app.toml",
+		"      - type: volume",
+		"        source: cache",
+		"        target: /var/cache",
+		"",
+	}, "\n")
+	longView := projectAppView(App{ID: "long-app", AgentID: "agent-1", Compose: longCompose}, true, Deployment{}, "", nil, nil)
+	wantLong := []appMountView{
+		{Service: "app", Source: "./cfg/app.toml", Target: "/etc/app.toml", Kind: ComposeMountRelative, WorkspacePath: "cfg/app.toml"},
+		{Service: "app", Source: "cache", Target: "/var/cache", Kind: ComposeMountNamed},
+	}
+	if len(longView.Mounts) != len(wantLong) {
+		t.Fatalf("long mounts = %#v want %#v", longView.Mounts, wantLong)
+	}
+	for i := range wantLong {
+		if longView.Mounts[i] != wantLong[i] {
+			t.Fatalf("longView.Mounts[%d] = %#v want %#v", i, longView.Mounts[i], wantLong[i])
+		}
+	}
+}
+
+func TestAppUIFilesRenameChunkedUploadAndStreamingDownload(t *testing.T) {
+	t.Parallel()
+	if appID, action, ok := parseAppAPIPath("/api/apps/media/files/download"); !ok || appID != "media" || action != "files/download" {
+		t.Fatalf("parseAppAPIPath download = %q,%q,%v", appID, action, ok)
+	}
+	agentRoot := t.TempDir()
+	agent := newCallController(t, agentRoot, unusedDockerRunner(t), nil)
+	workdir, err := AppWorkDir(agentRoot, "media")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"backups", "backup-staging", ".nre-used-images", ".nre-published-images", "Zdir", "adir"} {
+		if err := os.MkdirAll(filepath.Join(workdir, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(workdir, "note.txt"), []byte("hello-utf8"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workdir, "empty.bin"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workdir, ".nre-files-hidden"), []byte("tmp"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	client := hostCallFunc(func(ctx context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+		request := decodePluginCallRequest(t, call)
+		if request.Name != pluginCallFilesName {
+			t.Fatalf("unexpected plugin.call name %q", request.Name)
+		}
+		raw, err := agent.Call(ctx, "generation-1", request.Name, request.Payload)
+		if err != nil {
+			return err
+		}
+		var decoded any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			return err
+		}
+		return copyHostResult(decoded, target)
+	})
+	controller := newUIControllerWithOptions(t, uiControllerOptions{files: newHostCapabilityRuntime(client)})
+	created := uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27\n")
+	if created.Code != http.StatusOK {
+		t.Fatalf("deploy status=%d body=%s", created.Code, created.Body.String())
+	}
+
+	// 1. List: directory-first, filtered internal dirs/temp files, mod_time present.
+	listed := httptest.NewRecorder()
+	controller.ServeHTTP(listed, uiJSONRequest(http.MethodPost, "/api/apps/media/files", `{"action":"list","path":"."}`))
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list status=%d body=%s", listed.Code, listed.Body.String())
+	}
+	var listResp appAPIResponse
+	if err := json.Unmarshal(listed.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	wantNames := []string{"adir", "Zdir", "empty.bin", "note.txt"}
+	if len(listResp.Entries) != len(wantNames) {
+		t.Fatalf("entries = %#v want %v", listResp.Entries, wantNames)
+	}
+	for i, name := range wantNames {
+		if listResp.Entries[i].Name != name || listResp.Entries[i].ModTime == "" {
+			t.Fatalf("entry[%d] = %#v want name=%q with mod_time", i, listResp.Entries[i], name)
+		}
+	}
+
+	// 2. Rename: success, collision (409), traversal (400).
+	renamed := httptest.NewRecorder()
+	controller.ServeHTTP(renamed, uiJSONRequest(http.MethodPost, "/api/apps/media/files", `{"action":"rename","path":"note.txt","target":"adir/renamed.txt"}`))
+	if renamed.Code != http.StatusOK {
+		t.Fatalf("rename status=%d body=%s", renamed.Code, renamed.Body.String())
+	}
+	var renameResp appAPIResponse
+	if err := json.Unmarshal(renamed.Body.Bytes(), &renameResp); err != nil || !renameResp.Accepted || renameResp.Path != "adir/renamed.txt" {
+		t.Fatalf("rename resp = %+v body=%s", renameResp, renamed.Body.String())
+	}
+	collision := httptest.NewRecorder()
+	controller.ServeHTTP(collision, uiJSONRequest(http.MethodPost, "/api/apps/media/files", `{"action":"rename","path":"adir/renamed.txt","target":"empty.bin"}`))
+	if collision.Code != http.StatusConflict || !strings.Contains(collision.Body.String(), "目标路径已存在") {
+		t.Fatalf("collision status=%d body=%s", collision.Code, collision.Body.String())
+	}
+	traversal := httptest.NewRecorder()
+	controller.ServeHTTP(traversal, uiJSONRequest(http.MethodPost, "/api/apps/media/files", `{"action":"rename","path":"adir/renamed.txt","target":"../outside.txt"}`))
+	if traversal.Code != http.StatusBadRequest || !strings.Contains(traversal.Body.String(), errWorkspaceFilePath.Error()) {
+		t.Fatalf("traversal rename status=%d body=%s", traversal.Code, traversal.Body.String())
+	}
+
+	// 3. >1MiB binary chunked upload -> SHA-256 verified streaming download round-trip.
+	const total = (1 << 20) + (300 << 10) + 73
+	binaryPayload := make([]byte, total)
+	for i := range binaryPayload {
+		binaryPayload[i] = byte((i*17 + (i >> 7)) & 0xff)
+	}
+	binaryPayload[0] = 0x00
+	binaryPayload[1] = 0xfe
+	binaryPayload[2] = 0xff
+	wantSum := sha256.Sum256(binaryPayload)
+	wantHex := hex.EncodeToString(wantSum[:])
+
+	initRec := httptest.NewRecorder()
+	controller.ServeHTTP(initRec, uiJSONRequest(http.MethodPost, "/api/apps/media/files", fmt.Sprintf(`{"action":"upload-init","path":"uploads/archive.bin","size":%d}`, total)))
+	if initRec.Code != http.StatusOK {
+		t.Fatalf("upload-init status=%d body=%s", initRec.Code, initRec.Body.String())
+	}
+	var initResp appAPIResponse
+	if err := json.Unmarshal(initRec.Body.Bytes(), &initResp); err != nil || !initResp.Accepted || initResp.UploadID == "" || initResp.ChunkSize != WorkspaceTransferChunkBytes {
+		t.Fatalf("upload-init resp = %+v", initResp)
+	}
+	for offset := 0; offset < total; offset += initResp.ChunkSize {
+		end := min(offset+initResp.ChunkSize, total)
+		chunkReq, _ := json.Marshal(map[string]any{
+			"action":    "upload-chunk",
+			"path":      "uploads/archive.bin",
+			"upload_id": initResp.UploadID,
+			"offset":    offset,
+			"data":      base64.StdEncoding.EncodeToString(binaryPayload[offset:end]),
+		})
+		chunkRec := httptest.NewRecorder()
+		controller.ServeHTTP(chunkRec, uiJSONRequest(http.MethodPost, "/api/apps/media/files", string(chunkReq)))
+		if chunkRec.Code != http.StatusOK {
+			t.Fatalf("upload-chunk offset=%d status=%d body=%s", offset, chunkRec.Code, chunkRec.Body.String())
+		}
+	}
+	commitRec := httptest.NewRecorder()
+	controller.ServeHTTP(commitRec, uiJSONRequest(http.MethodPost, "/api/apps/media/files", fmt.Sprintf(
+		`{"action":"upload-commit","path":"uploads/archive.bin","upload_id":%q,"size":%d,"sha256":%q}`,
+		initResp.UploadID, total, wantHex,
+	)))
+	if commitRec.Code != http.StatusOK {
+		t.Fatalf("upload-commit status=%d body=%s", commitRec.Code, commitRec.Body.String())
+	}
+	if leftovers := leftoverTempFiles(t, filepath.Join(workdir, "uploads")); len(leftovers) != 0 {
+		t.Fatalf("upload left temp files: %v", leftovers)
+	}
+
+	// Read metadata shows binary + too_large without content.
+	readBin := httptest.NewRecorder()
+	controller.ServeHTTP(readBin, uiJSONRequest(http.MethodPost, "/api/apps/media/files", `{"action":"read","path":"uploads/archive.bin"}`))
+	if readBin.Code != http.StatusOK {
+		t.Fatalf("read binary status=%d body=%s", readBin.Code, readBin.Body.String())
+	}
+	var readBinResp appAPIResponse
+	if err := json.Unmarshal(readBin.Body.Bytes(), &readBinResp); err != nil || !readBinResp.Binary || !readBinResp.TooLarge || readBinResp.Content != "" {
+		t.Fatalf("read binary resp = %+v", readBinResp)
+	}
+
+	// Streaming download returns exact bytes & headers.
+	dlRec := httptest.NewRecorder()
+	controller.ServeHTTP(dlRec, uiJSONRequest(http.MethodPost, "/api/apps/media/files/download", `{"path":"uploads/archive.bin"}`))
+	if dlRec.Code != http.StatusOK {
+		t.Fatalf("download status=%d body=%s", dlRec.Code, dlRec.Body.String())
+	}
+	if got := dlRec.Header().Get("Content-Type"); got != "application/octet-stream" {
+		t.Fatalf("Content-Type = %q", got)
+	}
+	if got := dlRec.Header().Get("Content-Length"); got != strconv.Itoa(total) {
+		t.Fatalf("Content-Length = %q want %d", got, total)
+	}
+	if got := dlRec.Header().Get("Content-Disposition"); !strings.Contains(got, "attachment") || !strings.Contains(got, "archive.bin") {
+		t.Fatalf("Content-Disposition = %q", got)
+	}
+	gotSum := sha256.Sum256(dlRec.Body.Bytes())
+	if gotSum != wantSum {
+		t.Fatalf("download SHA-256 mismatch: got %x want %x (len=%d want=%d)", gotSum, wantSum, dlRec.Body.Len(), total)
+	}
+
+	// 0-byte download succeeds with Content-Length: 0.
+	emptyDL := httptest.NewRecorder()
+	controller.ServeHTTP(emptyDL, uiJSONRequest(http.MethodPost, "/api/apps/media/files/download", `{"path":"empty.bin"}`))
+	if emptyDL.Code != http.StatusOK || emptyDL.Header().Get("Content-Length") != "0" || emptyDL.Body.Len() != 0 {
+		t.Fatalf("empty download status=%d headers=%v len=%d", emptyDL.Code, emptyDL.Header(), emptyDL.Body.Len())
+	}
+
+	// 4. >32MiB upload-init and >32MiB download rejected with 32MiB message.
+	over32Init := httptest.NewRecorder()
+	controller.ServeHTTP(over32Init, uiJSONRequest(http.MethodPost, "/api/apps/media/files", fmt.Sprintf(`{"action":"upload-init","path":"huge.bin","size":%d}`, MaxWorkspaceBinaryBytes+1)))
+	if over32Init.Code != http.StatusBadRequest || !strings.Contains(over32Init.Body.String(), "文件超过 32MiB 上限") {
+		t.Fatalf("over-32mib init status=%d body=%s", over32Init.Code, over32Init.Body.String())
+	}
+	hugeFile, err := os.Create(filepath.Join(workdir, "huge.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hugeFile.Truncate(MaxWorkspaceBinaryBytes + 1); err != nil {
+		_ = hugeFile.Close()
+		t.Fatal(err)
+	}
+	_ = hugeFile.Close()
+	over32DL := httptest.NewRecorder()
+	controller.ServeHTTP(over32DL, uiJSONRequest(http.MethodPost, "/api/apps/media/files/download", `{"path":"huge.bin"}`))
+	if over32DL.Code != http.StatusBadRequest || !strings.Contains(over32DL.Body.String(), "文件超过 32MiB 上限") {
+		t.Fatalf("over-32mib download status=%d body=%s", over32DL.Code, over32DL.Body.String())
+	}
+
+	// 5. upload-abort cleans up partial temp file.
+	abortInit := httptest.NewRecorder()
+	controller.ServeHTTP(abortInit, uiJSONRequest(http.MethodPost, "/api/apps/media/files", `{"action":"upload-init","path":"uploads/cancelled.bin","size":100}`))
+	if abortInit.Code != http.StatusOK {
+		t.Fatalf("abort init status=%d body=%s", abortInit.Code, abortInit.Body.String())
+	}
+	var abortInitResp appAPIResponse
+	if err := json.Unmarshal(abortInit.Body.Bytes(), &abortInitResp); err != nil {
+		t.Fatal(err)
+	}
+	abortRec := httptest.NewRecorder()
+	controller.ServeHTTP(abortRec, uiJSONRequest(http.MethodPost, "/api/apps/media/files", fmt.Sprintf(
+		`{"action":"upload-abort","path":"uploads/cancelled.bin","upload_id":%q}`, abortInitResp.UploadID,
+	)))
+	if abortRec.Code != http.StatusOK {
+		t.Fatalf("upload-abort status=%d body=%s", abortRec.Code, abortRec.Body.String())
+	}
+	if leftovers := leftoverTempFiles(t, filepath.Join(workdir, "uploads")); len(leftovers) != 0 {
+		t.Fatalf("upload-abort left temp files: %v", leftovers)
+	}
+
+	// 6. Download guards: traversal, absolute path, root, symlink, directory, missing file.
+	for _, bad := range []string{"../secret", "/etc/passwd", "."} {
+		rec := httptest.NewRecorder()
+		controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/apps/media/files/download", fmt.Sprintf(`{"path":%q}`, bad)))
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), errWorkspaceFilePath.Error()) {
+			t.Fatalf("download bad path %q status=%d body=%s", bad, rec.Code, rec.Body.String())
+		}
+	}
+	dirDL := httptest.NewRecorder()
+	controller.ServeHTTP(dirDL, uiJSONRequest(http.MethodPost, "/api/apps/media/files/download", `{"path":"adir"}`))
+	if dirDL.Code != http.StatusBadRequest || !strings.Contains(dirDL.Body.String(), "路径是目录") {
+		t.Fatalf("dir download status=%d body=%s", dirDL.Code, dirDL.Body.String())
+	}
+	missingDL := httptest.NewRecorder()
+	controller.ServeHTTP(missingDL, uiJSONRequest(http.MethodPost, "/api/apps/media/files/download", `{"path":"does-not-exist.bin"}`))
+	if missingDL.Code != http.StatusNotFound || !strings.Contains(missingDL.Body.String(), "文件不存在") {
+		t.Fatalf("missing download status=%d body=%s", missingDL.Code, missingDL.Body.String())
+	}
+	outsideFile := filepath.Join(t.TempDir(), "secret.bin")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(workdir, "evil-link")); err == nil {
+		symDL := httptest.NewRecorder()
+		controller.ServeHTTP(symDL, uiJSONRequest(http.MethodPost, "/api/apps/media/files/download", `{"path":"evil-link"}`))
+		if symDL.Code != http.StatusBadRequest || !strings.Contains(symDL.Body.String(), errWorkspaceFilePath.Error()) {
+			t.Fatalf("symlink download status=%d body=%s", symDL.Code, symDL.Body.String())
+		}
 	}
 }
 
@@ -5511,7 +5846,7 @@ func (runtime *uiTestRuntime) Files(_ context.Context, app App, payload map[stri
 	if runtime == nil || strings.TrimSpace(runtime.filesRoot) == "" {
 		return ErrTypedHandlesUnavailable
 	}
-	raw, err := json.Marshal(payload)
+	raw, err := json.Marshal(filesPluginCallPayload(payload))
 	if err != nil {
 		return err
 	}
@@ -5527,7 +5862,11 @@ func (runtime *uiTestRuntime) Files(_ context.Context, app App, payload map[stri
 	if result == nil || len(encoded) == 0 {
 		return nil
 	}
-	return json.Unmarshal(encoded, result)
+	if err := json.Unmarshal(encoded, result); err != nil {
+		return err
+	}
+	decodeFilesCallResult(result)
+	return nil
 }
 
 func (runtime *uiTestRuntime) Start(_ context.Context, app App) error {

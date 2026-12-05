@@ -1,7 +1,11 @@
 package dockerapp_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -11,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 	dockerapp "github.com/sakullla/sakullla-plugins/plugins/docker-app"
@@ -258,5 +263,188 @@ func TestExecutionFaceCallVolumeRelativeBindArchiveAndRestore(t *testing.T) {
 	}
 	if value, err := os.ReadFile(filepath.Join(bindDir, "sub", "db.txt")); err != nil || string(value) != "fixture-data" {
 		t.Fatalf("restored file=%q err=%v", value, err)
+	}
+}
+
+func TestExecutionFaceCallFilesRedesignProtocolRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	controller, err := dockerapp.NewController(dockerapp.ControllerConfig{
+		PackageDigest: "package", ArtifactDigest: "artifact",
+		UIWorkDirRoot: root,
+		CommandRunner: dockerapp.CommandRunnerFunc(func(context.Context, string, string, ...string) ([]byte, error) {
+			t.Fatal("files execution must not invoke docker CLI")
+			return nil, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(body map[string]any) ([]byte, error) {
+		body["app_id"] = "media"
+		raw, marshalErr := json.Marshal(body)
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
+		}
+		return controller.Call(context.Background(), "generation-1", "files", raw)
+	}
+
+	workdir := filepath.Join(root, "media")
+	for _, dir := range []string{"backups", "backup-staging", ".nre-used-images", ".nre-published-images", "Zeta", "alpha"} {
+		if err := os.MkdirAll(filepath.Join(workdir, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(workdir, "readme.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workdir, ".nre-files-leftover"), []byte("tmp"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Directory-first sort + internal filtering + RFC3339 mod_time.
+	listedRaw, err := call(map[string]any{"action": "list", "path": "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed struct {
+		Entries []struct {
+			Name    string `json:"name"`
+			Dir     bool   `json:"dir"`
+			ModTime string `json:"mod_time"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(listedRaw, &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Entries) != 3 || listed.Entries[0].Name != "alpha" || !listed.Entries[0].Dir ||
+		listed.Entries[1].Name != "Zeta" || !listed.Entries[1].Dir ||
+		listed.Entries[2].Name != "readme.txt" || listed.Entries[2].Dir {
+		t.Fatalf("listed entries = %+v", listed.Entries)
+	}
+	for _, entry := range listed.Entries {
+		if _, err := time.Parse(time.RFC3339, entry.ModTime); err != nil {
+			t.Fatalf("invalid mod_time %q: %v", entry.ModTime, err)
+		}
+	}
+
+	// Rename & collision rejection.
+	if _, err := call(map[string]any{"action": "rename", "path": "readme.txt", "target": "alpha/moved.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := call(map[string]any{"action": "rename", "path": "alpha/moved.txt", "target": "../escape.txt"}); err == nil {
+		t.Fatal("rename traversal succeeded")
+	}
+
+	// >1 MiB binary chunked upload + read-chunk round-trip SHA-256 parity.
+	const total = (1 << 20) + (128 << 10) + 19
+	payload := make([]byte, total)
+	for i := range payload {
+		payload[i] = byte((i*29 + 7) & 0xff)
+	}
+	payload[0] = 0x00
+	payload[1] = 0xff
+	wantSum := sha256.Sum256(payload)
+	wantHex := hex.EncodeToString(wantSum[:])
+
+	initRaw, err := call(map[string]any{"action": "upload-init", "path": "blobs/data.bin", "size": int64(total)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var initResp struct {
+		UploadID  string `json:"upload_id"`
+		ChunkSize int    `json:"chunk_size"`
+	}
+	if err := json.Unmarshal(initRaw, &initResp); err != nil {
+		t.Fatal(err)
+	}
+	for offset := 0; offset < total; offset += initResp.ChunkSize {
+		end := min(offset+initResp.ChunkSize, total)
+		if _, err := call(map[string]any{
+			"action":    "upload-chunk",
+			"path":      "blobs/data.bin",
+			"upload_id": initResp.UploadID,
+			"offset":    int64(offset),
+			"data":      base64.StdEncoding.EncodeToString(payload[offset:end]),
+		}); err != nil {
+			t.Fatalf("upload-chunk offset=%d err=%v", offset, err)
+		}
+	}
+	if _, err := call(map[string]any{
+		"action":    "upload-commit",
+		"path":      "blobs/data.bin",
+		"upload_id": initResp.UploadID,
+		"size":      int64(total),
+		"sha256":    wantHex,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Read returns binary + too_large metadata without content.
+	readRaw, err := call(map[string]any{"action": "read", "path": "blobs/data.bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var readMeta struct {
+		Binary   bool   `json:"binary"`
+		TooLarge bool   `json:"too_large"`
+		Size     int64  `json:"size"`
+		Content  []byte `json:"content"`
+	}
+	if err := json.Unmarshal(readRaw, &readMeta); err != nil || !readMeta.Binary || !readMeta.TooLarge || readMeta.Size != int64(total) || len(readMeta.Content) != 0 {
+		t.Fatalf("read meta = %+v", readMeta)
+	}
+
+	// Read-chunk round-trip SHA-256 parity.
+	var downloaded bytes.Buffer
+	var offset int64
+	for {
+		chunkRaw, err := call(map[string]any{
+			"action": "read-chunk", "path": "blobs/data.bin", "offset": offset, "limit": dockerapp.WorkspaceTransferChunkBytes,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var chunk struct {
+			Data []byte `json:"data"`
+			EOF  bool   `json:"eof"`
+		}
+		if err := json.Unmarshal(chunkRaw, &chunk); err != nil {
+			t.Fatal(err)
+		}
+		downloaded.Write(chunk.Data)
+		offset += int64(len(chunk.Data))
+		if chunk.EOF {
+			break
+		}
+	}
+	if gotSum := sha256.Sum256(downloaded.Bytes()); gotSum != wantSum {
+		t.Fatalf("round-trip SHA-256 mismatch: got %x want %x", gotSum, wantSum)
+	}
+
+	// >32 MiB upload-init rejected & abort cleans temp file.
+	if _, err := call(map[string]any{"action": "upload-init", "path": "blobs/huge.bin", "size": int64(dockerapp.MaxWorkspaceBinaryBytes + 1)}); err == nil {
+		t.Fatal("over-32mib upload-init succeeded")
+	}
+	abortInitRaw, err := call(map[string]any{"action": "upload-init", "path": "blobs/abort.bin", "size": int64(32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var abortInit struct {
+		UploadID string `json:"upload_id"`
+	}
+	if err := json.Unmarshal(abortInitRaw, &abortInit); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := call(map[string]any{"action": "upload-abort", "path": "blobs/abort.bin", "upload_id": abortInit.UploadID}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Join(workdir, "blobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".nre-upload-") {
+			t.Fatalf("upload-abort left temp file %q", entry.Name())
+		}
 	}
 }

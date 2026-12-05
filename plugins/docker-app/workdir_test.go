@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -329,5 +330,57 @@ func assertWorldWritableDir(t *testing.T, path string) {
 	}
 	if info.Mode().Perm() != 0o777 {
 		t.Fatalf("dir %q mode = %o want 0777", path, info.Mode().Perm())
+	}
+}
+
+func TestClassifyComposeMountsShortAndLongSyntax(t *testing.T) {
+	t.Parallel()
+	compose := strings.Join([]string{
+		"services:",
+		"  web:",
+		"    image: nginx:1.27",
+		"    volumes:",
+		"      - ./config.yaml:/etc/nginx/config.yaml:ro",
+		"      - type: bind",
+		"        source: ./sub/../data",
+		"        target: /var/data",
+		"      - .:/workspace",
+		"      - /mnt/media:/media:ro",
+		"      - ../outside:/outside",
+		"      - type: tmpfs",
+		"        target: /tmp",
+		"  db:",
+		"    image: postgres:16",
+		"    volumes:",
+		"      - pgdata:/var/lib/postgresql/data",
+		"      - type: volume",
+		"        source: cache",
+		"        target: /var/cache",
+		"",
+	}, "\n")
+
+	mounts, err := ClassifyComposeMounts(compose)
+	if err != nil {
+		t.Fatalf("ClassifyComposeMounts err = %v", err)
+	}
+	want := []ComposeMount{
+		{Service: "db", Source: "pgdata", Target: "/var/lib/postgresql/data", Kind: ComposeMountNamed},
+		{Service: "db", Source: "cache", Target: "/var/cache", Kind: ComposeMountNamed},
+		{Service: "web", Source: "./config.yaml", Target: "/etc/nginx/config.yaml", Kind: ComposeMountRelative, WorkspacePath: "config.yaml"},
+		{Service: "web", Source: "./sub/../data", Target: "/var/data", Kind: ComposeMountRelative, WorkspacePath: "data"},
+		{Service: "web", Source: ".", Target: "/workspace", Kind: ComposeMountRelative, WorkspacePath: "."},
+		{Service: "web", Source: "/mnt/media", Target: "/media", Kind: ComposeMountHost},
+		{Service: "web", Source: "../outside", Target: "/outside", Kind: ComposeMountHost},
+	}
+	if len(mounts) != len(want) {
+		t.Fatalf("mounts len = %d (%#v), want %d (%#v)", len(mounts), mounts, len(want), want)
+	}
+	for i := range want {
+		if mounts[i] != want[i] {
+			t.Fatalf("mounts[%d] = %#v, want %#v", i, mounts[i], want[i])
+		}
+	}
+	if _, err := ClassifyComposeMounts("services: [invalid"); !errors.Is(err, ErrInvalidCompose) {
+		t.Fatalf("invalid compose err = %v, want ErrInvalidCompose", err)
 	}
 }
