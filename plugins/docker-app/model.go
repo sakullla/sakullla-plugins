@@ -19,7 +19,7 @@ import (
 
 const (
 	PluginID                 = "docker-app"
-	PluginVersion            = "0.1.69"
+	PluginVersion            = "0.1.70"
 	DeclaredResourceGroupRef = "resource-group/docker-app"
 	MaxApps                  = 128
 	MaxDiscoveries           = 512
@@ -63,19 +63,20 @@ type ServiceImage struct {
 }
 
 type App struct {
-	ID             string              `json:"id"`
-	AgentID        string              `json:"agent_id,omitempty"`
-	Compose        string              `json:"compose"`
-	Generation     string              `json:"generation"`
-	SecretRefs     []string            `json:"secret_refs,omitempty"`
-	AutoUpdate     *bool               `json:"auto_update,omitempty"`
-	ImageLocks     map[string]string   `json:"image_locks,omitempty"`
-	IgnoredUpdates map[string][]string `json:"ignored_updates,omitempty"`
-	Image          string              `json:"-"`
-	ServiceImages  []ServiceImage      `json:"-"`
-	RuleRef        string              `json:"-"`
-	WorkDir        string              `json:"-"`
-	Env            string              `json:"env,omitempty"`
+	ID                 string              `json:"id"`
+	AgentID            string              `json:"agent_id,omitempty"`
+	Compose            string              `json:"compose"`
+	Generation         string              `json:"generation"`
+	SecretRefs         []string            `json:"secret_refs,omitempty"`
+	AutoUpdate         *bool               `json:"auto_update,omitempty"`
+	ImageLocks         map[string]string   `json:"image_locks,omitempty"`
+	IgnoredUpdates     map[string][]string `json:"ignored_updates,omitempty"`
+	Image              string              `json:"-"`
+	ServiceImages      []ServiceImage      `json:"-"`
+	RuleRef            string              `json:"-"`
+	WorkDir            string              `json:"-"`
+	Env                string              `json:"env,omitempty"`
+	observationService string
 }
 
 func (app App) Validate() error {

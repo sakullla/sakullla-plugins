@@ -111,13 +111,20 @@ publishes tag names, the node is asked for the digest of the newest release in
 the background so the same answer is still available. Suffix variants such as
 `2.42.6-http-meta` stay a separate release line, and a `v`-prefixed tag family
 such as `v0.71.1` is handled like any other semantic version. The release line
-is read from the same configured mirror as the tag list, and a repository with
-over a thousand tags is read completely instead of being truncated.
+is read from the same configured mirror as the tag list. Version checks read
+up to twenty tags per repository.
 
 Detail pages share a one-second foreground image-check budget while background
-checks continue. The page refreshes pending image results without discarding an
-open editor. Agent Docker proxy support for `docker info` and formatted
-`docker image inspect` is required; update the Agent alongside this plugin.
+checks continue. Repository lookups run independently with bounded concurrency
+so a slow registry does not consume the budget of the other services. The page
+refreshes pending image results without discarding an open editor.
+
+Image updates and rollbacks run in the background. The Agent pulls only the
+selected services and waits for their Compose start or health check. Published
+digests for the other services are retained. If a release response is lost, the
+plugin checks the actual running service before completing the release record
+or restoring its previous digest. Upgrade the Agent alongside this plugin for
+the scoped Compose pull, start, and inspection commands.
 
 The management page is a working console rather than a list beside an empty
 column. A sticky command bar carries the brand, the target-node picker with its

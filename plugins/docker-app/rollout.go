@@ -21,6 +21,7 @@ type Deployment struct {
 	PriorAbsent                                                        bool
 	ImageDigest, AvailableDigest, PriorDigest                          string
 	History                                                            []DeploymentRevision
+	Service                                                            string `json:",omitempty"`
 }
 
 func (value Deployment) app() App {
@@ -29,6 +30,7 @@ func (value Deployment) app() App {
 
 type DeploymentRevision struct {
 	InstanceID, Image, RuleRef, RuleTarget, Generation, ImageDigest string
+	Service                                                         string `json:",omitempty"`
 }
 
 type RolloutPhase string
@@ -366,6 +368,11 @@ func (r Rollout) AutoUpdate(ctx context.Context, app App, flag *bool, observed U
 			}
 		}
 	}
+	if record.Value.Service != "" && record.Value.Service != observedAppImage(app).Name {
+		// A repository check for the primary service cannot revise a different
+		// service's published digest and rollback history.
+		return view, nil
+	}
 	current := observed.CurrentDigest
 	if existed && record.Value.ImageDigest != "" {
 		current = record.Value.ImageDigest
@@ -442,6 +449,30 @@ func (r Rollout) Rollback(ctx context.Context, app App) error {
 	}
 	current := record.Value
 	rev := current.History[len(current.History)-1]
+	service := rev.Service
+	compose, inPlace := r.Executor.(composeImageInspector)
+	if inPlace && service == "" && current.ImageDigest != "" && rev.ImageDigest != "" && imageRefName(current.Image) == imageRefName(rev.Image) {
+		service = matchingComposeService(app, rev.Image, "")
+	}
+	if service != "" {
+		target := app
+		target.Image = rev.Image
+		ctx = withImageUpdateServices(ctx, []string{service})
+		if inPlace && current.Service != "" && current.Service != service {
+			observed, err := compose.ObserveComposeImage(ctx, app, service)
+			if err != nil {
+				return err
+			}
+			digest := imageDigestSuffix(observed)
+			if digest == "" || imageRefName(observed) != imageRefName(rev.Image) {
+				return ErrReconcilePending
+			}
+			if err := r.rememberDigest(ctx, record, target, digest, rev.ImageDigest, true); err != nil {
+				return err
+			}
+		}
+		return r.publish(ctx, target, rev.ImageDigest)
+	}
 	if rev.InstanceID != "" {
 		history := r.forgetGoneHistoryInstance(record, current.History, rev.InstanceID)
 		if history[len(history)-1].InstanceID == "" {
@@ -683,6 +714,9 @@ func (r Rollout) publish(ctx context.Context, app App, digest string) error {
 		PriorDigest:       prior.Value.ImageDigest,
 		History:           cloneRevisions(prior.Value.History),
 	}
+	if services := imageUpdateServices(ctx); len(services) == 1 {
+		pulling.Service = services[0]
+	}
 	record, err := r.Store.AcquireLease(ctx, app.ID, prior.Version, pulling, r.now().Add(r.leaseDuration()))
 	if err != nil {
 		return ErrReconcilePending
@@ -695,7 +729,7 @@ func (r Rollout) publish(ctx context.Context, app App, digest string) error {
 		return r.abandonStalePublish(ctx, record)
 	}
 	r.progress(app, PhasePulling)
-	runtimeApp := pinnedRuntimeApp(app, digest)
+	runtimeApp := pinnedRolloutApp(ctx, app, digest)
 	if err = r.Executor.Pull(ctx, record.Value.FencingToken, runtimeApp); err != nil {
 		if !isBackgroundImageUpdate(ctx) {
 			return r.rollback(record, prior.Value, existed, "", false, err)
@@ -726,7 +760,7 @@ func (r Rollout) publish(ctx context.Context, app App, digest string) error {
 	if err != nil {
 		return r.abandonStalePublish(ctx, record)
 	}
-	runtimeApp = pinnedRuntimeApp(app, digest)
+	runtimeApp = pinnedRolloutApp(ctx, app, digest)
 	pending, startErr := r.Executor.Start(ctx, record.Value.FencingToken, runtimeApp)
 	if startErr != nil {
 		return r.rollback(record, prior.Value, existed, pending, false, startErr)
@@ -738,7 +772,7 @@ func (r Rollout) publish(ctx context.Context, app App, digest string) error {
 	if err = r.Executor.Ready(ctx, record.Value.FencingToken, runtimeApp, pending); err != nil {
 		return r.rollback(record, prior.Value, existed, pending, false, err)
 	}
-	if app.RuleRef != "" {
+	if app.RuleRef != "" && record.Value.Service == "" {
 		if record, err = r.intent(ctx, record, PhaseCutover, pending, prior.Value.RuleTarget, pending); err != nil {
 			return ErrReconcilePending
 		}
@@ -753,7 +787,7 @@ func (r Rollout) publish(ctx context.Context, app App, digest string) error {
 	if err = r.requireObservationPersist(ctx); err != nil {
 		return r.abandonStalePublish(ctx, record)
 	}
-	if existed {
+	if existed && record.Value.Service == "" {
 		r.progress(app, PhaseDraining)
 		if err = r.Executor.Drain(ctx, record.Value.FencingToken, runtimeApp, prior.Value.InstanceID); err != nil {
 			return r.rollback(record, prior.Value, existed, pending, true, err)
@@ -762,7 +796,7 @@ func (r Rollout) publish(ctx context.Context, app App, digest string) error {
 	if err = r.requireObservationPersist(ctx); err != nil {
 		return r.abandonStalePublish(ctx, record)
 	}
-	active := Deployment{AppID: app.ID, AgentID: app.AgentID, InstanceID: pending, Image: app.Image, RuleRef: app.RuleRef, RuleTarget: pending, Generation: app.Generation, Phase: PhaseActive, FencingToken: record.Value.FencingToken, ImageDigest: digest, History: publishedHistory(record.Value)}
+	active := Deployment{AppID: app.ID, AgentID: app.AgentID, InstanceID: pending, Image: app.Image, RuleRef: app.RuleRef, RuleTarget: pending, Generation: app.Generation, Phase: PhaseActive, FencingToken: record.Value.FencingToken, ImageDigest: digest, History: publishedHistory(record.Value), Service: record.Value.Service}
 	if _, err = r.Store.CompareAndSwap(ctx, app.ID, record.Version, record.Value.FencingToken, active); err != nil {
 		return ErrReconcilePending
 	}
@@ -789,6 +823,11 @@ func (r Rollout) rollback(record DeploymentRecord, prior Deployment, existed boo
 	cancel()
 	if persistErr != nil {
 		return r.fail(errors.Join(cause, persistErr))
+	}
+	if next.Value.Service != "" {
+		// Compose recreates the service inside the existing project. It must
+		// never be sent through cleanup for a separate candidate instance.
+		return r.fail(r.release(next, cause))
 	}
 	reconcileErr := r.reconcileRecord(next)
 	return r.fail(errors.Join(cause, reconcileErr))
@@ -826,6 +865,9 @@ func (r Rollout) Reconcile(ctx context.Context, appID string) error {
 
 func (r Rollout) reconcileRecord(record DeploymentRecord) error {
 	v, fence := record.Value, record.Value.FencingToken
+	if v.Service != "" {
+		return r.release(record, ErrReconcilePending)
+	}
 	priorInstance := v.PriorInstance
 	if priorInstance == "" {
 		priorInstance = v.InstanceID
@@ -1031,13 +1073,19 @@ func (r Rollout) rememberDigest(ctx context.Context, record DeploymentRecord, ap
 		return err
 	}
 	v := record.Value
-	if existed && v.ImageDigest == current && v.AvailableDigest == available {
+	services := imageUpdateServices(ctx)
+	scoped := len(services) == 1
+	if existed && v.ImageDigest == current && v.AvailableDigest == available &&
+		(!scoped || (v.Image == app.Image && v.Service == services[0])) {
 		return nil
 	}
 	if !existed {
 		seed := Deployment{
 			AppID: app.ID, AgentID: app.AgentID, Image: app.Image, RuleRef: app.RuleRef, Generation: app.Generation,
 			Phase: PhaseActive, ImageDigest: current, AvailableDigest: available,
+		}
+		if scoped {
+			seed.Service = services[0]
 		}
 		leased, err := r.Store.AcquireLease(ctx, app.ID, record.Version, seed, r.now().Add(r.leaseDuration()))
 		if err != nil {
@@ -1055,6 +1103,9 @@ func (r Rollout) rememberDigest(ctx context.Context, record DeploymentRecord, ap
 		return nil
 	}
 	v.ImageDigest, v.AvailableDigest = current, available
+	if scoped {
+		v.Image, v.Service = app.Image, services[0]
+	}
 	if err := r.requireObservationPersist(ctx); err != nil {
 		return err
 	}
@@ -1158,6 +1209,7 @@ func publishedHistory(value Deployment) []DeploymentRevision {
 		RuleTarget:  value.PriorRuleTarget,
 		Generation:  value.PriorGeneration,
 		ImageDigest: value.PriorDigest,
+		Service:     value.Service,
 	}}
 }
 
@@ -1202,6 +1254,16 @@ func pinnedRuntimeApp(app App, digest string) App {
 	app.Image = pinImageDigest(app.Image, digest)
 	app.Compose = pinComposeImagesForRef(app.Compose, app.Image, digest)
 	return app
+}
+
+func pinnedRolloutApp(ctx context.Context, app App, digest string) App {
+	services := imageUpdateServices(ctx)
+	if len(services) == 1 {
+		app.Image = pinImageDigest(app.Image, digest)
+		app.Compose = pinComposeImages(app.Compose, map[string]string{services[0]: digest})
+		return app
+	}
+	return pinnedRuntimeApp(app, digest)
 }
 
 func pinImageDigest(image, digest string) string {

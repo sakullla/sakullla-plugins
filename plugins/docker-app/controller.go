@@ -150,12 +150,13 @@ func (controller *Controller) lockImageUpdate(appID string) func() {
 }
 
 type cachedImageObservation struct {
+	RecoveryAt        time.Time
 	Image             string
 	LatestDigest      string
 	TagsByImage       map[string][]string
 	TagEntriesByImage map[string][]ImageTagEntry
 	FailedByImage     map[string]bool
-	DigestsByImage    map[string]cachedImageDigest
+	DigestsByService  map[ServiceImage]cachedImageDigest
 	ObservedAt        time.Time
 }
 

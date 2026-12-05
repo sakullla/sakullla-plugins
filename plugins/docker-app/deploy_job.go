@@ -2,6 +2,7 @@ package dockerapp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -44,12 +45,13 @@ type DeploySupervisor interface {
 	CancelDeploy(context.Context, App) error
 }
 
-type deployProcessStarter func(dir string, output io.Writer) (wait func() error, stop func() error, err error)
+type deployProcessStarter func(dir string, output io.Writer, args ...string) (wait func() error, stop func() error, err error)
 
 type activeDeploy struct {
 	stop     func() error
 	cancel   bool
 	finished chan struct{}
+	target   [sha256.Size]byte
 }
 
 type deployStatusFile struct {
@@ -139,13 +141,31 @@ func deployTerminal(phase string) bool {
 }
 
 func (controller *Controller) startComposeDeploy(root string, request composeCallRequest) ([]byte, error) {
+	args, err := scopedComposeUpArgs(request.Services, imageDigestSuffix(request.Image) != "")
+	if err != nil {
+		return nil, err
+	}
 	controller.deployMu.Lock()
 	defer controller.deployMu.Unlock()
+	var target [sha256.Size]byte
+	if len(request.Services) > 0 {
+		target = sha256.Sum256([]byte(strings.Join(request.Services, ",") + "\x00" + request.Compose + "\x00" + request.Env))
+	}
 	if pull := controller.pullJobs[request.AppID]; pull != nil && !pull.finished() {
 		return nil, ErrReconcilePending
 	}
-	if controller.deployRuns[request.AppID] != nil {
+	if active := controller.deployRuns[request.AppID]; active != nil {
+		if active.target != target {
+			return nil, ErrReconcilePending
+		}
 		return controller.deployProgressJSON(root, request.AppID)
+	}
+	if len(request.Services) > 0 {
+		dir, err := AppWorkDir(root, request.AppID)
+		if err != nil {
+			return nil, err
+		}
+		request.Compose = preserveUnselectedPublishedPins(dir, request.Compose, request.Services)
 	}
 	previous := existingWorkspaceImages(root, request.AppID)
 	workspace, err := PrepareAppWorkspace(root, request.AppID, request.Compose)
@@ -172,7 +192,7 @@ func (controller *Controller) startComposeDeploy(root string, request composeCal
 	if starter == nil {
 		starter = defaultDeployStarter
 	}
-	wait, stop, err := starter(workspace.Dir, redactingWriter{dst: logFile})
+	wait, stop, err := starter(workspace.Dir, redactingWriter{dst: logFile}, args...)
 	if err != nil || wait == nil || stop == nil {
 		_ = logFile.Close()
 		_ = writeDeployStatus(workspace.Dir, deployStatusFile{Phase: deployPhaseFailed, Error: "未能启动 docker compose"})
@@ -181,7 +201,7 @@ func (controller *Controller) startComposeDeploy(root string, request composeCal
 		}
 		return nil, err
 	}
-	run := &activeDeploy{stop: stop, finished: make(chan struct{})}
+	run := &activeDeploy{stop: stop, finished: make(chan struct{}), target: target}
 	controller.deployRunMap()[request.AppID] = run
 	_ = writeDeployStatus(workspace.Dir, deployStatusFile{Phase: deployPhasePulling})
 	go controller.finishComposeDeploy(run, wait, logFile, root, workspace.Dir, request.AppID, previous, current, request.KeepImages)
@@ -311,8 +331,8 @@ func tailDeployLog(path string) string {
 	return text
 }
 
-func defaultDeployStarter(dir string, output io.Writer) (func() error, func() error, error) {
-	command := exec.Command("docker", "compose", "up", "-d")
+func defaultDeployStarter(dir string, output io.Writer, args ...string) (func() error, func() error, error) {
+	command := exec.Command("docker", args...)
 	command.Dir = dir
 	command.Stdout = output
 	command.Stderr = output

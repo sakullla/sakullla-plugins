@@ -19,7 +19,7 @@ func TestComposeDeployStreamsLogUntilComplete(t *testing.T) {
 		return nil, nil
 	}), nil)
 	release := make(chan struct{})
-	controller.deployStarter = func(_ string, output io.Writer) (func() error, func() error, error) {
+	controller.deployStarter = func(_ string, output io.Writer, _ ...string) (func() error, func() error, error) {
 		_, _ = io.WriteString(output, "Image halo Pulling\npassword=open-secret\n")
 		return func() error {
 			<-release
@@ -65,7 +65,7 @@ func TestDeployDeniedStopKeepsRunning(t *testing.T) {
 	root := t.TempDir()
 	controller := newCallController(t, root, nil, nil)
 	release := make(chan struct{})
-	controller.deployStarter = func(string, io.Writer) (func() error, func() error, error) {
+	controller.deployStarter = func(string, io.Writer, ...string) (func() error, func() error, error) {
 		return func() error { <-release; return nil }, func() error { return os.ErrPermission }, nil
 	}
 	request := composeCallRequest{AppID: "shione", Compose: "services:\n  shione:\n    image: example:latest\n"}

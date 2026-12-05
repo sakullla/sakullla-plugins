@@ -202,6 +202,10 @@ func (runtime *hostCapabilityRuntime) deployCall(ctx context.Context, app App, a
 	if action == "deploy-start" {
 		payload["compose"] = app.Compose
 		payload["env"] = app.Env
+		if services := imageUpdateServices(ctx); len(services) > 0 {
+			payload["services"] = services
+			payload["image"] = app.Image
+		}
 	}
 	var progress DeployProgress
 	if err := runtime.compose(ctx, payload, &progress); err != nil {
@@ -434,6 +438,7 @@ func (runtime *hostCapabilityRuntime) ObserveImage(ctx context.Context, app App)
 	}
 	if err := runtime.pluginCall(ctx, app.AgentID, pluginCallImageName, map[string]any{
 		"action": "observe", "agent_id": app.AgentID, "app_id": app.ID, "image": app.Image,
+		"service": observedAppImage(app).Name,
 	}, &result); err != nil {
 		return UpdateObservation{}, err
 	}
@@ -569,10 +574,8 @@ type hostRolloutRuntime struct {
 
 func (rollout hostRolloutRuntime) Pull(ctx context.Context, fence uint64, app App) error {
 	if isBackgroundImageUpdate(ctx) {
-		var progress struct {
-			Finished bool `json:"finished"`
-		}
-		if err := rollout.runtime.composeApp(ctx, app, map[string]any{"action": "pull-start", "fence": fence, "image": app.Image}, &progress); err != nil {
+		var progress composePullProgress
+		if err := rollout.runtime.composeApp(ctx, app, map[string]any{"action": "pull-start", "fence": fence, "image": app.Image, "services": imageUpdateServices(ctx)}, &progress); err != nil {
 			return err
 		}
 		ticker := time.NewTicker(time.Second)
@@ -584,8 +587,11 @@ func (rollout hostRolloutRuntime) Pull(ctx context.Context, fence uint64, app Ap
 			case <-ticker.C:
 			}
 			if err := rollout.runtime.composeApp(ctx, app, map[string]any{"action": "pull-status", "fence": fence}, &progress); err != nil {
-				return err
+				continue
 			}
+		}
+		if progress.Failed {
+			return ErrOperationFailed
 		}
 		return nil
 	}
@@ -593,6 +599,12 @@ func (rollout hostRolloutRuntime) Pull(ctx context.Context, fence uint64, app Ap
 }
 
 func (rollout hostRolloutRuntime) Start(ctx context.Context, fence uint64, app App) (string, error) {
+	if len(imageUpdateServices(ctx)) > 0 {
+		if err := waitForImageComposeDeploy(ctx, rollout.runtime, app); err != nil {
+			return "", err
+		}
+		return app.ID, nil
+	}
 	var result struct {
 		InstanceID string `json:"instance_id"`
 	}
@@ -606,6 +618,10 @@ func (rollout hostRolloutRuntime) Start(ctx context.Context, fence uint64, app A
 }
 
 func (rollout hostRolloutRuntime) Ready(ctx context.Context, fence uint64, app App, instanceID string) error {
+	if len(imageUpdateServices(ctx)) > 0 {
+		// The supervised Compose command already waited for these services.
+		return nil
+	}
 	return rollout.runtime.composeApp(ctx, app, map[string]any{"action": "ready", "fence": fence, "instance_id": instanceID}, nil)
 }
 

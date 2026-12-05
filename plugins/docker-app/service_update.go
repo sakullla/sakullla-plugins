@@ -12,6 +12,8 @@ const (
 	LockShortcutPin   = "pin"
 )
 
+var errImageCandidateUnavailable = errors.New("暂时无法确认所选服务的镜像摘要，请刷新后重试")
+
 type appServiceUpdate struct {
 	Name string `json:"name"`
 	Tag  string `json:"tag"`
@@ -78,7 +80,8 @@ type serviceDigestState struct {
 	Current   bool
 	Failed    bool
 	// Latest is the digest the registry currently publishes for the tag.
-	Latest string
+	Latest  string
+	Running string
 }
 
 type appCandidate struct {
@@ -127,7 +130,11 @@ func projectServiceView(app App, service ServiceImage, listing serviceTagListing
 		Ignored:     ignored,
 		LockOptions: serviceLockOptions(service.Image),
 	}
-	release := projectServiceRelease(service.Image, listing, digest.Latest)
+	running := digest.Running
+	if running == "" && digest.Current {
+		running = digest.Latest
+	}
+	release := projectServiceRelease(service.Image, listing, running)
 	view.Version = release.Version
 	view.Latest = release.Latest
 	view.VersionState = release.State

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,6 +57,7 @@ type composeCallRequest struct {
 	Env        string   `json:"env"`
 	WorkDir    string   `json:"workdir"`
 	Service    string   `json:"service"`
+	Services   []string `json:"services,omitempty"`
 	Fence      uint64   `json:"fence"`
 	Image      string   `json:"image"`
 	Images     []string `json:"images"`
@@ -69,6 +71,7 @@ type imageCallRequest struct {
 	AgentID string `json:"agent_id"`
 	AppID   string `json:"app_id"`
 	Image   string `json:"image"`
+	Service string `json:"service"`
 	Confirm bool   `json:"confirm"`
 }
 
@@ -279,6 +282,8 @@ func (controller *Controller) callCompose(ctx context.Context, payload []byte) (
 		return controller.startComposePull(root, request)
 	case "pull-status":
 		return controller.composePullStatus(request)
+	case "observe-service":
+		return controller.observeComposeService(ctx, root, request)
 	case "inspect":
 		dir, err := controller.prepareComposeCallWorkspace(root, request)
 		if err != nil {
@@ -335,6 +340,13 @@ func (controller *Controller) callComposeDrain(ctx context.Context, root string,
 
 func (controller *Controller) prepareComposeCallWorkspace(root string, request composeCallRequest) (string, error) {
 	request.Compose = request.composeForWorkspace(root)
+	if len(request.Services) > 0 {
+		dir, err := AppWorkDir(root, request.AppID)
+		if err != nil {
+			return "", err
+		}
+		request.Compose = preserveUnselectedPublishedPins(dir, request.Compose, request.Services)
+	}
 	previous := existingWorkspaceImages(root, request.AppID)
 	if strings.TrimSpace(request.Compose) == "" {
 		recordUsedImages(root, request.AppID, previous)
@@ -405,6 +417,13 @@ func (request composeCallRequest) composeForWorkspace(root string) string {
 				compose = string(payload)
 			}
 		}
+	}
+	if len(request.Services) > 0 {
+		pins := make(map[string]string, len(request.Services))
+		for _, service := range request.Services {
+			pins[service] = digest
+		}
+		return pinComposeImages(compose, pins)
 	}
 	return pinComposeImagesForRef(compose, request.Image, digest)
 }
@@ -1144,7 +1163,7 @@ func fetchImageTagJSON(ctx context.Context, url string) ([]byte, error) {
 func (controller *Controller) callImageObserve(ctx context.Context, request imageCallRequest) ([]byte, error) {
 	if controller.callImages != nil {
 		observed, err := controller.callImages.ObserveImage(ctx, App{
-			ID: request.AppID, AgentID: request.AgentID, Image: request.Image,
+			ID: request.AppID, AgentID: request.AgentID, Image: request.Image, observationService: request.Service,
 		})
 		if err != nil {
 			return nil, err
@@ -1157,7 +1176,13 @@ func (controller *Controller) callImageObserve(ctx context.Context, request imag
 	if strings.TrimSpace(request.Image) == "" {
 		return nil, errors.New(imageObserveRequiredMessage)
 	}
-	current, arch, err := controller.dockerImageInspect(ctx, controller.publishedImageRef(request))
+	var current, arch string
+	var err error
+	if request.Service != "" {
+		current, arch, err = controller.inspectComposeServiceImage(ctx, request)
+	} else {
+		current, arch, err = controller.dockerImageInspect(ctx, controller.publishedImageRef(request))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1172,6 +1197,56 @@ func (controller *Controller) callImageObserve(ctx context.Context, request imag
 	})
 }
 
+func (controller *Controller) inspectComposeServiceImage(ctx context.Context, request imageCallRequest) (string, string, error) {
+	if !validID(request.Service) {
+		return "", "", ErrUnknownService
+	}
+	dir, err := AppWorkDir(controller.executionWorkDirRoot(), request.AppID)
+	if err != nil {
+		return "", "", err
+	}
+	output, err := controller.runCommand(ctx, dir, "docker", "compose", "images", "--format=json", request.Service)
+	if err != nil {
+		return "", "", composeCallFailure("inspect", output, err)
+	}
+	var images []struct{ ID string }
+	if err := json.Unmarshal(composeJSONOutput(output), &images); err != nil {
+		return "", "", errors.New("compose service images response is invalid")
+	}
+	var imageID string
+	for _, image := range images {
+		hash, ok := strings.CutPrefix(image.ID, "sha256:")
+		if !ok || !sha256Hex(hash) || (imageID != "" && image.ID != imageID) {
+			return "", "", errors.New("compose service image is ambiguous")
+		}
+		imageID = image.ID
+	}
+	if imageID == "" {
+		return "", "", errors.New("compose service has no container image")
+	}
+	output, err = controller.runCommand(ctx, "", "docker", "image", "inspect", "--format", "{{json .}}", imageID)
+	if err != nil {
+		return "", "", sanitizeDockerError(err, emptyImageDigestMessage)
+	}
+	var inspected struct {
+		Architecture string
+		RepoDigests  []string
+	}
+	if err := json.Unmarshal(output, &inspected); err != nil {
+		return "", "", errors.New(emptyImageDigestMessage)
+	}
+	registry, repository := splitDockerRepository(request.Image)
+	for _, ref := range inspected.RepoDigests {
+		actualRegistry, actualRepository := splitDockerRepository(ref)
+		if actualRegistry == registry && actualRepository == repository {
+			if digest := imageDigestValue(ref); digest != "" {
+				return digest, normalizeDockerArch(inspected.Architecture), nil
+			}
+		}
+	}
+	return "", "", errors.New(emptyImageDigestMessage)
+}
+
 func publishedImagesFile(dir string) string {
 	return filepath.Join(filepath.Dir(dir), ".nre-published-images", filepath.Base(dir)+".json")
 }
@@ -1181,7 +1256,11 @@ func recordPublishedImages(dir string) error {
 	if err != nil {
 		return err
 	}
-	payload, err := json.Marshal(composeImageRefs(string(document)))
+	images := make(map[string]string)
+	for _, service := range composeServiceImages(string(document)) {
+		images[service.Name] = service.Image
+	}
+	payload, err := json.Marshal(images)
 	if err != nil {
 		return err
 	}
@@ -1189,7 +1268,44 @@ func recordPublishedImages(dir string) error {
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(file, payload, 0o600)
+	temporary, err := os.CreateTemp(filepath.Dir(file), ".images-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temporary.Name())
+	_, writeErr := temporary.Write(payload)
+	if err := errors.Join(writeErr, temporary.Close()); err != nil {
+		return err
+	}
+	return os.Rename(temporary.Name(), file)
+}
+
+func preserveUnselectedPublishedPins(dir, compose string, selected []string) string {
+	var pins map[string]string
+	document, err := os.ReadFile(publishedImagesFile(dir))
+	if err != nil {
+		return compose
+	}
+	if json.Unmarshal(document, &pins) != nil {
+		var legacy []string
+		if json.Unmarshal(document, &legacy) != nil {
+			return compose
+		}
+		pins = make(map[string]string)
+		for _, service := range composeServiceImages(compose) {
+			pins[service.Name] = publishedRefForImage(legacy, service.Image)
+		}
+	}
+	retained := make(map[string]string)
+	for _, service := range composeServiceImages(compose) {
+		if slices.Contains(selected, service.Name) || imageRefName(service.Image) != imageRefName(pins[service.Name]) {
+			continue
+		}
+		if digest := imageDigestSuffix(pins[service.Name]); digest != "" {
+			retained[service.Name] = digest
+		}
+	}
+	return pinComposeImages(compose, retained)
 }
 
 func (controller *Controller) publishedImageRef(request imageCallRequest) string {
@@ -1205,14 +1321,32 @@ func (controller *Controller) publishedImageRef(request imageCallRequest) string
 	}
 	var images []string
 	if json.Unmarshal(document, &images) != nil {
-		return request.Image
-	}
-	for _, image := range images {
-		if imageRefName(image) == imageRefName(request.Image) && imageDigestSuffix(image) != "" {
-			return image
+		var published map[string]string
+		if json.Unmarshal(document, &published) != nil {
+			return request.Image
+		}
+		for _, image := range published {
+			images = append(images, image)
 		}
 	}
-	return request.Image
+	return publishedRefForImage(images, request.Image)
+}
+
+func publishedRefForImage(images []string, original string) string {
+	result := original
+	for _, image := range images {
+		if imageRefName(image) != imageRefName(original) {
+			continue
+		}
+		if result != original && result != image {
+			return original
+		}
+		result = image
+	}
+	if result != original && slices.Contains(images, original) {
+		return original
+	}
+	return result
 }
 
 func (controller *Controller) callFiles(ctx context.Context, payload []byte) ([]byte, error) {

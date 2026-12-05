@@ -2016,6 +2016,46 @@ func TestControllerCallImageObserveUsesPublishedComposeDigest(t *testing.T) {
 	}
 }
 
+func TestControllerCallImageObserveUsesContainerImageAfterTagMoves(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	const reference = "example/worker:latest"
+	imageID := "sha256:" + strings.Repeat("a", 64)
+	running := "sha256:" + strings.Repeat("b", 64)
+	latest := "sha256:" + strings.Repeat("c", 64)
+	runner := CommandRunnerFunc(func(_ context.Context, dir, name string, args ...string) ([]byte, error) {
+		if strings.Join(args, " ") == "compose images --format=json worker" {
+			if dir != filepath.Join(root, "media") {
+				t.Fatalf("inspected a different Compose project: %q", dir)
+			}
+			return json.Marshal([]map[string]string{{"ID": imageID}})
+		}
+		switch dockerObserveCommand(name, args) {
+		case "image-inspect":
+			if args[len(args)-1] != imageID {
+				t.Fatalf("inspected the mutable tag: %q", args)
+			}
+			return json.Marshal(map[string]any{"Architecture": "amd64", "RepoDigests": []string{"other/worker@" + latest, "example/worker@" + running}})
+		case "imagetools":
+			return []byte(latest), nil
+		default:
+			return nil, errors.New("unavailable")
+		}
+	})
+	controller := newCallController(t, root, runner, nil)
+	raw, err := controller.callImageObserve(context.Background(), imageCallRequest{AppID: "media", Service: "worker", Image: reference})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var observed map[string]string
+	if err := json.Unmarshal(raw, &observed); err != nil {
+		t.Fatal(err)
+	}
+	if digestCore(observed["current_digest"]) != running || digestCore(observed["latest_digest"]) != latest {
+		t.Fatalf("running digest lost after tag moved: %s", raw)
+	}
+}
+
 func TestControllerCallImageObserveComparesRepoDigestWithRegistryManifest(t *testing.T) {
 	t.Parallel()
 	index := "sha256:" + strings.Repeat("a", 64)

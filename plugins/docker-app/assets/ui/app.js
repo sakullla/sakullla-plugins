@@ -1274,12 +1274,12 @@ const copyIconButton = (value, label, className = "ui-btn ui-btn--ghost ui-btn--
 
 const postAppAction = async (app, action, body = {}) => {
   const path = `api/apps/${encodeURIComponent(app.id)}/${action}`;
-  const updateImages = action === "update" && body.services?.length > 0;
+  const updateImages = action === "rollback" || (action === "update" && body.services?.length > 0);
   let payload = await sendPluginJSON(updateImages ? `${path}?async=1` : path, body);
   if (updateImages && payload.update_job) {
     const statusPath = `${path}?job=${encodeURIComponent(payload.update_job)}`;
     const deadline = Date.now() + 210_000;
-    showStatus(`正在更新应用 ${app.id} 的镜像…`, false);
+    showStatus(action === "rollback" ? `正在回滚应用 ${app.id} 的镜像…` : `正在更新应用 ${app.id} 的镜像…`, false);
     while (payload.update_job && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 1500));
       try {
@@ -2089,7 +2089,9 @@ const runAppAction = async (app, action) => {
     reportActionResult(await postAppAction(app, action.id), `${target}：${messages[action.id] || "已执行操作。"}`);
   } catch (error) {
     // This is the plugin's existing public, server-authoritative deletion stage.
-    const partial = error.message.startsWith("入口规则已按宿主结果删除") || error.message.startsWith("Docker 操作已完成，但应用状态保存失败");
+    const partial = error.message.startsWith("入口规则已按宿主结果删除") ||
+      error.message.startsWith("Docker 操作已完成，但应用状态保存失败") ||
+      error.message.startsWith("已更新部分服务");
     showStatus(`${target}：${error.message}`, true, partial ? "partial" : "failed");
   } finally {
     setBusy(false);

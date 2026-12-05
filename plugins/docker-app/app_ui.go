@@ -677,7 +677,7 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		writeAppJSON(writer, http.StatusNotFound, appAPIResponse{Error: "app is unknown"})
 		return
 	}
-	if action == "update" && request.URL.Query().Get("job") != "" {
+	if (action == "update" || action == "rollback") && request.URL.Query().Get("job") != "" {
 		controller.serveImageUpdateStatus(writer, appID, request.URL.Query().Get("job"))
 		return
 	}
@@ -801,16 +801,13 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 			return
 		}
 	case "rollback":
-		if err := controller.uiRollout.Rollback(request.Context(), app); err != nil {
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "rollback")})
-			return
+		if request.URL.Query().Get("async") == "1" {
+			controller.startImageOperation(writer, request, app, func(ctx context.Context, response *imageUpdateResponse) {
+				controller.applyAppRollback(ctx, response, app)
+			})
+		} else {
+			controller.applyAppRollback(request.Context(), writer, app)
 		}
-		if err := controller.setAppRunning(request.Context(), appID, true); err != nil {
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "persist")})
-			return
-		}
-		controller.publishHTTPBackendOffers(request.Context())
-		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(request.Context(), app.AgentID))
 	case "http-rule":
 		body, err := decodeAppWrite(request)
 		if err != nil {
@@ -1009,6 +1006,9 @@ func (controller *Controller) applyManualServiceUpdate(ctx context.Context, writ
 		}
 		serviceTags[name] = tag
 	}
+	if isBackgroundImageUpdate(ctx) {
+		ctx = withImageUpdateServices(ctx, selectedImageUpdateServices(serviceTags))
+	}
 	nextCompose := rewriteComposeServiceTags(updated.Compose, serviceTags)
 	composeChanged := nextCompose != updated.Compose
 	policyChanged := !mapsEqualString(updated.ImageLocks, app.ImageLocks) || !ignoredUpdatesEqual(updated.IgnoredUpdates, app.IgnoredUpdates)
@@ -1016,6 +1016,12 @@ func (controller *Controller) applyManualServiceUpdate(ctx context.Context, writ
 	if digestRequested {
 		unlock := controller.lockImageUpdate(app.ID)
 		defer unlock()
+		if isBackgroundImageUpdate(ctx) {
+			if err := controller.reconcileAppUpdate(ctx, app.ID); err != nil {
+				writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "update")})
+				return err
+			}
+		}
 		// Keep the selected digest cached while invalidating observations that
 		// started before this update. They must not overwrite the confirmation.
 		controller.mu.Lock()
@@ -1031,7 +1037,7 @@ func (controller *Controller) applyManualServiceUpdate(ctx context.Context, writ
 			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "update")})
 			return err
 		}
-		current, latest, known := controller.cachedServiceDigest(app.ID, app.Image)
+		current, latest, known := controller.cachedServiceDigest(app.ID, observedAppImage(app))
 		if known && current == latest {
 			digestRequested = false
 		}
@@ -1149,6 +1155,27 @@ func (controller *Controller) applyManualServiceUpdate(ctx context.Context, writ
 	return nil
 }
 
+func (controller *Controller) applyAppRollback(ctx context.Context, writer http.ResponseWriter, app App) {
+	rollout := controller.uiRollout
+	if isBackgroundImageUpdate(ctx) {
+		unlock := controller.lockImageUpdate(app.ID)
+		defer unlock()
+		controller.pinComposeSaveObservation(app.ID)
+		defer controller.allowImageObservation(app.ID)
+		rollout.LeaseDuration = max(rollout.leaseDuration(), imageUpdateTimeout+time.Minute)
+	}
+	if err := rollout.Rollback(ctx, app); err != nil {
+		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "rollback")})
+		return
+	}
+	if err := controller.setAppRunning(ctx, app.ID, true); err != nil {
+		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "persist")})
+		return
+	}
+	controller.publishHTTPBackendOffers(ctx)
+	controller.writeImageUpdateSuccess(ctx, writer, app.AgentID)
+}
+
 func (controller *Controller) writeImageUpdateSuccess(ctx context.Context, writer http.ResponseWriter, agentID string) {
 	if isBackgroundImageUpdate(ctx) {
 		writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true})
@@ -1197,6 +1224,11 @@ func (controller *Controller) reconcileAppUpdate(ctx context.Context, appID stri
 	}
 	if record.Value.Lease != "" && record.Value.LeaseUntil.After(controller.uiRollout.now()) {
 		return ErrReconcilePending
+	}
+	if app, ok := controller.appByID(appID); ok {
+		if service := controller.uiRollout.composeRecoveryService(app, record.Value); service != "" {
+			return controller.uiRollout.recoverComposeDeployment(ctx, app, record, service)
+		}
 	}
 	return controller.uiRollout.Reconcile(ctx, appID)
 }
@@ -1514,12 +1546,15 @@ func (controller *Controller) publishHTTPBackendOffers(ctx context.Context) {
 func (controller *Controller) appViewFor(ctx context.Context, app App, listed []HostHTTPRule, refreshTags, refreshDigests bool) appView {
 	running := controller.appIsRunning(app.ID)
 	latest := controller.cachedLatestDigest(app)
-	controller.scheduleImageObservation(app)
 	var deployment Deployment
 	if controller.uiRollout.Store != nil {
 		if record, ok, err := controller.uiRollout.Store.Load(ctx, app.ID); err == nil && ok {
 			deployment = record.Value
 		}
+	}
+	recovering := controller.scheduleComposeRecovery(app, deployment)
+	if !recovering {
+		controller.scheduleImageObservation(app)
 	}
 	observationCtx := ctx
 	if refreshDigests {
@@ -1531,7 +1566,7 @@ func (controller *Controller) appViewFor(ctx context.Context, app App, listed []
 	}
 	view := projectAppView(app, running, deployment, latest, controller.tagsForApp(observationCtx, app, refreshTags), controller.serviceDigestAvailability(observationCtx, app, deployment, refreshDigests))
 	controller.mu.Lock()
-	view.ImageChecking = controller.imageRefresh[app.ID]
+	view.ImageChecking = recovering || controller.imageRefresh[app.ID]
 	controller.mu.Unlock()
 	ports := view.Ports
 	if len(ports) == 0 {
@@ -1618,8 +1653,11 @@ func (controller *Controller) tagsForApp(ctx context.Context, app App, refresh b
 		if err != nil {
 			if ctx.Err() == nil {
 				controller.storeImageTagFailure(app.ID, service.Image)
+				failed = true
 			}
-			result[service.Name] = serviceTagListing{Failed: true}
+			if failed {
+				result[service.Name] = serviceTagListing{Failed: true}
+			}
 			continue
 		}
 		if listed == nil {
@@ -1637,52 +1675,61 @@ func (controller *Controller) serviceDigestAvailability(ctx context.Context, app
 		return nil
 	}
 	result := make(map[string]serviceDigestState, len(images))
+	primary := observedAppImage(app)
 	for _, service := range images {
 		if _, _, ok := ParseSemverTag(service.Image); ok {
 			continue
 		}
-		current, latest, ok := controller.cachedServiceDigest(app.ID, service.Image)
+		current, latest, ok := controller.cachedServiceDigest(app.ID, service)
+		failed := false
 		if !ok && refresh && controller.uiImageObserver != nil {
-			observed, err := controller.uiImageObserver.ObserveImage(ctx, App{ID: app.ID, AgentID: app.AgentID, Image: service.Image})
+			observed, err := controller.uiImageObserver.ObserveImage(ctx, appForImageObservation(app, service))
 			if err != nil {
-				result[service.Name] = serviceDigestState{Failed: true}
-				continue
+				failed = ctx.Err() == nil
+			} else {
+				current, latest = observed.CurrentDigest, observed.LatestDigest
+				controller.storeServiceDigest(app.ID, service, current, latest)
+				ok = current != "" && latest != ""
 			}
-			current, latest = observed.CurrentDigest, observed.LatestDigest
-			controller.storeServiceDigest(app.ID, service.Image, current, latest)
-			ok = current != "" && latest != ""
 		}
-		if service.Image == app.Image {
+		if service == primary && (deployment.Image == "" || deployment.Image == service.Image) &&
+			(deployment.Service == "" || deployment.Service == service.Name) {
 			// A fresh node observation takes precedence over deployment history,
 			// which can describe a digest no longer used by this application.
 			if ok {
-				result[service.Name] = serviceDigestState{Available: current != latest, Current: current == latest, Latest: latest}
+				result[service.Name] = serviceDigestState{Available: current != latest, Current: current == latest, Latest: latest, Running: current}
 				continue
 			}
 			appLatest := controller.cachedLatestDigest(app)
 			if appLatest == "" {
 				appLatest = latest
 			}
-			if appImageUpdateAvailable(deployment, appLatest) {
-				result[service.Name] = serviceDigestState{Available: true, Latest: appLatest}
+			if deployment.Phase == PhaseActive && appImageUpdateAvailable(deployment, appLatest) {
+				if deployment.AvailableDigest != "" {
+					appLatest = deployment.AvailableDigest
+				}
+				result[service.Name] = serviceDigestState{Available: true, Latest: appLatest, Running: deployment.ImageDigest}
 				continue
 			}
-			if ok && current != "" && latest != "" && current == latest {
-				result[service.Name] = serviceDigestState{Current: true, Latest: latest}
-			} else if deployment.ImageDigest != "" && (appLatest == "" || deployment.ImageDigest == appLatest) {
-				result[service.Name] = serviceDigestState{Current: true, Latest: appLatest}
+			if appLatest != "" && deployment.ImageDigest == appLatest {
+				result[service.Name] = serviceDigestState{Current: true, Latest: appLatest, Running: deployment.ImageDigest}
+			} else if failed {
+				result[service.Name] = serviceDigestState{Failed: true}
 			}
 			continue
 		}
 		if !ok {
+			if failed {
+				result[service.Name] = serviceDigestState{Failed: true}
+			}
 			continue
 		}
 		if current != "" && latest != "" && current != latest {
-			result[service.Name] = serviceDigestState{Available: true, Latest: latest}
+			result[service.Name] = serviceDigestState{Available: true, Latest: latest, Running: current}
 			continue
 		}
 		if current != "" && latest != "" {
-			result[service.Name] = serviceDigestState{Current: true, Latest: latest}
+			result[service.Name] = serviceDigestState{Current: true, Latest: latest, Running: current}
 		}
 	}
 	return result
@@ -1700,15 +1747,18 @@ func (controller *Controller) rememberFloatingDigest(ctx context.Context, app Ap
 		if _, _, semver := ParseSemverTag(service.Image); semver {
 			continue
 		}
-		app.Image = service.Image
-		current, latest, cached := controller.cachedServiceDigest(app.ID, service.Image)
+		app.Image, app.observationService = service.Image, service.Name
+		current, latest, cached := controller.cachedServiceDigest(app.ID, service)
 		if !cached && controller.uiImageObserver != nil {
-			if observed, err := controller.uiImageObserver.ObserveImage(ctx, App{ID: app.ID, AgentID: app.AgentID, Image: service.Image}); err == nil {
+			if observed, err := controller.uiImageObserver.ObserveImage(ctx, appForImageObservation(app, service)); err == nil {
 				current, latest = observed.CurrentDigest, observed.LatestDigest
-				controller.storeServiceDigest(app.ID, service.Image, current, latest)
+				controller.storeServiceDigest(app.ID, service, current, latest)
 			}
 		}
-		if current == "" || latest == "" || current == latest {
+		if current == latest && current != "" {
+			return app, nil
+		}
+		if (current == "" || latest == "") && !isBackgroundImageUpdate(ctx) {
 			return app, nil
 		}
 		// Manual confirmation must retain the observed candidate even when an
@@ -1724,7 +1774,15 @@ func (controller *Controller) rememberFloatingDigest(ctx context.Context, app Ap
 		if rolloutBusy(record.Value, existed, rollout.now()) {
 			return app, ErrReconcilePending
 		}
-		if existed && record.Value.Image != app.Image && record.Value.ImageDigest != "" {
+		if current == "" || latest == "" {
+			if !existed || record.Value.Image != service.Image || record.Value.ImageDigest == "" || record.Value.AvailableDigest == "" ||
+				(record.Value.Service != service.Name && (record.Value.Service != "" || hasSharedImageReference(app, service))) {
+				return app, errImageCandidateUnavailable
+			}
+			current, latest = record.Value.ImageDigest, record.Value.AvailableDigest
+			controller.storeServiceDigest(app.ID, service, current, latest)
+		}
+		if !isBackgroundImageUpdate(ctx) && existed && record.Value.Image != app.Image && record.Value.ImageDigest != "" {
 			// The prior revision may belong to another Compose service. Keep its
 			// image/digest pair intact for rollback while publishing this candidate.
 			current = record.Value.ImageDigest
@@ -1743,11 +1801,11 @@ func (controller *Controller) markFloatingDigestPublished(app App, serviceTags m
 		if _, _, semver := ParseSemverTag(service.Image); semver {
 			continue
 		}
-		_, latest, cached := controller.cachedServiceDigest(app.ID, service.Image)
+		_, latest, cached := controller.cachedServiceDigest(app.ID, service)
 		if !cached || latest == "" {
 			continue
 		}
-		controller.storeServiceDigest(app.ID, service.Image, latest, latest)
+		controller.storeServiceDigest(app.ID, service, latest, latest)
 	}
 }
 
@@ -1756,6 +1814,31 @@ func appServiceImages(app App) []ServiceImage {
 		return app.ServiceImages
 	}
 	return composeServiceImages(app.Compose)
+}
+
+func appForImageObservation(app App, service ServiceImage) App {
+	return App{ID: app.ID, AgentID: app.AgentID, Image: service.Image, observationService: service.Name}
+}
+
+func observedAppImage(app App) ServiceImage {
+	if app.observationService != "" {
+		return ServiceImage{Name: app.observationService, Image: app.Image}
+	}
+	for _, service := range appServiceImages(app) {
+		if service.Image == app.Image {
+			return service
+		}
+	}
+	return ServiceImage{Image: app.Image}
+}
+
+func hasSharedImageReference(app App, selected ServiceImage) bool {
+	for _, service := range appServiceImages(app) {
+		if service.Name != selected.Name && service.Image == selected.Image {
+			return true
+		}
+	}
+	return false
 }
 
 func tagsByServiceName(app App, listed map[string][]string) map[string][]string {
@@ -1812,6 +1895,13 @@ func (controller *Controller) listAppImageTags(ctx context.Context, app App) (li
 	listed = map[string][]string{}
 	entries = map[string][]ImageTagEntry{}
 	seen := map[string]struct{}{}
+	type tagResult struct {
+		image   string
+		tags    []string
+		details []ImageTagEntry
+		err     error
+	}
+	results := make([]tagResult, 0, len(images))
 	for _, service := range images {
 		image := strings.TrimSpace(service.Image)
 		if image == "" {
@@ -1821,24 +1911,38 @@ func (controller *Controller) listAppImageTags(ctx context.Context, app App) (li
 			continue
 		}
 		seen[image] = struct{}{}
-		var (
-			tags    []string
-			details []ImageTagEntry
-			err     error
-		)
-		if entryLister != nil {
-			details, err = entryLister.ListImageTagEntries(ctx, App{ID: app.ID, AgentID: app.AgentID, Image: image})
-			tags = imageTagNames(details)
-		} else {
-			tags, err = lister.ListImageTags(ctx, App{ID: app.ID, AgentID: app.AgentID, Image: image})
-			details = imageTagEntriesFromNames(tags)
-		}
-		if err != nil {
-			failed = append(failed, image)
+		results = append(results, tagResult{image: image})
+	}
+	var checks sync.WaitGroup
+	workers := min(len(results), 3)
+	for worker := range workers {
+		checks.Go(func() {
+			for index := worker; index < len(results) && ctx.Err() == nil; index += workers {
+				result := &results[index]
+				subject := App{ID: app.ID, AgentID: app.AgentID, Image: result.image}
+				if entryLister != nil {
+					result.details, result.err = entryLister.ListImageTagEntries(ctx, subject)
+					result.tags = imageTagNames(result.details)
+				} else {
+					result.tags, result.err = lister.ListImageTags(ctx, subject)
+					result.details = imageTagEntriesFromNames(result.tags)
+				}
+				if result.err == nil && result.tags == nil {
+					result.tags = []string{}
+				}
+			}
+		})
+	}
+	checks.Wait()
+	for _, result := range results {
+		if result.err != nil {
+			failed = append(failed, result.image)
 			continue
 		}
-		listed[image] = append([]string(nil), tags...)
-		entries[image] = append([]ImageTagEntry(nil), details...)
+		if result.tags != nil {
+			listed[result.image] = result.tags
+			entries[result.image] = result.details
+		}
 	}
 	return listed, entries, failed
 }
@@ -1922,28 +2026,28 @@ func (controller *Controller) storeImageTagFailure(appID, image string) {
 	controller.imageCache[appID] = cached
 }
 
-func (controller *Controller) cachedServiceDigest(appID, image string) (current, latest string, ok bool) {
+func (controller *Controller) cachedServiceDigest(appID string, service ServiceImage) (current, latest string, ok bool) {
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
 	cached, cachedOK := controller.imageCache[appID]
-	if !cachedOK || cached.DigestsByImage == nil || imageObservationExpired(cached.ObservedAt) {
+	if !cachedOK || imageObservationExpired(cached.ObservedAt) {
 		return "", "", false
 	}
-	digest, ok := cached.DigestsByImage[image]
+	digest, ok := cached.DigestsByService[service]
 	if !ok || digest.Current == "" || digest.Latest == "" {
 		return "", "", false
 	}
 	return digest.Current, digest.Latest, true
 }
 
-func (controller *Controller) storeServiceDigest(appID, image, current, latest string) {
+func (controller *Controller) storeServiceDigest(appID string, service ServiceImage, current, latest string) {
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
 	cached := controller.imageCache[appID]
-	if cached.DigestsByImage == nil {
-		cached.DigestsByImage = map[string]cachedImageDigest{}
+	if cached.DigestsByService == nil {
+		cached.DigestsByService = map[ServiceImage]cachedImageDigest{}
 	}
-	cached.DigestsByImage[image] = cachedImageDigest{Current: current, Latest: latest}
+	cached.DigestsByService[service] = cachedImageDigest{Current: current, Latest: latest}
 	if cached.ObservedAt.IsZero() {
 		cached.ObservedAt = time.Now()
 	}
@@ -2011,7 +2115,7 @@ func (controller *Controller) observeImageInBackground(app App, token, epoch uin
 		listed        map[string][]string
 		listedEntries map[string][]ImageTagEntry
 		failed        []string
-		extraDigests  map[string]cachedImageDigest
+		extraDigests  map[ServiceImage]cachedImageDigest
 		checks        sync.WaitGroup
 	)
 	checks.Go(func() {
@@ -2050,15 +2154,10 @@ func (controller *Controller) observeImageInBackground(app App, token, epoch uin
 		cached.Image = live.Image
 		cached.LatestDigest = observed.LatestDigest
 		cached.ObservedAt = time.Now()
-		if cached.DigestsByImage == nil {
-			cached.DigestsByImage = map[string]cachedImageDigest{}
-		}
 		if observeOK && (observed.CurrentDigest != "" || observed.LatestDigest != "") {
-			cached.DigestsByImage[live.Image] = cachedImageDigest{Current: observed.CurrentDigest, Latest: observed.LatestDigest}
+			extraDigests[observedAppImage(live)] = cachedImageDigest{Current: observed.CurrentDigest, Latest: observed.LatestDigest}
 		}
-		for image, digest := range extraDigests {
-			cached.DigestsByImage[image] = digest
-		}
+		cached.DigestsByService = extraDigests
 		if listed != nil || len(failed) > 0 {
 			if cached.TagsByImage == nil {
 				cached.TagsByImage = map[string][]string{}
@@ -2131,27 +2230,21 @@ func (controller *Controller) resolveFloatingReleaseDigests(ctx context.Context,
 	return entries
 }
 
-func (controller *Controller) observeFloatingServiceDigests(ctx context.Context, app App) map[string]cachedImageDigest {
-	if controller.uiImageObserver == nil {
-		return nil
-	}
-	result := map[string]cachedImageDigest{}
+func (controller *Controller) observeFloatingServiceDigests(ctx context.Context, app App) map[ServiceImage]cachedImageDigest {
+	result := map[ServiceImage]cachedImageDigest{}
+	primary := observedAppImage(app)
 	for _, service := range appServiceImages(app) {
-		image := strings.TrimSpace(service.Image)
-		if image == "" || image == app.Image {
+		if service.Image == "" || service == primary {
 			continue
 		}
-		if _, _, ok := ParseSemverTag(image); ok {
+		if _, _, ok := ParseSemverTag(service.Image); ok {
 			continue
 		}
-		observed, err := controller.uiImageObserver.ObserveImage(ctx, App{ID: app.ID, AgentID: app.AgentID, Image: image})
+		observed, err := controller.uiImageObserver.ObserveImage(ctx, appForImageObservation(app, service))
 		if err != nil || (observed.CurrentDigest == "" && observed.LatestDigest == "") {
 			continue
 		}
-		result[image] = cachedImageDigest{Current: observed.CurrentDigest, Latest: observed.LatestDigest}
-	}
-	if len(result) == 0 {
-		return nil
+		result[service] = cachedImageDigest{Current: observed.CurrentDigest, Latest: observed.LatestDigest}
 	}
 	return result
 }
@@ -2623,6 +2716,8 @@ func writeAppJSON(writer http.ResponseWriter, status int, payload appAPIResponse
 
 func appStatus(err error) int {
 	switch {
+	case errors.Is(err, errImageCandidateUnavailable), errors.Is(err, ErrReconcilePending):
+		return http.StatusConflict
 	case errors.Is(err, ErrUnauthorized):
 		return http.StatusForbidden
 	case errors.Is(err, ErrDeleteUnconfirmed), errors.Is(err, ErrEmptyIngressDomain), errors.Is(err, ErrEmptyHTTPRuleRef), errors.Is(err, ErrUnknownHTTPRule), errors.Is(err, ErrInvalidCompose), errors.Is(err, ErrMissingComposeImage), errors.Is(err, ErrMissingComposeVariable), errors.Is(err, ErrNoPublishedPort), errors.Is(err, ErrUnknownService), errors.Is(err, ErrInvalidPreview), errors.Is(err, errWorkspaceFilePath), errors.Is(err, ErrBackupRecordInvalid):
@@ -2666,6 +2761,10 @@ func publicAppError(err error) string {
 		return ErrInvalidPreview.Error()
 	case errors.Is(err, ErrBackupDestinationUnconfigured):
 		return "备份目的地未配置，请先在备份设置中配置 S3 或开启节点目的地"
+	case errors.Is(err, errImageCandidateUnavailable):
+		return errImageCandidateUnavailable.Error()
+	case errors.Is(err, ErrReconcilePending):
+		return "应用的发布记录正在恢复，请刷新详情查看进度"
 	case errors.Is(err, ErrBackupNodeDisabled):
 		return "节点备份目的地未开启"
 	case errors.Is(err, ErrBackupRunBusy):

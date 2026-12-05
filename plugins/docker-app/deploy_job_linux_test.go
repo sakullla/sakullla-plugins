@@ -18,7 +18,7 @@ func TestAgentDeployStartsProxyInInheritedProcessGroup(t *testing.T) {
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	t.Setenv("NRE_PLUGIN_DOCKER_PROXY_ENDPOINT", "unix:/run/nre-plugin/docker-proxy.sock")
 	var output bytes.Buffer
-	wait, _, err := defaultDeployStarter(dir, &output)
+	wait, _, err := defaultDeployStarter(dir, &output, "compose", "up", "-d")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2795,7 +2795,7 @@ func TestAppUIManualDigestUpdateRepairsStaleDeployment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	controller.storeServiceDigest("media", "example/worker:latest", current, latest)
+	controller.storeServiceDigest("media", ServiceImage{Name: "web", Image: "example/worker:latest"}, current, latest)
 	detail := httptest.NewRecorder()
 	controller.ServeHTTP(detail, uiRequest(http.MethodGet, "/api/apps/media", ""))
 	view := decodeAppDetail(t, detail.Body.Bytes())
@@ -2929,8 +2929,8 @@ func TestAppUIManualDigestUpdateDiscardsInFlightObservation(t *testing.T) {
 	app := controller.Apps()[0]
 	controller.imageCache[app.ID] = cachedImageObservation{
 		Image: app.Image, ObservedAt: time.Now(),
-		DigestsByImage: map[string]cachedImageDigest{
-			"registry.example.test/worker:latest": {Current: current, Latest: latest},
+		DigestsByService: map[ServiceImage]cachedImageDigest{
+			{Name: "worker", Image: "registry.example.test/worker:latest"}: {Current: current, Latest: latest},
 		},
 	}
 	controller.imageRefresh[app.ID] = true
@@ -2959,7 +2959,7 @@ func TestAppUIManualDigestUpdateDiscardsInFlightObservation(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("background observation did not finish")
 	}
-	gotCurrent, gotLatest, ok := controller.cachedServiceDigest(app.ID, "registry.example.test/worker:latest")
+	gotCurrent, gotLatest, ok := controller.cachedServiceDigest(app.ID, ServiceImage{Name: "worker", Image: "registry.example.test/worker:latest"})
 	if !ok || gotCurrent != latest || gotLatest != latest {
 		t.Fatalf("stale observation overwrote published digest: current=%q latest=%q cached=%v", gotCurrent, gotLatest, ok)
 	}
