@@ -2,7 +2,9 @@ package dockerapp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1396,6 +1398,15 @@ func (controller *Controller) serveAppFiles(writer http.ResponseWriter, request 
 			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "文件超过 1MiB 上限"})
 			return
 		}
+		if len(body.Content) > WorkspaceTransferChunkBytes {
+			result, err := controller.writeAppFileTextChunked(request.Context(), app, filePath, []byte(body.Content))
+			if err != nil {
+				writeAppJSON(writer, filesStatus(err), appAPIResponse{Error: publicAppActionError(filesCallError(err), "files")})
+				return
+			}
+			writeAppJSON(writer, http.StatusOK, projectAppFilesResponse(result))
+			return
+		}
 		payload["content"] = body.Content
 	case "rename":
 		targetPath := strings.TrimSpace(body.Target)
@@ -1477,7 +1488,120 @@ func (controller *Controller) serveAppFiles(writer http.ResponseWriter, request 
 		writeAppJSON(writer, filesStatus(err), appAPIResponse{Error: publicAppActionError(filesCallError(err), "files")})
 		return
 	}
+	if action == "read" {
+		if err := controller.reassembleAppFileTextChunked(request.Context(), app, filePath, result); err != nil {
+			writeAppJSON(writer, filesStatus(err), appAPIResponse{Error: publicAppActionError(filesCallError(err), "files")})
+			return
+		}
+	}
 	writeAppJSON(writer, http.StatusOK, projectAppFilesResponse(result))
+}
+
+func (controller *Controller) writeAppFileTextChunked(ctx context.Context, app App, filePath string, content []byte) (map[string]any, error) {
+	var initResp struct {
+		Accepted  bool   `json:"accepted"`
+		UploadID  string `json:"upload_id"`
+		ChunkSize int    `json:"chunk_size"`
+	}
+	if err := controller.uiFiles.Files(ctx, app, map[string]any{
+		"action": "upload-init",
+		"path":   filePath,
+		"size":   int64(len(content)),
+	}, &initResp); err != nil {
+		return nil, err
+	}
+	uploadID := strings.TrimSpace(initResp.UploadID)
+	if !initResp.Accepted || !validWorkspaceUploadID(uploadID) {
+		return nil, ErrTypedHandlesUnavailable
+	}
+	chunkSize := initResp.ChunkSize
+	if chunkSize <= 0 || chunkSize > WorkspaceTransferChunkBytes {
+		chunkSize = WorkspaceTransferChunkBytes
+	}
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = controller.uiFiles.Files(abortCtx, app, map[string]any{
+			"action":    "upload-abort",
+			"path":      filePath,
+			"upload_id": uploadID,
+		}, nil)
+	}()
+	for offset := 0; offset < len(content); offset += chunkSize {
+		end := min(offset+chunkSize, len(content))
+		if err := controller.uiFiles.Files(ctx, app, map[string]any{
+			"action":    "upload-chunk",
+			"path":      filePath,
+			"upload_id": uploadID,
+			"offset":    int64(offset),
+			"data":      base64.StdEncoding.EncodeToString(content[offset:end]),
+		}, nil); err != nil {
+			return nil, err
+		}
+	}
+	sum := sha256.Sum256(content)
+	var commitResult map[string]any
+	if err := controller.uiFiles.Files(ctx, app, map[string]any{
+		"action":    "upload-commit",
+		"path":      filePath,
+		"upload_id": uploadID,
+		"size":      int64(len(content)),
+		"sha256":    hex.EncodeToString(sum[:]),
+	}, &commitResult); err != nil {
+		return nil, err
+	}
+	committed = true
+	return commitResult, nil
+}
+
+func (controller *Controller) reassembleAppFileTextChunked(ctx context.Context, app App, filePath string, result map[string]any) error {
+	if result == nil {
+		return nil
+	}
+	chunked, _ := result["chunked"].(bool)
+	if !chunked {
+		return nil
+	}
+	delete(result, "chunked")
+	if binary, _ := result["binary"].(bool); binary {
+		return nil
+	}
+	if tooLarge, _ := result["too_large"].(bool); tooLarge {
+		return nil
+	}
+	data, totalSize, modTime, tooLarge, err := readWorkspaceTextViaChunks(func(offset int64, limit int) (workspaceReadChunkResult, error) {
+		var chunk workspaceReadChunkResult
+		callErr := controller.uiFiles.Files(ctx, app, map[string]any{
+			"action": "read-chunk",
+			"path":   filePath,
+			"offset": offset,
+			"limit":  limit,
+		}, &chunk)
+		return chunk, callErr
+	})
+	if err != nil {
+		return err
+	}
+	result["size"] = totalSize
+	if modTime != "" {
+		result["mod_time"] = modTime
+	}
+	if tooLarge {
+		result["too_large"] = true
+		delete(result, "content")
+		return nil
+	}
+	if isBinaryWorkspaceContent(data) {
+		result["binary"] = true
+		delete(result, "content")
+		return nil
+	}
+	result["content"] = string(data)
+	return nil
 }
 
 func (controller *Controller) serveAppFilesDownload(writer http.ResponseWriter, request *http.Request, app App) {
@@ -1583,7 +1707,7 @@ func workspaceContentDisposition(filename string) string {
 
 func rejectedWorkspaceAPIPath(filePath string) bool {
 	trimmed := strings.TrimSpace(filePath)
-	if trimmed == "" || strings.Contains(trimmed, "..") {
+	if trimmed == "" {
 		return true
 	}
 	_, err := normalizeWorkspaceRelativePath(trimmed)
@@ -2777,7 +2901,10 @@ func parseAppAPIPath(path string) (appID, action string, ok bool) {
 }
 
 func decodeAppFiles(request *http.Request) (appFilesRequest, error) {
-	decoder := json.NewDecoder(http.MaxBytesReader(nil, request.Body, MaxWorkspaceTextBytes+(64<<10)))
+	// Allow up to 6x JSON escaping headroom for valid <=1MiB UTF-8 text payloads
+	// (e.g. heavy newlines/quotes/control chars); serveAppFiles enforces the
+	// exact decoded byte limit immediately after JSON decoding.
+	decoder := json.NewDecoder(http.MaxBytesReader(nil, request.Body, (6*MaxWorkspaceTextBytes)+(64<<10)))
 	decoder.DisallowUnknownFields()
 	var body appFilesRequest
 	if err := decoder.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
@@ -3941,7 +4068,7 @@ func publicAppActionError(err error, action string) string {
 	if errors.Is(err, ErrHTTPRuleListFailed) {
 		return appendPublicCause("HTTP 规则列表对账失败，请刷新页面后重试", err)
 	}
-	if action == "files" {
+	if action == "files" || action == "files/download" {
 		if msg := filesPublicMessage(err); msg != "" {
 			return msg
 		}
@@ -3987,7 +4114,7 @@ func publicAppActionError(err error, action string) string {
 		staged = "HTTP 规则列表对账失败，请刷新页面后重试"
 	case "logs":
 		staged = "读取 Docker Compose 日志失败，请检查服务名和目标 Agent 状态"
-	case "files":
+	case "files", "files/download":
 		staged = "工作区文件操作失败，请检查相对路径和目标 Agent 状态"
 	case "disk-cleanup":
 		staged = "清理节点磁盘失败，请检查目标 Agent 的 Docker 状态"

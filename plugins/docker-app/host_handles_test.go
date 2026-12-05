@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -484,6 +486,131 @@ func TestHostCapabilityRuntimeForwardsFilesRenameAndChunkedDataWithoutLocalEngin
 	}
 	if len(requests) != 3 {
 		t.Fatalf("plugin calls = %d want 3", len(requests))
+	}
+}
+
+func TestHostCapabilityRuntimeFiles1MiBTextReadWriteWithinPluginHostPayloadBudget(t *testing.T) {
+	t.Parallel()
+	agentRoot := t.TempDir()
+	agent := newCallController(t, agentRoot, unusedDockerRunner(t), nil)
+	var actions []string
+	client := hostCallFunc(func(ctx context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+		if len(call.Payload) > pluginsdk.PluginHostPayloadMaxBytes {
+			t.Fatalf("host request payload %d exceeds PluginHostPayloadMaxBytes %d", len(call.Payload), pluginsdk.PluginHostPayloadMaxBytes)
+		}
+		request := decodePluginCallRequest(t, call)
+		if request.Name != pluginCallFilesName {
+			t.Fatalf("unexpected plugin.call name %q", request.Name)
+		}
+		if len(request.Payload) > pluginsdk.PluginHostPayloadMaxBytes {
+			t.Fatalf("inner files request payload %d exceeds PluginHostPayloadMaxBytes %d", len(request.Payload), pluginsdk.PluginHostPayloadMaxBytes)
+		}
+		inner := decodePluginCallInner(t, request)
+		if action, _ := inner["action"].(string); action != "" {
+			actions = append(actions, action)
+		}
+		raw, err := agent.Call(ctx, "generation-1", request.Name, request.Payload)
+		if err != nil {
+			return err
+		}
+		if len(raw) > pluginsdk.PluginHostPayloadMaxBytes {
+			t.Fatalf("files response payload %d exceeds PluginHostPayloadMaxBytes %d (action=%v)", len(raw), pluginsdk.PluginHostPayloadMaxBytes, inner["action"])
+		}
+		var decoded any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			return err
+		}
+		return copyHostResult(decoded, target)
+	})
+
+	runtime := newHostCapabilityRuntime(client)
+	app := App{ID: "media", AgentID: "agent-1"}
+
+	// Build an exact 1 MiB multi-line UTF-8 text payload with newlines and quotes.
+	line := "service=\"web\" # 配置行\n"
+	var builder strings.Builder
+	for builder.Len()+len(line) <= MaxWorkspaceTextBytes {
+		builder.WriteString(line)
+	}
+	for builder.Len() < MaxWorkspaceTextBytes {
+		builder.WriteByte('a')
+	}
+	want := builder.String()
+	if len(want) != MaxWorkspaceTextBytes {
+		t.Fatalf("fixture len = %d want %d", len(want), MaxWorkspaceTextBytes)
+	}
+
+	var writeResult map[string]any
+	if err := runtime.Files(context.Background(), app, map[string]any{
+		"action": "write", "path": "large..config.yaml", "content": want,
+	}, &writeResult); err != nil {
+		t.Fatalf("1MiB text write err = %v", err)
+	}
+	if writeResult["accepted"] != true {
+		t.Fatalf("write result = %#v", writeResult)
+	}
+	workdir := filepath.Join(agentRoot, "media")
+	if leftovers := leftoverTempFiles(t, workdir); len(leftovers) != 0 {
+		t.Fatalf("1MiB write left temp files: %v", leftovers)
+	}
+	onDisk, err := os.ReadFile(filepath.Join(workdir, "large..config.yaml"))
+	if err != nil || string(onDisk) != want {
+		t.Fatalf("on-disk len=%d err=%v", len(onDisk), err)
+	}
+
+	var readResult map[string]any
+	if err := runtime.Files(context.Background(), app, map[string]any{
+		"action": "read", "path": "large..config.yaml",
+	}, &readResult); err != nil {
+		t.Fatalf("1MiB text read err = %v", err)
+	}
+	if readResult["content"] != want {
+		got, _ := readResult["content"].(string)
+		t.Fatalf("1MiB text read mismatch: len=%d want=%d", len(got), len(want))
+	}
+	if readResult["binary"] != false || readResult["too_large"] != false {
+		t.Fatalf("unexpected read metadata: binary=%v too_large=%v", readResult["binary"], readResult["too_large"])
+	}
+	if _, leaked := readResult["chunked"]; leaked {
+		t.Fatalf("internal chunked flag leaked into readResult: %#v", readResult)
+	}
+
+	// Verify chunked write cleans up temp file via upload-abort when a chunk fails.
+	failChunkCalls := 0
+	var aborted bool
+	abortClient := hostCallFunc(func(ctx context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+		request := decodePluginCallRequest(t, call)
+		inner := decodePluginCallInner(t, request)
+		switch inner["action"] {
+		case "upload-chunk":
+			failChunkCalls++
+			if failChunkCalls == 2 {
+				return errors.New("simulated chunk transport error")
+			}
+		case "upload-abort":
+			aborted = true
+		}
+		raw, err := agent.Call(ctx, "generation-1", request.Name, request.Payload)
+		if err != nil {
+			return err
+		}
+		var decoded any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			return err
+		}
+		return copyHostResult(decoded, target)
+	})
+	abortRuntime := newHostCapabilityRuntime(abortClient)
+	if err := abortRuntime.Files(context.Background(), app, map[string]any{
+		"action": "write", "path": "aborted.txt", "content": want,
+	}, nil); err == nil {
+		t.Fatal("expected mid-transfer chunk error")
+	}
+	if !aborted {
+		t.Fatal("failed chunked write did not invoke upload-abort")
+	}
+	if leftovers := leftoverTempFiles(t, workdir); len(leftovers) != 0 {
+		t.Fatalf("aborted chunked write left temp files: %v", leftovers)
 	}
 }
 

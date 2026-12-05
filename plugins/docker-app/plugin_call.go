@@ -1587,10 +1587,14 @@ func marshalWorkspaceRead(workdir, resolved string) ([]byte, error) {
 		"too_large": false,
 	}
 	if !binary {
-		if payload == nil {
-			payload = []byte{}
+		if size > WorkspaceTransferChunkBytes {
+			response["chunked"] = true
+		} else {
+			if payload == nil {
+				payload = []byte{}
+			}
+			response["content"] = payload
 		}
-		response["content"] = payload
 	}
 	return json.Marshal(response)
 }

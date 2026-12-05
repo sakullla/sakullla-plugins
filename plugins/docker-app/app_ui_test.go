@@ -5402,6 +5402,112 @@ func TestAppUIFilesRenameChunkedUploadAndStreamingDownload(t *testing.T) {
 	}
 }
 
+func TestAppUIFiles1MiBMultilineTextBudgetDotsAndDownloadActionError(t *testing.T) {
+	t.Parallel()
+	// 1. Segment-based rejectedWorkspaceAPIPath allows legitimate consecutive dots while rejecting ".." segments.
+	for _, allowed := range []string{"archive..v2.tar.gz", "dir/foo..bar.yaml", "./sub/file..1.txt"} {
+		if rejectedWorkspaceAPIPath(allowed) {
+			t.Fatalf("rejectedWorkspaceAPIPath falsely rejected legitimate filename %q", allowed)
+		}
+	}
+	for _, denied := range []string{"..", "../secret", "dir/../secret", "dir/..", `dir\..\secret`, "/abs/path"} {
+		if !rejectedWorkspaceAPIPath(denied) {
+			t.Fatalf("rejectedWorkspaceAPIPath allowed traversal path %q", denied)
+		}
+	}
+
+	// 2. publicAppActionError maps "files/download" cleanly (including when requireMutableAgent fails).
+	if got := publicAppActionError(ErrTypedHandlesUnavailable, "files/download"); !strings.Contains(got, "工作区文件操作失败") {
+		t.Fatalf("publicAppActionError(files/download) = %q, want Chinese files message", got)
+	}
+	offlineController := newUIControllerWithOptions(t, uiControllerOptions{
+		source: AgentEngineSourceFunc(func(context.Context, string) (AgentEngineReport, error) {
+			return AgentEngineReport{}, ErrTypedHandlesUnavailable
+		}),
+	})
+	offlineController.mu.Lock()
+	offlineController.apps = []App{{ID: "media", AgentID: "agent-1", Compose: "services:\n  web:\n    image: nginx:1.27\n"}}
+	offlineController.mu.Unlock()
+	unavailableDL := httptest.NewRecorder()
+	offlineController.ServeHTTP(unavailableDL, uiJSONRequest(http.MethodPost, "/api/apps/media/files/download", `{"path":"note.txt"}`))
+	if unavailableDL.Code != http.StatusServiceUnavailable || !strings.Contains(unavailableDL.Body.String(), "工作区文件操作失败") {
+		t.Fatalf("unavailable download status=%d body=%s", unavailableDL.Code, unavailableDL.Body.String())
+	}
+
+	// 3. Exact 1 MiB multi-line UTF-8 text write & read through HTTP + hostCapabilityRuntime with strict 1 MiB RPC budget.
+	agentRoot := t.TempDir()
+	agent := newCallController(t, agentRoot, unusedDockerRunner(t), nil)
+	client := hostCallFunc(func(ctx context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+		if len(call.Payload) > pluginsdk.PluginHostPayloadMaxBytes {
+			t.Fatalf("RPC request payload %d exceeds PluginHostPayloadMaxBytes %d", len(call.Payload), pluginsdk.PluginHostPayloadMaxBytes)
+		}
+		request := decodePluginCallRequest(t, call)
+		if len(request.Payload) > pluginsdk.PluginHostPayloadMaxBytes {
+			t.Fatalf("inner RPC request payload %d exceeds PluginHostPayloadMaxBytes %d", len(request.Payload), pluginsdk.PluginHostPayloadMaxBytes)
+		}
+		raw, err := agent.Call(ctx, "generation-1", request.Name, request.Payload)
+		if err != nil {
+			return err
+		}
+		if len(raw) > pluginsdk.PluginHostPayloadMaxBytes {
+			t.Fatalf("RPC response payload %d exceeds PluginHostPayloadMaxBytes %d", len(raw), pluginsdk.PluginHostPayloadMaxBytes)
+		}
+		var decoded any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			return err
+		}
+		return copyHostResult(decoded, target)
+	})
+	controller := newUIControllerWithOptions(t, uiControllerOptions{files: newHostCapabilityRuntime(client)})
+	if created := uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27\n"); created.Code != http.StatusOK {
+		t.Fatalf("deploy status=%d body=%s", created.Code, created.Body.String())
+	}
+
+	// Heavy newlines + quotes cause >128 KiB JSON escaping expansion (>1.15 MiB HTTP body for 1 MiB raw text).
+	chunkLine := "\"k\":\"v\"\n"
+	var builder strings.Builder
+	for builder.Len()+len(chunkLine) <= MaxWorkspaceTextBytes {
+		builder.WriteString(chunkLine)
+	}
+	for builder.Len() < MaxWorkspaceTextBytes {
+		builder.WriteByte('\n')
+	}
+	text1MiB := builder.String()
+	if len(text1MiB) != MaxWorkspaceTextBytes {
+		t.Fatalf("text1MiB len = %d want %d", len(text1MiB), MaxWorkspaceTextBytes)
+	}
+
+	writeReqBody, err := json.Marshal(map[string]any{
+		"action":  "write",
+		"path":    "archive..v2.yaml",
+		"content": text1MiB,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(writeReqBody) <= MaxWorkspaceTextBytes+(64<<10) {
+		t.Fatalf("expected JSON-escaped body > 1MiB+64KiB to exercise escaping headroom, got %d", len(writeReqBody))
+	}
+	writeRec := httptest.NewRecorder()
+	controller.ServeHTTP(writeRec, uiJSONRequest(http.MethodPost, "/api/apps/media/files", string(writeReqBody)))
+	if writeRec.Code != http.StatusOK || !strings.Contains(writeRec.Body.String(), `"accepted":true`) {
+		t.Fatalf("1MiB write status=%d body=%s", writeRec.Code, writeRec.Body.String())
+	}
+
+	readRec := httptest.NewRecorder()
+	controller.ServeHTTP(readRec, uiJSONRequest(http.MethodPost, "/api/apps/media/files", `{"action":"read","path":"archive..v2.yaml"}`))
+	if readRec.Code != http.StatusOK {
+		t.Fatalf("1MiB read status=%d body=%s", readRec.Code, readRec.Body.String())
+	}
+	var readResp appAPIResponse
+	if err := json.Unmarshal(readRec.Body.Bytes(), &readResp); err != nil {
+		t.Fatal(err)
+	}
+	if readResp.Binary || readResp.TooLarge || readResp.Size == nil || *readResp.Size != MaxWorkspaceTextBytes || readResp.Content != text1MiB {
+		t.Fatalf("1MiB read mismatch: binary=%v too_large=%v size=%v contentLen=%d", readResp.Binary, readResp.TooLarge, readResp.Size, len(readResp.Content))
+	}
+}
+
 type recordingUIFiles struct {
 	calls  []recordedFilesCall
 	result map[string]any

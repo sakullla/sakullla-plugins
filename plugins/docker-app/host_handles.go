@@ -1,10 +1,14 @@
 package dockerapp
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -706,11 +710,208 @@ func (runtime *hostCapabilityRuntime) files(ctx context.Context, payload map[str
 		return ErrTypedHandlesUnavailable
 	}
 	agentID, _ := payload["agent_id"].(string)
+	action := strings.TrimSpace(stringField(payload, "action"))
+	if action == "write" {
+		if contentBytes, ok := filesContentBytes(payload["content"]); ok && len(contentBytes) > WorkspaceTransferChunkBytes {
+			if len(contentBytes) > MaxWorkspaceTextBytes {
+				return fmt.Errorf("%w: file exceeds %d bytes", ErrBoundExceeded, MaxWorkspaceTextBytes)
+			}
+			return runtime.writeWorkspaceFileChunked(ctx, payload, contentBytes, result)
+		}
+	}
 	if err := runtime.pluginCall(ctx, agentID, pluginCallFilesName, filesPluginCallPayload(payload), result); err != nil {
 		return err
 	}
 	decodeFilesCallResult(result)
+	if action == "read" {
+		if err := runtime.reassembleChunkedReadResult(ctx, payload, result); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func filesContentBytes(raw any) ([]byte, bool) {
+	switch value := raw.(type) {
+	case string:
+		return []byte(value), true
+	case []byte:
+		return value, true
+	default:
+		return nil, false
+	}
+}
+
+func (runtime *hostCapabilityRuntime) writeWorkspaceFileChunked(ctx context.Context, payload map[string]any, content []byte, result any) error {
+	agentID, _ := payload["agent_id"].(string)
+	appID, _ := payload["app_id"].(string)
+	workdir, _ := payload["workdir"].(string)
+	filePath, _ := payload["path"].(string)
+
+	var initResp struct {
+		Accepted  bool   `json:"accepted"`
+		UploadID  string `json:"upload_id"`
+		ChunkSize int    `json:"chunk_size"`
+	}
+	if err := runtime.pluginCall(ctx, agentID, pluginCallFilesName, map[string]any{
+		"action":   "upload-init",
+		"agent_id": agentID,
+		"app_id":   appID,
+		"workdir":  workdir,
+		"path":     filePath,
+		"size":     int64(len(content)),
+	}, &initResp); err != nil {
+		return err
+	}
+	if !initResp.Accepted || !validWorkspaceUploadID(strings.TrimSpace(initResp.UploadID)) {
+		return ErrTypedHandlesUnavailable
+	}
+	uploadID := strings.TrimSpace(initResp.UploadID)
+	chunkSize := initResp.ChunkSize
+	if chunkSize <= 0 || chunkSize > WorkspaceTransferChunkBytes {
+		chunkSize = WorkspaceTransferChunkBytes
+	}
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = runtime.pluginCall(abortCtx, agentID, pluginCallFilesName, map[string]any{
+			"action":    "upload-abort",
+			"agent_id":  agentID,
+			"app_id":    appID,
+			"workdir":   workdir,
+			"path":      filePath,
+			"upload_id": uploadID,
+		}, nil)
+	}()
+	for offset := 0; offset < len(content); offset += chunkSize {
+		end := min(offset+chunkSize, len(content))
+		if err := runtime.pluginCall(ctx, agentID, pluginCallFilesName, map[string]any{
+			"action":    "upload-chunk",
+			"agent_id":  agentID,
+			"app_id":    appID,
+			"workdir":   workdir,
+			"path":      filePath,
+			"upload_id": uploadID,
+			"offset":    int64(offset),
+			"data":      base64.StdEncoding.EncodeToString(content[offset:end]),
+		}, nil); err != nil {
+			return err
+		}
+	}
+	sum := sha256.Sum256(content)
+	if err := runtime.pluginCall(ctx, agentID, pluginCallFilesName, map[string]any{
+		"action":    "upload-commit",
+		"agent_id":  agentID,
+		"app_id":    appID,
+		"workdir":   workdir,
+		"path":      filePath,
+		"upload_id": uploadID,
+		"size":      int64(len(content)),
+		"sha256":    hex.EncodeToString(sum[:]),
+	}, result); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
+
+func (runtime *hostCapabilityRuntime) reassembleChunkedReadResult(ctx context.Context, payload map[string]any, result any) error {
+	target, ok := result.(*map[string]any)
+	if !ok || target == nil || *target == nil {
+		return nil
+	}
+	chunked, _ := (*target)["chunked"].(bool)
+	if !chunked {
+		return nil
+	}
+	delete(*target, "chunked")
+	if binary, _ := (*target)["binary"].(bool); binary {
+		return nil
+	}
+	if tooLarge, _ := (*target)["too_large"].(bool); tooLarge {
+		return nil
+	}
+	agentID, _ := payload["agent_id"].(string)
+	appID, _ := payload["app_id"].(string)
+	workdir, _ := payload["workdir"].(string)
+	filePath, _ := payload["path"].(string)
+
+	data, totalSize, modTime, tooLarge, err := readWorkspaceTextViaChunks(func(offset int64, limit int) (workspaceReadChunkResult, error) {
+		var chunk workspaceReadChunkResult
+		callErr := runtime.pluginCall(ctx, agentID, pluginCallFilesName, map[string]any{
+			"action":   "read-chunk",
+			"agent_id": agentID,
+			"app_id":   appID,
+			"workdir":  workdir,
+			"path":     filePath,
+			"offset":   offset,
+			"limit":    limit,
+		}, &chunk)
+		return chunk, callErr
+	})
+	if err != nil {
+		return err
+	}
+	(*target)["size"] = totalSize
+	if modTime != "" {
+		(*target)["mod_time"] = modTime
+	}
+	if tooLarge {
+		(*target)["too_large"] = true
+		delete(*target, "content")
+		return nil
+	}
+	if isBinaryWorkspaceContent(data) {
+		(*target)["binary"] = true
+		delete(*target, "content")
+		return nil
+	}
+	(*target)["content"] = string(data)
+	return nil
+}
+
+func readWorkspaceTextViaChunks(fetch func(offset int64, limit int) (workspaceReadChunkResult, error)) (data []byte, totalSize int64, modTime string, tooLarge bool, err error) {
+	first, err := fetch(0, WorkspaceTransferChunkBytes)
+	if err != nil {
+		return nil, 0, "", false, err
+	}
+	if first.Size < 0 {
+		return nil, 0, "", false, ErrTypedHandlesUnavailable
+	}
+	if first.Size > MaxWorkspaceTextBytes {
+		return nil, first.Size, first.ModTime, true, nil
+	}
+	if first.Offset != 0 || int64(len(first.Data)) > first.Size {
+		return nil, 0, "", false, ErrTypedHandlesUnavailable
+	}
+	totalSize = first.Size
+	modTime = first.ModTime
+	var buf bytes.Buffer
+	buf.Grow(int(totalSize))
+	buf.Write(first.Data)
+	offset := int64(len(first.Data))
+	eof := first.EOF
+	for offset < totalSize && !eof {
+		limit := min(int64(WorkspaceTransferChunkBytes), totalSize-offset)
+		next, fetchErr := fetch(offset, int(limit))
+		if fetchErr != nil {
+			return nil, 0, "", false, fetchErr
+		}
+		if next.Size != totalSize || next.Offset != offset || len(next.Data) == 0 || offset+int64(len(next.Data)) > totalSize {
+			return nil, 0, "", false, ErrTypedHandlesUnavailable
+		}
+		buf.Write(next.Data)
+		offset += int64(len(next.Data))
+		eof = next.EOF
+	}
+	if int64(buf.Len()) != totalSize {
+		return nil, 0, "", false, ErrTypedHandlesUnavailable
+	}
+	return buf.Bytes(), totalSize, modTime, false, nil
 }
 
 func filesPluginCallPayload(payload map[string]any) map[string]any {

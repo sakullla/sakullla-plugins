@@ -1840,6 +1840,44 @@ func TestControllerCallFiles(t *testing.T) {
 		}
 	})
 
+	t.Run("read-over-512kib-text-returns-chunked-metadata-under-rpc-budget", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		controller := newCallController(t, root, unusedDockerRunner(t), nil)
+		workdir := filepath.Join(root, "media")
+		if err := os.MkdirAll(workdir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Repeat("hello-utf8-line\n", (WorkspaceTransferChunkBytes/16)+100)
+		if len(text) <= WorkspaceTransferChunkBytes || len(text) > MaxWorkspaceTextBytes {
+			t.Fatalf("unexpected test text length %d", len(text))
+		}
+		if err := os.WriteFile(filepath.Join(workdir, "large.txt"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := callFiles(t, controller, map[string]any{"action": "read", "app_id": "media", "path": "large.txt"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) > 4096 {
+			t.Fatalf("chunked read metadata unexpectedly large: %d bytes", len(raw))
+		}
+		var meta struct {
+			Path     string `json:"path"`
+			Size     int64  `json:"size"`
+			Binary   bool   `json:"binary"`
+			TooLarge bool   `json:"too_large"`
+			Chunked  bool   `json:"chunked"`
+			Content  []byte `json:"content"`
+		}
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			t.Fatal(err)
+		}
+		if !meta.Chunked || meta.Binary || meta.TooLarge || meta.Size != int64(len(text)) || len(meta.Content) != 0 {
+			t.Fatalf("chunked read meta = %+v raw=%s", meta, raw)
+		}
+	})
+
 	t.Run("unknown-call-name-fails-closed", func(t *testing.T) {
 		t.Parallel()
 		var called bool
