@@ -236,7 +236,7 @@ export async function runHost({Page,eventually,findBrowser,repo,assets}) {
       const upload=join(output,"upload.txt");await writeFile(upload,"host upload evidence\n");
       await page.send("Page.setInterceptFileChooserDialog",{enabled:true});await page.click("#files-upload");
       const document=await page.send("DOM.getDocument",{});const input=await page.send("DOM.querySelector",{nodeId:document.root.nodeId,selector:"[data-files-input]"});
-      await page.send("DOM.setFileInputFiles",{nodeId:input.nodeId,files:[upload]});await outcome("工作区文件");
+      await page.send("DOM.setFileInputFiles",{nodeId:input.nodeId,files:[upload]});await outcome("已上传");
       await page.waitVisible('[data-path="evidence/upload.txt"]');await variants("files","file-browser");
       await page.click('[data-path="evidence/upload.txt"] [data-file-action="delete"]');await confirm(false);await idle();assert.ok(await page.visible('[data-path="evidence/upload.txt"]'));
       await page.click('[data-path="evidence/upload.txt"] [data-file-action="delete"]');await confirm(true);await outcome("已删除工作区文件");
