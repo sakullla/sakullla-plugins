@@ -82,6 +82,7 @@ type App struct {
 	WorkDir            string              `json:"-"`
 	Env                string              `json:"env,omitempty"`
 	observationService string
+	restoredGeneration string // catalog generation before the host rebound this app
 }
 
 func (app App) Validate() error {

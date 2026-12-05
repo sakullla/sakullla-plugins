@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 
 	dockerapp "github.com/sakullla/sakullla-plugins/plugins/docker-app"
@@ -88,8 +89,9 @@ func TestOpsDocumentProjectsPlainChineseStatusesWithoutInternalPhaseOrErrorCodes
 		{name: "same-digest", running: true, deployment: dockerapp.Deployment{Phase: dockerapp.PhaseActive, ImageDigest: "sha256:current"}, latest: "sha256:current", want: "运行中"},
 		{name: "publishing", running: true, deployment: dockerapp.Deployment{Phase: dockerapp.PhaseCutover, LastFailure: "E_CUTOVER_FAILED"}, want: "发布中"},
 		{name: "unhealthy", running: true, unhealthy: true, deployment: dockerapp.Deployment{Phase: dockerapp.PhaseActive, LastFailure: dockerapp.ErrOperationFailed.Error()}, want: "异常"},
-		{name: "cleanup-pending", running: true, deployment: dockerapp.Deployment{Phase: dockerapp.PhaseCleanupPending, LastFailure: "E_CLEANUP_PENDING"}, want: "发布中"},
-		{name: "route-reconcile", running: true, deployment: dockerapp.Deployment{Phase: dockerapp.PhaseRouteReconcile, LastFailure: "E_ROUTE_RECONCILE"}, want: "发布中"},
+		{name: "cleanup-pending", running: true, deployment: dockerapp.Deployment{Phase: dockerapp.PhaseCleanupPending, LastFailure: "E_CLEANUP_PENDING"}, want: "异常"},
+		{name: "route-reconcile", running: true, deployment: dockerapp.Deployment{Phase: dockerapp.PhaseRouteReconcile, LastFailure: "E_ROUTE_RECONCILE"}, want: "异常"},
+		{name: "cleanup-in-progress", running: true, deployment: dockerapp.Deployment{Phase: dockerapp.PhaseCleanupPending, LastFailure: "E_CLEANUP_PENDING", Lease: "lease", LeaseUntil: time.Now().Add(time.Hour)}, want: "发布中"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if got := dockerapp.ProjectOpsStatus(test.running, test.unhealthy, test.deployment, test.policy, test.latest); got != test.want {

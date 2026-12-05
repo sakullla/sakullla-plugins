@@ -267,6 +267,7 @@ func (controller *Controller) prepare(ctx context.Context, generation *rpcplugin
 		}
 		if found {
 			for index := range persisted {
+				persisted[index].restoredGeneration = persisted[index].Generation
 				persisted[index].Generation = generation.ID()
 				if err := persisted[index].bindCompose(); err != nil {
 					return err

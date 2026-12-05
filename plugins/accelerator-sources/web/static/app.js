@@ -25,6 +25,7 @@ const store = {
 
 const origin = window.location.origin;
 const host = window.location.host;
+const protocolPrefix = `${window.location.protocol}//`;
 
 const toast = (() => {
   const node = $("#toast");
@@ -108,9 +109,11 @@ const copyButton = (value) => {
 
 const copyFrom = async (button, value) => {
   if (!value) {
-    return;
+    return false;
   }
-  flashCopied(button, await copyText(value));
+  const ok = await copyText(value);
+  flashCopied(button, ok);
+  return ok;
 };
 
 const create = (tag, className, text) => {
@@ -197,14 +200,24 @@ const stateIcon = (kind) => {
   return icon;
 };
 
-const renderState = (target, kind, title, message) => {
+const renderState = (target, kind, title, message, actions = []) => {
   const box = create("div", kind);
   box.append(stateIcon(kind), create("p", `${kind}__title`, title), create("p", `${kind}__desc`, message));
+  if (actions.length) {
+    const bar = create("div", `${kind}__actions`);
+    actions.forEach(({ label, primary, onClick }) => {
+      const button = create("button", primary ? "ui-btn ui-btn--sm" : "ui-btn ui-btn--secondary ui-btn--sm", label);
+      button.type = "button";
+      button.addEventListener("click", onClick);
+      bar.append(button);
+    });
+    box.append(bar);
+  }
   target.replaceChildren(box);
 };
 
-const renderEmpty = (target, title, message) => renderState(target, "ui-empty", title, message);
-const renderError = (target, title, message) => renderState(target, "ui-error-state", title, message);
+const renderEmpty = (target, title, message, actions) => renderState(target, "ui-empty", title, message, actions);
+const renderError = (target, title, message, actions) => renderState(target, "ui-error-state", title, message, actions);
 
 const renderLoading = (target, message, count = 3, variant = "row") => {
   const wrap = create("div", "accel-loading");
@@ -284,6 +297,8 @@ const examples = {
   "hf-endpoint": `export HF_ENDPOINT=${origin}`,
   "hf-clone": `git clone ${origin}/huggingface.co/bigscience/bloom-560m.git`,
   "npm-registry": `npm config set registry ${origin}/npm/`,
+  "npm-once": `npm install <pkg> --registry=${origin}/npm/`,
+  "npm-reset": "npm config delete registry",
   "offline-cli": "",
 };
 
@@ -294,6 +309,11 @@ const fill = (name) => {
 };
 
 Object.keys(examples).forEach(fill);
+
+const schemeNode = $("#current-scheme");
+if (schemeNode) {
+  schemeNode.textContent = protocolPrefix;
+}
 
 const hostBadge = $("#current-host");
 if (hostBadge) {
@@ -309,6 +329,7 @@ $$("[data-copy]").forEach((button) => {
   button.addEventListener("click", () => copyFrom(button, examples[button.dataset.copy]));
 });
 
+/* Docker OS switch */
 const daemonTargets = {
   linux: { path: "/etc/docker/daemon.json", apply: ["保存后执行 ", { code: "sudo systemctl restart docker" }, " 生效。"] },
   windows: { path: "%USERPROFILE%\\.docker\\daemon.json", apply: ["Docker Desktop 用户可在 Settings → Docker Engine 中合并这段配置，点击 Apply & restart。"] },
@@ -320,7 +341,7 @@ const showDaemonTarget = (os) => {
   $$("[data-os]").forEach((button) => button.setAttribute("aria-pressed", button.dataset.os === os ? "true" : "false"));
   $("#daemon-path").textContent = target.path;
   const parts = target.apply.map((part) => (typeof part === "string" ? document.createTextNode(part) : create("code", "", part.code)));
-  parts.push(document.createTextNode("镜像源只作用于 Docker Hub，其它仓库请用上面的域名前缀。"));
+  parts.push(document.createTextNode(" 镜像源只作用于 Docker Hub，其它仓库请用上面的域名前缀。"));
   $("#daemon-apply").replaceChildren(...parts);
 };
 
@@ -329,13 +350,83 @@ $$("[data-os]").forEach((button) => {
 });
 showDaemonTarget("linux");
 
+/* Hugging Face shell switch */
+const hfShellTargets = {
+  sh: `export HF_ENDPOINT=${origin}`,
+  pwsh: `$env:HF_ENDPOINT="${origin}"`,
+  cmd: `set HF_ENDPOINT=${origin}`,
+};
+
+const showHfShell = (shell) => {
+  const key = hfShellTargets[shell] ? shell : "sh";
+  $$("[data-shell]").forEach((button) => button.setAttribute("aria-pressed", button.dataset.shell === key ? "true" : "false"));
+  examples["hf-endpoint"] = hfShellTargets[key];
+  fill("hf-endpoint");
+};
+
+$$("[data-shell]").forEach((button) => {
+  button.addEventListener("click", () => showHfShell(button.dataset.shell));
+});
+
+/* npm package manager switch */
+const pmTargets = {
+  npm: {
+    registry: `npm config set registry ${origin}/npm/`,
+    once: `npm install <pkg> --registry=${origin}/npm/`,
+    reset: "npm config delete registry",
+  },
+  pnpm: {
+    registry: `pnpm config set registry ${origin}/npm/`,
+    once: `pnpm add <pkg> --registry=${origin}/npm/`,
+    reset: "pnpm config delete registry",
+  },
+  yarn: {
+    registry: `yarn config set npmRegistryServer ${origin}/npm/`,
+    once: `YARN_NPM_REGISTRY_SERVER=${origin}/npm/ yarn add <pkg>`,
+    reset: "yarn config unset npmRegistryServer",
+  },
+};
+
+const showPackageManager = (pm) => {
+  const target = pmTargets[pm] || pmTargets.npm;
+  const key = pmTargets[pm] ? pm : "npm";
+  $$("[data-pm]").forEach((button) => button.setAttribute("aria-pressed", button.dataset.pm === key ? "true" : "false"));
+  examples["npm-registry"] = target.registry;
+  examples["npm-once"] = target.once;
+  examples["npm-reset"] = target.reset;
+  fill("npm-registry");
+  fill("npm-once");
+  fill("npm-reset");
+};
+
+$$("[data-pm]").forEach((button) => {
+  button.addEventListener("click", () => showPackageManager(button.dataset.pm));
+});
+
 /* ---------- Converter ---------- */
 
 // Mirrors the source prefixes routed by internal/service.
-const supportedHosts = ["github.com", "api.github.com", "codeload.github.com", "raw.githubusercontent.com", "gist.github.com", "gist.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "github.githubassets.com", "huggingface.co"];
+const supportedHosts = [
+  "github.com",
+  "api.github.com",
+  "codeload.github.com",
+  "raw.githubusercontent.com",
+  "gist.github.com",
+  "gist.githubusercontent.com",
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+  "github.githubassets.com",
+  "huggingface.co",
+  "registry.npmjs.org",
+];
 const registryHosts = ["docker.io", "ghcr.io", "gcr.io", "quay.io", "registry.k8s.io"];
-const hostAliases = { "www.github.com": "github.com", "hf.co": "huggingface.co", "www.huggingface.co": "huggingface.co" };
+const hostMap = {
+  "www.github.com": "github.com",
+  "hf.co": "huggingface.co",
+  "www.huggingface.co": "huggingface.co",
+};
 const imagePattern = /^(?:[a-z0-9]+(?:[.-][a-z0-9]+)*(?::\d+)?\/)?[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[a-f0-9]{64})?$/;
+const npmPkgPattern = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:@[^\s]+)?$/i;
 
 const convertInput = $("#convert-input");
 const convertSnippet = $("#convert-snippet");
@@ -350,15 +441,65 @@ const convertAdd = $("#convert-add");
 const convertClear = $("#convert-clear");
 const convertIdle = $("#convert-idle");
 const convertPaste = $("#convert-paste");
+const convertRecent = $("#convert-recent");
 
 const normalizeSourceUrl = (value) => value.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/^\/+/, "");
 
-const analyzeSource = (raw) => {
-  let value = raw.trim();
+const stripWrappingQuotes = (value) => value.replace(/^['"`]+|['"`]+$/g, "");
+
+const extractCommandTarget = (raw) => {
+  const value = raw.trim();
   const pull = value.match(/^(?:sudo\s+)?(?:docker|podman|nerdctl)\s+(?:image\s+)?pull\s+(.+)$/i);
   if (pull) {
-    value = pull[1].trim().split(/\s+/).pop();
+    const tokens = pull[1].trim().split(/\s+/).filter((token) => !token.startsWith("-"));
+    return { value: stripWrappingQuotes(tokens[tokens.length - 1] || ""), preferredFormat: "pull", extracted: "已从拉取命令提取镜像引用。" };
   }
+  const clone = value.match(/^(?:git)\s+clone\s+(.+)$/i);
+  if (clone) {
+    const tokens = clone[1].trim().split(/\s+/);
+    const candidate = tokens.find((token) => !token.startsWith("-") && /[/.]/.test(token)) || "";
+    return { value: stripWrappingQuotes(candidate), preferredFormat: "clone", extracted: "已从 git clone 命令提取仓库地址。" };
+  }
+  const download = value.match(/^(?:sudo\s+)?(curl|wget)\s+(.+)$/i);
+  if (download) {
+    const tool = download[1].toLowerCase();
+    const beforePipe = download[2].split("|")[0].trim();
+    const tokens = beforePipe.split(/\s+/);
+    const candidate = tokens.find((token) => {
+      const clean = stripWrappingQuotes(token);
+      return !clean.startsWith("-") && (/^[a-z][a-z0-9+.-]*:\/\//i.test(clean) || /\.[a-z]{2,}\//i.test(clean));
+    }) || "";
+    const piped = /\|\s*(?:sudo\s+)?(?:ba|z|da|a)?sh\b/i.test(value);
+    return {
+      value: stripWrappingQuotes(candidate),
+      preferredFormat: piped ? "script" : tool,
+      extracted: `已从 ${tool} 命令提取目标地址。`,
+    };
+  }
+  const npmCmd = value.match(/^(npm|pnpm|yarn)\s+(?:i|install|add)\s+(.+)$/i);
+  if (npmCmd) {
+    const tokens = npmCmd[2].trim().split(/\s+/).filter((token) => !token.startsWith("-"));
+    if (tokens.length && tokens.every((token) => npmPkgPattern.test(token))) {
+      return { npmCommand: { pm: npmCmd[1].toLowerCase(), pkgs: tokens.join(" ") } };
+    }
+  }
+  return { value };
+};
+
+const analyzeSource = (raw) => {
+  const command = extractCommandTarget(raw);
+  if (command.npmCommand) {
+    const { pm, pkgs } = command.npmCommand;
+    return {
+      kind: "npm",
+      label: "npm 包",
+      pkg: pkgs,
+      pm,
+      url: `${origin}/npm/`,
+      notes: ["单次安装已指向当前 npm 加速源。"],
+    };
+  }
+  let value = command.value || "";
   const hadScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(value);
   let target = normalizeSourceUrl(value);
   if (target.toLowerCase().startsWith(`${host.toLowerCase()}/`)) {
@@ -370,32 +511,59 @@ const analyzeSource = (raw) => {
   const slash = target.indexOf("/");
   let name = (slash < 0 ? target : target.slice(0, slash)).toLowerCase();
   let path = slash < 0 ? "" : target.slice(slash);
-  name = hostAliases[name] || name;
-  const notes = [];
+  name = hostMap[name] || name;
+  const notes = command.extracted ? [command.extracted] : [];
+
+  if (name === "www.npmjs.com" || name === "npmjs.com") {
+    const cleanSegments = path.split(/[?#]/)[0].split("/").filter(Boolean);
+    if (cleanSegments[0] === "package" && cleanSegments.length >= 2) {
+      const pkg = cleanSegments[1].startsWith("@") && cleanSegments[2]
+        ? `${cleanSegments[1]}/${cleanSegments[2]}`
+        : cleanSegments[1];
+      return {
+        kind: "npm",
+        label: "npm 包",
+        pkg,
+        pm: "npm",
+        url: `${origin}/npm/${pkg}`,
+        notes: ["已识别 npmjs 包页面，生成当前加速源的安装命令。"],
+      };
+    }
+  }
 
   const looksLikeImage = imagePattern.test(target.toLowerCase());
   if (registryHosts.includes(name) || (!hadScheme && !name.includes(".") && !name.includes(":") && looksLikeImage)) {
     if (!looksLikeImage || (registryHosts.includes(name) && !path)) {
       return { kind: "invalid", message: "镜像引用格式不正确，例如 nginx:latest 或 ghcr.io/owner/app:1.0。" };
     }
-    return { kind: "image", label: registryHosts.includes(name) ? `${name} 镜像` : "Docker Hub 镜像", ref: target };
+    return {
+      kind: "image",
+      label: registryHosts.includes(name) ? `${name} 镜像` : "Docker Hub 镜像",
+      ref: target,
+      notes,
+      preferredFormat: command.preferredFormat,
+    };
   }
   if (!supportedHosts.includes(name)) {
     if (/\s/.test(target) || !/[.:]/.test(name)) {
-      return { kind: "invalid", message: "无法识别输入。请粘贴 GitHub、Hugging Face 链接，或 nginx:latest 这样的镜像名。" };
+      return { kind: "invalid", message: "无法识别输入。请粘贴 GitHub、Hugging Face、npm 链接，或 nginx:latest 这样的镜像名。" };
     }
     if (!hadScheme && looksLikeImage && /:[^/]+$/.test(target)) {
       return { kind: "invalid", message: `暂不支持 ${name} 镜像仓库，可用：${registryHosts.join("、")}。` };
     }
-    return { kind: "invalid", message: `暂不支持 ${name || "该地址"}。可加速 GitHub（含 raw、Gist、发行包）与 Hugging Face 的地址。` };
+    return { kind: "invalid", message: `暂不支持 ${name || "该地址"}。可加速 GitHub（含 raw、Gist、发行包）、Hugging Face 与 npm 的地址。` };
   }
 
   let kind = "file";
-  let label = name === "huggingface.co" ? "Hugging Face" : "GitHub 文件";
-  const segments = path.split(/[?#]/)[0].split("/").filter(Boolean);
+  let label = name === "huggingface.co" ? "Hugging Face" : name === "registry.npmjs.org" ? "npm 资源" : "GitHub 文件";
+  const pathOnly = path.split(/[?#]/)[0];
+  const segments = pathOnly.split("/").filter(Boolean);
+  let hfRepo = "";
+  let scriptExt = "";
+
   if (name === "github.com" && segments.length >= 4 && segments[2] === "blob") {
     name = "raw.githubusercontent.com";
-    path = `/${[segments[0], segments[1], ...segments.slice(3)].join("/")}${path.slice(path.split(/[?#]/)[0].length)}`;
+    path = `/${[segments[0], segments[1], ...segments.slice(3)].join("/")}${path.slice(pathOnly.length)}`;
     notes.push("网页地址已转换为 raw 文件地址。");
   } else if (name === "github.com" && (segments.length === 2 || (segments.length >= 3 && segments[2] === "tree"))) {
     kind = "repo";
@@ -404,23 +572,86 @@ const analyzeSource = (raw) => {
   } else if (name === "huggingface.co" && segments.includes("blob")) {
     path = path.replace("/blob/", "/resolve/");
     notes.push("网页地址已转换为 resolve 下载地址。");
+  } else if (
+    name === "huggingface.co"
+    && (segments.length === 2 || (segments.length === 3 && (segments[0] === "datasets" || segments[0] === "spaces")))
+  ) {
+    kind = "hf-repo";
+    label = segments[0] === "datasets" ? "Hugging Face 数据集" : "Hugging Face 模型";
+    const isDataset = segments[0] === "datasets";
+    hfRepo = isDataset ? `${segments[1]}/${segments[2].replace(/\.git$/i, "")}` : `${segments[0]}/${segments[1].replace(/\.git$/i, "")}`;
+    path = `/${segments.slice(0, isDataset ? 3 : 2).join("/").replace(/\.git$/i, "")}.git`;
   }
-  return { kind, label, url: `${origin}/${name}${path}`, notes };
+
+  const finalPathOnly = path.split(/[?#]/)[0];
+  if (kind === "file" && name !== "registry.npmjs.org" && /\.(sh|ps1)$/i.test(finalPathOnly)) {
+    scriptExt = finalPathOnly.slice(finalPathOnly.lastIndexOf(".")).toLowerCase();
+    kind = "script";
+    label = name === "huggingface.co" ? "Hugging Face 脚本" : "GitHub 脚本";
+    notes.push("检测到安装脚本，服务端下载时会自动改写其中的 GitHub / Hugging Face 直链。");
+  }
+
+  return {
+    kind,
+    label,
+    url: `${origin}/${name}${path}`,
+    hfRepo,
+    isDataset: name === "huggingface.co" && segments[0] === "datasets",
+    scriptExt,
+    notes,
+    preferredFormat: command.preferredFormat,
+  };
 };
 
 const formatsFor = {
   file: [["link", "链接"], ["curl", "curl"], ["wget", "wget"]],
+  script: [["script", "运行脚本"], ["link", "链接"], ["curl", "curl"], ["wget", "wget"]],
   repo: [["clone", "git clone"], ["link", "链接"]],
-  image: [["pull", "拉取命令"], ["ref", "镜像地址"]],
+  "hf-repo": [["hf", "hf download"], ["clone", "git clone"], ["link", "链接"]],
+  image: [["pull", "拉取命令"], ["ref", "镜像地址"], ["retag", "拉取并还原标签"]],
+  npm: [["install", "单次安装"], ["registry", "设为全局源"]],
 };
-const chosenFormat = { file: "link", repo: "clone", image: "pull" };
+const chosenFormat = { file: "link", script: "script", repo: "clone", "hf-repo": "hf", image: "pull", npm: "install" };
 
 const quote = (value) => (/[\s&;|<>()$`'"!*?]/.test(value) ? `"${value.replace(/(["\\$`])/g, "\\$1")}"` : value);
 
 const outputFor = (result, format) => {
   if (result.kind === "image") {
     const reference = `${host}/${result.ref}`;
-    return format === "ref" ? reference : `docker pull ${reference}`;
+    if (format === "ref") {
+      return reference;
+    }
+    if (format === "retag") {
+      return `docker pull ${reference} && docker tag ${reference} ${result.ref}`;
+    }
+    return `docker pull ${reference}`;
+  }
+  if (result.kind === "npm") {
+    if (format === "registry") {
+      return `${result.pm === "yarn" ? "yarn config set npmRegistryServer" : `${result.pm || "npm"} config set registry`} ${origin}/npm/`;
+    }
+    if (result.pm === "pnpm") {
+      return `pnpm add ${result.pkg} --registry=${origin}/npm/`;
+    }
+    if (result.pm === "yarn") {
+      return `YARN_NPM_REGISTRY_SERVER=${origin}/npm/ yarn add ${result.pkg}`;
+    }
+    return `npm install ${result.pkg} --registry=${origin}/npm/`;
+  }
+  if (result.kind === "hf-repo") {
+    if (format === "hf") {
+      const flag = result.isDataset ? " --repo-type dataset" : "";
+      return `HF_ENDPOINT=${origin} hf download${flag} ${result.hfRepo}`;
+    }
+    if (format === "clone") {
+      return `git clone ${result.url}`;
+    }
+    return result.url;
+  }
+  if (format === "script") {
+    return result.scriptExt === ".ps1"
+      ? `irm ${quote(result.url)} | iex`
+      : `curl -fsSL ${quote(result.url)} | bash`;
   }
   if (format === "curl") {
     return `curl -fLO ${quote(result.url)}`;
@@ -436,6 +667,71 @@ const outputFor = (result, format) => {
 
 let currentConversion = null;
 
+/* Recent conversions (only rendered once populated by copy) */
+const loadRecent = () => {
+  try {
+    const parsed = JSON.parse(store.get("recent") || "[]");
+    return Array.isArray(parsed) ? parsed.filter((item) => typeof item === "string" && item.trim()).slice(0, 4) : [];
+  } catch (_error) {
+    return [];
+  }
+};
+
+let recentItems = loadRecent();
+
+const shortLabel = (raw) => {
+  const clean = normalizeSourceUrl(raw.trim());
+  const parts = clean.split("/").filter(Boolean);
+  if (parts.length >= 2) {
+    return parts.slice(-2).join("/");
+  }
+  return clean.length > 26 ? `${clean.slice(0, 24)}…` : clean;
+};
+
+const renderRecent = () => {
+  if (!convertRecent) {
+    return;
+  }
+  if (!recentItems.length) {
+    convertRecent.hidden = true;
+    convertRecent.replaceChildren();
+    return;
+  }
+  const nodes = [create("span", "sample-label", "最近")];
+  recentItems.forEach((value) => {
+    const chip = create("button", "sample-chip recent-chip", shortLabel(value));
+    chip.type = "button";
+    chip.title = value;
+    chip.addEventListener("click", () => {
+      convertInput.value = value;
+      $$("[data-sample]").forEach((item) => item.setAttribute("aria-pressed", "false"));
+      updateConversion(true);
+      convertInput.focus();
+    });
+    nodes.push(chip);
+  });
+  const clearBtn = create("button", "recent-clear", "清除");
+  clearBtn.type = "button";
+  clearBtn.addEventListener("click", () => {
+    recentItems = [];
+    store.set("recent", "");
+    renderRecent();
+  });
+  nodes.push(clearBtn);
+  convertRecent.replaceChildren(...nodes);
+  convertRecent.hidden = false;
+};
+
+const rememberRecent = (raw) => {
+  const value = raw.trim();
+  if (!value) {
+    return;
+  }
+  recentItems = [value, ...recentItems.filter((item) => item !== value)].slice(0, 4);
+  store.set("recent", JSON.stringify(recentItems));
+  renderRecent();
+};
+
 const renderFormats = (result) => {
   const options = formatsFor[result.kind] || [];
   convertFormats.replaceChildren(...options.map(([value, label]) => {
@@ -445,13 +741,26 @@ const renderFormats = (result) => {
     button.setAttribute("aria-pressed", chosenFormat[result.kind] === value ? "true" : "false");
     button.addEventListener("click", () => {
       chosenFormat[result.kind] = value;
-      updateConversion();
+      updateConversion(false);
     });
     return button;
   }));
 };
 
-const updateConversion = () => {
+const badgeKindFor = (result) => {
+  if (result.kind === "image") {
+    return "image";
+  }
+  if (result.kind === "hf-repo" || result.label.startsWith("Hugging Face")) {
+    return "model";
+  }
+  if (result.kind === "npm" || result.label.startsWith("npm")) {
+    return "npm";
+  }
+  return "file";
+};
+
+const updateConversion = (respectPreferred = true) => {
   const raw = convertInput.value;
   convertClear.hidden = !raw;
   const result = raw.trim() ? analyzeSource(raw) : null;
@@ -468,12 +777,19 @@ const updateConversion = () => {
     convertResult.textContent = "";
     return;
   }
+  const available = formatsFor[currentConversion.kind] || [];
+  if (respectPreferred && currentConversion.preferredFormat && available.some(([key]) => key === currentConversion.preferredFormat)) {
+    chosenFormat[currentConversion.kind] = currentConversion.preferredFormat;
+  }
+  if (!available.some(([key]) => key === chosenFormat[currentConversion.kind]) && available.length) {
+    chosenFormat[currentConversion.kind] = available[0][0];
+  }
   const output = outputFor(currentConversion, chosenFormat[currentConversion.kind]);
   convertResult.textContent = output;
   convertKind.textContent = currentConversion.label;
-  convertKind.dataset.kind = currentConversion.kind === "image" ? "image" : currentConversion.label === "Hugging Face" ? "model" : "file";
+  convertKind.dataset.kind = badgeKindFor(currentConversion);
   renderFormats(currentConversion);
-  convertOpen.hidden = currentConversion.kind === "image";
+  convertOpen.hidden = currentConversion.kind === "image" || currentConversion.kind === "npm";
   convertOpen.href = currentConversion.url || "#";
   convertAdd.hidden = currentConversion.kind !== "image";
   const notes = currentConversion.notes || [];
@@ -484,26 +800,37 @@ const updateConversion = () => {
   convertCopy.disabled = false;
 };
 
+const copyConversion = async () => {
+  if (convertCopy.disabled) {
+    return;
+  }
+  const ok = await copyFrom(convertCopy, convertResult.textContent);
+  if (ok && convertInput.value.trim()) {
+    rememberRecent(convertInput.value);
+  }
+};
+
 convertInput.addEventListener("input", () => {
   $$("[data-sample]").forEach((item) => item.setAttribute("aria-pressed", "false"));
-  updateConversion();
+  updateConversion(true);
 });
 
 convertInput.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !convertCopy.disabled) {
     event.preventDefault();
-    copyFrom(convertCopy, convertResult.textContent);
+    copyConversion();
   } else if (event.key === "Escape" && convertInput.value) {
     event.preventDefault();
     convertInput.value = "";
-    updateConversion();
+    $$("[data-sample]").forEach((item) => item.setAttribute("aria-pressed", "false"));
+    updateConversion(true);
   }
 });
 
 convertClear.addEventListener("click", () => {
   convertInput.value = "";
   $$("[data-sample]").forEach((item) => item.setAttribute("aria-pressed", "false"));
-  updateConversion();
+  updateConversion(true);
   convertInput.focus();
 });
 
@@ -519,7 +846,7 @@ if (convertPaste) {
       }
       convertInput.value = text.trim();
       $$("[data-sample]").forEach((item) => item.setAttribute("aria-pressed", "false"));
-      updateConversion();
+      updateConversion(true);
       convertInput.focus();
     } catch (_error) {
       toast("浏览器拒绝了剪贴板读取，请手动粘贴");
@@ -530,6 +857,7 @@ if (convertPaste) {
 const samples = {
   github: "github.com/cli/cli/releases/download/v2.62.0/gh_2.62.0_linux_amd64.tar.gz",
   repo: "github.com/cli/cli",
+  script: "raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh",
   huggingface: "huggingface.co/bert-base-uncased/resolve/main/config.json",
   docker: "nginx:latest",
 };
@@ -540,28 +868,29 @@ $$("[data-sample]").forEach((button) => {
     $$("[data-sample]").forEach((item) => {
       item.setAttribute("aria-pressed", item === button ? "true" : "false");
     });
-    updateConversion();
+    updateConversion(true);
     convertInput.focus();
   });
 });
 
-convertCopy.addEventListener("click", () => {
-  if (!convertCopy.disabled) {
-    copyFrom(convertCopy, convertResult.textContent);
-  }
-});
+convertCopy.addEventListener("click", copyConversion);
+
+renderRecent();
 
 /* ---------- Offline pack ---------- */
 
 const maxImages = 16;
 const imageArea = $("#images");
 const packCount = $("#pack-count");
+const navPackBadge = $("#nav-pack-badge");
 const packError = $("#pack-error");
 const packClear = $("#pack-clear");
 const packList = $("#pack-list");
 const download = $("#download");
 const platformSelect = $("#platform");
 const compressedToggle = $("#compressed-layers");
+
+let brokenRefs = new Set();
 
 const imageLines = () => imageArea.value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
 
@@ -588,7 +917,7 @@ const syncTagPressed = () => {
   });
 };
 
-// The textarea stays the source of truth, but a removable row list saves typing
+// The textarea stays the source of truth, but a removable pill list saves typing
 // an exact reference when the only intent is "drop the one that failed".
 const renderPackList = () => {
   if (!packList) {
@@ -600,12 +929,17 @@ const renderPackList = () => {
     return;
   }
   packList.replaceChildren(...lines.map((line) => {
-    const row = create("div", "pack-item");
+    const isBroken = brokenRefs.has(line);
+    const row = create("div", isBroken ? "pack-item pack-item--broken" : "pack-item");
     const remove = create("button", "pack-item__remove");
     remove.type = "button";
     remove.setAttribute("aria-label", `移出 ${line}`);
+    remove.title = `移出 ${line}`;
     remove.innerHTML = '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
-    remove.addEventListener("click", () => writeImageLines(lines.filter((item) => item !== line)));
+    remove.addEventListener("click", () => {
+      brokenRefs.delete(line);
+      writeImageLines(lines.filter((item) => item !== line));
+    });
     row.append(create("span", "pack-item__ref", line), remove);
     return row;
   }));
@@ -617,6 +951,10 @@ const renderQueue = () => {
   const over = lines.length > maxImages;
   packCount.dataset.state = over ? "over" : lines.length ? "filled" : "empty";
   packCount.className = "ui-badge ui-badge--plain" + (over ? " ui-badge--danger" : lines.length ? " ui-badge--info" : "");
+  if (navPackBadge) {
+    navPackBadge.textContent = String(lines.length);
+    navPackBadge.hidden = lines.length === 0;
+  }
   packClear.disabled = lines.length === 0;
   if (!packError.hidden && packError.dataset.source === "validate") {
     packError.hidden = true;
@@ -649,19 +987,41 @@ const addToPack = (reference) => {
   if (lines.includes(reference)) {
     return false;
   }
+  if (lines.length >= maxImages) {
+    return "full";
+  }
   writeImageLines([...lines, reference]);
   return true;
 };
 
 imageArea.value = store.get("pack") || "";
-imageArea.addEventListener("input", renderQueue);
-platformSelect.addEventListener("change", renderQueue);
+imageArea.addEventListener("input", () => {
+  brokenRefs.clear();
+  renderQueue();
+});
+imageArea.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+    event.preventDefault();
+    offlineForm.requestSubmit();
+  }
+});
+platformSelect.addEventListener("change", () => {
+  brokenRefs.clear();
+  renderQueue();
+});
 compressedToggle.addEventListener("change", renderQueue);
 packClear.addEventListener("click", () => {
   const previous = imageArea.value;
+  brokenRefs.clear();
   writeImageLines([]);
   download.replaceChildren();
-  toast("离线包已清空", { action: "撤销", onAction: () => { imageArea.value = previous; renderQueue(); } });
+  toast("离线包已清空", {
+    action: "撤销",
+    onAction: () => {
+      imageArea.value = previous;
+      renderQueue();
+    },
+  });
 });
 
 convertAdd.addEventListener("click", () => {
@@ -669,6 +1029,10 @@ convertAdd.addEventListener("click", () => {
     return;
   }
   const added = addToPack(currentConversion.ref);
+  if (added === "full") {
+    toast(`离线包最多 ${maxImages} 个镜像`, { action: "查看", onAction: revealPack });
+    return;
+  }
   toast(added ? `已加入离线包，共 ${imageLines().length} 个` : "离线包里已经有这个镜像", { action: "查看", onAction: revealPack });
 });
 
@@ -695,7 +1059,6 @@ const compactNumber = (value) => {
 
 // Docker Hub's catalog rejects tags or digests, so strip them from free text.
 const repositoryName = (value) => value.trim().toLowerCase().replace(/^docker\.io\//, "").replace(/@.*$/, "").replace(/:[^/]*$/, "");
-
 
 const renderResultCard = (entry) => {
   const name = entry.repo_name || entry.name;
@@ -768,7 +1131,9 @@ const runSearch = async (append) => {
       searchState.page -= 1;
       toast(error.message);
     } else {
-      renderError(results, "搜索失败", error.message);
+      renderError(results, "搜索失败", error.message, [
+        { label: "重试", onClick: () => runSearch(false) },
+      ]);
     }
   } finally {
     if (searchState.controller === controller) {
@@ -784,6 +1149,13 @@ searchForm.addEventListener("submit", (event) => {
 });
 resultsMore.addEventListener("click", () => runSearch(true));
 
+$$("[data-quick-search]").forEach((button) => {
+  button.addEventListener("click", () => {
+    queryInput.value = button.dataset.quickSearch || "";
+    runSearch(false);
+  });
+});
+
 /* ---------- Tags ---------- */
 
 const tagForm = $("#tags-form");
@@ -794,7 +1166,7 @@ const tagTools = $("#tag-tools");
 const tagFilter = $("#tag-filter");
 const tagMeta = $("#tag-meta");
 const tagsMore = $("#tags-more");
-const tagState = { image: "", page: 1, items: [], count: 0, controller: null };
+const tagState = { image: "", page: 1, items: [], count: 0, arch: "", controller: null };
 
 const formatSize = (bytes) => {
   const value = Number(bytes) || 0;
@@ -807,6 +1179,12 @@ const formatSize = (bytes) => {
   return value ? `${Math.max(1, Math.round(value / 1024))} KB` : "";
 };
 
+const tagArches = (entry) => Array.from(new Set(
+  (entry.images || [])
+    .map((image) => [image.architecture, image.variant].filter(Boolean).join("/"))
+    .filter((arch) => arch && arch !== "unknown"),
+));
+
 const tagTooltip = (entry) => {
   const parts = [];
   if (entry.last_updated) {
@@ -815,29 +1193,62 @@ const tagTooltip = (entry) => {
   if (entry.full_size) {
     parts.push(formatSize(entry.full_size));
   }
-  const arches = (entry.images || []).map((image) => [image.architecture, image.variant].filter(Boolean).join("/")).filter((arch) => arch && arch !== "unknown");
+  const arches = tagArches(entry);
   if (arches.length) {
-    parts.push(Array.from(new Set(arches)).join(", "));
+    parts.push(arches.join(", "));
   }
   return parts.join(" · ");
 };
 
 const renderTags = () => {
   const term = tagFilter.value.trim().toLowerCase();
-  const visible = term ? tagState.items.filter((entry) => entry.name.toLowerCase().includes(term)) : tagState.items;
+  const arch = tagState.arch;
+  const visible = tagState.items.filter((entry) => {
+    if (term && !entry.name.toLowerCase().includes(term)) {
+      return false;
+    }
+    if (arch) {
+      const arches = (entry.images || []).map((image) => String(image.architecture || "").toLowerCase());
+      if (!arches.includes(arch)) {
+        return false;
+      }
+    }
+    return true;
+  });
   if (visible.length === 0) {
-    renderEmpty(tagBoard, term ? "没有匹配的标签" : "没有可显示的标签", term ? `已加载的标签中没有包含「${term}」的。` : "该镜像没有可显示的标签。");
+    const desc = term || arch
+      ? "当前筛选条件下没有匹配的已加载标签。"
+      : "该镜像没有可显示的标签。";
+    const actions = term || arch
+      ? [{
+        label: "清除筛选",
+        onClick: () => {
+          tagFilter.value = "";
+          setTagArch("");
+        },
+      }]
+      : [];
+    renderEmpty(tagBoard, term || arch ? "没有匹配的标签" : "没有可显示的标签", desc, actions);
     return;
   }
   tagBoard.replaceChildren(...visible.map((entry) => {
-    const chip = create("button", "tag-chip ui-badge ui-badge--plain", entry.name);
+    const chip = create("button", "tag-chip");
     chip.type = "button";
     chip.dataset.tag = entry.name;
     chip.title = tagTooltip(entry);
+    const check = create("span", "tag-chip__check");
+    check.setAttribute("aria-hidden", "true");
+    check.innerHTML = '<svg viewBox="0 0 24 24" fill="none"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    chip.append(check, create("span", "tag-chip__name", entry.name));
+    const size = formatSize(entry.full_size);
+    if (size) {
+      chip.append(create("span", "tag-chip__size", size));
+    }
     chip.addEventListener("click", () => {
       const reference = `${tagState.image}:${entry.name}`;
       const lines = imageLines();
       if (lines.includes(reference)) {
+        brokenRefs.delete(reference);
         writeImageLines(lines.filter((item) => item !== reference));
         toast(`已移出 ${reference}`);
         return;
@@ -858,6 +1269,18 @@ const renderTags = () => {
   syncTagPressed();
 };
 
+const setTagArch = (arch) => {
+  tagState.arch = arch;
+  $$("#tag-arch-filter [data-arch]").forEach((button) => {
+    button.setAttribute("aria-pressed", button.dataset.arch === arch ? "true" : "false");
+  });
+  renderTags();
+};
+
+$$("#tag-arch-filter [data-arch]").forEach((button) => {
+  button.addEventListener("click", () => setTagArch(button.dataset.arch || ""));
+});
+
 const loadTags = async (append) => {
   const image = append ? tagState.image : repositoryName(tagImage.value);
   if (!image) {
@@ -877,6 +1300,10 @@ const loadTags = async (append) => {
   if (!append) {
     tagState.image = image;
     tagState.items = [];
+    tagState.arch = "";
+    $$("#tag-arch-filter [data-arch]").forEach((button) => {
+      button.setAttribute("aria-pressed", button.dataset.arch === "" ? "true" : "false");
+    });
     tagFilter.value = "";
     tagTools.hidden = true;
     tagsMore.hidden = true;
@@ -901,7 +1328,9 @@ const loadTags = async (append) => {
       tagState.page -= 1;
       toast(error.message);
     } else {
-      renderError(tagBoard, "标签加载失败", error.message);
+      renderError(tagBoard, "标签加载失败", error.message, [
+        { label: "重试", onClick: () => loadTags(false) },
+      ]);
     }
   } finally {
     if (tagState.controller === controller) {
@@ -919,6 +1348,13 @@ tagForm.addEventListener("submit", (event) => {
 });
 tagsMore.addEventListener("click", () => loadTags(true));
 tagFilter.addEventListener("input", renderTags);
+tagFilter.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && tagFilter.value) {
+    event.preventDefault();
+    tagFilter.value = "";
+    renderTags();
+  }
+});
 
 /* ---------- Prepare download ---------- */
 
@@ -959,32 +1395,44 @@ const renderReady = (payload, lines, platform, compressed) => {
   const head = create("div", "ui-card__head download-head");
   const text = create("div");
   text.append(create("p", "ui-card__title", "离线包已就绪"), create("p", "ui-card__desc", summaryText(lines, platform, compressed)));
-  head.append(text, create("span", "ui-badge ui-badge--success", "可下载"));
-  const link = create("a", "ui-btn ui-btn--lg download-link", "下载 images.tar");
+  const badge = create("span", "ui-badge ui-badge--success", "可下载");
+  head.append(text, badge);
+
+  const actions = create("div", "download-actions");
+  const link = create("a", "ui-btn download-link");
   link.href = payload.download_url;
   link.setAttribute("download", "images.tar");
+  link.innerHTML = '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 18.5h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg><span>下载 images.tar</span>';
+  const regen = create("button", "ui-btn ui-btn--secondary", "重新生成");
+  regen.type = "button";
+  regen.hidden = true;
+  regen.addEventListener("click", () => offlineForm.requestSubmit());
+  actions.append(link, regen);
+
   const expiry = create("p", "ui-help-text download-expiry");
   const loadCommand = create("div", "snippet");
   const chrome = create("div", "snippet-chrome");
   chrome.append(create("p", "snippet-label", "下载后导入 Docker"), copyButton("docker load -i images.tar"));
   loadCommand.append(chrome, create("pre", "snippet-body", "docker load -i images.tar"));
-  card.append(head, link, expiry, loadCommand);
+  card.append(head, actions, expiry, loadCommand);
   download.replaceChildren(card);
 
   const deadline = Date.parse(payload.expires_at) || Date.now() + 5 * 60 * 1000;
-  const expire = (message) => {
+  const expire = (message, labelText) => {
     window.clearInterval(countdown);
     link.removeAttribute("href");
     link.setAttribute("aria-disabled", "true");
-    link.textContent = "链接已使用";
+    link.querySelector("span").textContent = labelText || "链接已使用";
+    badge.className = "ui-badge ui-badge--plain";
+    badge.textContent = labelText === "链接已过期" ? "已过期" : "已开始下载";
     card.dataset.state = "used";
+    regen.hidden = false;
     expiry.textContent = message;
   };
   const tick = () => {
     const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
     if (left === 0) {
-      expire("链接已过期，请重新生成。");
-      link.textContent = "链接已过期";
+      expire("链接已过期，点击右侧重新生成。", "链接已过期");
       return;
     }
     expiry.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} 后失效 · 链接只能下载一次`;
@@ -993,7 +1441,7 @@ const renderReady = (payload, lines, platform, compressed) => {
   tick();
   countdown = window.setInterval(tick, 1000);
   link.addEventListener("click", () => {
-    window.setTimeout(() => expire("下载已开始。如需再次下载，请重新生成离线包。"), 0);
+    window.setTimeout(() => expire("下载已开始。如需再次下载，可重新生成离线包。", "链接已使用"), 0);
   });
 };
 
@@ -1030,11 +1478,14 @@ offlineForm.addEventListener("submit", async (event) => {
     return;
   }
   packError.hidden = true;
+  brokenRefs.clear();
+  renderPackList();
   window.clearInterval(countdown);
   const platform = platformSelect.value;
   const compressedLayers = compressedToggle.checked;
   setBusy(packSubmit, true, "正在生成…");
   renderLoading(download, `正在解析 ${lines.length} 个镜像的清单…`);
+  let detectedBroken = [];
   try {
     const payload = await api("/api/offline/prepare", {
       method: "POST",
@@ -1050,13 +1501,31 @@ offlineForm.addEventListener("submit", async (event) => {
     } catch (error) {
       const broken = await findBrokenImages(lines, platform);
       if (broken.length) {
+        detectedBroken = broken;
         throw new Error(`以下镜像无法解析，请检查名称、标签或架构：${broken.join("、")}`);
       }
       throw error;
     }
     renderReady(payload, lines, platform, compressedLayers);
   } catch (error) {
-    renderError(download, "离线包生成失败", error.message);
+    const actions = [];
+    if (detectedBroken.length) {
+      brokenRefs = new Set(detectedBroken);
+      renderPackList();
+      actions.push({
+        label: `移出 ${detectedBroken.length} 个异常镜像`,
+        primary: true,
+        onClick: () => {
+          const remaining = imageLines().filter((item) => !brokenRefs.has(item));
+          brokenRefs.clear();
+          writeImageLines(remaining);
+          download.replaceChildren();
+          toast(remaining.length ? `已移出异常镜像，剩余 ${remaining.length} 个` : "已移出异常镜像");
+        },
+      });
+    }
+    actions.push({ label: "重试", onClick: () => offlineForm.requestSubmit() });
+    renderError(download, "离线包生成失败", error.message, actions);
   } finally {
     setBusy(packSubmit, false);
   }
