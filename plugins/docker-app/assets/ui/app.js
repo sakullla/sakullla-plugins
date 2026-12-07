@@ -565,7 +565,11 @@ const probeEngine = async (agentID) => {
     const payload = await panelJSON(`api/engine?agent_id=${encodeURIComponent(agentID)}`);
     return rememberEngine(agentID, payload.engine || null);
   } catch (_error) {
-    return cached || null;
+    return cached || rememberEngine(agentID, {
+      ready: false,
+      state: "detection-failed",
+      online: isAgentOnline(agentByID(agentID)),
+    });
   }
 };
 
@@ -2022,7 +2026,11 @@ const mountAppFiles = () => {
   const ownerKey = (value) => value ? `${value.agent_id}/${value.id}` : "";
   const bindingCurrent = (owner = boundOwner, version = bindingVersion) => !!owner
     && owner === boundOwner && owner === ownerKey(app) && version === bindingVersion
-    && app.agent_id === selectedAgentID && app.id === selectedAppID && view === "detail" && detailSection === "files";
+    && (isFleetMode() || app.agent_id === selectedAgentID)
+    && Boolean(detailApp && app.id === detailApp.id && app.agent_id === detailApp.agent_id)
+    && app.id === selectedAppID && view === "detail" && detailSection === "files";
+  const filesWritable = (owner = boundOwner, version = bindingVersion) => bindingCurrent(owner, version)
+    && (!isFleetMode() || isAppNodeReady(app));
   const selectionCurrent = () => bindingCurrent(selectedOwner, selectedBinding);
   const snapshotCurrent = (snapshot) => snapshot && snapshot === listingSnapshot && bindingCurrent(snapshot.owner, snapshot.binding);
 
@@ -2046,7 +2054,20 @@ const mountAppFiles = () => {
 
   syncSelectionActions = () => {
     const canEdit = bindingCurrent();
+    const canWrite = filesWritable();
+    const offlineTip = app && isFleetMode() && !isAppNodeReady(app) ? "目标节点离线或未就绪，写操作已禁用" : "";
     if (editorDownloadBtn) editorDownloadBtn.disabled = busy || !canEdit || !editorPath;
+    [mkdirBtn, newTextBtn, uploadBtn, saveBtn, binaryReplaceBtn, binaryRenameBtn, binaryDeleteBtn].forEach((btn) => {
+      if (!btn) return;
+      btn.disabled = busy || !canWrite;
+      btn.title = offlineTip;
+    });
+    if (listEl) {
+      listEl.querySelectorAll('[data-file-action="rename"], [data-file-action="delete"]').forEach((btn) => {
+        btn.disabled = busy || !canWrite;
+        if (offlineTip) btn.title = offlineTip;
+      });
+    }
   };
 
   const hideEditor = () => {
@@ -2424,7 +2445,7 @@ const mountAppFiles = () => {
   };
 
   const openRenameDialog = (path) => {
-    if (busy || !bindingCurrent() || !renameDialog || typeof renameDialog.showModal !== "function") return;
+    if (busy || !filesWritable() || !renameDialog || typeof renameDialog.showModal !== "function") return;
     const relative = relativeWorkspacePath(path);
     if (!relative || relative === ".") return;
     namedTargets.set(renameDialog, { app, owner: boundOwner, binding: bindingVersion, path: relative });
@@ -2500,16 +2521,19 @@ const mountAppFiles = () => {
 
       const actions = document.createElement("div");
       actions.className = "files-row-actions";
+      const rowWritable = filesWritable();
+      const offlineTip = app && isFleetMode() && !isAppNodeReady(app) ? "目标节点离线或未就绪，写操作已禁用" : "";
       const renameBtn = document.createElement("button");
       renameBtn.type = "button";
       renameBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm";
       renameBtn.dataset.fileAction = "rename";
-      renameBtn.title = "重命名 / 移动";
+      renameBtn.title = offlineTip || "重命名 / 移动";
+      renameBtn.disabled = busy || !rowWritable;
       renameBtn.setAttribute("aria-label", `重命名 ${entry.name || entryPath}`);
       renameBtn.append(iconNode("edit"));
       renameBtn.addEventListener("click", (event) => {
         event.stopPropagation();
-        if (!snapshotCurrent(snapshot) || busy) return;
+        if (!snapshotCurrent(snapshot) || !filesWritable() || busy) return;
         openRenameDialog(entryPath);
       });
       actions.append(renameBtn);
@@ -2534,7 +2558,8 @@ const mountAppFiles = () => {
       delBtn.type = "button";
       delBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm";
       delBtn.dataset.fileAction = "delete";
-      delBtn.title = "删除";
+      delBtn.title = offlineTip || "删除";
+      delBtn.disabled = busy || !rowWritable;
       delBtn.setAttribute("aria-label", `删除 ${entry.name || entryPath}`);
       delBtn.append(iconNode("trash"));
       delBtn.addEventListener("click", (event) => {
@@ -2635,7 +2660,7 @@ const mountAppFiles = () => {
   };
 
   const removePath = async (path, name) => {
-    if (busy || !bindingCurrent()) return;
+    if (busy || !filesWritable()) return;
     const relative = relativeWorkspacePath(path);
     if (!relative || relative === ".") { fileError(relative === "." ? "不能删除应用工作区根目录" : workspacePathError); return; }
     const target = app;
@@ -2643,7 +2668,7 @@ const mountAppFiles = () => {
     try {
       if (!(await askConfirm({
         title: "删除工作区文件",
-        body: `节点 ${agentDisplayName(selectedAgent())} · 应用 ${target.id}\n确认删除 ${name || relative}？路径：${relative}。取消不会更改工作区。`,
+        body: `节点 ${agentDisplayName(effectiveAgentFor(target)) || target.agent_id || ""} · 应用 ${target.id}\n确认删除 ${name || relative}？路径：${relative}。取消不会更改工作区。`,
         confirm: "删除", cancel: "取消", danger: true,
       }))) { showStatus("已取消，工作区未更改。", false); return; }
       await postAppFiles(target, { action: "delete", path: relative });
@@ -2849,7 +2874,7 @@ const mountAppFiles = () => {
   };
 
   const openNamedDialog = (dialog, input) => {
-    if (!bindingCurrent() || !dialog || typeof dialog.showModal !== "function") return;
+    if (!filesWritable() || !dialog || typeof dialog.showModal !== "function") return;
     fileReadSequence += 1;
     fileListSequence += 1;
     namedTargets.set(dialog, { app, owner: boundOwner, binding: bindingVersion, path: currentPath });
@@ -2880,13 +2905,13 @@ const mountAppFiles = () => {
       if (dropOverlay) dropOverlay.hidden = !active;
     };
     browser.addEventListener("dragenter", (event) => {
-      if (!event.dataTransfer?.types?.includes("Files") || !bindingCurrent()) return;
+      if (!event.dataTransfer?.types?.includes("Files") || !filesWritable()) return;
       event.preventDefault();
       dragDepth += 1;
       setDrag(true);
     });
     browser.addEventListener("dragover", (event) => {
-      if (!event.dataTransfer?.types?.includes("Files") || !bindingCurrent()) return;
+      if (!event.dataTransfer?.types?.includes("Files") || !filesWritable()) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "copy";
     });
@@ -2899,7 +2924,7 @@ const mountAppFiles = () => {
       event.preventDefault();
       dragDepth = 0;
       setDrag(false);
-      if (busy || !bindingCurrent()) return;
+      if (busy || !filesWritable()) return;
       const dropped = event.dataTransfer?.files;
       if (dropped && dropped.length) uploadFilesQueue(dropped);
     });
@@ -3019,13 +3044,13 @@ const mountAppFiles = () => {
   }
   if (uploadBtn && uploadInput) {
     uploadBtn.addEventListener("click", () => {
-      if (busy || !bindingCurrent()) return;
+      if (busy || !filesWritable()) return;
       uploadInput.click();
     });
     uploadInput.addEventListener("change", () => {
       const files = uploadInput.files ? Array.from(uploadInput.files) : [];
       uploadInput.value = "";
-      if (!files.length || busy || !bindingCurrent()) return;
+      if (!files.length || busy || !filesWritable()) return;
       uploadFilesQueue(files);
     });
   }
@@ -3037,25 +3062,25 @@ const mountAppFiles = () => {
   }
   if (binaryReplaceBtn && binaryReplaceInput) {
     binaryReplaceBtn.addEventListener("click", () => {
-      if (busy || !bindingCurrent() || !editorPath) return;
+      if (busy || !filesWritable() || !editorPath) return;
       binaryReplaceInput.click();
     });
     binaryReplaceInput.addEventListener("change", () => {
       const file = binaryReplaceInput.files && binaryReplaceInput.files[0];
       binaryReplaceInput.value = "";
-      if (!file || busy || !bindingCurrent() || !editorPath) return;
+      if (!file || busy || !filesWritable() || !editorPath) return;
       uploadFilesQueue([file], { overridePath: editorPath });
     });
   }
   if (binaryRenameBtn) {
     binaryRenameBtn.addEventListener("click", () => {
-      if (busy || !bindingCurrent() || !editorPath) return;
+      if (busy || !filesWritable() || !editorPath) return;
       openRenameDialog(editorPath);
     });
   }
   if (binaryDeleteBtn) {
     binaryDeleteBtn.addEventListener("click", () => {
-      if (busy || !bindingCurrent() || !editorPath) return;
+      if (busy || !filesWritable() || !editorPath) return;
       removePath(editorPath, editorLabel);
     });
   }
@@ -3078,7 +3103,7 @@ const mountAppFiles = () => {
   }
   if (saveBtn) {
     saveBtn.addEventListener("click", async () => {
-      if (busy || !bindingCurrent() || !filesEditorOpen || editorMode !== "text" || !editorPath) return;
+      if (busy || !filesWritable() || !filesEditorOpen || editorMode !== "text" || !editorPath) return;
       const target = app;
       const path = editorPath;
       const content = editorInput ? editorInput.value : "";
@@ -3167,6 +3192,7 @@ const mountAppFiles = () => {
         app = nextApp;
         boundOwner = owner;
         filesMountedFor = owner;
+        syncSelectionActions();
         if (owner) { renderBreadcrumb(); loadList("."); }
       } else {
         app = nextApp;
@@ -3695,12 +3721,15 @@ const renderApp = (app) => {
   const openURL = firstEnabledRuleURL(app);
   const services = serviceImages(app);
   const serviceCount = services.length || (Array.isArray(app.services) ? app.services.filter(Boolean).length : 0);
+  const showRuntimeNotice = appRuntimeUnavailable(app)
+    || Boolean(app.runtime_summary && (app.status === "部分异常" || app.status === "异常"));
+  const imagePreviewLimit = showRuntimeNotice ? 1 : 2;
   const imageNode = card.querySelector("[data-app-image]");
   if (imageNode) {
     const version = appVersion(app);
     const images = services.length ? services : (version && version !== "未解析镜像" ? [{ image: version }] : []);
     imageNode.replaceChildren();
-    images.slice(0, 2).forEach((service) => {
+    images.slice(0, imagePreviewLimit).forEach((service) => {
       const shown = service.image || service.current || version;
       if (!shown || shown === "未解析镜像") return;
       const row = document.createElement("div");
@@ -3733,10 +3762,10 @@ const renderApp = (app) => {
       }
       imageNode.append(row);
     });
-    if (images.length > 2) {
+    if (images.length > imagePreviewLimit) {
       const remaining = document.createElement("p");
       remaining.className = "app-card-services-more";
-      remaining.textContent = `另有 ${images.length - 2} 个服务`;
+      remaining.textContent = `另有 ${images.length - imagePreviewLimit} 个服务`;
       imageNode.append(remaining);
     }
     imageNode.hidden = imageNode.childElementCount === 0;
@@ -4588,6 +4617,10 @@ const renderHTTP = (app) => {
       if (rule.domain) actions.append(copyIconButton(rule.domain, "入口域名"));
       if (rule.ref) {
         const deleteRule = actionButton({id:"delete-http"}, "ui-btn ui-btn--danger-soft ui-btn--sm", "删除");
+        if (isFleetMode() && !isAppNodeReady(app)) {
+          deleteRule.disabled = true;
+          deleteRule.title = "目标节点离线或未就绪，写操作已禁用";
+        }
         deleteRule.addEventListener("click", () => runHTTPAction(app, "http-rule-delete", {rule_ref:rule.ref,domain:rule.domain || rule.ref}));
         actions.append(deleteRule);
       }
@@ -4655,6 +4688,13 @@ const renderHTTP = (app) => {
     submit.className = "ui-btn ui-btn--sm";
     submit.textContent = "添加入口";
     submit.prepend(iconNode("plus"));
+    const httpWritable = !isFleetMode() || isAppNodeReady(app);
+    if (!httpWritable) {
+      portSelect.disabled = true;
+      domain.disabled = true;
+      submit.disabled = true;
+      submit.title = "目标节点离线或未就绪，写操作已禁用";
+    }
     const fields = document.createElement("div");
     fields.className = "http-form-fields";
     fields.append(portField, domainField, submit);
@@ -4662,7 +4702,7 @@ const renderHTTP = (app) => {
     domain.addEventListener("input", () => clearFieldFeedback(domain));
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      if (busy) return;
+      if (busy || !isAppNodeReady(app)) return;
       clearFormFieldFeedback(form);
       const problem = ingressDomainProblem(domain.value);
       if (problem) {
@@ -5010,6 +5050,10 @@ const runBackupDelete = async (record) => {
 
 const runBackup = async (app, form) => {
   if (busy || !app) return;
+  if (!isAppNodeReady(app)) {
+    showStatus("目标节点离线或未就绪，写操作已禁用。", true);
+    return;
+  }
   const repoSelect = form ? form.querySelector("#backup-repo-select") : null;
   const noteInput = form ? form.querySelector("#backup-note-input") : null;
   const repositoryID = repoSelect ? String(repoSelect.value || "").trim() : "";
@@ -5018,7 +5062,7 @@ const runBackup = async (app, form) => {
     showStatus("请先选择一个 S3 备份仓库。", true);
     return;
   }
-  const target = `节点 ${agentDisplayName(selectedAgent())} · 应用 ${app.id}`;
+  const target = `节点 ${agentDisplayName(effectiveAgentFor(app)) || app.agent_id || ""} · 应用 ${app.id}`;
   const trigger = document.activeElement;
   setBusy(true);
   busyFocusTarget = trigger;
@@ -5376,13 +5420,19 @@ const renderBackup = (app) => {
     submit.id = "backup-run";
     submit.dataset.action = "backup-run";
     submit.append(iconNode("database"), document.createTextNode("立即备份"));
-    if (app.backup_scope?.error) submit.disabled = true;
+    const backupWritable = !isFleetMode() || isAppNodeReady(app);
+    if (app.backup_scope?.error || !backupWritable) submit.disabled = true;
+    if (!backupWritable) {
+      repoSelect.disabled = true;
+      noteInput.disabled = true;
+      submit.title = "目标节点离线或未就绪，写操作已禁用";
+    }
     footer.append(hint, submit);
 
     runForm.append(repoField, noteField, footer);
     runForm.addEventListener("submit", (event) => {
       event.preventDefault();
-      if (!busy) runBackup(app, runForm);
+      if (!busy && isAppNodeReady(app)) runBackup(app, runForm);
     });
     runCard.append(runForm);
   }
@@ -7177,7 +7227,7 @@ const renderFleetSummary = (apps) => {
   const issueNodes = agentsCache.filter((agent) => {
     if (!isAgentOnline(agent)) return true;
     const engine = cachedEngine(agent.id);
-    return engine && engine.ready !== true;
+    return !engine || engine.ready !== true;
   });
   const runningCount = list.filter((app) => appBucket(app) === "running").length;
   const updateCount = list.filter((app) => appHasUpdate(app)).length;
@@ -7234,7 +7284,7 @@ const renderFleetSummary = (apps) => {
     const details = issueNodes.map((agent) => {
       if (!isAgentOnline(agent)) return `${agentDisplayName(agent)}（离线）`;
       const engine = cachedEngine(agent.id);
-      return `${agentDisplayName(agent)}（${engine?.state === "detection-failed" ? "检测失败" : "Docker 未就绪"}）`;
+      return `${agentDisplayName(agent)}（${!engine || engine.state === "detection-failed" ? "检测失败" : "Docker 未就绪"}）`;
     }).join("、");
     copy.textContent = `以下节点不可写操作：${details}。在线就绪节点上的应用仍可正常管理。`;
     alert.append(copy);
@@ -7280,7 +7330,7 @@ const renderFleetSummary = (apps) => {
   agentsCache.forEach((agent) => {
     const online = isAgentOnline(agent);
     const engine = cachedEngine(agent.id);
-    const ready = online && (!engine || engine.ready === true);
+    const ready = online && Boolean(engine && engine.ready === true);
     appendChip(agent.id, agentDisplayName(agent), countsByNode.get(agent.id) || 0, { online, ready, showDot: true });
   });
   fleetSummaryNode.append(chips);
@@ -7541,17 +7591,91 @@ const pollAsyncAppUpdate = async (app, services) => {
 };
 
 let batchUpdatePlan = { safe: [], skipped: [] };
+let batchUpdateOpening = false;
+
+const formatPreviewRiskReason = (preview) => {
+  const labels = { privileged: "特权模式", "host-mount": "宿主机挂载", capability: "额外内核能力" };
+  const kinds = Array.from(new Set(
+    (Array.isArray(preview?.items) ? preview.items : [])
+      .map((item) => labels[item?.kind] || item?.kind)
+      .filter(Boolean),
+  ));
+  return kinds.length
+    ? `包含高风险配置（${kinds.join("、")}），需人工确认`
+    : "包含高风险配置，需人工确认";
+};
+
+const probeBatchUpdateRisks = async (candidates) => {
+  const safe = [];
+  const risky = [];
+  if (!candidates.length) return { safe, risky };
+  const outcomes = new Array(candidates.length);
+  let cursor = 0;
+  const workerCount = Math.min(4, candidates.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (cursor < candidates.length) {
+      const idx = cursor;
+      cursor += 1;
+      const item = candidates[idx];
+      try {
+        const resp = await sendPluginJSON("api/apps/preview", { id: item.app.id });
+        if (requiresRiskConfirm(resp.preview)) {
+          outcomes[idx] = {
+            kind: "skipped",
+            app: item.app,
+            nodeName: item.nodeName,
+            reason: formatPreviewRiskReason(resp.preview),
+          };
+          continue;
+        }
+      } catch (_error) {
+        // Fallback: server-side HTTP 409 risk check still protects execution in runBatchUpdate.
+      }
+      outcomes[idx] = item;
+    }
+  });
+  await Promise.all(workers);
+  outcomes.forEach((entry) => {
+    if (!entry) return;
+    if (entry.kind === "safe") safe.push(entry);
+    else risky.push(entry);
+  });
+  return { safe, risky };
+};
+
+const syncBatchUpdateConfirm = () => {
+  if (!batchUpdateConfirm) return;
+  const checkedCount = batchUpdateSafeList
+    ? batchUpdateSafeList.querySelectorAll('input[data-batch-update-app]:checked').length
+    : 0;
+  batchUpdateConfirm.disabled = batchUpdateRunning || checkedCount === 0;
+  batchUpdateConfirm.textContent = `开始批量更新 (${checkedCount})`;
+};
 
 const openBatchUpdateDialog = async () => {
-  if (busy || !batchUpdateDialog || batchUpdateDialog.open) return;
-  const updatable = lastApps.filter((app) => appHasUpdate(app));
-  const safe = [];
-  const skipped = [];
-  updatable.forEach((app) => {
-    const item = classifyBatchUpdateApp(app);
-    if (item.kind === "safe") safe.push(item);
-    else skipped.push(item);
-  });
+  if (busy || batchUpdateOpening || !batchUpdateDialog || batchUpdateDialog.open) return;
+  batchUpdateOpening = true;
+  let safe = [];
+  let skipped = [];
+  try {
+    const updatable = lastApps.filter((app) => appHasUpdate(app));
+    const localSafe = [];
+    updatable.forEach((app) => {
+      const item = classifyBatchUpdateApp(app);
+      if (item.kind === "safe") localSafe.push(item);
+      else skipped.push(item);
+    });
+    if (localSafe.length) {
+      showStatus("正在预检批量更新候选风险…", false, "running");
+      const probed = await probeBatchUpdateRisks(localSafe);
+      safe = probed.safe;
+      skipped = [...probed.risky, ...skipped];
+      showStatus("", false);
+    }
+  } finally {
+    batchUpdateOpening = false;
+  }
+  if (busy || batchUpdateDialog.open) return;
   batchUpdatePlan = { safe, skipped };
   batchUpdateRunning = false;
 
@@ -7575,6 +7699,7 @@ const openBatchUpdateDialog = async () => {
         box.checked = true;
         box.name = `batch-update-${item.app.id}`;
         box.dataset.batchUpdateApp = item.app.id;
+        box.addEventListener("change", syncBatchUpdateConfirm);
         const copy = document.createElement("div");
         copy.className = "batch-update-row__copy";
         const title = document.createElement("div");
@@ -7645,9 +7770,8 @@ const openBatchUpdateDialog = async () => {
   }
   if (batchUpdateConfirm) {
     batchUpdateConfirm.hidden = safe.length === 0;
-    batchUpdateConfirm.disabled = safe.length === 0;
-    batchUpdateConfirm.textContent = `开始批量更新 (${safe.length})`;
   }
+  syncBatchUpdateConfirm();
   openDialog(batchUpdateDialog, safe.length ? batchUpdateCancel : batchUpdateClose);
 };
 
@@ -7894,11 +8018,13 @@ const renderEngineBadge = (engine) => {
     const total = agentsCache.length;
     engineReady = readyCount > 0;
     agentOnline = agentsCache.some(isAgentOnline);
+    engineStatus.dataset.fleet = "true";
     engineStatus.hidden = total === 0 || readyCount === total;
     engineStatus.dataset.ready = readyCount > 0 ? "true" : "false";
     engineStatus.textContent = readyCount > 0 ? `${readyCount}/${total} 台节点就绪` : "暂无可用节点";
     return;
   }
+  delete engineStatus.dataset.fleet;
   engineStatus.hidden = false;
   if (!agentOnline) {
     engineReady = false;
@@ -8555,6 +8681,10 @@ const applyDiskCleanup = async () => {
     if (diskCleanupError) {
       diskCleanupError.textContent = error.message || "磁盘清理失败，请重试。";
       diskCleanupError.hidden = false;
+    }
+    if (diskCleanupConfirm && diskCleanupState.preview && !diskCleanupState.preview.empty && !diskCleanupPreviewFailed(diskCleanupState.preview)) {
+      diskCleanupConfirm.hidden = false;
+      diskCleanupConfirm.disabled = false;
     }
     showStatus(error.message, true);
   } finally {

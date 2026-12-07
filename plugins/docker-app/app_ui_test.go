@@ -7382,15 +7382,23 @@ func TestAppUILiveRuntimeFleetBatchAndDiskCleanupContract(t *testing.T) {
 	for _, want := range []string{
 		"runBatchLifecycle",
 		"classifyBatchUpdateApp",
+		"probeBatchUpdateRisks",
+		"syncBatchUpdateConfirm",
 		"pollAsyncAppUpdate",
 		"openBatchUpdateDialog",
 		"runBatchUpdate",
+		`sendPluginJSON("api/apps/preview", { id: item.app.id })`,
 		"?async=1",
 		"?job=",
 		"requiresRiskConfirm(error.preview)",
+		"(isFleetMode() || app.agent_id === selectedAgentID)",
+		"filesWritable",
+		"httpWritable",
+		"backupWritable",
+		`engineStatus.dataset.fleet = "true"`,
 	} {
 		if !strings.Contains(js, want) {
-			t.Fatalf("app.js missing R4 batch behavior %q", want)
+			t.Fatalf("app.js missing R4 batch/fleet contract %q", want)
 		}
 	}
 
