@@ -257,14 +257,22 @@ func (controller *Controller) callCompose(ctx context.Context, payload []byte) (
 			return nil, err
 		}
 		args := []string{"compose", "logs", "--no-color"}
-		if strings.TrimSpace(request.Service) != "" {
-			args = append(args, request.Service)
+		if service := strings.TrimSpace(request.Service); service != "" {
+			if !validID(service) {
+				return nil, ErrUnknownService
+			}
+			args = append(args, service)
 		}
 		output, err := controller.runCommand(ctx, dir, "docker", args...)
 		if err != nil {
 			return nil, composeCallFailure("logs", output, err)
 		}
-		return json.Marshal(map[string]any{"logs": string(output)})
+		text, truncated := truncateComposeLogsTail(output, maxComposeLogBytes)
+		response := map[string]any{"logs": text}
+		if truncated {
+			response["truncated"] = true
+		}
+		return json.Marshal(response)
 	case "start-instance":
 		dir, err := controller.prepareComposeCallWorkspace(root, request)
 		if err != nil {
@@ -296,6 +304,8 @@ func (controller *Controller) callCompose(ctx context.Context, payload []byte) (
 		return controller.composePullStatus(request)
 	case "observe-service":
 		return controller.observeComposeService(ctx, root, request)
+	case "runtime-status":
+		return controller.observeComposeRuntimeStatus(ctx, root, request)
 	case "inspect":
 		dir, err := controller.prepareComposeCallWorkspace(root, request)
 		if err != nil {
@@ -557,18 +567,19 @@ func (controller *Controller) previewDiskCleanup(ctx context.Context) ([]byte, e
 			BuilderCacheStatus: diskCleanupStatusFailed,
 		})
 	}
-	images, cache := parseSystemDf(normalizeCommandOutput(output))
-	imageText := sanitizePruneReport(formatDfEstimate(images))
-	builderText := sanitizePruneReport(formatDfEstimate(cache))
+	df := parseSystemDf(normalizeCommandOutput(output))
+	imageText := sanitizePruneReport(formatDfEstimate(df.images))
+	builderText := sanitizePruneReport(formatDfEstimate(df.buildCache))
 	return json.Marshal(DiskCleanupReport{
 		Accepted:           true,
 		Preview:            true,
-		Empty:              dfReclaimableZero(images.reclaimable) && dfReclaimableZero(cache.reclaimable),
+		Empty:              dfReclaimableZero(df.images.reclaimable) && dfReclaimableZero(df.buildCache.reclaimable),
 		Status:             diskCleanupStatusSuccess,
 		Images:             imageText,
 		ImagesStatus:       diskCleanupStatusSuccess,
 		BuilderCache:       builderText,
 		BuilderCacheStatus: diskCleanupStatusSuccess,
+		Usage:              df.diskCleanupUsage(),
 	})
 }
 
@@ -609,12 +620,69 @@ func builderPruneArgs() []string {
 	return []string{"builder", "prune", "-f", "--keep-storage", builderPruneKeepStorage}
 }
 
+const maxComposeLogBytes = 512 * 1024
+
+func truncateComposeLogsTail(output []byte, limit int) (string, bool) {
+	if limit <= 0 || len(output) <= limit {
+		return string(output), false
+	}
+	start := len(output) - limit
+	if nl := bytes.IndexByte(output[start:], '\n'); nl >= 0 && start+nl+1 < len(output) {
+		start += nl + 1
+	} else {
+		for start < len(output) && !utf8.RuneStart(output[start]) {
+			start++
+		}
+	}
+	return string(output[start:]), true
+}
+
 type systemDfUsage struct {
+	present     bool
+	total       int
+	active      int
 	size        string
 	reclaimable string
 }
 
-func parseSystemDf(text string) (images, cache systemDfUsage) {
+type systemDfReport struct {
+	images       systemDfUsage
+	containers   systemDfUsage
+	localVolumes systemDfUsage
+	buildCache   systemDfUsage
+}
+
+func (report systemDfReport) diskCleanupUsage() *DiskCleanupUsage {
+	if !report.images.present && !report.containers.present && !report.localVolumes.present && !report.buildCache.present {
+		return nil
+	}
+	usage := &DiskCleanupUsage{}
+	if report.images.present {
+		usage.Images = report.images.toCategory()
+	}
+	if report.containers.present {
+		usage.Containers = report.containers.toCategory()
+	}
+	if report.localVolumes.present {
+		usage.LocalVolumes = report.localVolumes.toCategory()
+	}
+	if report.buildCache.present {
+		usage.BuildCache = report.buildCache.toCategory()
+	}
+	return usage
+}
+
+func (usage systemDfUsage) toCategory() *DiskUsageCategory {
+	return &DiskUsageCategory{
+		Total:       usage.total,
+		Active:      usage.active,
+		Size:        sanitizePruneReport(strings.TrimSpace(usage.size)),
+		Reclaimable: sanitizePruneReport(strings.TrimSpace(usage.reclaimable)),
+	}
+}
+
+func parseSystemDf(text string) systemDfReport {
+	var report systemDfReport
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -626,12 +694,16 @@ func parseSystemDf(text string) (images, cache systemDfUsage) {
 		}
 		switch {
 		case dfRowHasType(line, "Images"):
-			images = parseDfUsage(strings.TrimSpace(line[len("Images"):]))
+			report.images = parseDfUsage(strings.TrimSpace(line[len("Images"):]))
+		case dfRowHasType(line, "Containers"):
+			report.containers = parseDfUsage(strings.TrimSpace(line[len("Containers"):]))
+		case dfRowHasType(line, "Local Volumes"):
+			report.localVolumes = parseDfUsage(strings.TrimSpace(line[len("Local Volumes"):]))
 		case dfRowHasType(line, "Build Cache"):
-			cache = parseDfUsage(strings.TrimSpace(line[len("Build Cache"):]))
+			report.buildCache = parseDfUsage(strings.TrimSpace(line[len("Build Cache"):]))
 		}
 	}
-	return images, cache
+	return report
 }
 
 func dfRowHasType(line, typeName string) bool {
@@ -654,7 +726,17 @@ func parseDfUsage(rest string) systemDfUsage {
 	if len(fields) < 3 {
 		return systemDfUsage{}
 	}
-	usage := systemDfUsage{size: fields[2]}
+	total, errTotal := strconv.Atoi(fields[0])
+	active, errActive := strconv.Atoi(fields[1])
+	if errTotal != nil || errActive != nil {
+		return systemDfUsage{}
+	}
+	usage := systemDfUsage{
+		present: true,
+		total:   total,
+		active:  active,
+		size:    fields[2],
+	}
 	if len(fields) > 3 {
 		usage.reclaimable = strings.Join(fields[3:], " ")
 	}

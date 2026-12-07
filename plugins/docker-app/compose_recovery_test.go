@@ -262,3 +262,22 @@ func TestSlowRepositoryDoesNotBlockAnotherServiceCatalog(t *testing.T) {
 		t.Fatalf("tags=%v, failed=%v", tags, failed)
 	}
 }
+
+func TestDecodeComposeContainerStatusesParsesStatusAndExitCode(t *testing.T) {
+	t.Parallel()
+	ndjson := `WARN[0000] /app/compose.yaml: version is obsolete` + "\n" +
+		`{"Service":"web","State":"running","Health":"healthy","Status":"Up 10 minutes (healthy)","ExitCode":0,"Image":"nginx:1.27"}` + "\n" +
+		`{"Service":"db","State":"exited","Status":"Exited (137) 5 seconds ago","ExitCode":137,"Image":"postgres:16"}`
+	rows, err := decodeComposeContainerStatuses([]byte(ndjson))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].Status != "Up 10 minutes (healthy)" || rows[0].Health != "healthy" ||
+		rows[1].State != "exited" || rows[1].ExitCode != 137 || rows[1].Status != "Exited (137) 5 seconds ago" {
+		t.Fatalf("rows=%+v", rows)
+	}
+	empty, err := decodeComposeContainerStatuses([]byte("WARN[0000] only warning\n"))
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("empty rows=%+v err=%v", empty, err)
+	}
+}

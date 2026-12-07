@@ -118,6 +118,13 @@ func TestComposeAppDeployStartStopRestartLogsAndConfirmedDelete(t *testing.T) {
 	if err != nil || !strings.Contains(logs, "listening on :80") {
 		t.Fatalf("logs=%q err=%v", logs, err)
 	}
+	allLogs, err := dockerapp.ReadAppLogs(context.Background(), media, dockerapp.AllServicesLogTarget, runtime, auditor)
+	if err != nil || !strings.Contains(allLogs.Logs, "listening on :80") {
+		t.Fatalf("all-services logs=%+v err=%v", allLogs, err)
+	}
+	if _, err := dockerapp.ReadServiceLogs(context.Background(), media, "", runtime, auditor); !errors.Is(err, dockerapp.ErrUnknownService) {
+		t.Fatalf("empty service err=%v", err)
+	}
 	if _, err := dockerapp.ReadServiceLogs(context.Background(), media, "missing", runtime, auditor); !errors.Is(err, dockerapp.ErrUnknownService) {
 		t.Fatalf("unknown service err=%v", err)
 	}
@@ -272,6 +279,15 @@ func TestNodePrunePreviewCancelAndConfirm(t *testing.T) {
 	builder, _ := preview["builder_cache"].(string)
 	if !strings.Contains(images, "约可回收 12MB") || !strings.Contains(builder, "约可回收 4MB") {
 		t.Fatalf("preview missing estimates: %#v", preview)
+	}
+	usage, ok := preview["usage"].(map[string]any)
+	if !ok {
+		t.Fatalf("preview missing 4-category usage breakdown: %#v", preview)
+	}
+	for _, key := range []string{"images", "containers", "local_volumes", "build_cache"} {
+		if _, exists := usage[key]; !exists {
+			t.Fatalf("preview usage missing category %q: %#v", key, usage)
+		}
 	}
 
 	canceled := callImageAction(t, controller, map[string]any{"action": "prune", "agent_id": "agent-1"})

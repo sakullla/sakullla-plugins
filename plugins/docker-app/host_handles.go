@@ -241,13 +241,34 @@ func (runtime *hostCapabilityRuntime) Restart(ctx context.Context, app App) erro
 }
 
 func (runtime *hostCapabilityRuntime) ReadLogs(ctx context.Context, app App, service string) (string, error) {
-	var result struct {
-		Logs string `json:"logs"`
-	}
-	if err := runtime.composeApp(ctx, app, map[string]any{"action": "logs", "service": service}, &result); err != nil {
+	snapshot, err := runtime.ReadLogsSnapshot(ctx, app, service)
+	if err != nil {
 		return "", err
 	}
-	return result.Logs, nil
+	return snapshot.Logs, nil
+}
+
+func (runtime *hostCapabilityRuntime) ReadLogsSnapshot(ctx context.Context, app App, service string) (LogSnapshot, error) {
+	var result LogSnapshot
+	if err := runtime.composeApp(ctx, app, map[string]any{"action": "logs", "service": service}, &result); err != nil {
+		return LogSnapshot{}, err
+	}
+	return result, nil
+}
+
+func (runtime *hostCapabilityRuntime) ObserveAppRuntime(ctx context.Context, app App) (AppRuntimeObservation, error) {
+	services := appServiceNames(app)
+	if len(services) == 0 {
+		return AppRuntimeObservation{Services: []ServiceRuntimeStatus{}}, nil
+	}
+	var result AppRuntimeObservation
+	if err := runtime.composeApp(ctx, app, map[string]any{
+		"action":   "runtime-status",
+		"services": services,
+	}, &result); err != nil {
+		return AppRuntimeObservation{}, err
+	}
+	return result, nil
 }
 
 func (runtime *hostCapabilityRuntime) RemoveApp(ctx context.Context, app App) error {
@@ -263,17 +284,32 @@ const (
 	diskCleanupFailureReadonlyStats     = "readonly-stats"
 )
 
+type DiskUsageCategory struct {
+	Total       int    `json:"total"`
+	Active      int    `json:"active"`
+	Size        string `json:"size,omitempty"`
+	Reclaimable string `json:"reclaimable,omitempty"`
+}
+
+type DiskCleanupUsage struct {
+	Images       *DiskUsageCategory `json:"images,omitempty"`
+	Containers   *DiskUsageCategory `json:"containers,omitempty"`
+	LocalVolumes *DiskUsageCategory `json:"local_volumes,omitempty"`
+	BuildCache   *DiskUsageCategory `json:"build_cache,omitempty"`
+}
+
 type DiskCleanupReport struct {
-	Accepted           bool   `json:"accepted"`
-	Preview            bool   `json:"preview"`
-	Empty              bool   `json:"empty"`
-	Unchanged          bool   `json:"unchanged,omitempty"`
-	Status             string `json:"status,omitempty"`
-	FailureKind        string `json:"failure_kind,omitempty"`
-	Images             string `json:"images,omitempty"`
-	ImagesStatus       string `json:"images_status,omitempty"`
-	BuilderCache       string `json:"builder_cache,omitempty"`
-	BuilderCacheStatus string `json:"builder_cache_status,omitempty"`
+	Accepted           bool              `json:"accepted"`
+	Preview            bool              `json:"preview"`
+	Empty              bool              `json:"empty"`
+	Unchanged          bool              `json:"unchanged,omitempty"`
+	Status             string            `json:"status,omitempty"`
+	FailureKind        string            `json:"failure_kind,omitempty"`
+	Images             string            `json:"images,omitempty"`
+	ImagesStatus       string            `json:"images_status,omitempty"`
+	BuilderCache       string            `json:"builder_cache,omitempty"`
+	BuilderCacheStatus string            `json:"builder_cache_status,omitempty"`
+	Usage              *DiskCleanupUsage `json:"usage,omitempty"`
 }
 
 type DiskCleanupHandle interface {
@@ -1124,6 +1160,7 @@ func bindHostCapabilityClient(config ControllerConfig, factory func() (hostRunti
 	config.UIHTTPRuleDelete = runtime
 	config.UIHTTPBackendOffer = runtime
 	config.UIImageObserver = runtime
+	config.UIRuntimeObserver = runtime
 	config.UIRolloutExecutor = hostRolloutRuntime{runtime: runtime}
 	if !agentExecutionFace() {
 		config.UIDeploymentState = newPersistedDeploymentStore(runtime)
@@ -1226,7 +1263,7 @@ func decodePluginCallPayload(node any) any {
 
 func skipLocalDockerValueKey(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(key)) {
-	case "compose", "env", "content", "data", "path", "target", "name", "entries", "images", "keep_images", "builder_cache":
+	case "compose", "env", "content", "data", "path", "target", "name", "entries", "images", "keep_images", "builder_cache", "logs":
 		return true
 	default:
 		return false

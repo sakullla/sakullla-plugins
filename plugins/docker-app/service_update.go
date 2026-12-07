@@ -64,6 +64,11 @@ type appServiceView struct {
 	VersionState string `json:"version_state,omitempty"`
 	// Floating marks a service that follows a moving tag such as latest.
 	Floating bool `json:"floating,omitempty"`
+	// Live container runtime fields populated by AppRuntimeObserver.
+	RuntimeState string `json:"runtime_state,omitempty"`
+	Health       string `json:"health,omitempty"`
+	RuntimeText  string `json:"runtime_text,omitempty"`
+	ExitCode     int    `json:"exit_code,omitempty"`
 }
 
 type serviceTagListing struct {

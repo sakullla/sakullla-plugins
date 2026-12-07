@@ -37,12 +37,28 @@ func (function RestartExecutorFunc) Restart(ctx context.Context, app App) error 
 	return function(ctx, app)
 }
 
+const AllServicesLogTarget = "__all__"
+
+type LogSnapshot struct {
+	Logs      string `json:"logs"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
 type ServiceLogReader interface {
 	ReadLogs(context.Context, App, string) (string, error)
 }
 type ServiceLogReaderFunc func(context.Context, App, string) (string, error)
 
 func (function ServiceLogReaderFunc) ReadLogs(ctx context.Context, app App, service string) (string, error) {
+	return function(ctx, app, service)
+}
+
+type AppLogSnapshotReader interface {
+	ReadLogsSnapshot(context.Context, App, string) (LogSnapshot, error)
+}
+type AppLogSnapshotReaderFunc func(context.Context, App, string) (LogSnapshot, error)
+
+func (function AppLogSnapshotReaderFunc) ReadLogsSnapshot(ctx context.Context, app App, service string) (LogSnapshot, error) {
 	return function(ctx, app, service)
 }
 
@@ -199,17 +215,36 @@ func RestartManaged(ctx context.Context, app App, executor RestartExecutor, audi
 }
 
 func ReadServiceLogs(ctx context.Context, app App, service string, reader ServiceLogReader, auditor Auditor) (string, error) {
+	snapshot, err := readServiceLogSnapshot(ctx, app, service, reader, auditor)
+	if err != nil {
+		return "", err
+	}
+	return snapshot.Logs, nil
+}
+
+// ReadAppLogs reads logs for either one named Compose service or, when service
+// is empty or AllServicesLogTarget ("__all__"), the merged output of all
+// services in the Compose stack.
+func ReadAppLogs(ctx context.Context, app App, service string, reader ServiceLogReader, auditor Auditor) (LogSnapshot, error) {
+	service = strings.TrimSpace(service)
+	if service == "" || service == AllServicesLogTarget {
+		return executeAppLogRead(ctx, app, "", reader, auditor)
+	}
+	return readServiceLogSnapshot(ctx, app, service, reader, auditor)
+}
+
+func readServiceLogSnapshot(ctx context.Context, app App, service string, reader ServiceLogReader, auditor Auditor) (LogSnapshot, error) {
 	if auditor == nil {
-		return "", ErrAuditRequired
+		return LogSnapshot{}, ErrAuditRequired
 	}
 	if reader == nil {
 		audit(auditor, AuditRecord{Action: "app.logs", Outcome: "unavailable", Detail: ErrTypedHandlesUnavailable.Error()})
-		return "", ErrTypedHandlesUnavailable
+		return LogSnapshot{}, ErrTypedHandlesUnavailable
 	}
 	service = strings.TrimSpace(service)
 	if !validID(service) {
 		audit(auditor, AuditRecord{Action: "app.logs", Outcome: "denied", Detail: ErrUnknownService.Error()})
-		return "", ErrUnknownService
+		return LogSnapshot{}, ErrUnknownService
 	}
 	if names := composeServiceNames(app.Compose); len(names) > 0 {
 		found := false
@@ -221,16 +256,37 @@ func ReadServiceLogs(ctx context.Context, app App, service string, reader Servic
 		}
 		if !found {
 			audit(auditor, AuditRecord{Action: "app.logs", Outcome: "denied", Detail: ErrUnknownService.Error()})
-			return "", ErrUnknownService
+			return LogSnapshot{}, ErrUnknownService
 		}
 	}
-	text, err := reader.ReadLogs(ctx, app, service)
+	return executeAppLogRead(ctx, app, service, reader, auditor)
+}
+
+func executeAppLogRead(ctx context.Context, app App, service string, reader ServiceLogReader, auditor Auditor) (LogSnapshot, error) {
+	if auditor == nil {
+		return LogSnapshot{}, ErrAuditRequired
+	}
+	if reader == nil {
+		audit(auditor, AuditRecord{Action: "app.logs", Outcome: "unavailable", Detail: ErrTypedHandlesUnavailable.Error()})
+		return LogSnapshot{}, ErrTypedHandlesUnavailable
+	}
+	var (
+		snapshot LogSnapshot
+		err      error
+	)
+	if snapshotReader, ok := reader.(AppLogSnapshotReader); ok {
+		snapshot, err = snapshotReader.ReadLogsSnapshot(ctx, app, service)
+	} else {
+		var text string
+		text, err = reader.ReadLogs(ctx, app, service)
+		snapshot = LogSnapshot{Logs: text}
+	}
 	if err != nil {
 		audit(auditor, AuditRecord{Action: "app.logs", Outcome: "failed", Detail: ErrOperationFailed.Error()})
-		return "", safeFailure(ErrOperationFailed, err)
+		return LogSnapshot{}, safeFailure(ErrOperationFailed, err)
 	}
 	audit(auditor, AuditRecord{Action: "app.logs", Outcome: "succeeded", Detail: app.ID})
-	return text, nil
+	return snapshot, nil
 }
 
 func DeleteManagedApp(ctx context.Context, apps []App, appID string, confirmed bool, executor AppRemoveExecutor, auditor Auditor) ([]App, error) {

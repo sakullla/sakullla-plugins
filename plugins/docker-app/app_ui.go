@@ -53,11 +53,14 @@ func diskCleanupFailurePublicMessage(kind string) string {
 }
 
 type appView struct {
-	ID            string              `json:"id"`
-	AgentID       string              `json:"agent_id,omitempty"`
-	Name          string              `json:"name"`
-	Status        string              `json:"status"`
-	Notice        string              `json:"notice,omitempty"`
+	ID             string              `json:"id"`
+	AgentID        string              `json:"agent_id,omitempty"`
+	Name           string              `json:"name"`
+	Status         string              `json:"status"`
+	RuntimeProbe   string              `json:"runtime_probe,omitempty"`
+	RuntimeSummary string              `json:"runtime_summary,omitempty"`
+	RuntimeError   string              `json:"runtime_error,omitempty"`
+	Notice         string              `json:"notice,omitempty"`
 	ImageChecking bool                `json:"image_checking,omitempty"`
 	Version       string              `json:"version"`
 	Compose       string              `json:"compose,omitempty"`
@@ -266,10 +269,11 @@ type engineAPIView struct {
 }
 
 type appAPIResponse struct {
-	Apps         []appView            `json:"apps,omitempty"`
-	App          *appView             `json:"app,omitempty"`
-	Logs         string               `json:"logs,omitempty"`
-	Deploy       *DeployProgress      `json:"deploy,omitempty"`
+	Apps          []appView            `json:"apps,omitempty"`
+	App           *appView             `json:"app,omitempty"`
+	Logs          string               `json:"logs,omitempty"`
+	LogsTruncated bool                 `json:"logs_truncated,omitempty"`
+	Deploy        *DeployProgress      `json:"deploy,omitempty"`
 	UpdateJob    string               `json:"update_job,omitempty"`
 	Error        string               `json:"error,omitempty"`
 	Engine       *engineAPIView       `json:"engine,omitempty"`
@@ -416,8 +420,9 @@ func (controller *Controller) serveAppCollection(writer http.ResponseWriter, req
 			return
 		}
 		agentID := strings.TrimSpace(request.URL.Query().Get("agent_id"))
+		forceRefresh := strings.TrimSpace(request.URL.Query().Get("refresh")) == "1"
 		controller.publishHTTPBackendOffers(request.Context())
-		views, listErr := controller.projectAppViews(request.Context(), agentID, false, false)
+		views, listErr := controller.projectAppViewsWithRefresh(request.Context(), agentID, false, false, forceRefresh)
 		response := appAPIResponse{Apps: views, Access: struct {
 			CanRead  bool `json:"can_read"`
 			CanWrite bool `json:"can_write"`
@@ -812,7 +817,9 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 			return
 		}
 		listed, listErr := controller.listHostHTTPRules(request.Context(), app.AgentID)
-		view := controller.appViewFor(request.Context(), app, listed, true, true)
+		forceRefresh := strings.TrimSpace(request.URL.Query().Get("refresh")) == "1"
+		probe := controller.observeSingleAppRuntime(request.Context(), app, forceRefresh)
+		view := controller.appViewForWithRuntime(request.Context(), app, listed, true, true, probe)
 		view.Compose = app.Compose
 		view.Env = app.Env
 		if listErr != nil {
@@ -953,16 +960,24 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		writeAppJSON(writer, http.StatusOK, response)
 	case "logs":
 		body, _ := decodeAppWrite(request)
-		service := body.Service
+		service := strings.TrimSpace(body.Service)
 		if service == "" {
-			service = request.URL.Query().Get("service")
+			service = strings.TrimSpace(request.URL.Query().Get("service"))
 		}
-		text, err := ReadServiceLogs(request.Context(), app, service, controller.uiLogs, controller.uiAuditor)
+		var (
+			snapshot LogSnapshot
+			err      error
+		)
+		if service == AllServicesLogTarget {
+			snapshot, err = ReadAppLogs(request.Context(), app, "", controller.uiLogs, controller.uiAuditor)
+		} else {
+			snapshot, err = readServiceLogSnapshot(request.Context(), app, service, controller.uiLogs, controller.uiAuditor)
+		}
 		if err != nil {
 			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "logs")})
 			return
 		}
-		writeAppJSON(writer, http.StatusOK, appAPIResponse{Logs: text})
+		writeAppJSON(writer, http.StatusOK, appAPIResponse{Logs: snapshot.Logs, LogsTruncated: snapshot.Truncated})
 	case "files":
 		controller.serveAppFiles(writer, request, app)
 	case "files/download":
@@ -1886,6 +1901,11 @@ func (controller *Controller) setAppRunning(ctx context.Context, appID string, r
 	}
 	controller.mu.Lock()
 	controller.appRuntime = next
+	delete(controller.runtimeCache, appID)
+	if controller.runtimeCacheEpoch == nil {
+		controller.runtimeCacheEpoch = map[string]uint64{}
+	}
+	controller.runtimeCacheEpoch[appID]++
 	controller.mu.Unlock()
 	return nil
 }
@@ -1902,6 +1922,11 @@ func (controller *Controller) clearAppRuntime(ctx context.Context, appID string)
 	}
 	controller.mu.Lock()
 	controller.appRuntime = next
+	delete(controller.runtimeCache, appID)
+	if controller.runtimeCacheEpoch == nil {
+		controller.runtimeCacheEpoch = map[string]uint64{}
+	}
+	controller.runtimeCacheEpoch[appID]++
 	delete(controller.imageCache, appID)
 	delete(controller.imageRefresh, appID)
 	delete(controller.imageUpdateJobs, appID)
@@ -1953,15 +1978,24 @@ func (controller *Controller) appCollectionResponse(ctx context.Context, agentID
 }
 
 func (controller *Controller) projectAppViews(ctx context.Context, agentID string, refreshTags, refreshDigests bool) ([]appView, error) {
+	return controller.projectAppViewsWithRefresh(ctx, agentID, refreshTags, refreshDigests, false)
+}
+
+func (controller *Controller) projectAppViewsWithRefresh(ctx context.Context, agentID string, refreshTags, refreshDigests, forceRuntimeRefresh bool) ([]appView, error) {
 	apps := controller.Apps()
-	views := make([]appView, 0, len(apps))
-	rulesByAgent := map[string][]HostHTTPRule{}
-	ruleErrorsByAgent := map[string]error{}
-	var listErr error
+	filtered := make([]App, 0, len(apps))
 	for _, app := range apps {
 		if agentID != "" && app.AgentID != agentID {
 			continue
 		}
+		filtered = append(filtered, app)
+	}
+	runtimeProbes := controller.observeAppsRuntime(ctx, filtered, forceRuntimeRefresh)
+	views := make([]appView, 0, len(filtered))
+	rulesByAgent := map[string][]HostHTTPRule{}
+	ruleErrorsByAgent := map[string]error{}
+	var listErr error
+	for _, app := range filtered {
 		listed := []HostHTTPRule(nil)
 		if app.AgentID != "" {
 			cached, ok := rulesByAgent[app.AgentID]
@@ -1976,7 +2010,7 @@ func (controller *Controller) projectAppViews(ctx context.Context, agentID strin
 			}
 			listed = cached
 		}
-		view := controller.appViewFor(ctx, app, listed, refreshTags, refreshDigests)
+		view := controller.appViewForWithRuntime(ctx, app, listed, refreshTags, refreshDigests, runtimeProbes[app.ID])
 		if err := ruleErrorsByAgent[app.AgentID]; err != nil {
 			view.RulesError = publicAppActionError(err, "http-rule-list")
 		}
@@ -2012,6 +2046,10 @@ func (controller *Controller) publishHTTPBackendOffers(ctx context.Context) {
 }
 
 func (controller *Controller) appViewFor(ctx context.Context, app App, listed []HostHTTPRule, refreshTags, refreshDigests bool) appView {
+	return controller.appViewForWithRuntime(ctx, app, listed, refreshTags, refreshDigests, appRuntimeProbeResult{})
+}
+
+func (controller *Controller) appViewForWithRuntime(ctx context.Context, app App, listed []HostHTTPRule, refreshTags, refreshDigests bool, probe appRuntimeProbeResult) appView {
 	running := controller.appIsRunning(app.ID)
 	latest := controller.cachedLatestDigest(app)
 	var deployment Deployment
@@ -2033,6 +2071,7 @@ func (controller *Controller) appViewFor(ctx context.Context, app App, listed []
 		defer cancel()
 	}
 	view := projectAppView(app, running, deployment, latest, controller.tagsForApp(observationCtx, app, refreshTags), controller.serviceDigestAvailability(observationCtx, app, deployment, refreshDigests))
+	applyRuntimeObservation(&view, running, deployment, probe)
 	controller.mu.Lock()
 	view.ImageChecking = recovering || controller.imageRefresh[app.ID]
 	controller.mu.Unlock()
@@ -2824,6 +2863,8 @@ func appViewActions(status, notice string, deployment Deployment) []OpsAction {
 	switch status {
 	case OpsStatusRunning:
 		actions = []OpsAction{{ID: OpsActionStop, Label: "停止"}, {ID: OpsActionRestart, Label: "重启"}, configure}
+	case OpsStatusPartialAnomaly:
+		actions = []OpsAction{{ID: OpsActionRestart, Label: "重启"}, {ID: OpsActionStop, Label: "停止"}, configure}
 	case OpsStatusStopped:
 		actions = []OpsAction{{ID: OpsActionStart, Label: "启动"}, configure}
 	case OpsStatusPublishing:
@@ -3558,7 +3599,8 @@ func (controller *Controller) serveBackupRestore(writer http.ResponseWriter, req
 	center := controller.projectBackupCenter(request.Context())
 	response.BackupCenter = &center
 	listed, _ := controller.listHostHTTPRules(request.Context(), targetAgentID)
-	view := controller.appViewFor(request.Context(), restored, listed, false, false)
+	probe := controller.observeSingleAppRuntime(request.Context(), restored, false)
+	view := controller.appViewForWithRuntime(request.Context(), restored, listed, false, false, probe)
 	controller.decorateBackupPanel(request.Context(), restored, &view)
 	response.App = &view
 	writeAppJSON(writer, http.StatusOK, response)

@@ -2939,3 +2939,112 @@ func newCallController(t *testing.T, root string, runner CommandRunner, images I
 	}
 	return controller
 }
+
+func TestControllerCallComposeLogsTailTruncationAndAllServices(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	line := "web-1 | " + strings.Repeat("a", 95) + "\n" // 104 bytes per line
+	oversized := strings.Repeat(line, 6000) + "db-1  | final-tail-marker\n"
+	if len(oversized) <= maxComposeLogBytes {
+		t.Fatalf("fixture too small: %d", len(oversized))
+	}
+
+	var seenArgs [][]string
+	runner := CommandRunnerFunc(func(_ context.Context, _ string, name string, args ...string) ([]byte, error) {
+		seenArgs = append(seenArgs, append([]string{name}, args...))
+		if len(args) == 3 && args[0] == "compose" && args[1] == "logs" && args[2] == "--no-color" {
+			return []byte(oversized), nil
+		}
+		return []byte("web-1 | short log\n"), nil
+	})
+	controller := newCallController(t, root, runner, nil)
+
+	// 1. All-services oversized logs truncated at 512 KiB on a clean line boundary.
+	allPayload, _ := json.Marshal(map[string]any{"action": "logs", "app_id": "stack", "service": ""})
+	raw, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, allPayload)
+	if err != nil {
+		t.Fatalf("all-services logs err=%v", err)
+	}
+	var allResp struct {
+		Logs      string `json:"logs"`
+		Truncated bool   `json:"truncated"`
+	}
+	if err := json.Unmarshal(raw, &allResp); err != nil {
+		t.Fatal(err)
+	}
+	if !allResp.Truncated || len(allResp.Logs) > maxComposeLogBytes || !strings.HasPrefix(allResp.Logs, "web-1 | ") || !strings.HasSuffix(allResp.Logs, "db-1  | final-tail-marker\n") {
+		t.Fatalf("truncated=%v len=%d prefix=%q suffix=%q", allResp.Truncated, len(allResp.Logs), allResp.Logs[:min(24, len(allResp.Logs))], allResp.Logs[max(0, len(allResp.Logs)-32):])
+	}
+
+	// 2. Short single-service logs are not truncated.
+	onePayload, _ := json.Marshal(map[string]any{"action": "logs", "app_id": "stack", "service": "web"})
+	rawOne, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, onePayload)
+	if err != nil {
+		t.Fatalf("single-service logs err=%v", err)
+	}
+	var oneResp struct {
+		Logs      string `json:"logs"`
+		Truncated bool   `json:"truncated"`
+	}
+	if err := json.Unmarshal(rawOne, &oneResp); err != nil {
+		t.Fatal(err)
+	}
+	if oneResp.Truncated || oneResp.Logs != "web-1 | short log\n" {
+		t.Fatalf("oneResp=%+v", oneResp)
+	}
+
+	// 3. Invalid service name fails closed.
+	badPayload, _ := json.Marshal(map[string]any{"action": "logs", "app_id": "stack", "service": "--follow"})
+	if _, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, badPayload); !errors.Is(err, ErrUnknownService) {
+		t.Fatalf("invalid service err=%v want ErrUnknownService", err)
+	}
+
+	// 4. Single huge UTF-8 line without internal newlines still preserves valid UTF-8 tail.
+	hugeUTF8 := []byte(strings.Repeat("日志", maxComposeLogBytes/2) + "\n")
+	trimmed, wasTrimmed := truncateComposeLogsTail(hugeUTF8, maxComposeLogBytes)
+	if !wasTrimmed || len(trimmed) == 0 || len(trimmed) > maxComposeLogBytes || !strings.HasSuffix(trimmed, "日志\n") {
+		t.Fatalf("hugeUTF8 trim: trimmed=%v len=%d", wasTrimmed, len(trimmed))
+	}
+}
+
+func TestParseSystemDfAndPreviewDiskCleanupAllFourCategories(t *testing.T) {
+	t.Parallel()
+	runner := CommandRunnerFunc(func(_ context.Context, _ string, _ string, args ...string) ([]byte, error) {
+		if strings.Join(args, " ") != "system df" {
+			t.Fatalf("unexpected command: %v", args)
+		}
+		return []byte(strings.Join([]string{
+			"TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE",
+			"Images          5         2         1.25GB    0B (0%)",
+			"Containers      3         2         42.1MB    12.5MB (29%)",
+			"Local Volumes   4         2         680MB     120MB (17%)",
+			"Build Cache     12        0         3.4GB     0B",
+		}, "\n") + "\n"), nil
+	})
+	controller := newCallController(t, t.TempDir(), runner, nil)
+	payload, _ := json.Marshal(map[string]any{"action": "preview", "agent_id": "agent-1"})
+	raw, err := controller.Call(context.Background(), "generation-1", pluginCallImageName, payload)
+	if err != nil {
+		t.Fatalf("preview err=%v", err)
+	}
+	var report DiskCleanupReport
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatal(err)
+	}
+	// Containers/Local Volumes reclaimable must not mark safe cleanup non-empty when images and build cache have 0B reclaimable.
+	if !report.Preview || !report.Empty || report.Usage == nil {
+		t.Fatalf("report=%+v", report)
+	}
+	if report.Usage.Images == nil || report.Usage.Images.Total != 5 || report.Usage.Images.Active != 2 || report.Usage.Images.Size != "1.25GB" || report.Usage.Images.Reclaimable != "0B (0%)" {
+		t.Fatalf("images usage=%+v", report.Usage.Images)
+	}
+	if report.Usage.Containers == nil || report.Usage.Containers.Total != 3 || report.Usage.Containers.Active != 2 || report.Usage.Containers.Size != "42.1MB" || report.Usage.Containers.Reclaimable != "12.5MB (29%)" {
+		t.Fatalf("containers usage=%+v", report.Usage.Containers)
+	}
+	if report.Usage.LocalVolumes == nil || report.Usage.LocalVolumes.Total != 4 || report.Usage.LocalVolumes.Active != 2 || report.Usage.LocalVolumes.Size != "680MB" || report.Usage.LocalVolumes.Reclaimable != "120MB (17%)" {
+		t.Fatalf("local volumes usage=%+v", report.Usage.LocalVolumes)
+	}
+	if report.Usage.BuildCache == nil || report.Usage.BuildCache.Total != 12 || report.Usage.BuildCache.Active != 0 || report.Usage.BuildCache.Size != "3.4GB" || report.Usage.BuildCache.Reclaimable != "0B" {
+		t.Fatalf("build cache usage=%+v", report.Usage.BuildCache)
+	}
+}

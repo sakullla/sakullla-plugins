@@ -103,3 +103,53 @@ func TestDeployComposeAppRequiresHighRiskConfirmation(t *testing.T) {
 		t.Fatalf("network-only deploy apps=%#v err=%v", apps, err)
 	}
 }
+
+type testLogSnapshotReader struct {
+	seen     []string
+	snapshot LogSnapshot
+}
+
+func (reader *testLogSnapshotReader) ReadLogs(ctx context.Context, app App, service string) (string, error) {
+	snapshot, err := reader.ReadLogsSnapshot(ctx, app, service)
+	return snapshot.Logs, err
+}
+
+func (reader *testLogSnapshotReader) ReadLogsSnapshot(_ context.Context, _ App, service string) (LogSnapshot, error) {
+	reader.seen = append(reader.seen, service)
+	return reader.snapshot, nil
+}
+
+func TestReadAppLogsAllServicesAndReadServiceLogsContract(t *testing.T) {
+	t.Parallel()
+	auditor := AuditorFunc(func(AuditRecord) {})
+	app := App{
+		ID:      "stack",
+		Compose: "services:\n  web:\n    image: nginx:1.27\n  db:\n    image: postgres:16\n",
+	}
+	reader := &testLogSnapshotReader{
+		snapshot: LogSnapshot{Logs: "web-1 | hi\ndb-1 | ok\n", Truncated: true},
+	}
+
+	// ReadAppLogs supports both "" and "__all__" for merged stack logs.
+	for _, target := range []string{"", AllServicesLogTarget} {
+		snapshot, err := ReadAppLogs(context.Background(), app, target, reader, auditor)
+		if err != nil || !snapshot.Truncated || snapshot.Logs != reader.snapshot.Logs {
+			t.Fatalf("ReadAppLogs(%q) = %+v err=%v", target, snapshot, err)
+		}
+	}
+	if len(reader.seen) != 2 || reader.seen[0] != "" || reader.seen[1] != "" {
+		t.Fatalf("expected empty service forwarded for all-services reads, got %q", reader.seen)
+	}
+
+	// ReadAppLogs still rejects unknown services.
+	if _, err := ReadAppLogs(context.Background(), app, "missing", reader, auditor); !errors.Is(err, ErrUnknownService) {
+		t.Fatalf("ReadAppLogs unknown service err=%v", err)
+	}
+
+	// ReadServiceLogs strictly rejects empty and unknown service names.
+	for _, bad := range []string{"", AllServicesLogTarget, "missing"} {
+		if _, err := ReadServiceLogs(context.Background(), app, bad, reader, auditor); !errors.Is(err, ErrUnknownService) {
+			t.Fatalf("ReadServiceLogs(%q) err=%v want ErrUnknownService", bad, err)
+		}
+	}
+}

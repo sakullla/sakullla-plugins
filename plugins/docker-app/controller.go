@@ -83,6 +83,7 @@ type ControllerConfig struct {
 	UIWorkDirRoot                                              string
 	UIRolloutExecutor                                          RolloutExecutor
 	UIImageObserver                                            ImageUpdateObserver
+	UIRuntimeObserver                                          AppRuntimeObserver
 	CommandRunner                                              CommandRunner
 	CallImages                                                 ImageUpdateObserver
 	UIAppState                                                 AppStateStore
@@ -119,6 +120,7 @@ type Controller struct {
 	uiWorkDirRoot      string
 	uiRollout          Rollout
 	uiImageObserver    ImageUpdateObserver
+	uiRuntimeObserver  AppRuntimeObserver
 	commandRunner      CommandRunner
 	callImages         ImageUpdateObserver
 	uiAppState         AppStateStore
@@ -127,6 +129,9 @@ type Controller struct {
 	backupSettings BackupSettings
 	configDocument     []byte
 	appRuntime         map[string]bool
+	runtimeCache       map[string]cachedAppRuntime
+	runtimeCacheEpoch  map[string]uint64
+	runtimeNow         func() time.Time
 	imageCache         map[string]cachedImageObservation
 	imageRefresh       map[string]bool
 	imageObserveToken  map[string]uint64
@@ -201,9 +206,10 @@ func NewController(config ControllerConfig) (*Controller, error) {
 		uiRestart: config.UIRestart, uiLogs: config.UILogs, uiFiles: config.UIFiles, uiRemove: config.UIRemove, uiDiskCleanup: config.UIDiskCleanup, uiHTTPRule: config.UIHTTPRule,
 		uiHTTPRuleList: httpRuleList, uiHTTPRuleDelete: httpRuleDelete, uiHTTPBackendOffer: config.UIHTTPBackendOffer,
 		uiAuditor: auditor, uiWorkDirRoot: config.UIWorkDirRoot, uiImageObserver: config.UIImageObserver,
-		commandRunner: config.CommandRunner, callImages: config.CallImages, uiAppState: config.UIAppState,
+		uiRuntimeObserver: config.UIRuntimeObserver,
+		commandRunner:     config.CommandRunner, callImages: config.CallImages, uiAppState: config.UIAppState,
 		backupSecrets: config.BackupSecrets, uiBackup: config.UIBackup, uiDeploy: config.UIDeploy,
-		appRuntime: map[string]bool{},
+		appRuntime: map[string]bool{}, runtimeCache: map[string]cachedAppRuntime{}, runtimeCacheEpoch: map[string]uint64{},
 		imageCache: map[string]cachedImageObservation{}, imageRefresh: map[string]bool{}, imageObserveToken: map[string]uint64{}, imageDeleteEpoch: map[string]uint64{},
 		imageSlots: make(chan struct{}, 2),
 		uiRollout:  Rollout{Store: deployments, Executor: config.UIRolloutExecutor, Auditor: auditor},
@@ -378,6 +384,8 @@ func (controller *Controller) stop(context.Context, *rpcplugin.Generation) error
 	controller.resourceGroupRef = ""
 	controller.backupSettings = BackupSettings{}
 	controller.configDocument = nil
+	controller.runtimeCache = map[string]cachedAppRuntime{}
+	controller.runtimeCacheEpoch = map[string]uint64{}
 	controller.commit = nil
 	controller.epoch = nil
 	controller.mu.Unlock()

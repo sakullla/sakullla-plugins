@@ -448,3 +448,75 @@ func TestExecutionFaceCallFilesRedesignProtocolRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestExecutionFaceCallComposeRuntimeStatusAndTruncatedAllServicesLogs(t *testing.T) {
+	root := t.TempDir()
+	line := "web-1 | " + strings.Repeat("x", 100) + "\n"
+	bigLogs := strings.Repeat(line, 6000) + "db-1  | tail-ok\n"
+
+	controller, err := dockerapp.NewController(dockerapp.ControllerConfig{
+		PackageDigest: "package", ArtifactDigest: "artifact",
+		UIWorkDirRoot: root,
+		CommandRunner: dockerapp.CommandRunnerFunc(func(_ context.Context, _ string, name string, args ...string) ([]byte, error) {
+			if name != "docker" {
+				t.Fatalf("unexpected executable %q", name)
+			}
+			joined := strings.Join(args, " ")
+			switch joined {
+			case "compose ps --all --format=json web":
+				return []byte(`{"Service":"web","State":"running","Health":"healthy","Status":"Up 10m (healthy)","ExitCode":0}`), nil
+			case "compose ps --all --format=json db":
+				return []byte(`{"Service":"db","State":"exited","Status":"Exited (137) 5s ago","ExitCode":137}`), nil
+			case "compose logs --no-color":
+				return []byte(bigLogs), nil
+			default:
+				t.Fatalf("unexpected docker argv: %v", args)
+				return nil, nil
+			}
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rtPayload, err := json.Marshal(map[string]any{
+		"action":   "runtime-status",
+		"app_id":   "stack",
+		"services": []string{"web", "db"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtRaw, err := controller.Call(context.Background(), "generation-1", "compose", rtPayload)
+	if err != nil {
+		t.Fatalf("runtime-status err=%v", err)
+	}
+	var obs dockerapp.AppRuntimeObservation
+	if err := json.Unmarshal(rtRaw, &obs); err != nil {
+		t.Fatal(err)
+	}
+	if len(obs.Services) != 2 || obs.Services[0].State != dockerapp.RuntimeStateRunning || obs.Services[0].Health != "healthy" ||
+		obs.Services[1].State != dockerapp.RuntimeStateExited || obs.Services[1].ExitCode != 137 {
+		t.Fatalf("runtime-status obs=%+v", obs)
+	}
+
+	logPayload, err := json.Marshal(map[string]any{
+		"action":  "logs",
+		"app_id":  "stack",
+		"service": "",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logRaw, err := controller.Call(context.Background(), "generation-1", "compose", logPayload)
+	if err != nil {
+		t.Fatalf("all-services logs err=%v", err)
+	}
+	var snapshot dockerapp.LogSnapshot
+	if err := json.Unmarshal(logRaw, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if !snapshot.Truncated || len(snapshot.Logs) > 512*1024 || !strings.HasSuffix(snapshot.Logs, "db-1  | tail-ok\n") {
+		t.Fatalf("logs snapshot truncated=%v len=%d", snapshot.Truncated, len(snapshot.Logs))
+	}
+}

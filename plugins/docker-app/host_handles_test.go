@@ -751,8 +751,8 @@ func TestProductionRuntimeWiresGenericHostHandlesAndOmitsComposeGrant(t *testing
 	if config.UIApply != nil || config.UIStart != nil || config.UIStop != nil || config.UIRestart != nil || config.UILogs != nil || config.UIFiles != nil || config.UIRemove != nil || config.UIDiskCleanup != nil {
 		t.Fatal("missing host runtime still bound compose executors")
 	}
-	if config.UIHTTPRule != nil || config.UIHTTPRuleList != nil || config.UIHTTPBackendOffer != nil || config.UIImageObserver != nil || config.UIRolloutExecutor != nil || config.UIDeploymentState != nil {
-		t.Fatal("missing host runtime still bound http/image/rollout handles")
+	if config.UIHTTPRule != nil || config.UIHTTPRuleList != nil || config.UIHTTPBackendOffer != nil || config.UIImageObserver != nil || config.UIRuntimeObserver != nil || config.UIRolloutExecutor != nil || config.UIDeploymentState != nil {
+		t.Fatal("missing host runtime still bound http/image/runtime/rollout handles")
 	}
 	if config.Admission == nil {
 		t.Fatal("production admission must not require container.compose")
@@ -805,8 +805,8 @@ func TestProductionRuntimeBindsHostCapabilityWhenClientExists(t *testing.T) {
 	if config.UIApply != runtime || config.UIDeploy != runtime || config.UIStart != runtime || config.UIStop != runtime || config.UIRestart != runtime || config.UILogs != runtime || config.UIFiles != runtime || config.UIRemove != runtime || config.UIDiskCleanup != runtime {
 		t.Fatal("compose executors were not bound to the generic host handle")
 	}
-	if config.UIHTTPRule != runtime || config.UIHTTPRuleList != runtime || config.UIHTTPRuleDelete != runtime || config.UIHTTPBackendOffer != runtime || config.UIImageObserver != runtime {
-		t.Fatal("http.rule, catalog, and image observer were not bound to the generic host handle")
+	if config.UIHTTPRule != runtime || config.UIHTTPRuleList != runtime || config.UIHTTPRuleDelete != runtime || config.UIHTTPBackendOffer != runtime || config.UIImageObserver != runtime || config.UIRuntimeObserver != runtime {
+		t.Fatal("http.rule, catalog, image, and runtime observer were not bound to the generic host handle")
 	}
 	if rollout, ok := config.UIRolloutExecutor.(hostRolloutRuntime); !ok || rollout.runtime != runtime {
 		t.Fatalf("rollout executor = %#v", config.UIRolloutExecutor)
@@ -1472,5 +1472,88 @@ func TestHostCapabilityRuntimePreservesClosedBackupStagesAcrossRPC(t *testing.T)
 				t.Fatalf("publicAppActionError(%v, %q) = %q want substring %q", err, tc.action, msg, tc.wantMessageSub)
 			}
 		})
+	}
+}
+
+func TestHostCapabilityRuntimeReadLogsSnapshotExemptsLogsValueAndPreservesTruncated(t *testing.T) {
+	t.Parallel()
+	var seenAction, seenService string
+	client := hostCallFunc(func(_ context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+		var envelope struct {
+			Name    string          `json:"name"`
+			Payload json.RawMessage `json:"payload"`
+		}
+		if err := json.Unmarshal(call.Payload, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		var inner map[string]any
+		if err := json.Unmarshal(envelope.Payload, &inner); err != nil {
+			t.Fatal(err)
+		}
+		seenAction, _ = inner["action"].(string)
+		seenService, _ = inner["service"].(string)
+		return copyHostResult(map[string]any{
+			"logs":      "web-1 | error connecting to unix:///var/run/docker.sock\n",
+			"truncated": true,
+		}, target)
+	})
+	runtime := newHostCapabilityRuntime(client)
+	snapshot, err := runtime.ReadLogsSnapshot(context.Background(), App{ID: "media", AgentID: "agent-1"}, "")
+	if err != nil {
+		t.Fatalf("ReadLogsSnapshot failed when logs contained docker.sock: %v", err)
+	}
+	if seenAction != "logs" || seenService != "" || !snapshot.Truncated || !strings.Contains(snapshot.Logs, "docker.sock") {
+		t.Fatalf("snapshot=%+v action=%q service=%q", snapshot, seenAction, seenService)
+	}
+
+	// Non-log local Docker socket routing keys must still fail closed.
+	blocked := newHostCapabilityRuntime(hostCallFunc(func(_ context.Context, _ pluginsdk.HostRuntimeCall, target any) error {
+		return copyHostResult(map[string]any{
+			"logs":          "ok",
+			"docker_socket": "/var/run/docker.sock",
+		}, target)
+	}))
+	if _, err := blocked.ReadLogsSnapshot(context.Background(), App{ID: "media", AgentID: "agent-1"}, "web"); !errors.Is(err, ErrTypedHandlesUnavailable) {
+		t.Fatalf("docker_socket handle in logs response was not rejected: %v", err)
+	}
+}
+
+func TestHostCapabilityRuntimeObserveAppRuntimeSendsRuntimeStatusAction(t *testing.T) {
+	t.Parallel()
+	var seen map[string]any
+	client := hostCallFunc(func(_ context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+		var envelope struct {
+			AgentID string          `json:"agent_id"`
+			Name    string          `json:"name"`
+			Payload json.RawMessage `json:"payload"`
+		}
+		if err := json.Unmarshal(call.Payload, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if envelope.Name != pluginCallComposeName || envelope.AgentID != "agent-1" {
+			t.Fatalf("unexpected envelope: %+v", envelope)
+		}
+		if err := json.Unmarshal(envelope.Payload, &seen); err != nil {
+			t.Fatal(err)
+		}
+		return copyHostResult(AppRuntimeObservation{
+			Services: []ServiceRuntimeStatus{
+				{Service: "web", State: RuntimeStateRunning, Health: "healthy", Status: "Up 5m (healthy)"},
+				{Service: "db", State: RuntimeStateExited, ExitCode: 137, Status: "Exited (137) 1m ago"},
+			},
+		}, target)
+	})
+	runtime := newHostCapabilityRuntime(client)
+	app := App{
+		ID:      "stack",
+		AgentID: "agent-1",
+		Compose: "services:\n  web:\n    image: nginx:1.27\n  db:\n    image: postgres:16\n",
+	}
+	obs, err := runtime.ObserveAppRuntime(context.Background(), app)
+	if err != nil {
+		t.Fatalf("ObserveAppRuntime err=%v", err)
+	}
+	if seen["action"] != "runtime-status" || len(obs.Services) != 2 || obs.Services[1].ExitCode != 137 {
+		t.Fatalf("seen=%#v obs=%+v", seen, obs)
 	}
 }

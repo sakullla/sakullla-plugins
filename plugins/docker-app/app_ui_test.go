@@ -5654,8 +5654,10 @@ type uiControllerOptions struct {
 	config        string
 	engineVersion string
 	workDirRoot   *string
-	observer      ImageUpdateObserver
-	rollout       RolloutExecutor
+	observer        ImageUpdateObserver
+	runtimeObserver AppRuntimeObserver
+	logs            ServiceLogReader
+	rollout         RolloutExecutor
 	httpRule      HTTPRuleCreateHandle
 	httpRuleList  HTTPRuleListHandle
 	httpOffers    HTTPBackendOfferReplaceHandle
@@ -5690,6 +5692,10 @@ func newUIControllerWithOptions(t *testing.T, opts uiControllerOptions) *Control
 		workDirRoot = *opts.workDirRoot
 	}
 	runtime.filesRoot = workDirRoot
+	logsHandle := opts.logs
+	if logsHandle == nil {
+		logsHandle = runtime
+	}
 	filesHandle := opts.files
 	if filesHandle == nil {
 		filesHandle = runtime
@@ -5720,7 +5726,7 @@ func newUIControllerWithOptions(t *testing.T, opts uiControllerOptions) *Control
 		UIStart:            runtime,
 		UIStop:             runtime,
 		UIRestart:          runtime,
-		UILogs:             runtime,
+		UILogs:             logsHandle,
 		UIFiles:            filesHandle,
 		UIRemove:           removeHandle,
 		UIDiskCleanup:      opts.diskCleanup,
@@ -5729,6 +5735,7 @@ func newUIControllerWithOptions(t *testing.T, opts uiControllerOptions) *Control
 		UIHTTPBackendOffer: opts.httpOffers,
 		UIWorkDirRoot:      workDirRoot,
 		UIImageObserver:    opts.observer,
+		UIRuntimeObserver:  opts.runtimeObserver,
 		UIRolloutExecutor:  opts.rollout,
 		UIAppState:         opts.appState,
 		UIDeploymentState:  deployments,
@@ -6931,5 +6938,78 @@ func TestMergeBackupSettingsConfigKeepsHostFields(t *testing.T) {
 	}
 	if !strings.Contains(string(decoded["backup"]), `"s3_repositories"`) || strings.Contains(string(decoded["backup"]), `"node"`) {
 		t.Fatalf("backup config unexpected shape: %s", decoded["backup"])
+	}
+}
+
+type snapshotLogReaderStub struct {
+	seenServices []string
+	snapshot     LogSnapshot
+	err          error
+}
+
+func (stub *snapshotLogReaderStub) ReadLogs(ctx context.Context, app App, service string) (string, error) {
+	snapshot, err := stub.ReadLogsSnapshot(ctx, app, service)
+	return snapshot.Logs, err
+}
+
+func (stub *snapshotLogReaderStub) ReadLogsSnapshot(_ context.Context, _ App, service string) (LogSnapshot, error) {
+	stub.seenServices = append(stub.seenServices, service)
+	if stub.err != nil {
+		return LogSnapshot{}, stub.err
+	}
+	return stub.snapshot, nil
+}
+
+func TestAppUILogsSupportsAllServicesAndTruncationFlag(t *testing.T) {
+	stub := &snapshotLogReaderStub{
+		snapshot: LogSnapshot{
+			Logs:      "web-1  | GET / 200\ndb-1   | ready to accept connections\n",
+			Truncated: true,
+		},
+	}
+	controller := newUIControllerWithOptions(t, uiControllerOptions{
+		logs: stub,
+		config: `{"apps":[{"id":"stack","agent_id":"agent-1","generation":"generation-1",` +
+			`"compose":"services:\n  web:\n    image: nginx:1.27\n  db:\n    image: postgres:16\n"}]}`,
+	})
+
+	// All-services merged log request via service="__all__".
+	allRec := httptest.NewRecorder()
+	controller.ServeHTTP(allRec, uiJSONRequest(http.MethodPost, "/api/apps/stack/logs", `{"service":"__all__"}`))
+	if allRec.Code != http.StatusOK {
+		t.Fatalf("all-services logs status=%d body=%s", allRec.Code, allRec.Body.String())
+	}
+	var allPayload appAPIResponse
+	if err := json.Unmarshal(allRec.Body.Bytes(), &allPayload); err != nil {
+		t.Fatal(err)
+	}
+	if !allPayload.LogsTruncated || !strings.Contains(allPayload.Logs, "web-1") || !strings.Contains(allPayload.Logs, "db-1") {
+		t.Fatalf("all-services payload=%+v", allPayload)
+	}
+	if len(stub.seenServices) != 1 || stub.seenServices[0] != "" {
+		t.Fatalf("expected empty service forwarded to reader for __all__, got %q", stub.seenServices)
+	}
+
+	// Single-service request also carries logs_truncated.
+	oneRec := httptest.NewRecorder()
+	controller.ServeHTTP(oneRec, uiJSONRequest(http.MethodPost, "/api/apps/stack/logs", `{"service":"web"}`))
+	if oneRec.Code != http.StatusOK {
+		t.Fatalf("single-service logs status=%d body=%s", oneRec.Code, oneRec.Body.String())
+	}
+	var onePayload appAPIResponse
+	if err := json.Unmarshal(oneRec.Body.Bytes(), &onePayload); err != nil {
+		t.Fatal(err)
+	}
+	if !onePayload.LogsTruncated || len(stub.seenServices) != 2 || stub.seenServices[1] != "web" {
+		t.Fatalf("single-service payload=%+v seen=%q", onePayload, stub.seenServices)
+	}
+
+	// Empty or unknown service remains rejected with 400.
+	for _, body := range []string{`{}`, `{"service":""}`, `{"service":"unknown"}`} {
+		badRec := httptest.NewRecorder()
+		controller.ServeHTTP(badRec, uiJSONRequest(http.MethodPost, "/api/apps/stack/logs", body))
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid logs body %s status=%d want 400", body, badRec.Code)
+		}
 	}
 }

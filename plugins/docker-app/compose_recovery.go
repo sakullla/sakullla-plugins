@@ -45,30 +45,43 @@ func (controller *Controller) observeComposeService(ctx context.Context, root st
 }
 
 type composeContainerStatus struct {
-	Service string
-	State   string
-	Health  string
-	Image   string
+	Service  string
+	State    string
+	Health   string
+	Status   string
+	ExitCode int
+	Image    string
+}
+
+func decodeComposeContainerStatuses(output []byte) ([]composeContainerStatus, error) {
+	var rows []composeContainerStatus
+	output = composeJSONOutput(output)
+	if len(output) == 0 {
+		return nil, nil
+	}
+	if output[0] == '[' {
+		if err := json.Unmarshal(output, &rows); err != nil {
+			return nil, err
+		}
+		return rows, nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(output))
+	for {
+		var row composeContainerStatus
+		if err := decoder.Decode(&row); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return nil, err
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
 }
 
 func healthyComposeServiceImage(output []byte, service string) (string, error) {
-	var rows []composeContainerStatus
-	output = composeJSONOutput(output)
-	if len(output) > 0 && output[0] == '[' {
-		if err := json.Unmarshal(output, &rows); err != nil {
-			return "", err
-		}
-	} else {
-		decoder := json.NewDecoder(bytes.NewReader(output))
-		for {
-			var row composeContainerStatus
-			if err := decoder.Decode(&row); errors.Is(err, io.EOF) {
-				break
-			} else if err != nil {
-				return "", err
-			}
-			rows = append(rows, row)
-		}
+	rows, err := decodeComposeContainerStatuses(output)
+	if err != nil {
+		return "", err
 	}
 	var image string
 	for _, row := range rows {
@@ -216,6 +229,11 @@ func (controller *Controller) scheduleComposeRecovery(app App, deployment Deploy
 				delete(controller.imageCache, app.ID)
 				controller.imageObserveToken[app.ID]++
 				controller.imageRefresh[app.ID] = false
+				delete(controller.runtimeCache, app.ID)
+				if controller.runtimeCacheEpoch == nil {
+					controller.runtimeCacheEpoch = map[string]uint64{}
+				}
+				controller.runtimeCacheEpoch[app.ID]++
 				controller.mu.Unlock()
 			}
 		}
