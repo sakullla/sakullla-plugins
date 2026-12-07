@@ -200,6 +200,14 @@ func TestAggregateServiceRuntimeStatusWorstSeverity(t *testing.T) {
 			},
 			want: RuntimeStateRunning,
 		},
+		{
+			name: "exited with stale unhealthy health preserves exited state",
+			rows: []composeContainerStatus{
+				{Service: "web", State: "exited", Health: "unhealthy", ExitCode: 137},
+			},
+			want:     RuntimeStateExited,
+			wantExit: 137,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -407,6 +415,16 @@ func TestAppViewRuntimeStatusDerivationPartialAnomalyAndOpsDocumentInvariant(t *
 			wantSummarySub: "已停止",
 		},
 		{
+			name:    "stopped when user stopped even if exited container carries stale unhealthy health",
+			running: false,
+			services: []ServiceRuntimeStatus{
+				{Service: "web", State: RuntimeStateExited, Health: "unhealthy", ExitCode: 137},
+				{Service: "db", State: RuntimeStateExited, ExitCode: 0},
+			},
+			wantStatus:     OpsStatusStopped,
+			wantSummarySub: "已停止",
+		},
+		{
 			name:       "publishing deployment overrides container states",
 			running:    true,
 			deployment: Deployment{Phase: PhaseStarting},
@@ -438,6 +456,11 @@ func TestAppViewRuntimeStatusDerivationPartialAnomalyAndOpsDocumentInvariant(t *
 			if tc.wantStatus == OpsStatusPartialAnomaly {
 				if !hasOpsAction(view.Actions, OpsActionRestart) || !hasOpsAction(view.Actions, OpsActionStop) {
 					t.Fatalf("partial anomaly actions=%+v", view.Actions)
+				}
+			}
+			if tc.wantStatus == OpsStatusUnhealthy && tc.deployment.publicationStatus() != AppStatusUnhealthy {
+				if !hasOpsAction(view.Actions, OpsActionStart) || !hasOpsAction(view.Actions, OpsActionRestart) || !hasOpsAction(view.Actions, OpsActionStop) || hasOpsAction(view.Actions, OpsActionUpdate) {
+					t.Fatalf("runtime unhealthy actions=%+v want start/restart/stop without rollout-only update", view.Actions)
 				}
 			}
 		})
@@ -499,11 +522,14 @@ func TestAppViewRuntimeProbeFailureNeverFakesRunning(t *testing.T) {
 		return *resp.App
 	}
 
-	// 1. Cold start offline: must NOT fake "运行中".
+	// 1. Cold start offline: must NOT fake "运行中", and still exposes start/restart/stop (not rollout-only update).
 	failProbe.Store(true)
 	cold := fetch()
 	if cold.RuntimeProbe != RuntimeProbeUnavailable || cold.RuntimeError == "" || cold.Status == OpsStatusRunning {
 		t.Fatalf("cold offline view faked running or missed error: %+v", cold)
+	}
+	if !hasOpsAction(cold.Actions, OpsActionStart) || !hasOpsAction(cold.Actions, OpsActionRestart) || hasOpsAction(cold.Actions, OpsActionUpdate) {
+		t.Fatalf("cold offline actions=%+v want start/restart without rollout-only update", cold.Actions)
 	}
 
 	// 2. Node comes online and is running, then goes offline after TTL expires: still must NOT fake "运行中".
@@ -544,5 +570,91 @@ func TestAppViewRuntimeProbeFailureNeverFakesRunning(t *testing.T) {
 	partialOffline := fetch()
 	if partialOffline.RuntimeProbe != RuntimeProbeUnavailable || partialOffline.Status != OpsStatusPartialAnomaly {
 		t.Fatalf("expected retained partial anomaly on probe failure, got %+v", partialOffline)
+	}
+}
+
+func TestObserveAppsRuntimeHangingAgentDoesNotStarveCachedOrOnlineAgents(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	var cachedProbed atomic.Bool
+	observer := AppRuntimeObserverFunc(func(ctx context.Context, app App) (AppRuntimeObservation, error) {
+		if app.ID == "z-cached" {
+			cachedProbed.Store(true)
+		}
+		if app.AgentID == "agent-hang" {
+			<-ctx.Done()
+			return AppRuntimeObservation{}, ctx.Err()
+		}
+		return AppRuntimeObservation{
+			Services: []ServiceRuntimeStatus{
+				{Service: "web", State: RuntimeStateRunning, Health: "healthy", Status: "Up 2m"},
+			},
+		}, nil
+	})
+
+	catalog := NewReportedEngineCatalog()
+	catalog.Replace(AgentEngineReport{AgentID: "agent-hang", Online: true, Installed: true, Version: "27.1.1"})
+	catalog.Replace(AgentEngineReport{AgentID: "agent-online", Online: true, Installed: true, Version: "27.1.1"})
+
+	const compose = `services:\n  web:\n    image: nginx:1.27\n`
+	config := `{"apps":[` +
+		`{"id":"a1","agent_id":"agent-hang","generation":"generation-1","compose":"` + compose + `"},` +
+		`{"id":"a2","agent_id":"agent-hang","generation":"generation-1","compose":"` + compose + `"},` +
+		`{"id":"a3","agent_id":"agent-hang","generation":"generation-1","compose":"` + compose + `"},` +
+		`{"id":"a4","agent_id":"agent-hang","generation":"generation-1","compose":"` + compose + `"},` +
+		`{"id":"a5","agent_id":"agent-hang","generation":"generation-1","compose":"` + compose + `"},` +
+		`{"id":"z-cached","agent_id":"agent-hang","generation":"generation-1","compose":"` + compose + `"},` +
+		`{"id":"z-online-1","agent_id":"agent-online","generation":"generation-1","compose":"` + compose + `"},` +
+		`{"id":"z-online-2","agent_id":"agent-online","generation":"generation-1","compose":"` + compose + `"}` +
+		`]}`
+	controller := newUIControllerWithOptions(t, uiControllerOptions{
+		source:          catalog,
+		runtimeObserver: observer,
+		config:          config,
+	})
+	controller.runtimeNow = func() time.Time { return now }
+
+	// Seed unexpired cache entry for z-cached (even though it sits on agent-hang after 5 hanging apps).
+	controller.mu.Lock()
+	controller.runtimeCache["z-cached"] = cachedAppRuntime{
+		Observation: AppRuntimeObservation{
+			Services: []ServiceRuntimeStatus{{Service: "web", State: RuntimeStateRunning, Health: "healthy"}},
+		},
+		ObservedAt: now.Add(-5 * time.Second),
+		HasSuccess: true,
+	}
+	controller.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	req := uiRequest(http.MethodGet, "/api/apps", "").WithContext(ctx)
+	rec := httptest.NewRecorder()
+	controller.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/apps status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp appAPIResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[string]appView, len(resp.Apps))
+	for _, view := range resp.Apps {
+		byID[view.ID] = view
+	}
+
+	if cachedProbed.Load() {
+		t.Fatal("freshly cached app was re-probed instead of served from cache before semaphore")
+	}
+	if got := byID["z-cached"]; got.RuntimeProbe != RuntimeProbeOK || got.Status != OpsStatusRunning {
+		t.Fatalf("cached app starved by hanging agent: %+v", got)
+	}
+	for _, id := range []string{"z-online-1", "z-online-2"} {
+		if got := byID[id]; got.RuntimeProbe != RuntimeProbeOK || got.Status != OpsStatusRunning {
+			t.Fatalf("online agent app %s starved by hanging agent: %+v", id, got)
+		}
+	}
+	for _, id := range []string{"a1", "a2", "a3", "a4", "a5"} {
+		if got := byID[id]; got.RuntimeProbe != RuntimeProbeUnavailable || got.Status == OpsStatusRunning {
+			t.Fatalf("hanging agent app %s did not degrade safely: %+v", id, got)
+		}
 	}
 }

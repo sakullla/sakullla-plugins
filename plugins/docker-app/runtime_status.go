@@ -218,25 +218,35 @@ func (controller *Controller) observeComposeRuntimeStatus(ctx context.Context, r
 func classifyContainerRuntime(rawState, rawHealth string) (state, health string, rank int) {
 	s := strings.ToLower(strings.TrimSpace(rawState))
 	h := strings.ToLower(strings.TrimSpace(rawHealth))
-	switch {
-	case h == "unhealthy":
-		return RuntimeStateUnhealthy, h, 7
-	case s == RuntimeStateRestarting:
+	switch s {
+	case RuntimeStateRunning:
+		switch h {
+		case "unhealthy":
+			return RuntimeStateUnhealthy, h, 7
+		case RuntimeStateStarting:
+			return RuntimeStateStarting, h, 3
+		default:
+			return RuntimeStateRunning, h, 1
+		}
+	case RuntimeStateRestarting:
 		return RuntimeStateRestarting, h, 6
-	case s == RuntimeStateDead:
+	case RuntimeStateDead:
 		return RuntimeStateDead, h, 5
-	case s == RuntimeStateExited:
+	case RuntimeStateExited:
 		return RuntimeStateExited, h, 5
-	case s == RuntimeStatePaused:
+	case RuntimeStatePaused:
 		return RuntimeStatePaused, h, 4
-	case h == RuntimeStateStarting:
-		return RuntimeStateStarting, h, 3
-	case s == RuntimeStateCreated:
+	case RuntimeStateCreated:
 		return RuntimeStateCreated, h, 2
-	case s == RuntimeStateRunning:
-		return RuntimeStateRunning, h, 1
-	case s == "":
-		return RuntimeStateMissing, h, 5
+	case "":
+		switch h {
+		case "unhealthy":
+			return RuntimeStateUnhealthy, h, 7
+		case RuntimeStateStarting:
+			return RuntimeStateStarting, h, 3
+		default:
+			return RuntimeStateMissing, h, 5
+		}
 	default:
 		return s, h, 5
 	}
@@ -312,39 +322,107 @@ func (controller *Controller) invalidateRuntimeCache(appID string) {
 	controller.mu.Unlock()
 }
 
+const maxFleetProbeAgents = 16
+
 func (controller *Controller) observeAppsRuntime(ctx context.Context, apps []App, forceRefresh bool) map[string]appRuntimeProbeResult {
 	if controller == nil || controller.uiRuntimeObserver == nil || len(apps) == 0 {
 		return nil
 	}
+	results := make(map[string]appRuntimeProbeResult, len(apps))
+	var uncached []App
+
+	// Step 1: satisfy unexpired cache hits before touching any semaphore or
+	// network probe so slow/hanging agents cannot starve freshly cached apps.
+	if !forceRefresh {
+		now := controller.runtimeClock()
+		controller.mu.Lock()
+		for _, app := range apps {
+			if cached, ok := controller.runtimeCache[app.ID]; ok && cached.HasSuccess && now.Sub(cached.ObservedAt) < runtimeObservationTTL {
+				results[app.ID] = appRuntimeProbeResult{
+					Enabled:     true,
+					OK:          true,
+					Observation: cloneAppRuntimeObservation(cached.Observation),
+				}
+				continue
+			}
+			uncached = append(uncached, app)
+		}
+		controller.mu.Unlock()
+	} else {
+		uncached = append(uncached, apps...)
+	}
+	if len(uncached) == 0 {
+		return results
+	}
+
+	// Step 2: group uncached probes by agent so one slow/hanging agent cannot
+	// monopolize all concurrency slots and starve healthy online agents.
+	var agentOrder []string
+	byAgent := make(map[string][]App)
+	for _, app := range uncached {
+		key := app.AgentID
+		if _, exists := byAgent[key]; !exists {
+			agentOrder = append(agentOrder, key)
+		}
+		byAgent[key] = append(byAgent[key], app)
+	}
+
+	perAgentLimit := runtimeStatusConcurrency
+	if len(agentOrder) > 1 {
+		perAgentLimit = max(1, runtimeStatusConcurrency/len(agentOrder))
+	}
+
 	probeCtx, cancel := context.WithTimeout(ctx, runtimeListProbeTimeout)
 	defer cancel()
 
-	results := make(map[string]appRuntimeProbeResult, len(apps))
 	var (
-		mu  sync.Mutex
-		wg  sync.WaitGroup
-		sem = make(chan struct{}, runtimeStatusConcurrency)
+		mu       sync.Mutex
+		agentWG  sync.WaitGroup
+		agentSem = make(chan struct{}, min(len(agentOrder), maxFleetProbeAgents))
 	)
-	for _, app := range apps {
+	for _, agentKey := range agentOrder {
+		agentApps := byAgent[agentKey]
 		select {
-		case sem <- struct{}{}:
+		case agentSem <- struct{}{}:
 		case <-probeCtx.Done():
 			mu.Lock()
-			results[app.ID] = controller.unavailableRuntimeResult(app.ID, probeCtx.Err())
+			for _, target := range agentApps {
+				results[target.ID] = controller.unavailableRuntimeResult(target.ID, probeCtx.Err())
+			}
 			mu.Unlock()
 			continue
 		}
-		wg.Add(1)
-		go func(target App) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			res := controller.observeAppRuntime(probeCtx, target, forceRefresh)
-			mu.Lock()
-			results[target.ID] = res
-			mu.Unlock()
-		}(app)
+		agentWG.Add(1)
+		go func(group []App) {
+			defer agentWG.Done()
+			defer func() { <-agentSem }()
+			var (
+				wg  sync.WaitGroup
+				sem = make(chan struct{}, perAgentLimit)
+			)
+			for _, app := range group {
+				select {
+				case sem <- struct{}{}:
+				case <-probeCtx.Done():
+					mu.Lock()
+					results[app.ID] = controller.unavailableRuntimeResult(app.ID, probeCtx.Err())
+					mu.Unlock()
+					continue
+				}
+				wg.Add(1)
+				go func(target App) {
+					defer wg.Done()
+					defer func() { <-sem }()
+					res := controller.observeAppRuntime(probeCtx, target, forceRefresh)
+					mu.Lock()
+					results[target.ID] = res
+					mu.Unlock()
+				}(app)
+			}
+			wg.Wait()
+		}(agentApps)
 	}
-	wg.Wait()
+	agentWG.Wait()
 	return results
 }
 
@@ -556,7 +634,13 @@ func deriveAppRuntimeStatus(services []ServiceRuntimeStatus, running bool, deplo
 		state := strings.ToLower(strings.TrimSpace(svc.State))
 		health := strings.ToLower(strings.TrimSpace(svc.Health))
 		switch {
-		case health == "unhealthy" || state == RuntimeStateUnhealthy:
+		case state == RuntimeStateExited:
+			anomalyCount++
+			if svc.ExitCode != 0 {
+				nonZeroExitCount++
+			}
+			anomalies = append(anomalies, formatServiceAnomaly(svc.Service, RuntimeStateExited, svc.ExitCode))
+		case state == RuntimeStateUnhealthy || (state == RuntimeStateRunning && health == "unhealthy"):
 			anomalyCount++
 			hardAnomalyCount++
 			anomalies = append(anomalies, formatServiceAnomaly(svc.Service, RuntimeStateUnhealthy, svc.ExitCode))
@@ -580,12 +664,6 @@ func deriveAppRuntimeStatus(services []ServiceRuntimeStatus, running bool, deplo
 			anomalyCount++
 			hardAnomalyCount++
 			anomalies = append(anomalies, formatServiceAnomaly(svc.Service, RuntimeStatePaused, svc.ExitCode))
-		case state == RuntimeStateExited:
-			anomalyCount++
-			if svc.ExitCode != 0 {
-				nonZeroExitCount++
-			}
-			anomalies = append(anomalies, formatServiceAnomaly(svc.Service, RuntimeStateExited, svc.ExitCode))
 		default:
 			anomalyCount++
 			hardAnomalyCount++

@@ -2870,7 +2870,11 @@ func appViewActions(status, notice string, deployment Deployment) []OpsAction {
 	case OpsStatusPublishing:
 		actions = []OpsAction{configure}
 	case OpsStatusUnhealthy:
-		actions = []OpsAction{{ID: OpsActionUpdate, Label: "恢复"}, {ID: OpsActionStop, Label: "停止"}, configure}
+		if deployment.publicationStatus() == AppStatusUnhealthy {
+			actions = []OpsAction{{ID: OpsActionUpdate, Label: "恢复"}, {ID: OpsActionStop, Label: "停止"}, configure}
+		} else {
+			actions = []OpsAction{{ID: OpsActionStart, Label: "启动"}, {ID: OpsActionRestart, Label: "重启"}, {ID: OpsActionStop, Label: "停止"}, configure}
+		}
 	default:
 		actions = []OpsAction{configure}
 	}
