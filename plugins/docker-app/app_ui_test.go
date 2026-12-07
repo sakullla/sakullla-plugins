@@ -4809,43 +4809,36 @@ func TestAppUIListDetailFilesLogsAndConfirm(t *testing.T) {
 	if !strings.Contains(js, `await postAppAction(app, action.id)`) || !strings.Contains(js, `action.id === "rollback"`) {
 		t.Fatal("management page does not execute projected rollback")
 	}
-	if !strings.Contains(html, `id="disk-cleanup"`) || !strings.Contains(html, "清理磁盘") {
-		t.Fatal("workspace is missing the node disk cleanup entry")
+	if !strings.Contains(html, `id="disk-cleanup"`) || !strings.Contains(html, "清理磁盘") || !strings.Contains(html, `id="disk-cleanup-dialog"`) {
+		t.Fatal("workspace is missing the structured node disk cleanup drawer")
 	}
 	cleanupStart := strings.Index(js, "const diskCleanupFailureKindLabel = (kind) => {")
 	bodyStart := strings.Index(js, "const formatDiskCleanupBody = (cleanup) => {")
+	previewStart := strings.Index(js, "const loadDiskCleanupPreview = async (agentID) => {")
+	applyStart := strings.Index(js, "const applyDiskCleanup = async () => {")
 	diskRunStart := strings.Index(js, "const runDiskCleanup = async () => {")
 	cleanupEnd := strings.Index(js, "if (diskCleanup) {")
-	if cleanupStart < 0 || bodyStart < cleanupStart || diskRunStart < bodyStart || cleanupEnd <= diskRunStart {
-		t.Fatal("runDiskCleanup is missing")
+	if cleanupStart < 0 || bodyStart < cleanupStart || previewStart < bodyStart || applyStart < previewStart || diskRunStart < applyStart || cleanupEnd <= diskRunStart {
+		t.Fatal("structured disk cleanup drawer handlers are missing")
 	}
-	cleanupFn := js[diskRunStart:cleanupEnd]
+	cleanupSection := js[previewStart:cleanupEnd]
 	copyFn := js[cleanupStart:cleanupEnd]
-	ask := strings.Index(cleanupFn, "askConfirm")
-	apply := strings.Index(cleanupFn, `confirm: true`)
-	if ask < 0 || apply < 0 || apply < ask {
-		t.Fatal("node cleanup does not require confirm before prune")
-	}
-	if strings.Contains(cleanupFn, "image prune") || strings.Contains(cleanupFn, "builder prune") || strings.Contains(cleanupFn, "--volumes") {
-		t.Fatal("management page still issues prune commands from the browser")
-	}
-	if !strings.Contains(cleanupFn, `api/disk-cleanup?agent_id=`) || !strings.Contains(cleanupFn, `sendPluginJSON("api/disk-cleanup"`) {
+	previewFn := js[previewStart:applyStart]
+	applyFn := js[applyStart:diskRunStart]
+	if !strings.Contains(previewFn, `api/disk-cleanup?agent_id=`) || !strings.Contains(applyFn, `sendPluginJSON("api/disk-cleanup"`) || !strings.Contains(applyFn, `confirm: true`) {
 		t.Fatal("node cleanup is not wired to PreviewDiskCleanup/ApplyDiskCleanup")
 	}
-	if !strings.Contains(cleanupFn, "if (!ok || empty)") {
-		t.Fatal("unconfirmed node cleanup still applies prune")
+	if !strings.Contains(cleanupSection, "diskCleanupConfirm.addEventListener(\"click\"") || !strings.Contains(cleanupSection, "openDialog(diskCleanupDialog") {
+		t.Fatal("node cleanup does not require explicit confirmation inside #disk-cleanup-dialog before prune")
 	}
-	emptyReturn := strings.Index(cleanupFn, "if (!ok || empty)")
-	if emptyReturn < 0 || apply < emptyReturn {
-		t.Fatal("empty preview still POSTs a deleting confirm")
+	if strings.Contains(cleanupSection, "image prune") || strings.Contains(cleanupSection, "builder prune") || strings.Contains(cleanupSection, "--volumes") {
+		t.Fatal("management page still issues prune commands from the browser")
 	}
-	if !strings.Contains(cleanupFn, "hideConfirm: empty") {
-		t.Fatal("empty preview still shows a deleting confirm action")
+	if !strings.Contains(applyFn, "if (!agentID || empty || diskCleanupPreviewFailed(previewed)) return;") {
+		t.Fatal("empty or failed preview can still POST a deleting confirm")
 	}
-	failedPreview := strings.Index(cleanupFn, "diskCleanupPreviewFailed")
-	askAfterFail := strings.Index(cleanupFn, "askConfirm")
-	if failedPreview < 0 || askAfterFail < 0 || askAfterFail < failedPreview {
-		t.Fatal("failed df preview still opens a prune confirm")
+	if !strings.Contains(previewFn, "diskCleanupConfirm.hidden = empty;") || !strings.Contains(previewFn, "if (diskCleanupPreviewFailed(previewed))") {
+		t.Fatal("empty or failed preview still shows a deleting confirm action")
 	}
 	for _, want := range []string{"failure_kind", "docker-unavailable", "readonly-stats"} {
 		if !strings.Contains(copyFn, want) {
@@ -4853,12 +4846,12 @@ func TestAppUIListDetailFilesLogsAndConfirm(t *testing.T) {
 		}
 	}
 	for _, want := range []string{"估算值", "闲置镜像", "2GB", "数据卷"} {
-		if !strings.Contains(copyFn, want) {
+		if !strings.Contains(copyFn, want) || !strings.Contains(html, want) {
 			t.Fatalf("cleanup confirm copy missing %q", want)
 		}
 	}
 	for _, forbidden := range []string{"dangling", "keep-storage", "SIZE ", "RECLAIMABLE "} {
-		if strings.Contains(copyFn, forbidden) {
+		if strings.Contains(copyFn, forbidden) || strings.Contains(html, forbidden) {
 			t.Fatalf("cleanup copy still uses raw docker jargon %q", forbidden)
 		}
 	}
@@ -7273,5 +7266,176 @@ func TestAppUIPreviewPreFlightDiagnostics(t *testing.T) {
 	controller.ServeHTTP(emptyComposeRec, uiJSONRequest(http.MethodPost, "/api/apps/preview", `{"id":"existing-run"}`))
 	if emptyComposeRec.Code != http.StatusOK {
 		t.Fatalf("empty compose existing app status=%d body=%s", emptyComposeRec.Code, emptyComposeRec.Body.String())
+	}
+}
+
+func TestAppUILiveRuntimeFleetBatchAndDiskCleanupContract(t *testing.T) {
+	t.Parallel()
+	htmlBytes, err := appUIAssets.ReadFile("assets/ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scriptBytes, err := appUIAssets.ReadFile("assets/ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cssBytes, err := appUIAssets.ReadFile("assets/ui/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(htmlBytes)
+	js := string(scriptBytes)
+	css := string(cssBytes)
+
+	// R1: live container/health states, 部分异常 badge, probe-unavailable retry, service-row log jump.
+	for _, want := range []string{
+		`id="runtime-probe-banner"`,
+		`id="runtime-probe-retry"`,
+		`data-app-runtime`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html missing R1 runtime hook %q", want)
+		}
+	}
+	for _, want := range []string{
+		"appRuntimeUnavailable",
+		"runtimeStateMeta",
+		"serviceHealthMeta",
+		"部分异常",
+		"实时状态暂不可用（显示上次已知状态）",
+		"service-runtime-badge",
+		"service-health-badge",
+		"service-runtime-text",
+		`id: "service-logs"`,
+		"openServiceLogs",
+		"查看日志",
+		"?refresh=1",
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("app.js missing R1 runtime behavior %q", want)
+		}
+	}
+	for _, want := range []string{
+		`.app-card-status[data-status="部分异常"]`,
+		`.app-card-runtime`,
+		`.runtime-probe-banner`,
+		`.overview-runtime-notice`,
+		`.overview-service-runtime`,
+		`.service-runtime-badge`,
+		`.service-health-badge`,
+	} {
+		if !strings.Contains(css, want) {
+			t.Fatalf("style.css missing R1 runtime rule %q", want)
+		}
+	}
+
+	// R4: cross-node 全部节点 (__all__) fleet view, metrics, node badges & target-node selectors.
+	for _, want := range []string{
+		`id="fleet-summary"`,
+		`id="create-agent-wrap"`,
+		`id="create-agent"`,
+		`id="disk-cleanup-agent-wrap"`,
+		`id="disk-cleanup-agent"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html missing R4 fleet hook %q", want)
+		}
+	}
+	for _, want := range []string{
+		`ALL_NODES_ID = "__all__"`,
+		"全部节点",
+		"renderFleetSummary",
+		"renderFleetWorkspace",
+		"ui-metric-grid fleet-metrics",
+		"fleet-node-alert",
+		"fleet-node-chip",
+		"app-card-node",
+		"populateReadyAgentSelect",
+		`panelJSON(forceRefresh ? "api/apps?refresh=1" : "api/apps")`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("app.js missing R4 fleet behavior %q", want)
+		}
+	}
+
+	// R4: batch mode, batch lifecycle bar, and safe Batch Update dialog (#batch-update-dialog).
+	for _, want := range []string{
+		`id="batch-mode-toggle"`,
+		`id="batch-update-toggle"`,
+		`id="batch-bar"`,
+		`id="batch-select-all"`,
+		`id="batch-clear"`,
+		`id="batch-start"`,
+		`id="batch-restart"`,
+		`id="batch-stop"`,
+		`id="batch-result"`,
+		`data-batch-checkbox`,
+		`id="batch-update-dialog"`,
+		`id="batch-update-safe-list"`,
+		`id="batch-update-skipped-list"`,
+		`id="batch-update-progress"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html missing R4 batch hook %q", want)
+		}
+	}
+	for _, want := range []string{
+		"runBatchLifecycle",
+		"classifyBatchUpdateApp",
+		"pollAsyncAppUpdate",
+		"openBatchUpdateDialog",
+		"runBatchUpdate",
+		"?async=1",
+		"?job=",
+		"requiresRiskConfirm(error.preview)",
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("app.js missing R4 batch behavior %q", want)
+		}
+	}
+
+	// R4: structured 4-category visual Disk Cleanup drawer (#disk-cleanup-dialog).
+	for _, want := range []string{
+		`id="disk-cleanup-dialog"`,
+		`class="ui-dialog ui-dialog--drawer disk-cleanup-dialog"`,
+		`id="disk-cleanup-metrics"`,
+		`class="ui-metric-grid disk-cleanup-metrics"`,
+		`id="disk-cleanup-scope"`,
+		`id="disk-cleanup-result"`,
+		"本次安全清理范围",
+		"仅展示，不自动删除",
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html missing R4 disk cleanup drawer hook %q", want)
+		}
+	}
+	for _, want := range []string{
+		"renderDiskCleanupMetrics",
+		"renderDiskCleanupResult",
+		`label: "镜像"`,
+		`label: "构建缓存"`,
+		`label: "容器"`,
+		`label: "本地卷"`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("app.js missing R4 disk cleanup behavior %q", want)
+		}
+	}
+
+	// R5: CSP compliance (no inline style/event attributes) and mobile touch target coverage.
+	for _, forbidden := range []string{"onclick=", "onchange=", "onsubmit=", " style=\""} {
+		if strings.Contains(html, forbidden) {
+			t.Fatalf("index.html violates FIXTURE_ASSET_CSP with %q", forbidden)
+		}
+	}
+	for _, want := range []string{
+		".fleet-node-chip",
+		".batch-bar .ui-btn",
+		".disk-cleanup-footer .ui-btn",
+		".batch-update-dialog .ui-btn",
+	} {
+		if !strings.Contains(css, want) {
+			t.Fatalf("style.css missing mobile/component rule %q", want)
+		}
 	}
 }

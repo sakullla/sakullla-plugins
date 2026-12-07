@@ -322,6 +322,12 @@
           <p class="workspace-head-note">需要处理的应用排在最前，点开卡片查看详情</p>
         </div>
         <div class="workspace-head-actions">
+          <button id="batch-update-toggle" class="ui-btn ui-btn--secondary" type="button" hidden>
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-download"></use></svg><span>批量更新</span>
+          </button>
+          <button id="batch-mode-toggle" class="ui-btn ui-btn--secondary" type="button" aria-pressed="false" hidden>
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-check"></use></svg><span>批量操作</span>
+          </button>
           <button id="disk-cleanup" class="ui-btn ui-btn--secondary" type="button">
             <svg class="ui-icon" aria-hidden="true"><use href="#i-trash"></use></svg>清理磁盘
           </button>
@@ -330,6 +336,14 @@
 
       <div class="workspace-layout">
         <section class="ui-card panel" id="app-list-panel" aria-labelledby="app-list-title">
+          <section id="fleet-summary" class="fleet-summary" aria-label="多节点总览" hidden></section>
+          <div id="runtime-probe-banner" class="runtime-probe-banner" role="status" hidden>
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+            <p id="runtime-probe-copy" class="runtime-probe-banner__copy">实时状态暂不可用（显示上次已知状态）。</p>
+            <button id="runtime-probe-retry" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+              <svg class="ui-icon" aria-hidden="true"><use href="#i-refresh"></use></svg><span>重试探测</span>
+            </button>
+          </div>
           <div class="ui-toolbar inventory-toolbar">
             <div id="inventory-chips" class="inventory-chips" role="group" aria-label="应用状态概览" hidden></div>
             <div class="inventory-search ui-toolbar__grow">
@@ -347,6 +361,26 @@
             </label>
           </div>
           <div class="inventory-meta" hidden></div>
+          <div id="batch-bar" class="batch-bar" role="region" aria-label="批量操作栏" hidden>
+            <div class="batch-bar__left">
+              <span id="batch-count" class="batch-bar__count">已选 0 项</span>
+              <button id="batch-select-all" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">全选当前筛选</button>
+              <button id="batch-clear" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">清空</button>
+            </div>
+            <div class="batch-bar__actions">
+              <button id="batch-start" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" disabled>
+                <svg class="ui-icon" aria-hidden="true"><use href="#i-play"></use></svg><span>批量启动</span>
+              </button>
+              <button id="batch-restart" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" disabled>
+                <svg class="ui-icon" aria-hidden="true"><use href="#i-refresh"></use></svg><span>批量重启</span>
+              </button>
+              <button id="batch-stop" class="ui-btn ui-btn--danger-soft ui-btn--sm" type="button" disabled>
+                <svg class="ui-icon" aria-hidden="true"><use href="#i-stop"></use></svg><span>批量停止</span>
+              </button>
+              <button id="batch-exit" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">退出批量</button>
+            </div>
+          </div>
+          <section id="batch-result" class="batch-result" role="status" aria-live="polite" hidden></section>
           <div id="app-list" class="app-list" data-card-wall="apps"></div>
           <p id="app-no-results" class="inventory-no-results" role="status" hidden>没有匹配的应用，试试其他名称或状态。</p>
           <div id="app-empty" class="ui-empty app-empty" hidden>
@@ -526,6 +560,9 @@
     <template id="app-card-template">
       <article class="ui-card app-card" tabindex="0">
         <div class="app-card-head">
+          <label class="app-card-check" data-batch-check hidden>
+            <input type="checkbox" class="app-card-checkbox" data-batch-checkbox aria-label="选择应用">
+          </label>
           <span class="app-card-mark" data-app-mark aria-hidden="true"></span>
           <div class="app-card-identity">
             <div class="app-card-title-row">
@@ -539,6 +576,7 @@
         </div>
         <div class="app-card-body">
           <div class="app-card-images" data-app-image></div>
+          <p class="app-card-runtime" data-app-runtime hidden></p>
           <p class="app-card-url" data-app-url hidden></p>
         </div>
         <div class="app-card-actions">
@@ -725,6 +763,9 @@
       <div class="ui-dialog__body create-body">
         <p id="create-dirty" class="draft-marker" hidden><span aria-hidden="true"></span>有未保存的输入</p>
         <p id="create-feedback" class="form-feedback" data-form-feedback role="alert" hidden></p>
+        <label id="create-agent-wrap" class="ui-field" hidden>目标节点（在线就绪）
+          <select id="create-agent" class="ui-select" name="agent_id"></select>
+        </label>
         <label class="ui-field">应用 ID
           <input class="ui-input" name="id" required autocomplete="off" spellcheck="false" placeholder="media" pattern="^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$">
         </label>
@@ -963,6 +1004,87 @@
       <button type="button" class="ui-btn ui-btn--secondary" id="deploy-progress-hide">收起，后台继续</button>
       <button type="button" class="ui-btn ui-btn--danger" id="deploy-progress-cancel">停止部署</button>
       <button type="button" class="ui-btn" id="deploy-progress-close" hidden>关闭</button>
+    </div>
+  </dialog>
+
+  <dialog id="batch-update-dialog" class="ui-dialog batch-update-dialog" aria-labelledby="batch-update-title">
+    <form id="batch-update-form" class="files-dialog-form" novalidate>
+      <div class="ui-dialog__head">
+        <div>
+          <p class="section-kicker">BATCH UPDATE</p>
+          <h3 id="batch-update-title" class="ui-dialog__title">批量安全更新</h3>
+          <p id="batch-update-desc" class="ui-dialog__desc">仅自动执行在线就绪节点上非跨主版本且无需高风险确认的更新；其余项跳过并留给人工处理。</p>
+        </div>
+        <button type="button" class="ui-btn ui-btn--ghost ui-btn--icon" id="batch-update-close" aria-label="关闭批量更新">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+      <div class="ui-dialog__body batch-update-body">
+        <section id="batch-update-safe-section" class="batch-update-section">
+          <div class="batch-update-section__head">
+            <h4>安全可更新</h4>
+            <span id="batch-update-safe-count" class="count">0</span>
+          </div>
+          <div id="batch-update-safe-list" class="batch-update-list"></div>
+        </section>
+        <section id="batch-update-skipped-section" class="batch-update-section" hidden>
+          <div class="batch-update-section__head">
+            <h4>需人工处理（跳过）</h4>
+            <span id="batch-update-skipped-count" class="count">0</span>
+          </div>
+          <div id="batch-update-skipped-list" class="batch-update-list"></div>
+        </section>
+        <div id="batch-update-progress" class="batch-update-progress" role="status" aria-live="polite" hidden></div>
+      </div>
+      <div class="ui-dialog__footer dialog-actions">
+        <button type="button" class="ui-btn ui-btn--secondary" id="batch-update-cancel">取消</button>
+        <button type="submit" class="ui-btn" id="batch-update-confirm">开始批量更新</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="disk-cleanup-dialog" class="ui-dialog ui-dialog--drawer disk-cleanup-dialog" aria-labelledby="disk-cleanup-title" hidden>
+    <div class="disk-cleanup-shell">
+      <div class="ui-dialog__head create-head">
+        <div class="create-head__copy">
+          <p class="section-kicker">DISK CLEANUP</p>
+          <h2 id="disk-cleanup-title" class="ui-dialog__title">清理节点磁盘</h2>
+          <p id="disk-cleanup-context" class="ui-dialog__desc"></p>
+        </div>
+        <button id="disk-cleanup-close" class="ui-btn ui-btn--ghost ui-btn--icon" type="button" aria-label="关闭磁盘清理">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+      <div class="ui-dialog__body disk-cleanup-body">
+        <label id="disk-cleanup-agent-wrap" class="ui-field" hidden>目标节点（在线就绪）
+          <select id="disk-cleanup-agent" class="ui-select" name="agent_id"></select>
+        </label>
+        <div id="disk-cleanup-loading" class="disk-cleanup-loading" role="status" hidden>
+          <span class="ui-spinner" aria-hidden="true"></span><span>正在读取节点磁盘占用…</span>
+        </div>
+        <div id="disk-cleanup-error" class="disk-cleanup-alert" role="alert" hidden></div>
+        <div id="disk-cleanup-metrics" class="ui-metric-grid disk-cleanup-metrics" aria-label="磁盘占用分类" hidden></div>
+        <section id="disk-cleanup-scope" class="disk-cleanup-scope" aria-label="安全清理范围说明" hidden>
+          <div class="disk-cleanup-scope__card" data-scope="clean">
+            <h4>本次安全清理范围</h4>
+            <p>以下为估算值。只会清理无标签且未被容器使用的闲置镜像，以及超出 2GB 保留额度的构建缓存。</p>
+          </div>
+          <div class="disk-cleanup-scope__card" data-scope="preserve">
+            <h4>仅展示，不自动删除</h4>
+            <p>容器与本地数据卷不受影响，不会自动删除。取消关闭不会更改节点。</p>
+          </div>
+        </section>
+        <p id="disk-cleanup-empty" class="disk-cleanup-empty" role="status" hidden>没有可清理的闲置镜像或构建缓存。关闭不会更改节点。</p>
+        <section id="disk-cleanup-result" class="disk-cleanup-result" role="status" aria-live="polite" hidden></section>
+      </div>
+      <div class="ui-dialog__footer disk-cleanup-footer">
+        <button type="button" class="ui-btn ui-btn--secondary" id="disk-cleanup-refresh">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-refresh"></use></svg><span>重新读取</span>
+        </button>
+        <span class="ui-spacer"></span>
+        <button type="button" class="ui-btn ui-btn--secondary" id="disk-cleanup-cancel">取消</button>
+        <button type="button" class="ui-btn ui-btn--danger" id="disk-cleanup-confirm" hidden>开始清理</button>
+      </div>
     </div>
   </dialog>
 

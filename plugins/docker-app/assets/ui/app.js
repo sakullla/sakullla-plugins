@@ -100,6 +100,49 @@ const createCancel = document.querySelector("#create-cancel");
 const createBack = document.querySelector("#create-back");
 const deployToggle = document.querySelector("#deploy-toggle");
 const diskCleanup = document.querySelector("#disk-cleanup");
+const batchUpdateToggle = document.querySelector("#batch-update-toggle");
+const batchModeToggle = document.querySelector("#batch-mode-toggle");
+const fleetSummaryNode = document.querySelector("#fleet-summary");
+const runtimeProbeBanner = document.querySelector("#runtime-probe-banner");
+const runtimeProbeCopy = document.querySelector("#runtime-probe-copy");
+const runtimeProbeRetry = document.querySelector("#runtime-probe-retry");
+const batchBar = document.querySelector("#batch-bar");
+const batchCount = document.querySelector("#batch-count");
+const batchSelectAll = document.querySelector("#batch-select-all");
+const batchClear = document.querySelector("#batch-clear");
+const batchStart = document.querySelector("#batch-start");
+const batchRestart = document.querySelector("#batch-restart");
+const batchStop = document.querySelector("#batch-stop");
+const batchExit = document.querySelector("#batch-exit");
+const batchResult = document.querySelector("#batch-result");
+const createAgentWrap = document.querySelector("#create-agent-wrap");
+const createAgentSelect = document.querySelector("#create-agent");
+const batchUpdateDialog = document.querySelector("#batch-update-dialog");
+const batchUpdateForm = document.querySelector("#batch-update-form");
+const batchUpdateClose = document.querySelector("#batch-update-close");
+const batchUpdateCancel = document.querySelector("#batch-update-cancel");
+const batchUpdateConfirm = document.querySelector("#batch-update-confirm");
+const batchUpdateSafeSection = document.querySelector("#batch-update-safe-section");
+const batchUpdateSafeCount = document.querySelector("#batch-update-safe-count");
+const batchUpdateSafeList = document.querySelector("#batch-update-safe-list");
+const batchUpdateSkippedSection = document.querySelector("#batch-update-skipped-section");
+const batchUpdateSkippedCount = document.querySelector("#batch-update-skipped-count");
+const batchUpdateSkippedList = document.querySelector("#batch-update-skipped-list");
+const batchUpdateProgress = document.querySelector("#batch-update-progress");
+const diskCleanupDialog = document.querySelector("#disk-cleanup-dialog");
+const diskCleanupContext = document.querySelector("#disk-cleanup-context");
+const diskCleanupClose = document.querySelector("#disk-cleanup-close");
+const diskCleanupAgentWrap = document.querySelector("#disk-cleanup-agent-wrap");
+const diskCleanupAgent = document.querySelector("#disk-cleanup-agent");
+const diskCleanupLoading = document.querySelector("#disk-cleanup-loading");
+const diskCleanupError = document.querySelector("#disk-cleanup-error");
+const diskCleanupMetrics = document.querySelector("#disk-cleanup-metrics");
+const diskCleanupScope = document.querySelector("#disk-cleanup-scope");
+const diskCleanupEmpty = document.querySelector("#disk-cleanup-empty");
+const diskCleanupResult = document.querySelector("#disk-cleanup-result");
+const diskCleanupRefresh = document.querySelector("#disk-cleanup-refresh");
+const diskCleanupCancel = document.querySelector("#disk-cleanup-cancel");
+const diskCleanupConfirm = document.querySelector("#disk-cleanup-confirm");
 const agentSelect = document.querySelector("#agent-select");
 const agentPickerRoot = document.querySelector('[data-agent-picker="workspace"]');
 const nodeEmpty = document.querySelector("#app-node-empty");
@@ -208,11 +251,20 @@ const askConfirm = async ({ title, body, confirm = "确定", cancel = "取消", 
 
 let busy = false;
 let busyFocusTarget = null;
+const ALL_NODES_ID = "__all__";
 let selectedAgentID = "";
 let agentsCache = [];
 let engineReady = false;
 let agentOnline = false;
 let lastEngine = null;
+let fleetNodeFilter = "all";
+let batchMode = false;
+const batchSelected = new Set();
+let pendingLogService = "";
+let pendingForceRefresh = false;
+let pendingDetailForceRefresh = false;
+let batchUpdateRunning = false;
+let diskCleanupState = { agentID: "", preview: null, loading: false, running: false, seq: 0 };
 let workspaceSeq = 0;
 let contextVersion = 0;
 let readVersion = 0;
@@ -649,6 +701,18 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
 
   const syncTrigger = () => {
     hiddenInput.value = picker.selected;
+    if (picker.selected === ALL_NODES_ID) {
+      const onlineCount = agentsCache.filter(isAgentOnline).length;
+      label.textContent = "全部节点";
+      label.dataset.empty = "false";
+      statusDot.hidden = false;
+      statusDot.className = `agent-search-select__status agent-search-select__status--${onlineCount > 0 ? "online" : "offline"}`;
+      trigger.title = `全部节点（${onlineCount}/${agentsCache.length} 在线）`;
+      triggerEngine.hidden = !agentsCache.length;
+      triggerEngine.dataset.ready = onlineCount > 0 ? "true" : "false";
+      triggerEngine.textContent = `${onlineCount}/${agentsCache.length} 在线`;
+      return;
+    }
     const agent = currentAgent();
     const engine = picker.selected ? cachedEngine(picker.selected) : null;
     if (agent) {
@@ -710,6 +774,26 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
     });
     const items = filteredAgents();
     list.replaceChildren();
+    if (!picker.search.trim() && !picker.statusFilter && agentsCache.length >= 2) {
+      const allOption = document.createElement("button");
+      allOption.type = "button";
+      allOption.className = "agent-search-select__option";
+      allOption.dataset.agentId = ALL_NODES_ID;
+      allOption.setAttribute("role", "option");
+      allOption.setAttribute("aria-selected", picker.selected === ALL_NODES_ID ? "true" : "false");
+      const onlineCount = agentsCache.filter(isAgentOnline).length;
+      const dot = document.createElement("span");
+      dot.className = `agent-search-select__status agent-search-select__status--${onlineCount > 0 ? "online" : "offline"}`;
+      const name = document.createElement("span");
+      name.className = "agent-search-select__option-name";
+      name.textContent = "全部节点";
+      const meta = document.createElement("span");
+      meta.className = "agent-search-select__option-meta";
+      meta.textContent = `${onlineCount}/${agentsCache.length} 在线`;
+      allOption.append(dot, name, meta);
+      allOption.addEventListener("click", () => emitChange(ALL_NODES_ID));
+      list.append(allOption);
+    }
     if (!picker.search.trim() && !picker.statusFilter && agentsCache.length) {
       const clear = document.createElement("button");
       clear.type = "button";
@@ -786,6 +870,7 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
   const refreshEngineMarks = () => {
     list.querySelectorAll("[data-agent-id]").forEach((option) => {
       option.setAttribute("aria-selected", option.dataset.agentId === picker.selected ? "true" : "false");
+      if (option.dataset.agentId === ALL_NODES_ID) return;
       const engine = cachedEngine(option.dataset.agentId);
       if (!engine) return;
       const previous = option.querySelector(".agent-search-select__engine");
@@ -836,7 +921,109 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
 
 const agentPicker = mountAgentSearchSelect(agentPickerRoot, agentSelect, "选择节点");
 
-const selectedAgent = () => agentsCache.find((agent) => agent.id === selectedAgentID) || null;
+const isFleetMode = () => selectedAgentID === ALL_NODES_ID;
+const agentByID = (id) => agentsCache.find((agent) => agent && agent.id === id) || null;
+const selectedAgent = () => (isFleetMode() ? null : agentByID(selectedAgentID));
+const effectiveAgentIDFor = (app) => (app && app.agent_id) || (isFleetMode() ? "" : selectedAgentID);
+const effectiveAgentFor = (app) => agentByID(effectiveAgentIDFor(app)) || selectedAgent();
+const isAppNodeOnline = (app) => {
+  const id = effectiveAgentIDFor(app);
+  const agent = agentByID(id);
+  if (agent) return isAgentOnline(agent);
+  return !isFleetMode() && agentOnline;
+};
+const isAppNodeReady = (app) => {
+  if (!isAppNodeOnline(app)) return false;
+  const id = effectiveAgentIDFor(app);
+  const engine = cachedEngine(id);
+  if (engine) return engine.ready === true;
+  return !isFleetMode() && engineReady;
+};
+const readyAgents = () => agentsCache.filter((agent) => {
+  if (!isAgentOnline(agent)) return false;
+  const engine = cachedEngine(agent.id);
+  return engine ? engine.ready === true : (!isFleetMode() && agent.id === selectedAgentID && engineReady);
+});
+const populateReadyAgentSelect = (select, preferredID = "") => {
+  if (!select) return "";
+  select.replaceChildren();
+  const ready = [];
+  const other = [];
+  agentsCache.forEach((agent) => {
+    const online = isAgentOnline(agent);
+    const engine = cachedEngine(agent.id);
+    const readyFlag = online && (engine ? engine.ready === true : (!isFleetMode() && agent.id === selectedAgentID && engineReady));
+    if (readyFlag) ready.push(agent);
+    else other.push({ agent, online, engine });
+  });
+  ready.forEach((agent) => {
+    const opt = document.createElement("option");
+    opt.value = agent.id;
+    opt.textContent = agentDisplayName(agent);
+    select.append(opt);
+  });
+  other.forEach(({ agent, online, engine }) => {
+    const opt = document.createElement("option");
+    opt.value = agent.id;
+    opt.disabled = true;
+    const reason = !online ? "离线" : (engine?.state === "detection-failed" ? "检测失败" : "引擎未就绪");
+    opt.textContent = `${agentDisplayName(agent)}（${reason}）`;
+    select.append(opt);
+  });
+  if (preferredID && ready.some((agent) => agent.id === preferredID)) {
+    select.value = preferredID;
+  } else if (ready.length) {
+    select.value = ready[0].id;
+  } else {
+    select.value = "";
+  }
+  return select.value;
+};
+
+const appRuntimeUnavailable = (app) => Boolean(app && app.runtime_probe === "unavailable");
+
+const runtimeStateMeta = (state, health, exitCode) => {
+  const s = String(state || "").trim().toLowerCase();
+  const h = String(health || "").trim().toLowerCase();
+  if (!s && !h) return null;
+  if (s === "unhealthy" || (s === "running" && h === "unhealthy")) {
+    return { label: "不健康", tone: "danger", state: "unhealthy" };
+  }
+  switch (s) {
+    case "running":
+      return { label: "运行中", tone: "success", state: "running" };
+    case "starting":
+      return { label: "启动中", tone: "warning", state: "starting" };
+    case "restarting":
+      return { label: "重启中", tone: "warning", state: "restarting" };
+    case "exited":
+      return { label: exitCode ? `异常退出(${exitCode})` : "已退出", tone: exitCode ? "danger" : "muted", state: "exited" };
+    case "dead":
+      return { label: "已故障", tone: "danger", state: "dead" };
+    case "paused":
+      return { label: "已暂停", tone: "warning", state: "paused" };
+    case "created":
+      return { label: "已创建", tone: "muted", state: "created" };
+    case "missing":
+      return { label: "未创建", tone: "muted", state: "missing" };
+    default:
+      return { label: s, tone: "muted", state: s };
+  }
+};
+
+const serviceHealthMeta = (health) => {
+  const h = String(health || "").trim().toLowerCase();
+  switch (h) {
+    case "healthy":
+      return { label: "健康", tone: "success", health: "healthy" };
+    case "unhealthy":
+      return { label: "健康检查异常", tone: "danger", health: "unhealthy" };
+    case "starting":
+      return { label: "健康检查中", tone: "warning", health: "starting" };
+    default:
+      return null;
+  }
+};
 
 const escapeHtml = (value) => String(value)
   .replace(/&/g, "&amp;")
@@ -1280,7 +1467,14 @@ const applyCreateTemplate = async (name) => {
 };
 
 const openCreate = async () => {
-  if (!engineReady || !agentOnline) return;
+  if (isFleetMode()) {
+    if (!readyAgents().length) {
+      showStatus("当前没有在线且 Docker 已就绪的节点，无法部署。", true);
+      return;
+    }
+  } else if (!engineReady || !agentOnline) {
+    return;
+  }
   if (view === "detail" && !(await leaveDetail())) return;
   advanceNavigation();
   if (createTitle) createTitle.textContent = "部署应用";
@@ -1298,10 +1492,22 @@ const openCreate = async () => {
     paintCodeEditor(envInput);
   }
   if (autoUpdateInput) autoUpdateInput.checked = false;
+  let targetName = agentDisplayName(selectedAgent());
+  if (createAgentWrap && createAgentSelect) {
+    if (isFleetMode()) {
+      const preferred = fleetNodeFilter !== "all" ? fleetNodeFilter : "";
+      const chosen = populateReadyAgentSelect(createAgentSelect, preferred);
+      createAgentWrap.hidden = false;
+      targetName = agentDisplayName(agentByID(chosen)) || chosen || "未选择节点";
+    } else {
+      createAgentSelect.replaceChildren();
+      createAgentWrap.hidden = true;
+    }
+  }
   markCreateTemplate("blank");
   createDraft.capture();
   updateDraftIndicators();
-  document.querySelector("#create-context").textContent = `目标节点：${agentDisplayName(selectedAgent())}`;
+  document.querySelector("#create-context").textContent = `目标节点：${targetName}`;
   showFormFeedback(createForm, "");
   clearFormFieldFeedback(createForm);
   createPanel.hidden = false;
@@ -1310,9 +1516,19 @@ const openCreate = async () => {
   if (idInput) idInput.focus();
 };
 
+if (createAgentSelect) {
+  createAgentSelect.addEventListener("change", () => {
+    if (!isFleetMode()) return;
+    const chosen = agentByID(createAgentSelect.value);
+    const ctx = document.querySelector("#create-context");
+    if (ctx) ctx.textContent = `目标节点：${agentDisplayName(chosen) || createAgentSelect.value || "未选择节点"}`;
+  });
+}
+
 const closeCreate = () => {
   if (createPanel && !createPanel.hidden) advanceNavigation();
   if (createForm) createForm.reset();
+  if (createAgentWrap) createAgentWrap.hidden = true;
   createDraft.capture();
   updateDraftIndicators();
   if (idInput) idInput.readOnly = false;
@@ -1333,7 +1549,7 @@ const closeCreate = () => {
 const syncListPanel = () => {
   const hasApps = listNode && listNode.children.length > 0;
   const inDetail = view === "detail";
-  if (emptyNode) emptyNode.hidden = inDetail || !selectedAgentID || !engineReady || hasApps;
+  if (emptyNode) emptyNode.hidden = inDetail || !selectedAgentID || (!isFleetMode() && !engineReady) || hasApps;
   // The home page is the card list. The idle board only covers an empty node,
   // and opening an application replaces the cards instead of sitting beside them.
   if (listPanel) listPanel.hidden = false;
@@ -1342,9 +1558,10 @@ const syncListPanel = () => {
   if (workspaceNode) workspaceNode.dataset.view = inDetail ? "detail" : "list";
   if (workspaceHead) workspaceHead.hidden = false;
   if (inventoryChipsNode) inventoryChipsNode.hidden = !hasApps;
-  const canOperate = selectedAgentID && engineReady && agentOnline;
+  const canOperate = isFleetMode() ? readyAgents().length > 0 : Boolean(selectedAgentID && engineReady && agentOnline);
   if (deployToggle) deployToggle.hidden = !canOperate;
   if (diskCleanup) diskCleanup.hidden = !canOperate;
+  syncBatchUI();
 };
 
 const parsePublishedPorts = (compose) => {
@@ -2984,7 +3201,11 @@ const runAppAction = async (app, action) => {
   if (!policy && !(app.actions || []).some((item) => item.id === action.id)) return;
   if (policy && !serviceImages(app).some((service) => service.name === action.service)) return;
   if (["update", "rollback", "delete"].includes(action.id) && !(await confirmLeaveEditor())) return;
-  const target = `节点 ${agentDisplayName(selectedAgent())} · 应用 ${app.id}`;
+  if (!isAppNodeReady(app)) {
+    showStatus("目标节点离线或未就绪，写操作已禁用。", true);
+    return;
+  }
+  const target = `节点 ${agentDisplayName(effectiveAgentFor(app)) || app.agent_id || ""} · 应用 ${app.id}`;
   setBusy(true);
   busyFocusTarget = trigger;
   try {
@@ -3044,7 +3265,7 @@ const askServiceUpdate = async (app, options = {}) => {
   updateConfirm.textContent = options.policyOnly ? "保存策略" : "更新所选服务";
   const digestRefresh = services.some((item) => Array.isArray(item.candidates) && item.candidates.some((candidate) => candidate.digest));
   if (updateCopy) {
-    const context = `${agentDisplayName(selectedAgent())} / ${app.id}`;
+    const context = `${agentDisplayName(effectiveAgentFor(app)) || app.agent_id || ""} / ${app.id}`;
     updateCopy.textContent = options.policyOnly
       ? `${context} · 设置允许的版本范围和忽略项。保存策略不会更新运行镜像。`
       : `${context} · ${digestRefresh ? "同名 tag 有新的镜像内容。" : ""}选择要更新的服务和目标版本，确认后重新创建对应服务。`;
@@ -3419,13 +3640,32 @@ const renderApp = (app) => {
   const card = source ? source.cloneNode(true) : document.createElement("article");
   card.className = "ui-card app-card";
   card.dataset.id = app.id;
+  card.dataset.agentId = app.agent_id || "";
   card.dataset.status = app.status || "已停止";
+  const nodeAgent = agentByID(app.agent_id);
+  const nodeName = agentDisplayName(nodeAgent) || app.agent_id || "";
+  const nodeOperable = isAppNodeReady(app);
+  if (isFleetMode() && !nodeOperable) card.dataset.nodeOffline = "true";
   const ruleDomains = (Array.isArray(app.rules) ? app.rules : []).flatMap((rule) => [rule && rule.domain, rule && rule.host, publicURLFromRule(rule)]).filter(Boolean);
-  card.dataset.search = [app.name, app.id, ...serviceImages(app).flatMap((service) => [service.name, service.image]), ...ruleDomains, app.version].filter(Boolean).join(" ").toLocaleLowerCase();
+  card.dataset.search = [app.name, app.id, nodeName, app.agent_id, ...serviceImages(app).flatMap((service) => [service.name, service.image]), ...ruleDomains, app.version].filter(Boolean).join(" ").toLocaleLowerCase();
   card.dataset.updateAvailable = String(appHasUpdate(app));
   card.dataset.bucket = appBucket(app);
   card.dataset.fleetRank = fleetRank(app) < 3 ? "attention" : "running";
+  card.dataset.batchSelected = String(batchMode && batchSelected.has(app.id));
   card.tabIndex = 0;
+  const batchCheckWrap = card.querySelector("[data-batch-check]");
+  const batchCheckbox = card.querySelector("[data-batch-checkbox]");
+  if (batchCheckWrap && batchCheckbox) {
+    batchCheckWrap.hidden = !batchMode;
+    batchCheckbox.checked = batchSelected.has(app.id);
+    batchCheckbox.disabled = !nodeOperable;
+    batchCheckbox.setAttribute("aria-label", `选择 ${app.name || app.id}`);
+    batchCheckWrap.addEventListener("click", (event) => event.stopPropagation());
+    batchCheckbox.addEventListener("change", (event) => {
+      event.stopPropagation();
+      toggleBatchApp(app.id, batchCheckbox.checked);
+    });
+  }
   const nameNode = card.querySelector("[data-app-name]");
   if (nameNode) nameNode.textContent = app.name || app.id;
   const markNode = card.querySelector("[data-app-mark]");
@@ -3501,9 +3741,35 @@ const renderApp = (app) => {
     }
     imageNode.hidden = imageNode.childElementCount === 0;
   }
+  const runtimeNode = card.querySelector("[data-app-runtime]");
+  if (runtimeNode) {
+    if (appRuntimeUnavailable(app)) {
+      runtimeNode.textContent = "实时状态暂不可用（显示上次已知状态）";
+      runtimeNode.title = app.runtime_error || runtimeNode.textContent;
+      runtimeNode.dataset.tone = "warning";
+      runtimeNode.hidden = false;
+    } else if (app.runtime_summary && (app.status === "部分异常" || app.status === "异常")) {
+      runtimeNode.textContent = app.runtime_summary;
+      runtimeNode.title = app.runtime_summary;
+      runtimeNode.dataset.tone = app.status === "异常" ? "danger" : "warning";
+      runtimeNode.hidden = false;
+    } else {
+      runtimeNode.textContent = "";
+      runtimeNode.hidden = true;
+    }
+  }
   const portNode = card.querySelector("[data-app-ports]");
   if (portNode) {
     portNode.replaceChildren();
+    if (isFleetMode() && app.agent_id) {
+      const nodeBadge = document.createElement("span");
+      nodeBadge.className = "app-card-node";
+      nodeBadge.dataset.appNode = app.agent_id;
+      if (!nodeOperable) nodeBadge.dataset.offline = "true";
+      nodeBadge.textContent = nodeOperable ? nodeName : `${nodeName}（不可操作）`;
+      nodeBadge.title = `所属节点：${nodeName}`;
+      portNode.append(nodeBadge);
+    }
     const ports = appPorts(app);
     const shownPorts = ports.slice(0, 3);
     shownPorts.forEach((port) => {
@@ -3526,7 +3792,12 @@ const renderApp = (app) => {
       empty.textContent = "无发布端口";
       portNode.append(empty);
     }
-    if (serviceCount > 1) {
+    if (app.runtime_summary && app.status === "运行中") {
+      const runInfo = document.createElement("span");
+      runInfo.className = "app-port app-port-count";
+      runInfo.textContent = app.runtime_summary;
+      portNode.append(runInfo);
+    } else if (serviceCount > 1) {
       const count = document.createElement("span");
       count.className = "app-port app-port-count";
       count.textContent = `${serviceCount} 个服务`;
@@ -3575,6 +3846,10 @@ const renderApp = (app) => {
     button.textContent = action.label || action.id;
     const icon = cardActionIcons[action.id];
     if (icon) button.prepend(iconNode(icon));
+    if (isFleetMode() && !nodeOperable) {
+      button.disabled = true;
+      button.title = "目标节点离线或未就绪，写操作已禁用";
+    }
     button.addEventListener("click", (event) => {
       event.stopPropagation();
       runAppAction(app, action);
@@ -3605,13 +3880,21 @@ const renderApp = (app) => {
     });
   }
   card.addEventListener("click", (event) => {
-    if (event.target.closest("button, a")) return;
+    if (event.target.closest("button, a, input, label")) return;
+    if (batchMode && view === "list") {
+      if (nodeOperable) toggleBatchApp(app.id);
+      return;
+    }
     openDetail();
   });
   card.addEventListener("keydown", (event) => {
     if (event.target !== card) return;
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
+      if (batchMode && view === "list") {
+        if (nodeOperable) toggleBatchApp(app.id);
+        return;
+      }
       openDetail();
     }
   });
@@ -3655,16 +3938,84 @@ const renderOverview = (app) => {
   const ports = appPorts(app);
   const rules = Array.isArray(app.rules) ? app.rules : [];
   const volumes = parseComposeVolumes(app.compose);
-  const agent = selectedAgent();
+  const agent = effectiveAgentFor(app);
+  const nodeOperable = isAppNodeReady(app);
   const version = appVersion(app);
   const image = splitImage(version);
   const restart = parseComposeScalar(app.compose, "restart");
   const user = parseComposeScalar(app.compose, "user");
   const hasUpdate = app.notice === "有新版本" || app.status === "有新版本";
   const statusValue = app.status && app.status !== "有新版本" ? app.status : (hasUpdate ? "有新版本" : "已停止");
-  const statusTone = statusValue === "运行中" ? "success" : statusValue === "异常" ? "danger" : statusValue === "有新版本" ? "warning" : statusValue === "发布中" ? "primary" : "muted";
+  const statusTone = statusValue === "运行中" ? "success" : statusValue === "异常" ? "danger" : (statusValue === "部分异常" || statusValue === "有新版本") ? "warning" : statusValue === "发布中" ? "primary" : "muted";
   const actions = Array.isArray(app.actions) ? app.actions : [];
   const actionFor = (id) => actions.find((action) => action.id === id) || null;
+
+  if (appRuntimeUnavailable(app)) {
+    const notice = document.createElement("div");
+    notice.className = "overview-runtime-notice";
+    notice.dataset.tone = "warning";
+    notice.setAttribute("role", "status");
+    const copy = document.createElement("div");
+    copy.className = "overview-runtime-notice__copy";
+    copy.append(iconNode("alert"));
+    const copyBody = document.createElement("div");
+    const heading = document.createElement("strong");
+    heading.textContent = "实时状态暂不可用（显示上次已知状态）";
+    const desc = document.createElement("p");
+    desc.textContent = app.runtime_error || "暂时无法连接目标节点探测容器状态，请稍后重试。";
+    copyBody.append(heading, desc);
+    copy.append(copyBody);
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "ui-btn ui-btn--secondary ui-btn--sm";
+    retry.dataset.action = "retry-runtime";
+    retry.append(iconNode("refresh"), document.createTextNode("重试探测"));
+    retry.addEventListener("click", () => { if (!busy) refreshWorkspace({ forceRefresh: true }); });
+    notice.append(copy, retry);
+    overviewPanel.append(notice);
+  } else if ((statusValue === "部分异常" || statusValue === "异常") && app.runtime_summary) {
+    const notice = document.createElement("div");
+    notice.className = "overview-runtime-notice";
+    notice.dataset.tone = statusValue === "异常" ? "danger" : "warning";
+    notice.setAttribute("role", "status");
+    const copy = document.createElement("div");
+    copy.className = "overview-runtime-notice__copy";
+    copy.append(iconNode("alert"));
+    const copyBody = document.createElement("div");
+    const heading = document.createElement("strong");
+    heading.textContent = statusValue === "部分异常" ? "部分容器异常" : "容器运行异常";
+    const desc = document.createElement("p");
+    desc.textContent = app.runtime_summary;
+    copyBody.append(heading, desc);
+    copy.append(copyBody);
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "ui-btn ui-btn--secondary ui-btn--sm";
+    retry.dataset.action = "retry-runtime";
+    retry.append(iconNode("refresh"), document.createTextNode("刷新状态"));
+    retry.addEventListener("click", () => { if (!busy) refreshWorkspace({ forceRefresh: true }); });
+    notice.append(copy, retry);
+    overviewPanel.append(notice);
+  }
+
+  if (isFleetMode() && !nodeOperable) {
+    const notice = document.createElement("div");
+    notice.className = "overview-runtime-notice";
+    notice.dataset.tone = "danger";
+    notice.setAttribute("role", "status");
+    const copy = document.createElement("div");
+    copy.className = "overview-runtime-notice__copy";
+    copy.append(iconNode("alert"));
+    const copyBody = document.createElement("div");
+    const heading = document.createElement("strong");
+    heading.textContent = "目标节点离线或 Docker 未就绪";
+    const desc = document.createElement("p");
+    desc.textContent = "当前仅可查看应用配置与状态，启停、更新与保存等写操作已禁用。";
+    copyBody.append(heading, desc);
+    copy.append(copyBody);
+    notice.append(copy);
+    overviewPanel.append(notice);
+  }
 
   // A single fact band replaces the four statistic cards that used to push the
   // service list below the fold.
@@ -3749,6 +4100,14 @@ const renderOverview = (app) => {
   // are the only image entry, so the detail header and the page bottom never
   // repeat them as a second primary action.
   const groups = actionGroups(app, { overview: true });
+  if (isFleetMode() && !nodeOperable) {
+    groups.forEach((group) => {
+      group.querySelectorAll("button").forEach((btn) => {
+        btn.disabled = true;
+        btn.title = "目标节点离线或未就绪，写操作已禁用";
+      });
+    });
+  }
   const groupByClass = (name) => groups.find((group) => group.classList.contains(name)) || null;
   const updateGroup = groupByClass("app-actions-primary");
   const secondaryGroup = groupByClass("app-actions-secondary");
@@ -3827,6 +4186,44 @@ const renderOverview = (app) => {
         head.append(flag);
       }
       item.append(head);
+      const runtimeRow = document.createElement("div");
+      runtimeRow.className = "overview-service-runtime";
+      const rtMeta = runtimeStateMeta(service.runtime_state, service.health, service.exit_code);
+      if (rtMeta) {
+        const rtBadge = document.createElement("span");
+        rtBadge.className = "service-runtime-badge ui-badge";
+        rtBadge.dataset.runtimeState = rtMeta.state;
+        rtBadge.dataset.tone = rtMeta.tone;
+        rtBadge.textContent = rtMeta.label;
+        runtimeRow.append(rtBadge);
+      } else if (appRuntimeUnavailable(app)) {
+        const rtBadge = document.createElement("span");
+        rtBadge.className = "service-runtime-badge ui-badge";
+        rtBadge.dataset.runtimeState = "unknown";
+        rtBadge.dataset.tone = "muted";
+        rtBadge.textContent = "状态未知";
+        runtimeRow.append(rtBadge);
+      }
+      const healthMeta = serviceHealthMeta(service.health);
+      if (healthMeta) {
+        const hBadge = document.createElement("span");
+        hBadge.className = "service-health-badge ui-badge";
+        hBadge.dataset.health = healthMeta.health;
+        hBadge.dataset.tone = healthMeta.tone;
+        hBadge.textContent = healthMeta.label;
+        runtimeRow.append(hBadge);
+      }
+      const rtText = String(service.runtime_text || "").trim();
+      const exitDetail = service.exit_code && !rtText.includes(String(service.exit_code)) ? `退出码 ${service.exit_code}` : "";
+      const summaryText = [rtText, exitDetail].filter(Boolean).join(" · ");
+      if (summaryText) {
+        const statusText = document.createElement("span");
+        statusText.className = "service-runtime-text";
+        statusText.textContent = summaryText;
+        statusText.title = summaryText;
+        runtimeRow.append(statusText);
+      }
+      if (runtimeRow.childNodes.length) item.append(runtimeRow);
       const tools = document.createElement("div");
       tools.className = "overview-service-tools";
       const latest = String(service.latest || "").trim();
@@ -3870,13 +4267,20 @@ const renderOverview = (app) => {
       }
       const serviceActions = document.createElement("div");
       serviceActions.className = "overview-service-actions";
+      const logsJump = actionButton({ id: "service-logs" }, "ui-btn ui-btn--ghost ui-btn--sm", "查看日志");
+      logsJump.dataset.service = service.name;
+      logsJump.prepend(iconNode("terminal"));
+      logsJump.addEventListener("click", () => { if (!busy) openServiceLogs(service.name); });
+      serviceActions.append(logsJump);
       const manage = actionButton({ id: "service-policy" }, "ui-btn ui-btn--secondary ui-btn--sm", "管理版本策略");
       manage.dataset.service = service.name;
+      if (isFleetMode() && !nodeOperable) manage.disabled = true;
       manage.addEventListener("click", () => saveServicePolicy(app, service.name));
       serviceActions.append(manage);
       if (service.update && (service.candidates || []).length && (app.actions || []).some((action) => action.id === "update")) {
         const update = actionButton({id:"service-update"}, "ui-btn ui-btn--secondary ui-btn--sm", "更新此服务");
         update.dataset.service = service.name;
+        if (isFleetMode() && !nodeOperable) update.disabled = true;
         update.addEventListener("click", () => runAppAction(app, {id:"update", service:service.name}));
         serviceActions.append(update);
       }
@@ -3905,6 +4309,7 @@ const renderOverview = (app) => {
 
   const run = addBlock("运行参数", mainColumn, "pulse");
   addRow(rows(run), "节点", agentDisplayName(agent) || app.agent_id || "未绑定节点");
+  if (app.runtime_summary) addRow(rows(run), "容器状态", app.runtime_summary);
   if (ports.length) {
     const list = document.createElement("div");
     list.className = "overview-chips";
@@ -4052,7 +4457,7 @@ const renderOverview = (app) => {
   }
 };
 const runHTTPAction = async (app, action, body, form) => {
-  if (busy || selectedAgentID !== app.agent_id) return;
+  if (busy || (!isFleetMode() && selectedAgentID !== app.agent_id) || !isAppNodeReady(app)) return;
   const deleting = action === "http-rule-delete";
   const trigger = document.activeElement;
   setBusy(true);
@@ -4061,7 +4466,7 @@ const runHTTPAction = async (app, action, body, form) => {
     const target = deleting ? body.domain : `${body.domain} → 发布端口 ${body.port}`;
     if (!(await askConfirm({
       title: deleting ? "删除入口" : "添加入口",
-      body: `节点 ${agentDisplayName(selectedAgent())} · 应用 ${app.id}\n${target}\n${deleting ? "删除后此入口停止提供访问。" : "确认将此域名绑定到所选发布端口。"}取消不会更改规则。`,
+      body: `节点 ${agentDisplayName(effectiveAgentFor(app)) || app.agent_id || ""} · 应用 ${app.id}\n${target}\n${deleting ? "删除后此入口停止提供访问。" : "确认将此域名绑定到所选发布端口。"}取消不会更改规则。`,
       confirm: deleting ? "删除" : "创建", cancel: "取消", danger: deleting,
     }))) { showStatus("已取消，规则未更改。", false); return; }
     const payload = deleting ? {rule_ref:body.rule_ref} : {domain:body.domain,port:body.port};
@@ -5866,7 +6271,23 @@ const fillLogServices = (app) => {
     option.textContent = name;
     logsService.append(option);
   });
-  if (previous && services.includes(previous)) logsService.value = previous;
+  if (pendingLogService && services.includes(pendingLogService)) {
+    logsService.value = pendingLogService;
+    pendingLogService = "";
+  } else if (previous && services.includes(previous)) {
+    logsService.value = previous;
+  }
+};
+
+const openServiceLogs = async (serviceName) => {
+  const name = String(serviceName || "").trim();
+  if (!name) return;
+  pendingLogService = name;
+  if (logsService && Array.from(logsService.options).some((opt) => opt.value === name)) {
+    logsService.value = name;
+    pendingLogService = "";
+  }
+  await setDetailSection("logs");
 };
 
 const stopLogPolling = () => {
@@ -6031,7 +6452,7 @@ const fetchLogs = async () => {
   const appID = detailApp.id;
   const key = `${selectedAgentID}/${appID}/${service}`;
   if (logsSnapshotKey !== key) { resetLogsTerminal(); logsSnapshotKey = key; }
-  logsContext.textContent = `节点 ${agentDisplayName(selectedAgent())} · 应用 ${appID} · 服务 ${service} · 最近 200 行 · 每 4 秒读取快照`;
+  logsContext.textContent = `节点 ${agentDisplayName(effectiveAgentFor(detailApp)) || detailApp.agent_id || ""} · 应用 ${appID} · 服务 ${service} · 最近 200 行 · 每 4 秒读取快照`;
   const seq = ++logsSeq;
   const context = contextSnapshot();
   const current = () => seq === logsSeq && contextCurrent(context) && logsContextCurrent() && detailApp.id === appID && logsService.value === service;
@@ -6114,7 +6535,12 @@ const paintDetail = (app, composeRevision) => {
     detailMark.textContent = mark.letters;
     detailMark.dataset.tone = mark.tone;
   }
-  document.querySelector("#detail-context").textContent = `节点：${agentDisplayName(selectedAgent())} · 应用：${app.id}`;
+  document.querySelector("#detail-context").textContent = `节点：${agentDisplayName(effectiveAgentFor(app)) || app.agent_id || ""} · 应用：${app.id}`;
+  const detailOperable = isAppNodeReady(app);
+  if (composeSubmit) {
+    composeSubmit.disabled = busy || (isFleetMode() && !detailOperable);
+    composeSubmit.title = isFleetMode() && !detailOperable ? "目标节点离线或未就绪，写操作已禁用" : "";
+  }
   if (detailStatus) {
     const hasUpdate = app.notice === "有新版本" || app.status === "有新版本";
     const status = app.status && app.status !== "有新版本" ? app.status : (hasUpdate ? "有新版本" : "");
@@ -6155,6 +6581,13 @@ const paintDetail = (app, composeRevision) => {
     const span = button.querySelector("span");
     if (span) span.textContent = label;
     else button.textContent = label;
+    if (isFleetMode() && !detailOperable) {
+      button.disabled = true;
+      button.title = "目标节点离线或未就绪，写操作已禁用";
+    } else if (!busy) {
+      button.disabled = false;
+      button.title = "";
+    }
   });
   // R4: the header keeps a single filled primary — open when the app has an
   // entry, otherwise the lifecycle action the API actually allows.
@@ -6203,6 +6636,10 @@ const setDetailSection = async (section) => {
     paintCodeEditor(detailEnvInput);
   }
   if (next === "logs") {
+    if (pendingLogService && logsService && Array.from(logsService.options).some((opt) => opt.value === pendingLogService)) {
+      logsService.value = pendingLogService;
+      pendingLogService = "";
+    }
     if (previousSection !== "logs") logsPaused = false;
     if (logsPause) {
       logsPause.textContent = logsPaused ? "继续" : "暂停";
@@ -6268,6 +6705,8 @@ const leaveDetail = async ({ force } = {}) => {
 };
 
 const showDetail = async (appID, section, composeRevision = composeDraft.revision) => {
+  const forceRefresh = pendingDetailForceRefresh;
+  pendingDetailForceRefresh = false;
   const snapshot = contextSnapshot();
   const previousNavigation = navigationSnapshot();
   if (appID !== selectedAppID && !(await confirmLeaveEditor())) return;
@@ -6289,11 +6728,13 @@ const showDetail = async (appID, section, composeRevision = composeDraft.revisio
     showStatus(loadingMessage, false);
   }
   try {
-    const payload = await panelJSON(`api/apps/${encodeURIComponent(appID)}`);
+    const payload = forceRefresh
+      ? await panelJSON(`api/apps/${encodeURIComponent(appID)}?refresh=1`)
+      : await panelJSON(`api/apps/${encodeURIComponent(appID)}`);
     if (!navigationCurrent(navigation) || request !== detailRequest) return;
     const app = payload.app;
     if (!app) throw Object.assign(new Error("应用已不存在。"), { status: 404 });
-    if (app.id !== appID || app.agent_id !== snapshot.agent) throw new Error("应用与当前节点不匹配，请刷新列表。");
+    if (app.id !== appID || (snapshot.agent !== ALL_NODES_ID && app.agent_id !== snapshot.agent)) throw new Error("应用与当前节点不匹配，请刷新列表。");
     view = "detail";
     listSelectionID = appID;
     syncLocation();
@@ -6410,7 +6851,9 @@ const scheduleImageRefresh = (apps) => {
       if (view === "detail") {
         await showDetail(selectedAppID, detailSection);
       } else {
-        const payload = await panelJSON(`api/apps?agent_id=${encodeURIComponent(snapshot.agent)}`);
+        const payload = snapshot.agent === ALL_NODES_ID
+          ? await panelJSON("api/apps")
+          : await panelJSON(`api/apps?agent_id=${encodeURIComponent(snapshot.agent)}`);
         if (!navigationCurrent(navigation)) return;
         renderApps(payload.apps);
         syncListPanel();
@@ -6424,6 +6867,7 @@ const scheduleImageRefresh = (apps) => {
 const applyInventoryFilter = () => {
   const query = (document.querySelector("#app-search")?.value || "").trim().toLocaleLowerCase();
   const filter = document.querySelector("#app-filter")?.value || "all";
+  const nodeFilter = isFleetMode() ? fleetNodeFilter : "all";
   const rows = Array.from(listNode.querySelectorAll(".app-card"));
   let visible = 0;
   let visibleAttention = 0;
@@ -6434,14 +6878,15 @@ const applyInventoryFilter = () => {
       || filter === "running" && bucket === "running"
       || filter === "updates" && row.dataset.updateAvailable === "true"
       || filter === "stopped" && bucket === "stopped";
-    row.hidden = !matches || !(row.dataset.search || "").includes(query);
+    const nodeMatches = nodeFilter === "all" || row.dataset.agentId === nodeFilter;
+    row.hidden = !matches || !nodeMatches || !(row.dataset.search || "").includes(query);
     if (!row.hidden) {
       visible += 1;
       if (row.dataset.fleetRank === "running") visibleRunning += 1;
       else visibleAttention += 1;
     }
   });
-  const grouped = !query && filter === "all";
+  const grouped = !query && filter === "all" && nodeFilter === "all";
   listNode.querySelectorAll(".fleet-group").forEach((group) => {
     const count = group.dataset.group === "attention" ? visibleAttention : visibleRunning;
     group.hidden = !grouped || count === 0;
@@ -6454,8 +6899,13 @@ const applyInventoryFilter = () => {
       chip.setAttribute("aria-pressed", String(chip.dataset.filter === filter));
     });
   }
+  if (fleetSummaryNode) {
+    fleetSummaryNode.querySelectorAll("[data-node-filter]").forEach((chip) => {
+      chip.setAttribute("aria-pressed", String(chip.dataset.nodeFilter === nodeFilter));
+    });
+  }
   const summary = document.querySelector("#inventory-summary");
-  if (query || filter !== "all") summary.textContent = `${visible} / ${rows.length}`;
+  if (query || filter !== "all" || nodeFilter !== "all") summary.textContent = `${visible} / ${rows.length}`;
   else if (visibleAttention) summary.textContent = `${visibleAttention} 个需要关注`;
   else summary.textContent = `${rows.length} 个应用`;
 };
@@ -6612,7 +7062,7 @@ const renderIdleOverview = (apps) => {
       copy.append(name, meta);
       const flag = document.createElement("span");
       flag.className = "idle-app__flag";
-      flag.dataset.tone = update ? "warning" : (app.status === "异常" ? "danger" : "muted");
+      flag.dataset.tone = update ? "warning" : (app.status === "异常" ? "danger" : app.status === "部分异常" ? "warning" : "muted");
       flag.textContent = update ? "可更新" : (app.status || "需处理");
       button.append(dot, copy, flag);
       button.addEventListener("click", () => { if (!busy) showDetail(app.id, "overview"); });
@@ -6648,8 +7098,8 @@ const renderIdleOverview = (apps) => {
     dd.textContent = value;
     facts.append(dt, dd);
   };
-  addFact("节点", agentDisplayName(agent) || "未选择");
-  addFact("引擎", lastEngine?.version ? `Docker ${lastEngine.version}` : (engineReady ? "Docker 已就绪" : "状态未知"));
+  addFact("节点", isFleetMode() ? `全部节点（${agentsCache.length} 台）` : (agentDisplayName(agent) || "未选择"));
+  addFact("引擎", isFleetMode() ? `${readyAgents().length}/${agentsCache.length} 已就绪` : (lastEngine?.version ? `Docker ${lastEngine.version}` : (engineReady ? "Docker 已就绪" : "状态未知")));
   addFact("应用", `${list.length} 个`);
   nodePanel.append(nodeTitle, facts);
 
@@ -6660,7 +7110,7 @@ const renderIdleOverview = (apps) => {
   const quickCopy = document.createElement("p");
   quickCopy.className = "idle-desc";
   quickCopy.textContent = "部署新的 Compose 应用，或清理节点上不再使用的镜像。";
-  const canOperate = Boolean(selectedAgentID && engineReady && agentOnline);
+  const canOperate = isFleetMode() ? readyAgents().length > 0 : Boolean(selectedAgentID && engineReady && agentOnline);
   const quickActions = document.createElement("div");
   quickActions.className = "idle-actions";
   if (canOperate) {
@@ -6699,6 +7149,664 @@ const fleetGroup = (id, label, count) => {
   return group;
 };
 
+const renderRuntimeProbeBanner = (apps) => {
+  if (!runtimeProbeBanner || !runtimeProbeCopy) return;
+  const list = Array.isArray(apps) ? apps : [];
+  const unavailable = list.filter(appRuntimeUnavailable);
+  if (!unavailable.length) {
+    runtimeProbeBanner.hidden = true;
+    return;
+  }
+  runtimeProbeCopy.textContent = unavailable.length === 1
+    ? `${unavailable[0].name || unavailable[0].id} 实时状态暂不可用（显示上次已知状态）。${unavailable[0].runtime_error || ""}`.trim()
+    : `${unavailable.length} 个应用的实时状态暂不可用（显示上次已知状态），可重试探测。`;
+  runtimeProbeBanner.hidden = false;
+};
+
+const renderFleetSummary = (apps) => {
+  if (!fleetSummaryNode) return;
+  if (!isFleetMode()) {
+    fleetSummaryNode.hidden = true;
+    fleetSummaryNode.replaceChildren();
+    return;
+  }
+  const list = Array.isArray(apps) ? apps : [];
+  const totalNodes = agentsCache.length;
+  const onlineList = agentsCache.filter(isAgentOnline);
+  const readyList = readyAgents();
+  const issueNodes = agentsCache.filter((agent) => {
+    if (!isAgentOnline(agent)) return true;
+    const engine = cachedEngine(agent.id);
+    return engine && engine.ready !== true;
+  });
+  const runningCount = list.filter((app) => appBucket(app) === "running").length;
+  const updateCount = list.filter((app) => appHasUpdate(app)).length;
+  const attentionCount = attentionApps(list).length;
+  const anomalyCount = list.filter((app) => app.status === "部分异常" || app.status === "异常" || app.status === "已停止").length;
+
+  fleetSummaryNode.replaceChildren();
+  const grid = document.createElement("div");
+  grid.className = "ui-metric-grid fleet-metrics";
+  const addMetric = (label, value, hint, tone) => {
+    const card = document.createElement("div");
+    card.className = "ui-metric";
+    if (tone) card.dataset.tone = tone;
+    const lbl = document.createElement("span");
+    lbl.className = "ui-metric__label";
+    lbl.textContent = label;
+    const val = document.createElement("span");
+    val.className = "ui-metric__value";
+    val.textContent = value;
+    const sub = document.createElement("span");
+    sub.className = "ui-metric__hint";
+    sub.textContent = hint;
+    sub.title = hint;
+    card.append(lbl, val, sub);
+    grid.append(card);
+  };
+  addMetric(
+    "在线节点",
+    `${onlineList.length} / ${totalNodes}`,
+    `${readyList.length} 台 Docker 已就绪`,
+    onlineList.length === totalNodes && totalNodes > 0 ? "success" : onlineList.length > 0 ? "warning" : "danger",
+  );
+  addMetric("托管应用", String(list.length), `${runningCount} 运行中`, "primary");
+  addMetric(
+    "需关注应用",
+    String(attentionCount),
+    `${updateCount} 可更新 · ${anomalyCount} 异常/已停`,
+    attentionCount > 0 ? "warning" : "success",
+  );
+  addMetric(
+    "离线 / 异常节点",
+    String(issueNodes.length),
+    issueNodes.length ? issueNodes.map((a) => agentDisplayName(a)).join("、") : "全部节点状态正常",
+    issueNodes.length > 0 ? "danger" : "success",
+  );
+  fleetSummaryNode.append(grid);
+
+  if (issueNodes.length) {
+    const alert = document.createElement("div");
+    alert.className = "fleet-node-alert";
+    alert.setAttribute("role", "status");
+    alert.append(iconNode("alert"));
+    const copy = document.createElement("p");
+    const details = issueNodes.map((agent) => {
+      if (!isAgentOnline(agent)) return `${agentDisplayName(agent)}（离线）`;
+      const engine = cachedEngine(agent.id);
+      return `${agentDisplayName(agent)}（${engine?.state === "detection-failed" ? "检测失败" : "Docker 未就绪"}）`;
+    }).join("、");
+    copy.textContent = `以下节点不可写操作：${details}。在线就绪节点上的应用仍可正常管理。`;
+    alert.append(copy);
+    fleetSummaryNode.append(alert);
+  }
+
+  const chips = document.createElement("div");
+  chips.className = "fleet-node-chips";
+  chips.setAttribute("role", "group");
+  chips.setAttribute("aria-label", "按节点筛选");
+  const countsByNode = new Map();
+  list.forEach((app) => {
+    const id = app.agent_id || "";
+    countsByNode.set(id, (countsByNode.get(id) || 0) + 1);
+  });
+  const appendChip = (id, text, count, { online = true, ready = true, showDot = false } = {}) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "fleet-node-chip";
+    btn.dataset.nodeFilter = id;
+    btn.dataset.online = String(online);
+    btn.dataset.ready = String(ready);
+    btn.setAttribute("aria-pressed", String(fleetNodeFilter === id));
+    if (showDot) {
+      const dot = document.createElement("span");
+      dot.className = "fleet-node-chip__dot";
+      dot.setAttribute("aria-hidden", "true");
+      btn.append(dot);
+    }
+    const label = document.createElement("span");
+    label.textContent = text;
+    const num = document.createElement("span");
+    num.className = "fleet-node-chip__count";
+    num.textContent = String(count);
+    btn.append(label, num);
+    btn.addEventListener("click", () => {
+      fleetNodeFilter = id;
+      applyInventoryFilter();
+    });
+    chips.append(btn);
+  };
+  appendChip("all", "全部节点", list.length);
+  agentsCache.forEach((agent) => {
+    const online = isAgentOnline(agent);
+    const engine = cachedEngine(agent.id);
+    const ready = online && (!engine || engine.ready === true);
+    appendChip(agent.id, agentDisplayName(agent), countsByNode.get(agent.id) || 0, { online, ready, showDot: true });
+  });
+  fleetSummaryNode.append(chips);
+  fleetSummaryNode.hidden = false;
+};
+
+const syncBatchUI = () => {
+  const inList = view === "list" && Boolean(selectedAgentID);
+  const hasApps = lastApps.length > 0;
+  const hasOperable = isFleetMode() ? readyAgents().length > 0 : Boolean(selectedAgentID && engineReady && agentOnline);
+  const updatableApps = lastApps.filter((app) => appHasUpdate(app));
+  if (batchModeToggle) {
+    batchModeToggle.hidden = !inList || !hasApps || !hasOperable;
+    batchModeToggle.setAttribute("aria-pressed", String(batchMode));
+  }
+  if (batchUpdateToggle) {
+    batchUpdateToggle.hidden = !inList || !updatableApps.length || !hasOperable;
+  }
+  if (batchMode && (!inList || !hasApps)) {
+    batchMode = false;
+    batchSelected.clear();
+  }
+  // Prune selections for apps no longer in lastApps.
+  const validIDs = new Set(lastApps.map((app) => app.id));
+  Array.from(batchSelected).forEach((id) => {
+    if (!validIDs.has(id)) batchSelected.delete(id);
+  });
+  if (listPanel) listPanel.dataset.batchMode = String(batchMode);
+  if (batchBar) batchBar.hidden = !batchMode || !inList;
+  if (batchCount) batchCount.textContent = `已选 ${batchSelected.size} 项`;
+  const disabled = busy || batchSelected.size === 0;
+  [batchStart, batchRestart, batchStop].forEach((btn) => {
+    if (btn) btn.disabled = disabled;
+  });
+  if (batchClear) batchClear.disabled = busy || batchSelected.size === 0;
+  if (listNode) {
+    listNode.querySelectorAll(".app-card").forEach((card) => {
+      const id = card.dataset.id || "";
+      const checked = batchMode && batchSelected.has(id);
+      card.dataset.batchSelected = String(checked);
+      const wrap = card.querySelector("[data-batch-check]");
+      const box = card.querySelector("[data-batch-checkbox]");
+      if (wrap) wrap.hidden = !batchMode;
+      if (box) box.checked = checked;
+    });
+  }
+};
+
+const toggleBatchApp = (appID, forceValue) => {
+  if (!appID) return;
+  const next = typeof forceValue === "boolean" ? forceValue : !batchSelected.has(appID);
+  if (next) batchSelected.add(appID);
+  else batchSelected.delete(appID);
+  syncBatchUI();
+};
+
+const exitBatchMode = () => {
+  batchMode = false;
+  batchSelected.clear();
+  syncBatchUI();
+};
+
+const renderBatchResult = ({ title, items = [], tone = "info", running = false } = {}) => {
+  if (!batchResult) return;
+  if (!title && !items.length) {
+    batchResult.hidden = true;
+    batchResult.replaceChildren();
+    return;
+  }
+  batchResult.dataset.tone = tone;
+  batchResult.replaceChildren();
+  const head = document.createElement("div");
+  head.className = "batch-result__head";
+  const heading = document.createElement("p");
+  heading.className = "batch-result__title";
+  heading.textContent = title || "";
+  head.append(heading);
+  if (!running) {
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
+    closeBtn.textContent = "关闭结果";
+    closeBtn.addEventListener("click", () => renderBatchResult());
+    head.append(closeBtn);
+  }
+  batchResult.append(head);
+  if (items.length) {
+    const list = document.createElement("ul");
+    list.className = "batch-result__list";
+    items.forEach((entry) => {
+      const li = document.createElement("li");
+      li.className = "batch-result__item";
+      const name = document.createElement("strong");
+      name.textContent = entry.name || entry.id;
+      const badge = document.createElement("span");
+      badge.className = "service-runtime-badge ui-badge";
+      badge.dataset.tone = entry.status === "succeeded" ? "success" : entry.status === "skipped" ? "warning" : entry.status === "running" ? "muted" : "danger";
+      badge.textContent = entry.status === "succeeded" ? "成功" : entry.status === "skipped" ? "跳过" : entry.status === "running" ? "执行中…" : "失败";
+      li.append(name, badge);
+      if (isFleetMode() && entry.nodeName) {
+        const nodeTag = document.createElement("span");
+        nodeTag.className = "app-card-node";
+        nodeTag.textContent = entry.nodeName;
+        li.append(nodeTag);
+      }
+      if (entry.reason) {
+        const reason = document.createElement("span");
+        reason.className = "batch-result__reason";
+        reason.textContent = entry.reason;
+        li.append(reason);
+      }
+      list.append(li);
+    });
+    batchResult.append(list);
+  }
+  batchResult.hidden = false;
+};
+
+const runBatchLifecycle = async (action) => {
+  if (busy || !batchSelected.size) return;
+  const labels = { start: "启动", stop: "停止", restart: "重启" };
+  const label = labels[action] || action;
+  const picked = lastApps.filter((app) => batchSelected.has(app.id));
+  if (!picked.length) return;
+  const operable = picked.filter((app) => isAppNodeReady(app));
+  const skipped = picked.filter((app) => !isAppNodeReady(app));
+  if (!operable.length) {
+    showStatus("所选应用所属节点均离线或未就绪，无法执行批量操作。", true);
+    return;
+  }
+  const names = operable.slice(0, 8).map((app) => app.name || app.id).join("、") + (operable.length > 8 ? ` 等 ${operable.length} 个` : "");
+  const danger = action === "stop";
+  const detailHint = action === "stop"
+    ? "停止后所选应用将暂停提供服务。"
+    : action === "restart"
+      ? "重启期间应用可能短暂不可用。"
+      : "将启动所选应用的所有服务。";
+  const skipLine = skipped.length ? `\n另外 ${skipped.length} 个应用所属节点不可用，将自动跳过。` : "";
+  const ok = await askConfirm({
+    title: `确认批量${label}`,
+    body: `将对 ${operable.length} 个应用执行${label}：${names}\n${detailHint}${skipLine}\n单个应用失败不会中断其余应用，取消不会更改应用。`,
+    confirm: `批量${label}`,
+    cancel: "取消",
+    danger,
+  });
+  if (!ok) {
+    showStatus("已取消批量操作。", false, "cancelled");
+    return;
+  }
+  setBusy(true, `正在批量${label} ${operable.length} 个应用…`);
+  const results = skipped.map((app) => ({
+    id: app.id,
+    name: app.name || app.id,
+    nodeName: agentDisplayName(agentByID(app.agent_id)) || app.agent_id || "",
+    status: "skipped",
+    reason: "所属节点离线或未就绪",
+  }));
+  try {
+    for (let index = 0; index < operable.length; index += 1) {
+      const app = operable[index];
+      const nodeName = agentDisplayName(agentByID(app.agent_id)) || app.agent_id || "";
+      renderBatchResult({
+        title: `正在批量${label}（${index + 1}/${operable.length}）：${app.name || app.id}…`,
+        items: [...results, { id: app.id, name: app.name || app.id, nodeName, status: "running", reason: "" }],
+        tone: "info",
+        running: true,
+      });
+      try {
+        await sendPluginJSON(`api/apps/${encodeURIComponent(app.id)}/${action}`, {});
+        results.push({ id: app.id, name: app.name || app.id, nodeName, status: "succeeded", reason: "" });
+      } catch (error) {
+        results.push({ id: app.id, name: app.name || app.id, nodeName, status: "failed", reason: error.message || "执行失败" });
+      }
+    }
+    const succeededCount = results.filter((r) => r.status === "succeeded").length;
+    const failedCount = results.filter((r) => r.status === "failed").length;
+    const skippedCount = results.filter((r) => r.status === "skipped").length;
+    const summaryText = `批量${label}完成：成功 ${succeededCount}，失败 ${failedCount}${skippedCount ? `，跳过 ${skippedCount}` : ""}`;
+    const tone = failedCount > 0 ? (succeededCount > 0 ? "warning" : "danger") : "success";
+    exitBatchMode();
+    try {
+      pendingForceRefresh = true;
+      await renderWorkspace();
+    } catch (_refreshError) {
+      // Keep per-app batch results visible even if workspace refresh fails.
+    }
+    renderBatchResult({ title: summaryText, items: results, tone });
+    showStatus(summaryText, failedCount > 0, failedCount > 0 ? (succeededCount > 0 ? "partial" : "failed") : "succeeded");
+  } finally {
+    setBusy(false);
+  }
+};
+
+const appHasStaticRisk = (app) => {
+  if (!app) return false;
+  if (requiresRiskConfirm(app.preview) || requiresRiskConfirm(app.risk_preview)) return true;
+  if (Array.isArray(app.mounts) && app.mounts.some((m) => m && m.kind === "host")) return true;
+  if (app.compose && /^\s*(privileged:\s*true|cap_add:)/m.test(String(app.compose))) return true;
+  return false;
+};
+
+const classifyBatchUpdateApp = (app) => {
+  const nodeName = agentDisplayName(agentByID(app.agent_id)) || app.agent_id || "";
+  if (!isAppNodeOnline(app)) return { kind: "skipped", app, nodeName, reason: "所属节点离线" };
+  if (!isAppNodeReady(app)) return { kind: "skipped", app, nodeName, reason: "所属节点 Docker 未就绪" };
+  if (app.status === "发布中") return { kind: "skipped", app, nodeName, reason: "正在发布中" };
+  if (!(Array.isArray(app.actions) && app.actions.some((a) => a.id === "update"))) {
+    return { kind: "skipped", app, nodeName, reason: "当前状态不支持更新" };
+  }
+  if (appHasStaticRisk(app)) {
+    return { kind: "skipped", app, nodeName, reason: "包含高风险配置（如宿主机挂载或特权），需人工确认" };
+  }
+  const services = serviceImages(app).filter((svc) => svc.update);
+  if (!services.length) {
+    return { kind: "skipped", app, nodeName, reason: "候选版本未就绪，请进入详情核对" };
+  }
+  const targets = [];
+  const majorServices = [];
+  for (const svc of services) {
+    const candidates = Array.isArray(svc.candidates) ? svc.candidates : [];
+    const defaultTag = String(svc.default_tag || (candidates[0] && candidates[0].tag) || "").trim();
+    const chosen = candidates.find((c) => c.tag === defaultTag) || candidates[0] || null;
+    if (!chosen || !chosen.tag) {
+      return { kind: "skipped", app, nodeName, reason: `服务 ${svc.name} 缺少明确目标版本` };
+    }
+    if (chosen.major === true) {
+      majorServices.push(`${svc.name} → ${chosen.tag}`);
+      continue;
+    }
+    targets.push({ name: svc.name, tag: chosen.tag, from: svc.tag || svc.image || "" });
+  }
+  if (majorServices.length) {
+    return { kind: "skipped", app, nodeName, reason: `跨主版本升级（${majorServices.join("、")}），需人工单独处理` };
+  }
+  if (!targets.length) {
+    return { kind: "skipped", app, nodeName, reason: "没有可自动更新的安全候选" };
+  }
+  return { kind: "safe", app, nodeName, services: targets };
+};
+
+const pollAsyncAppUpdate = async (app, services) => {
+  const path = `api/apps/${encodeURIComponent(app.id)}/update`;
+  let payload = await sendPluginJSON(`${path}?async=1`, { services });
+  if (payload.update_job) {
+    const statusPath = `${path}?job=${encodeURIComponent(payload.update_job)}`;
+    const deadline = Date.now() + 210_000;
+    while (payload.update_job && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      try {
+        payload = await sendPluginJSON(statusPath, {});
+      } catch (error) {
+        if (!(error instanceof TypeError) && (error.hasMessage || ![502, 503, 504].includes(error.status))) throw error;
+      }
+    }
+    if (payload.update_job) throw new Error("暂未收到镜像更新结果，请刷新详情核对");
+  }
+  return payload;
+};
+
+let batchUpdatePlan = { safe: [], skipped: [] };
+
+const openBatchUpdateDialog = async () => {
+  if (busy || !batchUpdateDialog || batchUpdateDialog.open) return;
+  const updatable = lastApps.filter((app) => appHasUpdate(app));
+  const safe = [];
+  const skipped = [];
+  updatable.forEach((app) => {
+    const item = classifyBatchUpdateApp(app);
+    if (item.kind === "safe") safe.push(item);
+    else skipped.push(item);
+  });
+  batchUpdatePlan = { safe, skipped };
+  batchUpdateRunning = false;
+
+  if (batchUpdateSafeCount) batchUpdateSafeCount.textContent = String(safe.length);
+  if (batchUpdateSafeList) {
+    batchUpdateSafeList.replaceChildren();
+    if (!safe.length) {
+      const empty = document.createElement("p");
+      empty.className = "files-dialog-copy";
+      empty.textContent = "当前没有可自动执行的安全候选；请查看下方需人工处理的跳过项。";
+      batchUpdateSafeList.append(empty);
+    } else {
+      safe.forEach((item) => {
+        const row = document.createElement("div");
+        row.className = "batch-update-row";
+        row.dataset.appId = item.app.id;
+        const pick = document.createElement("label");
+        pick.className = "batch-update-row__pick";
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.checked = true;
+        box.name = `batch-update-${item.app.id}`;
+        box.dataset.batchUpdateApp = item.app.id;
+        const copy = document.createElement("div");
+        copy.className = "batch-update-row__copy";
+        const title = document.createElement("div");
+        title.className = "batch-update-row__title";
+        const strong = document.createElement("strong");
+        strong.textContent = item.app.name || item.app.id;
+        title.append(strong);
+        if (isFleetMode() && item.nodeName) {
+          const badge = document.createElement("span");
+          badge.className = "app-card-node";
+          badge.textContent = item.nodeName;
+          title.append(badge);
+        }
+        const meta = document.createElement("span");
+        meta.className = "batch-update-row__meta";
+        meta.textContent = item.services.map((s) => `${s.name}: ${s.from ? `${s.from} → ` : ""}${s.tag}`).join(" · ");
+        copy.append(title, meta);
+        pick.append(box, copy);
+        const status = document.createElement("span");
+        status.className = "batch-update-row__status service-runtime-badge ui-badge";
+        status.dataset.tone = "muted";
+        status.textContent = "待更新";
+        row.append(pick, status);
+        batchUpdateSafeList.append(row);
+      });
+    }
+  }
+  if (batchUpdateSkippedSection && batchUpdateSkippedCount && batchUpdateSkippedList) {
+    batchUpdateSkippedCount.textContent = String(skipped.length);
+    batchUpdateSkippedSection.hidden = skipped.length === 0;
+    batchUpdateSkippedList.replaceChildren();
+    skipped.forEach((item) => {
+      const row = document.createElement("div");
+      row.className = "batch-update-row";
+      row.dataset.skipped = "true";
+      const copy = document.createElement("div");
+      copy.className = "batch-update-row__copy";
+      const title = document.createElement("div");
+      title.className = "batch-update-row__title";
+      const strong = document.createElement("strong");
+      strong.textContent = item.app.name || item.app.id;
+      title.append(strong);
+      if (isFleetMode() && item.nodeName) {
+        const badge = document.createElement("span");
+        badge.className = "app-card-node";
+        badge.textContent = item.nodeName;
+        title.append(badge);
+      }
+      const meta = document.createElement("span");
+      meta.className = "batch-update-row__meta";
+      meta.textContent = item.reason;
+      copy.append(title, meta);
+      const status = document.createElement("span");
+      status.className = "batch-update-row__status service-runtime-badge ui-badge";
+      status.dataset.tone = "warning";
+      status.textContent = "跳过";
+      row.append(copy, status);
+      batchUpdateSkippedList.append(row);
+    });
+  }
+  if (batchUpdateProgress) {
+    batchUpdateProgress.hidden = true;
+    batchUpdateProgress.textContent = "";
+  }
+  if (batchUpdateCancel) {
+    batchUpdateCancel.textContent = safe.length ? "取消" : "关闭";
+    batchUpdateCancel.disabled = false;
+  }
+  if (batchUpdateConfirm) {
+    batchUpdateConfirm.hidden = safe.length === 0;
+    batchUpdateConfirm.disabled = safe.length === 0;
+    batchUpdateConfirm.textContent = `开始批量更新 (${safe.length})`;
+  }
+  openDialog(batchUpdateDialog, safe.length ? batchUpdateCancel : batchUpdateClose);
+};
+
+const runBatchUpdate = async () => {
+  if (batchUpdateRunning || !batchUpdateDialog?.open) return;
+  const checkedIDs = new Set(
+    Array.from(batchUpdateSafeList?.querySelectorAll('input[data-batch-update-app]:checked') || [])
+      .map((input) => input.dataset.batchUpdateApp),
+  );
+  const selected = batchUpdatePlan.safe.filter((item) => checkedIDs.has(item.app.id));
+  if (!selected.length) {
+    if (batchUpdateProgress) {
+      batchUpdateProgress.hidden = false;
+      batchUpdateProgress.textContent = "请至少勾选一个安全候选应用。";
+    }
+    return;
+  }
+  batchUpdateRunning = true;
+  setBusy(true, `正在批量更新 ${selected.length} 个应用…`);
+  batchUpdateSafeList?.querySelectorAll("input").forEach((input) => { input.disabled = true; });
+  if (batchUpdateConfirm) batchUpdateConfirm.disabled = true;
+  if (batchUpdateCancel) batchUpdateCancel.disabled = true;
+  if (batchUpdateClose) batchUpdateClose.disabled = true;
+
+  const summaryItems = batchUpdatePlan.skipped.map((item) => ({
+    id: item.app.id,
+    name: item.app.name || item.app.id,
+    nodeName: item.nodeName,
+    status: "skipped",
+    reason: item.reason,
+  }));
+
+  try {
+    for (let index = 0; index < selected.length; index += 1) {
+      const item = selected[index];
+      const row = batchUpdateSafeList?.querySelector(`.batch-update-row[data-app-id="${CSS.escape(item.app.id)}"]`);
+      const badge = row?.querySelector(".batch-update-row__status");
+      if (badge) {
+        badge.dataset.tone = "muted";
+        badge.textContent = "更新中…";
+      }
+      if (batchUpdateProgress) {
+        batchUpdateProgress.hidden = false;
+        batchUpdateProgress.textContent = `进度 ${index + 1}/${selected.length}：正在更新 ${item.app.name || item.app.id}…`;
+      }
+      try {
+        await pollAsyncAppUpdate(item.app, item.services.map((s) => ({ name: s.name, tag: s.tag })));
+        if (badge) {
+          badge.dataset.tone = "success";
+          badge.textContent = "已更新";
+        }
+        summaryItems.push({ id: item.app.id, name: item.app.name || item.app.id, nodeName: item.nodeName, status: "succeeded", reason: "" });
+      } catch (error) {
+        if (requiresRiskConfirm(error.preview)) {
+          const reason = "需要高风险配置确认，已跳过（请到应用详情手动更新）";
+          if (badge) {
+            badge.dataset.tone = "warning";
+            badge.textContent = "跳过（高风险）";
+          }
+          summaryItems.push({ id: item.app.id, name: item.app.name || item.app.id, nodeName: item.nodeName, status: "skipped", reason });
+        } else {
+          const reason = error.message || "更新失败";
+          if (badge) {
+            badge.dataset.tone = "danger";
+            badge.textContent = "失败";
+            badge.title = reason;
+          }
+          summaryItems.push({ id: item.app.id, name: item.app.name || item.app.id, nodeName: item.nodeName, status: "failed", reason });
+        }
+      }
+    }
+    const succeededCount = summaryItems.filter((r) => r.status === "succeeded").length;
+    const skippedCount = summaryItems.filter((r) => r.status === "skipped").length;
+    const failedCount = summaryItems.filter((r) => r.status === "failed").length;
+    const summaryText = `批量更新完成：成功 ${succeededCount}，跳过 ${skippedCount}，失败 ${failedCount}`;
+    if (batchUpdateProgress) {
+      batchUpdateProgress.hidden = false;
+      batchUpdateProgress.textContent = summaryText;
+    }
+    try {
+      pendingForceRefresh = true;
+      await renderWorkspace();
+    } catch (_refreshError) {
+      // Keep result summary visible even if refresh fails.
+    }
+    renderBatchResult({
+      title: summaryText,
+      items: summaryItems,
+      tone: failedCount > 0 ? "danger" : skippedCount > 0 ? "warning" : "success",
+    });
+    showStatus(summaryText, failedCount > 0, failedCount > 0 ? (succeededCount > 0 ? "partial" : "failed") : "succeeded");
+  } finally {
+    batchUpdateRunning = false;
+    setBusy(false);
+    if (batchUpdateConfirm) batchUpdateConfirm.hidden = true;
+    if (batchUpdateCancel) {
+      batchUpdateCancel.textContent = "关闭";
+      batchUpdateCancel.disabled = false;
+    }
+    if (batchUpdateClose) batchUpdateClose.disabled = false;
+  }
+};
+
+if (batchModeToggle) {
+  batchModeToggle.addEventListener("click", () => {
+    if (busy) return;
+    batchMode = !batchMode;
+    if (!batchMode) batchSelected.clear();
+    syncBatchUI();
+  });
+}
+if (batchExit) batchExit.addEventListener("click", exitBatchMode);
+if (batchClear) {
+  batchClear.addEventListener("click", () => {
+    batchSelected.clear();
+    syncBatchUI();
+  });
+}
+if (batchSelectAll) {
+  batchSelectAll.addEventListener("click", () => {
+    if (!listNode) return;
+    listNode.querySelectorAll(".app-card").forEach((card) => {
+      if (card.hidden || card.dataset.nodeOffline === "true") return;
+      if (card.dataset.id) batchSelected.add(card.dataset.id);
+    });
+    syncBatchUI();
+  });
+}
+if (batchStart) batchStart.addEventListener("click", () => runBatchLifecycle("start"));
+if (batchRestart) batchRestart.addEventListener("click", () => runBatchLifecycle("restart"));
+if (batchStop) batchStop.addEventListener("click", () => runBatchLifecycle("stop"));
+if (batchUpdateToggle) batchUpdateToggle.addEventListener("click", () => openBatchUpdateDialog());
+if (batchUpdateClose) {
+  batchUpdateClose.addEventListener("click", () => {
+    if (!batchUpdateRunning && batchUpdateDialog?.open) batchUpdateDialog.close("cancel");
+  });
+}
+if (batchUpdateCancel) {
+  batchUpdateCancel.addEventListener("click", () => {
+    if (!batchUpdateRunning && batchUpdateDialog?.open) batchUpdateDialog.close("cancel");
+  });
+}
+if (batchUpdateDialog) {
+  batchUpdateDialog.addEventListener("cancel", (event) => {
+    if (batchUpdateRunning) event.preventDefault();
+  });
+}
+if (batchUpdateForm) {
+  batchUpdateForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    runBatchUpdate();
+  });
+}
+if (runtimeProbeRetry) {
+  runtimeProbeRetry.addEventListener("click", () => {
+    if (!busy) refreshWorkspace({ forceRefresh: true });
+  });
+}
+
 const renderApps = (apps) => {
   const list = sortFleet(Array.isArray(apps) ? apps : []);
   lastApps = list;
@@ -6714,6 +7822,8 @@ const renderApps = (apps) => {
   countNode.hidden = list.length === 0;
   countNode.textContent = `${list.length} 个`;
   markSelectedApp(view === "detail" ? selectedAppID : listSelectionID);
+  renderFleetSummary(list);
+  renderRuntimeProbeBanner(list);
   renderInventoryChips(list);
   renderFleetFocus(list);
   renderIdleOverview(list);
@@ -6779,6 +7889,16 @@ const renderEngineBadge = (engine) => {
     engineStatus.hidden = true;
     return;
   }
+  if (isFleetMode()) {
+    const readyCount = readyAgents().length;
+    const total = agentsCache.length;
+    engineReady = readyCount > 0;
+    agentOnline = agentsCache.some(isAgentOnline);
+    engineStatus.hidden = total === 0 || readyCount === total;
+    engineStatus.dataset.ready = readyCount > 0 ? "true" : "false";
+    engineStatus.textContent = readyCount > 0 ? `${readyCount}/${total} 台节点就绪` : "暂无可用节点";
+    return;
+  }
   engineStatus.hidden = false;
   if (!agentOnline) {
     engineReady = false;
@@ -6831,14 +7951,63 @@ const showWorkspaceStale = (message) => {
 
 const retainWorkspaceAfterFailure = (error, previous) => {
   const retained = Array.isArray(previous) ? previous : [];
-  if (!selectedAgentID || !agentOnline || !engineReady || !retained.length) return false;
+  if (!selectedAgentID || (!isFleetMode() && (!agentOnline || !engineReady)) || !retained.length) return false;
   workspaceNode.hidden = false;
   renderApps(retained);
   showWorkspaceStale(`刷新失败，显示上次读取的 ${retained.length} 个应用。${error?.message || ""}`);
   return true;
 };
 
+const renderFleetWorkspace = async ({ seq, snapshot, navigation, keepDetailID, keepDetailApp, keepSection, composeRevision, forceRefresh }) => {
+  showContext("");
+  workspaceNode.hidden = false;
+  const onlineIDs = agentsCache.filter(isAgentOnline).map((agent) => agent.id);
+  if (forceRefresh) {
+    onlineIDs.forEach((id) => engineCache.delete(id));
+  }
+  let payload;
+  try {
+    const [appsPayload] = await Promise.all([
+      panelJSON(forceRefresh ? "api/apps?refresh=1" : "api/apps"),
+      probeEngines(onlineIDs),
+    ]);
+    payload = appsPayload;
+  } catch (error) {
+    if (seq !== workspaceSeq || !navigationCurrent(navigation)) return;
+    throw error;
+  }
+  if (seq !== workspaceSeq || !contextCurrent(snapshot)) return;
+  agentOnline = agentsCache.some(isAgentOnline);
+  engineReady = readyAgents().length > 0;
+  agentPicker.refresh();
+  renderEngineBadge(null);
+  const deployedSet = new Set(agentsCache.map((agent) => agent.id));
+  const fleetApps = (Array.isArray(payload.apps) ? payload.apps : []).filter((app) => !deployedSet.size || !app.agent_id || deployedSet.has(app.agent_id));
+  renderApps(fleetApps);
+  if (!navigationCurrent(navigation) || detailApp !== keepDetailApp) return;
+  if (payload.error) showStatus(payload.error, true);
+  if (keepDetailID) {
+    const stillThere = fleetApps.some((app) => app.id === keepDetailID);
+    if (!stillThere) {
+      if (activeDrafts().some((item) => item.active && item.draft?.dirty)) {
+        showStatus("应用已不存在，当前编辑已保留。", true);
+        return false;
+      }
+      showStatus("应用已不存在。", true);
+      leaveDetail({ force: true });
+      return;
+    }
+    pendingDetailForceRefresh = forceRefresh;
+    const restored = await showDetail(keepDetailID, keepSection, composeRevision);
+    return payload.error ? false : restored;
+  }
+  syncListPanel();
+  return !payload.error;
+};
+
 const renderWorkspace = async () => {
+  const forceRefresh = pendingForceRefresh;
+  pendingForceRefresh = false;
   clearWorkspaceStale();
   const seq = ++workspaceSeq;
   const snapshot = contextSnapshot();
@@ -6849,7 +8018,7 @@ const renderWorkspace = async () => {
   const composeRevision = composeDraft.revision;
   const keepSection = view === "detail" ? detailSection : (pendingRestore ? pendingRestore.section : "overview");
   const agent = selectedAgent();
-  agentOnline = isAgentOnline(agent);
+  agentOnline = isFleetMode() ? agentsCache.some(isAgentOnline) : isAgentOnline(agent);
   engineReady = false;
   lastEngine = null;
   deniedNode.hidden = true;
@@ -6868,6 +8037,9 @@ const renderWorkspace = async () => {
     renderEngineBadge(null);
     showContext(agentsCache.length ? "empty" : "undeployed");
     return;
+  }
+  if (isFleetMode()) {
+    return await renderFleetWorkspace({ seq, snapshot, navigation, keepDetailID, keepDetailApp, keepSection, composeRevision, forceRefresh });
   }
   if (!agentOnline) {
     leaveDetail({ force: true });
@@ -6901,7 +8073,9 @@ const renderWorkspace = async () => {
   workspaceNode.hidden = false;
   let payload;
   try {
-    payload = await panelJSON(`api/apps?agent_id=${encodeURIComponent(snapshot.agent)}`);
+    payload = forceRefresh
+      ? await panelJSON(`api/apps?agent_id=${encodeURIComponent(snapshot.agent)}&refresh=1`)
+      : await panelJSON(`api/apps?agent_id=${encodeURIComponent(snapshot.agent)}`);
   } catch (error) {
     if (seq !== workspaceSeq || !navigationCurrent(navigation)) return;
     throw error;
@@ -6923,6 +8097,7 @@ const renderWorkspace = async () => {
       leaveDetail({ force: true });
       return;
     }
+    pendingDetailForceRefresh = forceRefresh;
     const restored = await showDetail(keepDetailID, keepSection, composeRevision);
     return payload.error ? false : restored;
   } else {
@@ -6948,9 +8123,11 @@ const loadAgents = async () => {
   });
   agentsCache = remotes.filter((agent) => deployed.has(agent.id));
   const requested = new URLSearchParams(window.location.search).get("agent_id") || "";
-  selectedAgentID = agentsCache.some((agent) => agent.id === requested)
-    ? requested
-    : (agentsCache.length === 1 ? agentsCache[0].id : "");
+  selectedAgentID = (requested === ALL_NODES_ID && agentsCache.length >= 2)
+    ? ALL_NODES_ID
+    : agentsCache.some((agent) => agent.id === requested)
+      ? requested
+      : (agentsCache.length === 1 ? agentsCache[0].id : "");
   agentPicker.refresh(selectedAgentID);
   const requestedApp = new URLSearchParams(window.location.search).get("app") || "";
   const requestedSection = new URLSearchParams(window.location.search).get("section") || "overview";
@@ -6968,6 +8145,9 @@ agentPicker.onChange = async (value) => {
     agentPicker.setValue(selectedAgentID);
     return;
   }
+  exitBatchMode();
+  renderBatchResult();
+  fleetNodeFilter = "all";
   leaveDetail({ force: true });
   contextVersion += 1;
   selectedAgentID = String(value || "");
@@ -6983,7 +8163,7 @@ agentPicker.onChange = async (value) => {
   }
 };
 
-const refreshWorkspace = async () => {
+const refreshWorkspace = async ({ forceRefresh = true } = {}) => {
   if (busy) return;
   if (view === "backup-center") {
     await loadBackupCenter();
@@ -6995,6 +8175,7 @@ const refreshWorkspace = async () => {
   // have to be captured first.
   const previous = lastApps.slice();
   try {
+    pendingForceRefresh = forceRefresh;
     await renderWorkspace();
   } catch (error) {
     // The retained list already carries its own stale banner, so the toast is
@@ -7003,13 +8184,21 @@ const refreshWorkspace = async () => {
   }
 };
 
-document.querySelector("#workspace-refresh")?.addEventListener("click", refreshWorkspace);
-if (workspaceStaleRetry) workspaceStaleRetry.addEventListener("click", refreshWorkspace);
+document.querySelector("#workspace-refresh")?.addEventListener("click", () => refreshWorkspace({ forceRefresh: true }));
+if (workspaceStaleRetry) workspaceStaleRetry.addEventListener("click", () => refreshWorkspace({ forceRefresh: true }));
 
 if (deployToggle) {
   deployToggle.addEventListener("click", () => {
     if (!selectedAgentID) {
       showStatus("请先选择一台节点。", true);
+      return;
+    }
+    if (isFleetMode()) {
+      if (!readyAgents().length) {
+        showStatus("当前没有在线且 Docker 已就绪的节点，不能部署。", true);
+        return;
+      }
+      openCreate();
       return;
     }
     if (!agentOnline) {
@@ -7125,37 +8314,323 @@ const formatDiskCleanupResult = (cleanup) => {
   return lines.join("\n");
 };
 
-const runDiskCleanup = async () => {
-  if (busy || !selectedAgentID) return;
-  if (!agentOnline || !engineReady) { showStatus("当前节点无法清理磁盘，请检查节点状态。", true); return; }
-  const agentID = selectedAgentID;
-  const target = agentDisplayName(selectedAgent());
-  setBusy(true);
+const renderDiskCleanupMetrics = (cleanup) => {
+  if (!diskCleanupMetrics) return;
+  diskCleanupMetrics.replaceChildren();
+  const usage = cleanup && cleanup.usage ? cleanup.usage : null;
+  const imagesInfo = usage && usage.images ? usage.images : null;
+  const cacheInfo = usage && usage.build_cache ? usage.build_cache : null;
+  const containersInfo = usage && usage.containers ? usage.containers : null;
+  const volumesInfo = usage && usage.local_volumes ? usage.local_volumes : null;
+
+  const cards = [
+    {
+      category: "images",
+      label: "镜像",
+      tone: "primary",
+      value: imagesInfo ? (imagesInfo.size || "0B") : (summarizeCleanupDetail(cleanup?.images) || (cleanup?.empty ? "0B" : "估算中")),
+      hint: imagesInfo
+        ? `共 ${imagesInfo.total || 0} 个（活跃 ${imagesInfo.active || 0}）· 可回收 ${imagesInfo.reclaimable || "0B"}`
+        : "仅清理无标签且未使用的闲置镜像",
+    },
+    {
+      category: "build_cache",
+      label: "构建缓存",
+      tone: "warning",
+      value: cacheInfo ? (cacheInfo.size || "0B") : (summarizeCleanupDetail(cleanup?.builder_cache) || (cleanup?.empty ? "0B" : "估算中")),
+      hint: cacheInfo
+        ? `共 ${cacheInfo.total || 0} 项（活跃 ${cacheInfo.active || 0}）· 可回收 ${cacheInfo.reclaimable || "0B"}`
+        : "保留至少 2GB 缓存后清理其余部分",
+    },
+    {
+      category: "containers",
+      label: "容器",
+      tone: "",
+      value: containersInfo ? (containersInfo.size || "0B") : "仅展示",
+      hint: containersInfo
+        ? `共 ${containersInfo.total || 0} 个（运行 ${containersInfo.active || 0}）· 仅展示不删除`
+        : "仅展示占用，不自动删除容器",
+    },
+    {
+      category: "local_volumes",
+      label: "本地卷",
+      tone: "",
+      value: volumesInfo ? (volumesInfo.size || "0B") : "仅展示",
+      hint: volumesInfo
+        ? `共 ${volumesInfo.total || 0} 个（使用中 ${volumesInfo.active || 0}）· 仅展示不删除`
+        : "数据卷不受影响，不自动删除",
+    },
+  ];
+  cards.forEach((item) => {
+    const card = document.createElement("div");
+    card.className = "ui-metric";
+    card.dataset.category = item.category;
+    if (item.tone) card.dataset.tone = item.tone;
+    const lbl = document.createElement("span");
+    lbl.className = "ui-metric__label";
+    lbl.textContent = item.label;
+    const val = document.createElement("span");
+    val.className = "ui-metric__value";
+    val.textContent = item.value;
+    const hint = document.createElement("span");
+    hint.className = "ui-metric__hint";
+    hint.textContent = item.hint;
+    card.append(lbl, val, hint);
+    diskCleanupMetrics.append(card);
+  });
+  diskCleanupMetrics.hidden = false;
+};
+
+const renderDiskCleanupResult = (cleanup, state) => {
+  if (!diskCleanupResult) return;
+  diskCleanupResult.replaceChildren();
+  diskCleanupResult.dataset.state = state || "succeeded";
+  const head = document.createElement("div");
+  head.className = "disk-cleanup-result__head";
+  const title = document.createElement("h4");
+  title.className = "disk-cleanup-result__title";
+  const overall = diskCleanupStatusLabel(cleanup.status) || "未知";
+  title.textContent = cleanup.unchanged
+    ? "已取消，未清理节点磁盘"
+    : cleanup.empty
+      ? "没有可清理项"
+      : overall === "完成"
+        ? "磁盘清理完成"
+        : `磁盘清理${overall}`;
+  const overallBadge = document.createElement("span");
+  overallBadge.className = "service-runtime-badge ui-badge";
+  overallBadge.dataset.tone = state === "succeeded" ? "success" : state === "partial" ? "warning" : state === "cancelled" ? "muted" : "danger";
+  overallBadge.textContent = overall;
+  head.append(title, overallBadge);
+  diskCleanupResult.append(head);
+
+  const rows = document.createElement("div");
+  rows.className = "disk-cleanup-result__rows";
+  const appendRow = (name, rawStatus, rawDetail) => {
+    const row = document.createElement("div");
+    row.className = "disk-cleanup-result__row";
+    const left = document.createElement("div");
+    const strong = document.createElement("strong");
+    strong.textContent = name;
+    left.append(strong);
+    const detailText = summarizeCleanupDetail(rawDetail);
+    if (detailText) {
+      const p = document.createElement("p");
+      p.className = "disk-cleanup-result__detail";
+      p.textContent = detailText;
+      left.append(p);
+    }
+    const badge = document.createElement("span");
+    badge.className = "service-runtime-badge ui-badge";
+    badge.dataset.tone = rawStatus === "success" ? "success" : rawStatus === "failed" ? "danger" : "muted";
+    badge.textContent = diskCleanupStatusLabel(rawStatus) || "未知";
+    row.append(left, badge);
+    rows.append(row);
+  };
+  appendRow("镜像", cleanup.images_status, cleanup.images);
+  appendRow("构建缓存", cleanup.builder_cache_status, cleanup.builder_cache);
+  diskCleanupResult.append(rows);
+
+  if (cleanup.status === "partial") {
+    const failed = [];
+    const completed = [];
+    if (cleanup.images_status === "failed") failed.push("镜像");
+    else if (cleanup.images_status === "success") completed.push("镜像");
+    if (cleanup.builder_cache_status === "failed") failed.push("构建缓存");
+    else if (cleanup.builder_cache_status === "success") completed.push("构建缓存");
+    if (failed.length) {
+      const note = document.createElement("p");
+      note.className = "disk-cleanup-result__note";
+      const other = completed.length ? `${completed.join("、")}已完成。` : "另一步未完成。";
+      note.textContent = `失败阶段：${failed.join("、")}。${other}`;
+      diskCleanupResult.append(note);
+    }
+  }
+  diskCleanupResult.hidden = false;
+};
+
+const closeDiskCleanupDialog = () => {
+  if (diskCleanupState.running) return;
+  diskCleanupState.seq += 1;
+  diskCleanupState.preview = null;
+  diskCleanupState.loading = false;
+  if (diskCleanupDialog) {
+    if (diskCleanupDialog.open) diskCleanupDialog.close("cancel");
+    diskCleanupDialog.hidden = true;
+  }
+};
+
+const loadDiskCleanupPreview = async (agentID) => {
+  const targetID = String(agentID || "").trim();
+  const seq = ++diskCleanupState.seq;
+  diskCleanupState.agentID = targetID;
+  diskCleanupState.preview = null;
+  diskCleanupState.loading = true;
+  const targetName = agentDisplayName(agentByID(targetID)) || targetID || "未选择节点";
+  if (diskCleanupContext) diskCleanupContext.textContent = `目标节点：${targetName}`;
+  if (diskCleanupLoading) diskCleanupLoading.hidden = false;
+  if (diskCleanupError) { diskCleanupError.hidden = true; diskCleanupError.textContent = ""; }
+  if (diskCleanupMetrics) diskCleanupMetrics.hidden = true;
+  if (diskCleanupScope) diskCleanupScope.hidden = true;
+  if (diskCleanupEmpty) diskCleanupEmpty.hidden = true;
+  if (diskCleanupResult) diskCleanupResult.hidden = true;
+  if (diskCleanupConfirm) { diskCleanupConfirm.hidden = true; diskCleanupConfirm.disabled = true; }
+  if (diskCleanupCancel) diskCleanupCancel.textContent = "取消";
+  if (diskCleanupRefresh) diskCleanupRefresh.disabled = true;
+
+  if (!targetID) {
+    diskCleanupState.loading = false;
+    if (diskCleanupLoading) diskCleanupLoading.hidden = true;
+    if (diskCleanupError) {
+      diskCleanupError.textContent = "当前没有在线且 Docker 已就绪的目标节点。";
+      diskCleanupError.hidden = false;
+    }
+    return;
+  }
   try {
-    const payload = await panelJSON(`api/disk-cleanup?agent_id=${encodeURIComponent(agentID)}`);
+    const payload = await panelJSON(`api/disk-cleanup?agent_id=${encodeURIComponent(targetID)}`);
+    if (seq !== diskCleanupState.seq) return;
     const previewed = payload.cleanup;
     if (!previewed) throw new Error("未获得磁盘清理预览，请重试。");
     if (diskCleanupPreviewFailed(previewed)) throw new Error(formatDiskCleanupPreviewFailure(previewed));
+    diskCleanupState.preview = previewed;
+    renderDiskCleanupMetrics(previewed);
+    if (diskCleanupScope) diskCleanupScope.hidden = false;
     const empty = previewed.empty === true;
-    const ok = await askConfirm({
-      title: `清理节点磁盘 · ${target}`, body: formatDiskCleanupBody(previewed),
-      confirm: "清理", cancel: empty ? "知道了" : "取消", danger: !empty, hideConfirm: empty,
-    });
-    if (!ok || empty) { showStatus(empty ? "没有可清理项。" : "已取消，未清理节点磁盘。", false, "cancelled"); return; }
-    showStatus(`正在清理节点 ${target}…`, false, "running");
+    if (diskCleanupEmpty) diskCleanupEmpty.hidden = !empty;
+    if (diskCleanupConfirm) {
+      diskCleanupConfirm.hidden = empty;
+      diskCleanupConfirm.disabled = empty;
+    }
+    if (diskCleanupCancel) diskCleanupCancel.textContent = empty ? "知道了" : "取消";
+  } catch (error) {
+    if (seq !== diskCleanupState.seq) return;
+    if (diskCleanupError) {
+      diskCleanupError.textContent = error.message || "读取节点磁盘占用失败，请稍后重试";
+      diskCleanupError.hidden = false;
+    }
+    if (diskCleanupConfirm) {
+      diskCleanupConfirm.hidden = true;
+      diskCleanupConfirm.disabled = true;
+    }
+    if (diskCleanupCancel) diskCleanupCancel.textContent = "关闭";
+  } finally {
+    if (seq === diskCleanupState.seq) {
+      diskCleanupState.loading = false;
+      if (diskCleanupLoading) diskCleanupLoading.hidden = true;
+      if (diskCleanupRefresh) diskCleanupRefresh.disabled = false;
+    }
+  }
+};
+
+const applyDiskCleanup = async () => {
+  if (diskCleanupState.running || diskCleanupState.loading) return;
+  const previewed = diskCleanupState.preview;
+  const agentID = diskCleanupState.agentID;
+  const empty = !previewed || previewed.empty === true;
+  if (!agentID || empty || diskCleanupPreviewFailed(previewed)) return;
+  const target = agentDisplayName(agentByID(agentID)) || agentID;
+  diskCleanupState.running = true;
+  setBusy(true, `正在清理节点 ${target}…`);
+  if (diskCleanupConfirm) diskCleanupConfirm.disabled = true;
+  if (diskCleanupCancel) diskCleanupCancel.disabled = true;
+  if (diskCleanupClose) diskCleanupClose.disabled = true;
+  if (diskCleanupRefresh) diskCleanupRefresh.disabled = true;
+  if (diskCleanupAgent) diskCleanupAgent.disabled = true;
+  if (diskCleanupError) { diskCleanupError.hidden = true; diskCleanupError.textContent = ""; }
+  try {
     const result = await sendPluginJSON("api/disk-cleanup", { agent_id: agentID, confirm: true });
     const cleanup = result.cleanup;
-    if (!cleanup || !["success", "partial", "failed"].includes(cleanup.status)) throw new Error("未获得可确认的清理结果，请刷新检查节点状态。");
+    if (!cleanup || !["success", "partial", "failed"].includes(cleanup.status)) {
+      throw new Error("未获得可确认的清理结果，请刷新检查节点状态。");
+    }
     const steps = [cleanup.images_status, cleanup.builder_cache_status];
     const allDone = steps.every((step) => step === "success" || step === "skipped");
     const state = cleanup.unchanged ? "cancelled" : cleanup.status === "partial" ? "partial" : cleanup.status === "success" && allDone ? "succeeded" : "failed";
+    renderDiskCleanupResult(cleanup, state);
+    if (diskCleanupConfirm) diskCleanupConfirm.hidden = true;
+    if (diskCleanupCancel) diskCleanupCancel.textContent = "关闭";
     showStatus(`节点 ${target}\n${formatDiskCleanupResult(cleanup)}`, state === "partial" || state === "failed", state);
   } catch (error) {
+    if (diskCleanupError) {
+      diskCleanupError.textContent = error.message || "磁盘清理失败，请重试。";
+      diskCleanupError.hidden = false;
+    }
     showStatus(error.message, true);
   } finally {
+    diskCleanupState.running = false;
     setBusy(false);
+    if (diskCleanupCancel) diskCleanupCancel.disabled = false;
+    if (diskCleanupClose) diskCleanupClose.disabled = false;
+    if (diskCleanupRefresh) diskCleanupRefresh.disabled = false;
+    if (diskCleanupAgent) diskCleanupAgent.disabled = false;
   }
 };
+
+const runDiskCleanup = async () => {
+  if (busy || !selectedAgentID || !diskCleanupDialog || diskCleanupDialog.open) return;
+  let targetAgentID = selectedAgentID;
+  if (isFleetMode()) {
+    const ready = readyAgents();
+    if (!ready.length) {
+      showStatus("当前没有在线且 Docker 已就绪的节点，无法清理磁盘。", true);
+      return;
+    }
+    const preferred = fleetNodeFilter !== "all" ? fleetNodeFilter : "";
+    targetAgentID = populateReadyAgentSelect(diskCleanupAgent, preferred);
+    if (diskCleanupAgentWrap) diskCleanupAgentWrap.hidden = false;
+  } else {
+    if (!agentOnline || !engineReady) {
+      showStatus("当前节点无法清理磁盘，请检查节点状态。", true);
+      return;
+    }
+    if (diskCleanupAgentWrap) diskCleanupAgentWrap.hidden = true;
+  }
+  diskCleanupDialog.hidden = false;
+  openDialog(diskCleanupDialog, diskCleanupCancel || diskCleanupClose);
+  await loadDiskCleanupPreview(targetAgentID);
+};
+
+if (diskCleanupAgent) {
+  diskCleanupAgent.addEventListener("change", () => {
+    if (!diskCleanupState.running && diskCleanupDialog?.open) {
+      loadDiskCleanupPreview(diskCleanupAgent.value);
+    }
+  });
+}
+if (diskCleanupRefresh) {
+  diskCleanupRefresh.addEventListener("click", () => {
+    if (!diskCleanupState.running && diskCleanupState.agentID) {
+      loadDiskCleanupPreview(diskCleanupState.agentID);
+    }
+  });
+}
+if (diskCleanupConfirm) diskCleanupConfirm.addEventListener("click", () => applyDiskCleanup());
+if (diskCleanupCancel) {
+  diskCleanupCancel.addEventListener("click", () => {
+    if (diskCleanupState.running) return;
+    const hadResult = diskCleanupResult && !diskCleanupResult.hidden;
+    closeDiskCleanupDialog();
+    if (!hadResult) showStatus("已取消，未清理节点磁盘。", false, "cancelled");
+  });
+}
+if (diskCleanupClose) {
+  diskCleanupClose.addEventListener("click", () => {
+    if (diskCleanupState.running) return;
+    const hadResult = diskCleanupResult && !diskCleanupResult.hidden;
+    closeDiskCleanupDialog();
+    if (!hadResult) showStatus("已取消，未清理节点磁盘。", false, "cancelled");
+  });
+}
+if (diskCleanupDialog) {
+  diskCleanupDialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    if (diskCleanupState.running) return;
+    const hadResult = diskCleanupResult && !diskCleanupResult.hidden;
+    closeDiskCleanupDialog();
+    if (!hadResult) showStatus("已取消，未清理节点磁盘。", false, "cancelled");
+  });
+}
 
 if (diskCleanup) {
   diskCleanup.addEventListener("click", () => {
@@ -7534,14 +9009,22 @@ const submitCompose = async (form, updating) => {
     invalidFields[0].focus();
     return;
   }
-  if (!selectedAgentID || !agentOnline || !engineReady) {
+  const data = new FormData(form);
+  const targetAgentID = updating
+    ? effectiveAgentIDFor(detailApp)
+    : (isFleetMode() ? String(createAgentSelect?.value || "").trim() : selectedAgentID);
+  const targetReady = updating
+    ? isAppNodeReady(detailApp)
+    : (isFleetMode()
+      ? Boolean(targetAgentID && isAgentOnline(agentByID(targetAgentID)) && cachedEngine(targetAgentID)?.ready === true)
+      : Boolean(selectedAgentID && agentOnline && engineReady));
+  if (!targetAgentID || !targetReady) {
     showFormFeedback(form, "当前节点无法部署，请检查节点状态。");
     return;
   }
-  const data = new FormData(form);
   const nextApp = {
     id: updating ? detailApp.id : String(data.get("id") || "").trim(),
-    agent_id: selectedAgentID,
+    agent_id: targetAgentID,
     compose: String(data.get("compose") || ""),
     env: String(data.get("env") || ""),
     auto_update: data.get("auto_update") === "on",
