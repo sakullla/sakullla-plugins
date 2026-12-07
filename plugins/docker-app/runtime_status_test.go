@@ -252,10 +252,15 @@ func TestControllerRuntimeCacheTTLRefreshAndWriteInvalidation(t *testing.T) {
 	})
 	controller := newUIControllerWithOptions(t, uiControllerOptions{
 		runtimeObserver: observer,
-		config: `{"apps":[{"id":"media","agent_id":"agent-1","generation":"generation-1",` +
-			`"compose":"services:\n  web:\n    image: nginx:1.27\n"}]}`,
 	})
 	controller.runtimeNow = func() time.Time { return now }
+
+	created := uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27\n")
+	if created.Code != http.StatusOK {
+		t.Fatalf("deploy status=%d body=%s", created.Code, created.Body.String())
+	}
+	probes.Store(0)
+	controller.invalidateRuntimeCache("media")
 
 	getList := func(path string) appAPIResponse {
 		t.Helper()
@@ -404,7 +409,7 @@ func TestAppViewRuntimeStatusDerivationPartialAnomalyAndOpsDocumentInvariant(t *
 		{
 			name:       "publishing deployment overrides container states",
 			running:    true,
-			deployment: Deployment{Phase: PhaseCandidateStarted},
+			deployment: Deployment{Phase: PhaseStarting},
 			services: []ServiceRuntimeStatus{
 				{Service: "web", State: RuntimeStateExited, ExitCode: 1},
 				{Service: "db", State: RuntimeStateMissing},

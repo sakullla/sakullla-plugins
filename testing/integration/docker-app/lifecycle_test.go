@@ -418,6 +418,16 @@ func (runtime *lifecycleRuntime) Restart(_ context.Context, app dockerapp.App) e
 func (runtime *lifecycleRuntime) ReadLogs(_ context.Context, app dockerapp.App, service string) (string, error) {
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
+	if service == "" {
+		var combined strings.Builder
+		prefix := app.ID + "/"
+		for key, value := range runtime.logs {
+			if strings.HasPrefix(key, prefix) {
+				combined.WriteString(value)
+			}
+		}
+		return combined.String(), nil
+	}
 	return runtime.logs[app.ID+"/"+service], nil
 }
 
