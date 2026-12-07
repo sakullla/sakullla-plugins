@@ -1,6 +1,7 @@
 package dockerapp
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -13,6 +14,8 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +24,7 @@ import (
 	"embed"
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
+	"go.yaml.in/yaml/v4"
 )
 
 //go:embed assets/ui/*
@@ -268,28 +272,48 @@ type engineAPIView struct {
 	Command *installCommandView `json:"command,omitempty"`
 }
 
+type convertRunRequest struct {
+	Command string `json:"command"`
+}
+
+type composeYAMLErrorView struct {
+	Line    int    `json:"line,omitempty"`
+	Column  int    `json:"column,omitempty"`
+	Message string `json:"message"`
+}
+
+type portConflictView struct {
+	Port    uint16 `json:"port"`
+	AppID   string `json:"app_id"`
+	Status  string `json:"status,omitempty"`
+	Running bool   `json:"running"`
+}
+
 type appAPIResponse struct {
-	Apps          []appView            `json:"apps,omitempty"`
-	App           *appView             `json:"app,omitempty"`
-	Logs          string               `json:"logs,omitempty"`
-	LogsTruncated bool                 `json:"logs_truncated,omitempty"`
-	Deploy        *DeployProgress      `json:"deploy,omitempty"`
-	UpdateJob    string               `json:"update_job,omitempty"`
-	Error        string               `json:"error,omitempty"`
-	Engine       *engineAPIView       `json:"engine,omitempty"`
-	Rules        []HostHTTPRule       `json:"rules,omitempty"`
-	Path         string               `json:"path,omitempty"`
-	Content      string               `json:"content,omitempty"`
-	Size         *int64               `json:"size,omitempty"`
-	ModTime      string               `json:"mod_time,omitempty"`
-	Binary       bool                 `json:"binary,omitempty"`
-	TooLarge     bool                 `json:"too_large,omitempty"`
-	Entries      []workspaceFileEntry `json:"entries,omitempty"`
-	UploadID     string               `json:"upload_id,omitempty"`
-	ChunkSize    int                  `json:"chunk_size,omitempty"`
-	Offset       *int64               `json:"offset,omitempty"`
-	Accepted     bool                 `json:"accepted,omitempty"`
+	Apps             []appView             `json:"apps,omitempty"`
+	App              *appView              `json:"app,omitempty"`
+	Logs             string                `json:"logs,omitempty"`
+	LogsTruncated    bool                  `json:"logs_truncated,omitempty"`
+	Deploy           *DeployProgress       `json:"deploy,omitempty"`
+	UpdateJob        string                `json:"update_job,omitempty"`
+	Error            string                `json:"error,omitempty"`
+	Engine           *engineAPIView        `json:"engine,omitempty"`
+	Rules            []HostHTTPRule        `json:"rules,omitempty"`
+	Path             string                `json:"path,omitempty"`
+	Content          string                `json:"content,omitempty"`
+	Size             *int64                `json:"size,omitempty"`
+	ModTime          string                `json:"mod_time,omitempty"`
+	Binary           bool                  `json:"binary,omitempty"`
+	TooLarge         bool                  `json:"too_large,omitempty"`
+	Entries          []workspaceFileEntry  `json:"entries,omitempty"`
+	UploadID         string                `json:"upload_id,omitempty"`
+	ChunkSize        int                   `json:"chunk_size,omitempty"`
+	Offset           *int64                `json:"offset,omitempty"`
+	Accepted         bool                  `json:"accepted,omitempty"`
 	Preview          *riskPreviewView      `json:"preview,omitempty"`
+	YAMLError        *composeYAMLErrorView `json:"yaml_error,omitempty"`
+	PortConflicts    []portConflictView    `json:"port_conflicts,omitempty"`
+	Variables        []ComposeVariable     `json:"variables,omitempty"`
 	Cleanup          *DiskCleanupReport    `json:"cleanup,omitempty"`
 	BackupCenter     *backupCenterView     `json:"backup_center,omitempty"`
 	BackupRepository *backupRepositoryView `json:"repository,omitempty"`
@@ -332,6 +356,10 @@ func (controller *Controller) ServeHTTP(writer http.ResponseWriter, request *htt
 	}
 	if path == "/api/apps/preview" {
 		controller.serveComposePreview(writer, request)
+		return
+	}
+	if path == "/api/compose/convert-run" {
+		controller.serveComposeConvertRun(writer, request)
 		return
 	}
 	if path == "/api/deploy-jobs" {
@@ -3811,6 +3839,52 @@ func (controller *Controller) revokeBackupS3Credentials(ctx context.Context, raw
 	}
 }
 
+var yamlErrorLinePattern = regexp.MustCompile(`(?i)\bline\s+(\d+)\b`)
+
+func (controller *Controller) serveComposeConvertRun(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodPost {
+		writer.Header().Set("Allow", http.MethodPost)
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	body, err := decodeStrictJSONSingle[convertRunRequest](request)
+	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "docker run 命令超过 1MiB 上限"})
+			return
+		}
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "请求格式无效，请提供 JSON 格式的 docker run 命令"})
+		return
+	}
+	result, err := ConvertDockerRun(body.Command)
+	if err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: err.Error()})
+		return
+	}
+	_ = pluginsdk.WritePluginUIJSON(writer, http.StatusOK, result)
+}
+
+func decodeStrictJSONSingle[T any](request *http.Request) (T, error) {
+	var body T
+	decoder := json.NewDecoder(http.MaxBytesReader(nil, request.Body, MaxConfigBytes))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&body); err != nil {
+		var zero T
+		return zero, err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		var zero T
+		return zero, errors.New("unexpected trailing JSON content")
+	}
+	return body, nil
+}
+
 func (controller *Controller) serveComposePreview(writer http.ResponseWriter, request *http.Request) {
 	if request.Method != http.MethodPost {
 		writer.Header().Set("Allow", http.MethodPost)
@@ -3827,25 +3901,254 @@ func (controller *Controller) serveComposePreview(writer http.ResponseWriter, re
 		return
 	}
 	compose := body.Compose
+	environment := body.Env
+	agentID := strings.TrimSpace(body.AgentID)
 	generation := controller.lifecycleGeneration()
+	existing, hasExisting := App{}, false
+	if body.ID != "" {
+		existing, hasExisting = controller.appByID(body.ID)
+	}
+	if agentID == "" && hasExisting {
+		agentID = existing.AgentID
+	}
 	if strings.TrimSpace(compose) == "" {
-		existing, ok := controller.appByID(body.ID)
-		if !ok {
+		if !hasExisting {
 			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrInvalidCompose.Error()})
 			return
 		}
 		compose = existing.Compose
 		generation = existing.Generation
+		if environment == "" {
+			environment = existing.Env
+		}
+	}
+	variables := AnalyzeComposeVariables(compose, environment)
+	yamlErr := diagnoseComposeYAML(compose)
+	var conflicts []portConflictView
+	if yamlErr == nil && agentID != "" {
+		conflicts = controller.detectPortConflicts(request.Context(), agentID, body.ID, compose, environment)
 	}
 	preview, err := PreviewComposeDocument(body.ID, generation, compose, "")
 	if err != nil {
-		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "preview")})
+		writeAppJSON(writer, appStatus(err), appAPIResponse{
+			Error:         publicAppActionError(err, "preview"),
+			YAMLError:     yamlErr,
+			PortConflicts: conflicts,
+			Variables:     variables,
+		})
 		return
 	}
-	writeAppJSON(writer, http.StatusOK, appAPIResponse{Preview: projectRiskPreview(preview), Access: struct {
-		CanRead  bool `json:"can_read"`
-		CanWrite bool `json:"can_write"`
-	}{CanRead: true, CanWrite: true}})
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{
+		Preview:       projectRiskPreview(preview),
+		PortConflicts: conflicts,
+		Variables:     variables,
+		Access: struct {
+			CanRead  bool `json:"can_read"`
+			CanWrite bool `json:"can_write"`
+		}{CanRead: true, CanWrite: true},
+	})
+}
+
+func diagnoseComposeYAML(document string) *composeYAMLErrorView {
+	if strings.TrimSpace(document) == "" {
+		return &composeYAMLErrorView{Message: "Compose YAML 不能为空"}
+	}
+	nodeDecoder := yaml.NewDecoder(bytes.NewReader([]byte(document)))
+	var root yaml.Node
+	if err := nodeDecoder.Decode(&root); err != nil {
+		if errors.Is(err, io.EOF) {
+			return &composeYAMLErrorView{Message: "Compose YAML 不能为空"}
+		}
+		return yamlErrorViewFromErr(err)
+	}
+	var extra yaml.Node
+	if err := nodeDecoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return yamlErrorViewFromErr(err)
+		}
+		return &composeYAMLErrorView{
+			Line:    extra.Line,
+			Column:  extra.Column,
+			Message: "不支持多个 YAML 文档，请仅保留单个 Compose 定义",
+		}
+	}
+
+	docDecoder := yaml.NewDecoder(bytes.NewReader([]byte(document)))
+	var file composeDocument
+	if err := docDecoder.Decode(&file); err != nil {
+		return yamlErrorViewFromErr(err)
+	}
+	if len(file.Services) == 0 {
+		return &composeYAMLErrorView{Message: "Compose 缺少 services 服务定义"}
+	}
+	if len(file.Services) > MaxComposeServices {
+		return &composeYAMLErrorView{Message: fmt.Sprintf("Compose 服务数量超过上限（最多 %d 个）", MaxComposeServices)}
+	}
+	return nil
+}
+
+func yamlErrorViewFromErr(err error) *composeYAMLErrorView {
+	if err == nil {
+		return nil
+	}
+	line := 0
+	column := 0
+	message := ""
+	var loadErr *yaml.LoadError
+	var loadErrs *yaml.LoadErrors
+	if errors.As(err, &loadErr) && loadErr != nil {
+		line = loadErr.Mark.Line
+		column = loadErr.Mark.Column
+		message = loadErr.Message
+	} else if errors.As(err, &loadErrs) && loadErrs != nil && len(loadErrs.Errors) > 0 && loadErrs.Errors[0] != nil {
+		line = loadErrs.Errors[0].Mark.Line
+		column = loadErrs.Errors[0].Mark.Column
+		message = loadErrs.Errors[0].Message
+	}
+	if message == "" {
+		message = err.Error()
+	}
+	if line == 0 {
+		if match := yamlErrorLinePattern.FindStringSubmatch(err.Error()); len(match) == 2 {
+			if parsed, parseErr := strconv.Atoi(match[1]); parseErr == nil && parsed > 0 {
+				line = parsed
+			}
+		}
+	}
+	message = sanitizePublicText(message)
+	if message == "" {
+		message = "Compose YAML 语法错误"
+	}
+	return &composeYAMLErrorView{
+		Line:    line,
+		Column:  column,
+		Message: message,
+	}
+}
+
+func (controller *Controller) detectPortConflicts(ctx context.Context, agentID, currentAppID, compose, environment string) []portConflictView {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" || strings.TrimSpace(compose) == "" {
+		return nil
+	}
+	candidatePorts := composePublishedPortsWithEnv(compose, environment)
+	if len(candidatePorts) == 0 {
+		return nil
+	}
+	candidateSet := make(map[uint16]struct{}, len(candidatePorts))
+	for _, port := range candidatePorts {
+		candidateSet[port] = struct{}{}
+	}
+	apps := controller.Apps()
+	var conflicts []portConflictView
+	for _, other := range apps {
+		if other.AgentID != agentID {
+			continue
+		}
+		if currentAppID != "" && other.ID == currentAppID {
+			continue
+		}
+		otherPorts := composePublishedPortsWithEnv(other.Compose, other.Env)
+		if len(otherPorts) == 0 {
+			continue
+		}
+		status, running := controller.cachedAppPortConflictStatus(ctx, other)
+		for _, port := range otherPorts {
+			if _, ok := candidateSet[port]; !ok {
+				continue
+			}
+			conflicts = append(conflicts, portConflictView{
+				Port:    port,
+				AppID:   other.ID,
+				Status:  status,
+				Running: running,
+			})
+		}
+	}
+	if len(conflicts) == 0 {
+		return nil
+	}
+	sort.Slice(conflicts, func(i, j int) bool {
+		if conflicts[i].Port == conflicts[j].Port {
+			return conflicts[i].AppID < conflicts[j].AppID
+		}
+		return conflicts[i].Port < conflicts[j].Port
+	})
+	return conflicts
+}
+
+func (controller *Controller) cachedAppPortConflictStatus(ctx context.Context, app App) (string, bool) {
+	running := controller.appIsRunning(app.ID)
+	var deployment Deployment
+	if controller.uiRollout.Store != nil {
+		if record, ok, err := controller.uiRollout.Store.Load(ctx, app.ID); err == nil && ok {
+			deployment = record.Value
+		}
+	}
+	controller.mu.Lock()
+	cached, hasCached := controller.runtimeCache[app.ID]
+	controller.mu.Unlock()
+	if hasCached && cached.HasSuccess {
+		status, _ := deriveAppRuntimeStatus(cached.Observation.Services, running, deployment)
+		if status != "" {
+			return status, status == OpsStatusRunning || status == OpsStatusPartialAnomaly || status == OpsStatusPublishing
+		}
+	}
+	status := ProjectPopularStatus(appLifecycleStatus(running, false, deployment))
+	return status, status == OpsStatusRunning || status == OpsStatusPublishing
+}
+
+func composePublishedPortsWithEnv(document, environment string) []uint16 {
+	if document == "" {
+		return nil
+	}
+	var file composeDocument
+	if err := yaml.Unmarshal([]byte(document), &file); err != nil || len(file.Services) == 0 {
+		return nil
+	}
+	envValues := parseComposeEnvironment(environment)
+	var ports []uint16
+	for _, service := range file.Services {
+		ports = mergePorts(ports, publishedPortsFromYAMLWithEnv(service.Ports, envValues))
+	}
+	return ports
+}
+
+func publishedPortsFromYAMLWithEnv(value any, env map[string]string) []uint16 {
+	switch typed := value.(type) {
+	case nil:
+		return nil
+	case []any:
+		var ports []uint16
+		for _, item := range typed {
+			ports = mergePorts(ports, publishedPortsFromYAMLWithEnv(item, env))
+		}
+		return ports
+	case []string:
+		var ports []uint16
+		for _, item := range typed {
+			ports = mergePorts(ports, publishedPortsFromYAMLWithEnv(item, env))
+		}
+		return ports
+	case map[string]any:
+		if rawStr, ok := typed["published"].(string); ok {
+			return publishedFieldPort(interpolateComposePortValue(rawStr, env))
+		}
+		return publishedFieldPort(typed["published"])
+	case map[any]any:
+		if rawStr, ok := typed["published"].(string); ok {
+			return publishedFieldPort(interpolateComposePortValue(rawStr, env))
+		}
+		return publishedFieldPort(typed["published"])
+	case string:
+		resolved := interpolateComposePortValue(typed, env)
+		if port, ok := parsePublishMapping(resolved); ok {
+			return []uint16{port}
+		}
+		return nil
+	default:
+		return nil
+	}
 }
 
 func writeRiskDenied(writer http.ResponseWriter, preview RiskPreview, err error, action string) {
@@ -3879,7 +4182,7 @@ func appStatus(err error) int {
 		return http.StatusConflict
 	case errors.Is(err, ErrUnauthorized):
 		return http.StatusForbidden
-	case errors.Is(err, ErrDeleteUnconfirmed), errors.Is(err, ErrEmptyIngressDomain), errors.Is(err, ErrEmptyHTTPRuleRef), errors.Is(err, ErrUnknownHTTPRule), errors.Is(err, ErrInvalidCompose), errors.Is(err, ErrMissingComposeImage), errors.Is(err, ErrMissingComposeVariable), errors.Is(err, ErrNoPublishedPort), errors.Is(err, ErrUnknownService), errors.Is(err, ErrInvalidPreview), errors.Is(err, errWorkspaceFilePath), errors.Is(err, ErrBackupRecordInvalid), errors.Is(err, ErrBoundExceeded):
+	case errors.Is(err, ErrDeleteUnconfirmed), errors.Is(err, ErrEmptyIngressDomain), errors.Is(err, ErrEmptyHTTPRuleRef), errors.Is(err, ErrUnknownHTTPRule), errors.Is(err, ErrInvalidCompose), errors.Is(err, ErrInvalidAdoptSource), errors.Is(err, ErrMissingComposeImage), errors.Is(err, ErrMissingComposeVariable), errors.Is(err, ErrNoPublishedPort), errors.Is(err, ErrUnknownService), errors.Is(err, ErrInvalidPreview), errors.Is(err, errWorkspaceFilePath), errors.Is(err, ErrBackupRecordInvalid), errors.Is(err, ErrBoundExceeded):
 		return http.StatusBadRequest
 	case errors.Is(err, ErrBackupRecordUnknown), errors.Is(err, ErrBackupRunAppUnknown), errors.Is(err, ErrBackupRepositoryNotFound):
 		return http.StatusNotFound
@@ -3963,6 +4266,8 @@ func publicAppError(err error) string {
 		return appendPublicCause("HTTP 规则列表对账失败，请刷新页面后重试", err)
 	case errors.Is(err, ErrInvalidCompose), errors.Is(err, ErrMissingComposeImage):
 		return err.Error()
+	case errors.Is(err, ErrInvalidAdoptSource):
+		return ErrInvalidCompose.Error()
 	case errors.Is(err, ErrMissingComposeVariable):
 		return err.Error()
 	case errors.Is(err, ErrNoPublishedPort):

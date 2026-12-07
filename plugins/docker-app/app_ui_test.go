@@ -7013,3 +7013,265 @@ func TestAppUILogsSupportsAllServicesAndTruncationFlag(t *testing.T) {
 		}
 	}
 }
+
+func TestAppUIConvertDockerRunEndpoint(t *testing.T) {
+	controller := newUIController(t)
+
+	// Method enforcement.
+	getRec := httptest.NewRecorder()
+	controller.ServeHTTP(getRec, uiRequest(http.MethodGet, "/api/compose/convert-run", ""))
+	if getRec.Code != http.StatusMethodNotAllowed || getRec.Header().Get("Allow") != http.MethodPost {
+		t.Fatalf("GET convert-run status=%d allow=%q", getRec.Code, getRec.Header().Get("Allow"))
+	}
+
+	// Actor auth enforcement.
+	unauthReq := httptest.NewRequest(http.MethodPost, "/api/compose/convert-run", strings.NewReader(`{"command":"docker run nginx:1.27"}`))
+	unauthReq.Header.Set("Content-Type", "application/json")
+	unauthRec := httptest.NewRecorder()
+	controller.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusForbidden {
+		t.Fatalf("unauthenticated convert-run status=%d want 403", unauthRec.Code)
+	}
+
+	// Strict JSON enforcement (unknown field, trailing JSON, malformed JSON).
+	for _, rawBody := range []string{
+		`{"command":"docker run nginx:1.27","extra":true}`,
+		`{"command":"docker run nginx:1.27"}{"command":"x"}`,
+		`{not-json`,
+	} {
+		rec := httptest.NewRecorder()
+		controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/compose/convert-run", rawBody))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad json %s status=%d want 400 body=%s", rawBody, rec.Code, rec.Body.String())
+		}
+	}
+
+	// MaxConfigBytes enforcement.
+	oversized := `{"command":"docker run nginx ` + strings.Repeat("a", MaxConfigBytes) + `"}`
+	overRec := httptest.NewRecorder()
+	controller.ServeHTTP(overRec, uiJSONRequest(http.MethodPost, "/api/compose/convert-run", oversized))
+	if overRec.Code != http.StatusBadRequest || !strings.Contains(overRec.Body.String(), "1MiB") {
+		t.Fatalf("oversized convert-run status=%d body=%s", overRec.Code, overRec.Body.String())
+	}
+
+	// Invalid command returns clear Chinese error without leaking secrets.
+	badCmdRec := httptest.NewRecorder()
+	controller.ServeHTTP(badCmdRec, uiJSONRequest(http.MethodPost, "/api/compose/convert-run", `{"command":"docker run -e DB_PASSWORD=secret-do-not-leak"}`))
+	if badCmdRec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid command status=%d body=%s", badCmdRec.Code, badCmdRec.Body.String())
+	}
+	if strings.Contains(badCmdRec.Body.String(), "secret-do-not-leak") {
+		t.Fatalf("error body leaked secret: %s", badCmdRec.Body.String())
+	}
+
+	// Valid multi-line docker run converts cleanly and output passes /api/apps/preview.
+	cmd := "sudo docker container run -d \\\n  --name demo-web \\\n  -p 8080:80 \\\n  -e TZ=Asia/Shanghai \\\n  -e DB_PASSWORD=my-secret-pass \\\n  --unknown-flag=hidden-token \\\n  nginx:1.27"
+	okRec := httptest.NewRecorder()
+	controller.ServeHTTP(okRec, uiJSONRequest(http.MethodPost, "/api/compose/convert-run", `{"command":`+jsonString(cmd)+`}`))
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("convert-run status=%d body=%s", okRec.Code, okRec.Body.String())
+	}
+	var converted DockerRunConversion
+	if err := json.Unmarshal(okRec.Body.Bytes(), &converted); err != nil {
+		t.Fatalf("decode convert-run: %v body=%s", err, okRec.Body.String())
+	}
+	if converted.AppID != "demo-web" {
+		t.Fatalf("app_id=%q want demo-web", converted.AppID)
+	}
+	if !strings.Contains(converted.Compose, "DB_PASSWORD=${DB_PASSWORD}") || strings.Contains(converted.Compose, "my-secret-pass") {
+		t.Fatalf("compose=%s", converted.Compose)
+	}
+	if !strings.Contains(converted.Env, "DB_PASSWORD=my-secret-pass") {
+		t.Fatalf("env=%s", converted.Env)
+	}
+	if len(converted.Warnings) == 0 || !strings.Contains(strings.Join(converted.Warnings, ","), "--unknown-flag") || strings.Contains(strings.Join(converted.Warnings, ","), "hidden-token") {
+		t.Fatalf("warnings=%#v", converted.Warnings)
+	}
+
+	previewRec := httptest.NewRecorder()
+	controller.ServeHTTP(previewRec, uiJSONRequest(http.MethodPost, "/api/apps/preview",
+		`{"id":`+jsonString(converted.AppID)+`,"agent_id":"agent-1","compose":`+jsonString(converted.Compose)+`,"env":`+jsonString(converted.Env)+`}`))
+	if previewRec.Code != http.StatusOK {
+		t.Fatalf("preview of converted compose status=%d body=%s", previewRec.Code, previewRec.Body.String())
+	}
+}
+
+func TestAppUIPreviewPreFlightDiagnostics(t *testing.T) {
+	controller := newUIControllerWithOptions(t, uiControllerOptions{
+		config: `{"apps":[` +
+			`{"id":"existing-run","agent_id":"agent-1","generation":"generation-1","compose":"services:\n  web:\n    image: nginx:1.27\n    ports:\n      - \"8080:80\"\n"},` +
+			`{"id":"existing-stop","agent_id":"agent-1","generation":"generation-1","compose":"services:\n  api:\n    image: alpine:3\n    ports:\n      - \"${CUSTOM_PORT:-9090}:90\"\n"},` +
+			`{"id":"other-node","agent_id":"agent-2","generation":"generation-1","compose":"services:\n  web:\n    image: nginx:1.27\n    ports:\n      - \"8080:80\"\n"}` +
+			`]}`,
+	})
+	controller.mu.Lock()
+	controller.appRuntime["existing-run"] = true
+	controller.appRuntime["existing-stop"] = false
+	controller.appRuntime["other-node"] = true
+	controller.mu.Unlock()
+
+	candidate := strings.Join([]string{
+		"services:",
+		"  app:",
+		"    image: nginx:1.27",
+		"    privileged: true",
+		"    ports:",
+		`      - "8080:80"`,
+		`      - "9090:90"`,
+		"    environment:",
+		"      - DB_PASSWORD=${DB_PASSWORD:?password required}",
+		"      - TZ=${TZ:-UTC}",
+		"      - OPT_KEY=${OPT_KEY}",
+	}, "\n")
+
+	// 1. Valid compose with risk preview + same-node port conflicts + variable diagnostics.
+	rec := httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/apps/preview",
+		`{"id":"new-app","agent_id":"agent-1","compose":`+jsonString(candidate)+`}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var payload appAPIResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Preview == nil || payload.Preview.Digest == "" || !previewHasRisk(*payload.Preview, "privileged") {
+		t.Fatalf("unexpected preview=%+v", payload.Preview)
+	}
+	if payload.YAMLError != nil {
+		t.Fatalf("unexpected yaml_error=%+v", payload.YAMLError)
+	}
+	if len(payload.PortConflicts) != 2 {
+		t.Fatalf("port_conflicts=%+v, want 2 conflicts on agent-1 only", payload.PortConflicts)
+	}
+	if payload.PortConflicts[0].Port != 8080 || payload.PortConflicts[0].AppID != "existing-run" || !payload.PortConflicts[0].Running || payload.PortConflicts[0].Status != OpsStatusRunning {
+		t.Fatalf("conflict[0]=%+v", payload.PortConflicts[0])
+	}
+	if payload.PortConflicts[1].Port != 9090 || payload.PortConflicts[1].AppID != "existing-stop" || payload.PortConflicts[1].Running || payload.PortConflicts[1].Status != OpsStatusStopped {
+		t.Fatalf("conflict[1]=%+v", payload.PortConflicts[1])
+	}
+	if len(payload.Variables) != 3 {
+		t.Fatalf("variables=%+v, want 3", payload.Variables)
+	}
+	varMap := map[string]ComposeVariable{}
+	for _, v := range payload.Variables {
+		varMap[v.Name] = v
+	}
+	if varMap["DB_PASSWORD"].Status != ComposeVarStatusMissingRequired || !varMap["DB_PASSWORD"].Sensitive {
+		t.Fatalf("DB_PASSWORD=%+v", varMap["DB_PASSWORD"])
+	}
+	if varMap["TZ"].Status != ComposeVarStatusDefaulted || varMap["TZ"].Default != "UTC" {
+		t.Fatalf("TZ=%+v", varMap["TZ"])
+	}
+	if varMap["OPT_KEY"].Status != ComposeVarStatusMissingOptional {
+		t.Fatalf("OPT_KEY=%+v", varMap["OPT_KEY"])
+	}
+
+	// 2. Providing .env marks variables defined and never leaks secret values.
+	envRec := httptest.NewRecorder()
+	controller.ServeHTTP(envRec, uiJSONRequest(http.MethodPost, "/api/apps/preview",
+		`{"id":"new-app","agent_id":"agent-1","compose":`+jsonString(candidate)+`,"env":"DB_PASSWORD=top-secret-pw\nOPT_KEY=val1\n"}`))
+	if envRec.Code != http.StatusOK {
+		t.Fatalf("preview with env status=%d body=%s", envRec.Code, envRec.Body.String())
+	}
+	if strings.Contains(envRec.Body.String(), "top-secret-pw") {
+		t.Fatalf("preview leaked .env secret: %s", envRec.Body.String())
+	}
+	var envPayload appAPIResponse
+	if err := json.Unmarshal(envRec.Body.Bytes(), &envPayload); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range envPayload.Variables {
+		if (v.Name == "DB_PASSWORD" || v.Name == "OPT_KEY") && v.Status != ComposeVarStatusDefined {
+			t.Fatalf("expected %s defined, got %+v", v.Name, v)
+		}
+	}
+
+	// 3. Editing existing app excludes itself from same-node port conflicts (even when agent_id is omitted).
+	selfCompose := "services:\n  web:\n    image: nginx:1.27\n    ports:\n      - \"8080:80\"\n"
+	selfRec := httptest.NewRecorder()
+	controller.ServeHTTP(selfRec, uiJSONRequest(http.MethodPost, "/api/apps/preview",
+		`{"id":"existing-run","compose":`+jsonString(selfCompose)+`}`))
+	if selfRec.Code != http.StatusOK {
+		t.Fatalf("self preview status=%d body=%s", selfRec.Code, selfRec.Body.String())
+	}
+	var selfPayload appAPIResponse
+	if err := json.Unmarshal(selfRec.Body.Bytes(), &selfPayload); err != nil {
+		t.Fatal(err)
+	}
+	if len(selfPayload.PortConflicts) != 0 {
+		t.Fatalf("self app should be excluded from port_conflicts, got %+v", selfPayload.PortConflicts)
+	}
+
+	// 4. YAML syntax error returns 400 and populates yaml_error with line number.
+	badYAML := "services:\n  web:\n    image: nginx:1.27\n    ports: [8080:80\n"
+	badRec := httptest.NewRecorder()
+	controller.ServeHTTP(badRec, uiJSONRequest(http.MethodPost, "/api/apps/preview",
+		`{"id":"new-app","agent_id":"agent-1","compose":`+jsonString(badYAML)+`}`))
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("bad YAML status=%d want 400 body=%s", badRec.Code, badRec.Body.String())
+	}
+	var badPayload appAPIResponse
+	if err := json.Unmarshal(badRec.Body.Bytes(), &badPayload); err != nil {
+		t.Fatal(err)
+	}
+	if badPayload.Preview != nil || badPayload.Error == "" {
+		t.Fatalf("bad YAML should return error without preview: %+v", badPayload)
+	}
+	if badPayload.YAMLError == nil || badPayload.YAMLError.Line <= 0 || badPayload.YAMLError.Message == "" {
+		t.Fatalf("expected yaml_error with line number, got %+v", badPayload.YAMLError)
+	}
+
+	// 5. Structural YAML error (services is a sequence instead of mapping) and multi-doc YAML.
+	structBadYAML := "services:\n  - web\n"
+	structRec := httptest.NewRecorder()
+	controller.ServeHTTP(structRec, uiJSONRequest(http.MethodPost, "/api/apps/preview",
+		`{"id":"new-app","agent_id":"agent-1","compose":`+jsonString(structBadYAML)+`}`))
+	if structRec.Code != http.StatusBadRequest {
+		t.Fatalf("structural bad YAML status=%d want 400 body=%s", structRec.Code, structRec.Body.String())
+	}
+	var structPayload appAPIResponse
+	if err := json.Unmarshal(structRec.Body.Bytes(), &structPayload); err != nil {
+		t.Fatal(err)
+	}
+	if structPayload.YAMLError == nil || structPayload.YAMLError.Line <= 0 || structPayload.YAMLError.Message == "" {
+		t.Fatalf("expected yaml_error with line for structural mismatch, got %+v", structPayload.YAMLError)
+	}
+
+	multiDocYAML := "services:\n  web:\n    image: nginx:1.27\n---\nservices:\n  db:\n    image: postgres:16\n"
+	multiRec := httptest.NewRecorder()
+	controller.ServeHTTP(multiRec, uiJSONRequest(http.MethodPost, "/api/apps/preview",
+		`{"id":"new-app","agent_id":"agent-1","compose":`+jsonString(multiDocYAML)+`}`))
+	if multiRec.Code != http.StatusBadRequest {
+		t.Fatalf("multi-doc YAML status=%d want 400 body=%s", multiRec.Code, multiRec.Body.String())
+	}
+	var multiPayload appAPIResponse
+	if err := json.Unmarshal(multiRec.Body.Bytes(), &multiPayload); err != nil {
+		t.Fatal(err)
+	}
+	if multiPayload.YAMLError == nil || multiPayload.YAMLError.Line <= 0 {
+		t.Fatalf("expected yaml_error with line for multi-doc YAML, got %+v", multiPayload.YAMLError)
+	}
+
+	// 6. Live pre-flight without app ID still surfaces port_conflicts and variables while preserving 400 status.
+	noIDRec := httptest.NewRecorder()
+	controller.ServeHTTP(noIDRec, uiJSONRequest(http.MethodPost, "/api/apps/preview",
+		`{"agent_id":"agent-1","compose":`+jsonString(candidate)+`}`))
+	if noIDRec.Code != http.StatusBadRequest {
+		t.Fatalf("empty id preview status=%d want 400 body=%s", noIDRec.Code, noIDRec.Body.String())
+	}
+	var noIDPayload appAPIResponse
+	if err := json.Unmarshal(noIDRec.Body.Bytes(), &noIDPayload); err != nil {
+		t.Fatal(err)
+	}
+	if len(noIDPayload.PortConflicts) != 2 || len(noIDPayload.Variables) != 3 {
+		t.Fatalf("empty id pre-flight should still return conflicts & variables: conflicts=%+v vars=%+v", noIDPayload.PortConflicts, noIDPayload.Variables)
+	}
+
+	// 7. Empty compose for existing app continues to return 200 with existing digest.
+	emptyComposeRec := httptest.NewRecorder()
+	controller.ServeHTTP(emptyComposeRec, uiJSONRequest(http.MethodPost, "/api/apps/preview", `{"id":"existing-run"}`))
+	if emptyComposeRec.Code != http.StatusOK {
+		t.Fatalf("empty compose existing app status=%d body=%s", emptyComposeRec.Code, emptyComposeRec.Body.String())
+	}
+}
