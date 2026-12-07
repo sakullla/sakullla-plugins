@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { resolve, extname } from "node:path";
 import { createOperationsState, handleOperationsRequest } from "./fixtures/operations.mjs";
 import { createResourcesState, handleResourcesRequest } from "./fixtures/resources.mjs";
-import { agents, makeApp, engineFor } from "./fixtures/workspace.mjs";
+import { agents, makeApp, engineFor, convertDockerRunFixture, detectPortConflictsFixture } from "./fixtures/workspace.mjs";
 
 // This server has no Docker, SSH or production API connections. State is in memory.
 const assets = new URL("../../assets/ui/", import.meta.url);
@@ -20,19 +20,21 @@ function reset() {
   first.id = first.name = "miaospeed";
   first.ports = [8765]; first.services = ["frpc", "miaospeed"]; first.rules = [];
   first.service_images = [
-    {name:"frpc",image:"fatedier/frpc:v0.71.0",tag:"v0.71.0",version:"v0.71.0",latest:"v0.71.1",version_state:"outdated",update:true,default_tag:"v0.71.1",candidates:[{tag:"v0.71.1"}],ignored:[],lock_options:[{id:"minor",label:"次版本",constraint:"^0.71.0"}]},
-    {name:"miaospeed",image:"airportr/miaospeed:latest",tag:"latest",version:"2.42.6",latest:"2.42.6",version_state:"floating",floating:true,update:true,default_tag:"latest",candidates:[{tag:"latest",digest:true},{tag:"2.42.6",release:true}],ignored:[]},
+    {name:"frpc",image:"fatedier/frpc:v0.71.0",tag:"v0.71.0",version:"v0.71.0",latest:"v0.71.1",version_state:"outdated",update:true,default_tag:"v0.71.1",candidates:[{tag:"v0.71.1"}],ignored:[],lock_options:[{id:"minor",label:"次版本",constraint:"^0.71.0"}],runtime_state:"running",health:"healthy",runtime_text:"Up 5 hours (healthy)"},
+    {name:"miaospeed",image:"airportr/miaospeed:latest",tag:"latest",version:"2.42.6",latest:"2.42.6",version_state:"floating",floating:true,update:true,default_tag:"latest",candidates:[{tag:"latest",digest:true},{tag:"2.42.6",release:true}],ignored:[],runtime_state:"running",health:"healthy",runtime_text:"Up 5 hours (healthy)"},
   ];
+  first.runtime_probe = "ok"; first.runtime_summary = "2/2 服务运行中";
   first.compose = 'services:\n  frpc:\n    image: fatedier/frpc:v0.71.0\n    restart: unless-stopped\n  miaospeed:\n    image: airportr/miaospeed:latest\n    ports:\n      - "8765:8765"\n    restart: unless-stopped\n';
   first.version = "airportr/miaospeed:latest"; first.notice = "有新版本";
   operations.apps[1].id = operations.apps[1].name = "sakura-web";
   operations.apps[1].rules = [{ref:"web",domain:"sakura.example.test",port:8080,enabled:true}];
+  operations.apps[1].runtime_probe = "ok"; operations.apps[1].runtime_summary = "1/1 服务运行中";
   operations.apps[2].id = operations.apps[2].name = "redis-cache";
   operations.apps[2].status = "已停止"; operations.apps[2].ports = [6379];
-  operations.apps[2].service_images = [{name:"redis",image:"redis:7.4-alpine",tag:"7.4-alpine",candidates:[],ignored:[]}];
+  operations.apps[2].service_images = [{name:"redis",image:"redis:7.4-alpine",tag:"7.4-alpine",candidates:[],ignored:[],runtime_state:"exited",runtime_text:"Exited (0) 10 minutes ago"}];
   operations.apps[2].services = ["redis"];
   operations.apps[2].actions = [{id:"start",label:"启动"},{id:"delete",label:"删除"}];
-  operations.apps.push(makeApp("media-library","node-b"));
+  operations.apps.push(makeApp("media-library","node-b",{runtime_probe:"ok",runtime_summary:"1/1 服务运行中"}));
   for (const app of operations.apps) {
     resources.filesByOwner.set(`${app.agent_id}/${app.id}`, new Map([[".",null],["compose.yaml",app.compose],["config",null],["config/settings.txt","# Local preview configuration\n"]]));
   }
@@ -111,16 +113,29 @@ const server = createServer(async (request, response) => {
     if (url.pathname === "/panel-api/agents") return json({agents:agents.map((a,i) => ({...a,name:i===0?"debian-jnp12（预览）":a.name}))});
     if (url.pathname === "/panel-api/plugins/docker-app") return json({instances:[{targets:agents.map(a=>a.id)}]});
     if (url.pathname === "/api/engine") return json({engine:engineFor(url.searchParams.get("agent_id"))});
-    if (["/api/apps", "/api/apps/preview"].includes(url.pathname) && request.method === "POST") {
+    if (url.pathname === "/api/compose/convert-run" && request.method === "POST") {
       let wire = ""; for await (const chunk of request) wire += chunk;
       const body = JSON.parse(wire || "{}");
+      const converted = convertDockerRunFixture(body.command);
+      return converted.error ? json({error:converted.error},422) : json(converted);
+    }
+    if (["/api/apps", "/api/deploy-jobs", "/api/apps/preview"].includes(url.pathname) && request.method === "POST") {
+      let wire = ""; for await (const chunk of request) wire += chunk;
+      const body = JSON.parse(wire || "{}");
+      if (url.pathname.endsWith("preview")) {
+        if (body.compose !== undefined && !body.compose?.includes("services:")) {
+          return json({error:"请填写包含 services 的 Compose 配置。",yaml_error:{line:1,column:1,message:"请填写包含 services 的 Compose 配置。"}},422);
+        }
+        const port_conflicts = detectPortConflictsFixture(body.compose, body.agent_id, body.id, operations.apps);
+        const items = /^\s*privileged:\s*true/m.test(body.compose || "") ? [{kind:"privileged",target:"service"}] : [];
+        return json({preview:{digest:"local-preview",items},port_conflicts});
+      }
       if (!body.compose?.includes("services:")) return json({error:"请填写包含 services 的 Compose 配置。"},422);
-      if (url.pathname.endsWith("preview")) return json({preview:{digest:"local-preview",items:[]}});
       const existing = operations.apps.find(a=>a.id===body.id);
       const app = makeApp(body.id,body.agent_id,{...existing,compose:body.compose,env:body.env || existing?.env || "",auto_update:body.auto_update});
       operations.apps = [...operations.apps.filter(a=>a.id!==body.id),app];
       resources.filesByOwner.set(`${app.agent_id}/${app.id}`,new Map([[".",null],["compose.yaml",app.compose]]));
-      return json({apps:operations.apps});
+      return json({apps:operations.apps, deploy:{app_id:app.id,phase:"succeeded",message:"部署完成。",logs:"Compose 已应用。\n"}});
     }
     resources.apps = operations.apps;
     const record = {};

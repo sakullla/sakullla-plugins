@@ -318,4 +318,39 @@ export async function runExperience({page,test,navigate,capture,eventually,origi
       await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
     }
   });
+
+  await test("upgraded fleet view, disk cleanup drawer, and ui-kit controls keep zero overflow and Escape focus return across 1440/768/390", async () => {
+    await navigate("?agent_id=__all__");
+    await page.waitVisible("#fleet-summary .ui-metric-grid");
+    try {
+      for (const width of [1440, 768, 390]) {
+        await page.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        const fleetOverflow = await page.evaluate(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
+        assert.ok(fleetOverflow <= 1, `fleet view has no horizontal overflow at ${width}: ${fleetOverflow}`);
+        await page.click("#disk-cleanup");
+        await eventually(() => page.evaluate(`document.querySelector('#disk-cleanup-dialog')?.open && document.querySelector('#disk-cleanup-loading')?.hidden === true`), `disk cleanup ready at ${width}`);
+        const cleanupMetrics = await page.evaluate(`document.querySelectorAll('#disk-cleanup-metrics .ui-metric').length`);
+        assert.equal(cleanupMetrics, 4, `4 disk cleanup metric cards at ${width}`);
+        const dialogOverflow = await page.evaluate(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
+        assert.ok(dialogOverflow <= 1, `disk cleanup drawer has no horizontal overflow at ${width}: ${dialogOverflow}`);
+        if (width === 1440 || width === 390) await capture(`disk-cleanup-${width}`, width);
+        await page.key("Escape");
+        await eventually(async () => !(await page.visible("#disk-cleanup-dialog")), `Escape closes disk cleanup at ${width}`);
+      }
+      // Verify ui-kit switch, segmented, and input-group in Deploy drawer & Logs tab.
+      await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+      await page.click("#deploy-toggle");
+      await page.waitVisible("#create-form");
+      const kitControls = await page.evaluate(`({
+        hasSwitch: Boolean(document.querySelector('#create-form .ui-switch input.ui-switch__input[name="auto_update"]')),
+        hasSegmented: Boolean(document.querySelector('#create-form [data-env-mode-group="create"].ui-segmented')),
+      })`);
+      assert.equal(kitControls.hasSwitch, true, "auto_update uses ui-switch");
+      assert.equal(kitControls.hasSegmented, true, ".env mode switcher uses ui-segmented");
+      await page.click("#create-cancel");
+      await eventually(async () => !(await page.visible("#create-form")), "deploy drawer closed");
+    } finally {
+      await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    }
+  });
 }

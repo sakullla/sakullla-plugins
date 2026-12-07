@@ -86,8 +86,12 @@ export function createResourcesState() {
       rulesError: false,
       rulesWriteError: false,
       rulesErrorAfterWrite: false,
-      logs: { web: "\x1b[1;34mweb ready\x1b[0m\n\x1b[32mGET / 200\x1b[0m\n\x1b[33mcache warming\x1b[0m\n", worker: "worker ready\n" },
+      logs: {
+        web: "\x1b[1;34mweb ready\x1b[0m\n\x1b[32mGET / 200\x1b[0m\n\x1b[33mcache warming\x1b[0m\n",
+        worker: "worker ready\n",
+      },
       logsError: false,
+      logsTruncated: false,
       apps: [
         makeApp("alpha", "node-a", {
           ports: [8080, 9090],
@@ -125,8 +129,10 @@ const ensureParentDirs = (files, filePath) => {
 export async function handleResourcesRequest({ url, request, response, json, state, record }) {
   const project = (app) => (state.rulesError ? { ...app, rules: [], rules_error: "HTTP 规则列表读取失败，请重试。" } : app);
   if (url.pathname === "/api/apps" && request.method === "GET") {
+    const agentID = url.searchParams.get("agent_id");
+    const list = agentID ? state.apps.filter((app) => app.agent_id === agentID) : state.apps;
     json({
-      apps: state.apps.filter((app) => app.agent_id === url.searchParams.get("agent_id")).map(project),
+      apps: list.map(project),
       ...(state.rulesError ? { error: "HTTP 规则列表读取失败，请重试。" } : {}),
     });
     return true;
@@ -147,8 +153,23 @@ export async function handleResourcesRequest({ url, request, response, json, sta
 
   if (action === "logs") {
     state.logsCalls.push({ service: body.service, at: Date.now() });
-    if (state.logsError) json({ error: "日志读取失败，请重试。" }, 500);
-    else json({ logs: state.logs[body.service] || "" });
+    if (state.logsError) {
+      json({ error: "日志读取失败，请重试。" }, 500);
+    } else if (body.service === "__all__") {
+      let merged = state.logs.__all__;
+      if (merged === undefined) {
+        const chunks = [];
+        for (const svc of app.services || []) {
+          const text = String(state.logs[svc] || "").replace(/\n$/, "");
+          if (!text) continue;
+          for (const line of text.split("\n")) chunks.push(`${svc} | ${line}`);
+        }
+        merged = chunks.length ? `${chunks.join("\n")}\n` : "";
+      }
+      json({ logs: merged, logs_truncated: Boolean(state.logsTruncated) });
+    } else {
+      json({ logs: state.logs[body.service] || "", logs_truncated: Boolean(state.logsTruncated) });
+    }
     return true;
   }
 

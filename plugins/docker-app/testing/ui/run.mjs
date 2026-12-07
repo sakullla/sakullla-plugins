@@ -8,7 +8,7 @@ import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { createHash } from "node:crypto";
-import { agents, makeApp, longApp, engineFor } from "./fixtures/workspace.mjs";
+import { agents, makeApp, longApp, engineFor, makeDiskUsage, convertDockerRunFixture, detectPortConflictsFixture } from "./fixtures/workspace.mjs";
 import { runCompose } from "./compose.mjs";
 import { runOperations } from "./operations.mjs";
 import { runResources } from "./resources.mjs";
@@ -109,7 +109,7 @@ class Page {
   waitVisible(selector) { return eventually(() => this.visible(selector), `visible ${selector}`); }
   async selectAgent(id) {
     await this.click(".agent-search-select__trigger");
-    const name = agents.find((agent) => agent.id === id)?.name;
+    const name = id === "__all__" ? "全部节点" : agents.find((agent) => agent.id === id)?.name;
     // Locate the rendered option by its user-visible name; no application internals.
     const index = await this.evaluate(`Array.from(document.querySelectorAll('.agent-search-select__option')).findIndex(n => n.querySelector('.agent-search-select__option-name')?.textContent === ${JSON.stringify(name)})`);
     assert.ok(index >= 0, `node option ${id}`);
@@ -132,7 +132,7 @@ if (suite === "host") {
 const requests = [];
 const operationsState = createOperationsState();
 const resourcesState = createResourcesState();
-const composeState = { previewError: "", saveError: "", listError: false, risk: false, previewCount: 0, saveCount: 0, lastSave: null, file: "original\n", fileError: false, fileListError: false };
+const composeState = { previewError: "", saveError: "", listError: false, risk: false, riskItems: null, yamlError: null, portConflicts: null, previewCount: 0, saveCount: 0, lastSave: null, file: "original\n", fileError: false, fileListError: false };
 const gates = new Map();
 // The workspace suite uses this to prove a failed refresh keeps the rows that
 // were already on screen instead of clearing the list.
@@ -142,7 +142,7 @@ const appSummary = ({compose: _compose, env: _env, ...summary}) => summary;
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, "http://fixture.invalid");
-    const record = { method: request.method, path: url.pathname, agent: url.searchParams.get("agent_id") };
+    const record = { method: request.method, path: url.pathname, agent: url.searchParams.get("agent_id"), refresh: url.searchParams.get("refresh") };
     requests.push(record);
     const gate = gates.get(url.pathname + url.search);
     if (gate) { gate.seen = true; await gate.promise; }
@@ -165,10 +165,25 @@ const server = createServer(async (request, response) => {
       let raw = "";
       for await (const chunk of request) raw += chunk;
       const body = raw ? JSON.parse(raw) : {};
+      if (url.pathname === "/api/compose/convert-run") {
+        const converted = convertDockerRunFixture(body.command);
+        if (converted.error) return json({ error: converted.error }, 422);
+        return json(converted);
+      }
       if (url.pathname === "/api/apps/preview") {
         composeState.previewCount += 1;
-        if (composeState.previewError || !body.compose?.includes("services:")) return json({error: composeState.previewError || "Compose YAML 无效，请检查服务配置。"}, 422);
-        return json({preview:{digest:"fixture-digest", items:composeState.risk ? [{kind:"privileged",target:"web"}] : []}});
+        if (composeState.previewError) return json({ error: composeState.previewError }, 422);
+        if (composeState.yamlError || !body.compose?.includes("services:")) {
+          const yamlErr = composeState.yamlError || { line: 1, column: 1, message: "Compose YAML 无效，请检查服务配置。" };
+          return json({ error: yamlErr.message || "Compose YAML 无效，请检查服务配置。", yaml_error: yamlErr }, 422);
+        }
+        const portConflicts = Array.isArray(composeState.portConflicts)
+          ? composeState.portConflicts
+          : detectPortConflictsFixture(body.compose, body.agent_id, body.id, apps);
+        const riskItems = composeState.risk
+          ? (Array.isArray(composeState.riskItems) ? composeState.riskItems : [{ kind: "privileged", target: "web" }])
+          : [];
+        return json({ preview: { digest: "fixture-digest", items: riskItems }, port_conflicts: portConflicts });
       }
       if (url.pathname === "/api/apps" || url.pathname === "/api/deploy-jobs") {
         composeState.saveCount += 1;
@@ -197,11 +212,27 @@ const server = createServer(async (request, response) => {
     if (url.pathname === "/api/apps") {
       if (suite === "compose" && composeState.listError) return json({error:"列表读取失败。"}, 500);
       if (suite === "workspace" && workspaceListError) return json({error:"列表读取失败。"}, 500);
-      return json({ apps: apps.filter((app) => app.agent_id === record.agent).map(appSummary) });
+      const list = record.agent ? apps.filter((app) => app.agent_id === record.agent) : apps;
+      return json({ apps: list.map(appSummary) });
     }
-    if (url.pathname === "/api/disk-cleanup") return json({ cleanup: { steps: [] } });
+    if (url.pathname === "/api/disk-cleanup") {
+      if (request.method === "GET") {
+        return json({ cleanup: { preview: true, empty: false, status: "success", images: "闲置镜像 120 MB", builder_cache: "构建缓存 80 MB", usage: makeDiskUsage() } });
+      }
+      return json({ cleanup: { accepted: true, status: "success", images_status: "success", builder_cache_status: "success", images: "已释放 120 MB", builder_cache: "已释放 80 MB" } });
+    }
+    if (suite === "experience" && request.method === "POST" && url.pathname === "/api/apps/preview") {
+      return json({ preview: { digest: "exp-preview", items: [] }, port_conflicts: [] });
+    }
     if (suite === "experience" && request.method === "POST" && url.pathname === "/api/apps/alpha/logs") {
       return json({ logs: "2026-12-05T07:30:00Z snapshot\nalpha | ready\n\x1b[2;30;47mANSI details\x1b[0m\n" });
+    }
+    if (suite === "workspace" && request.method === "POST" && /^\/api\/apps\/[^/]+\/logs$/.test(url.pathname)) {
+      let raw = "";
+      for await (const chunk of request) raw += chunk;
+      const body = raw ? JSON.parse(raw) : {};
+      record.service = body.service;
+      return json({ logs: `${body.service || "web"} | runtime log line\n` });
     }
     if (request.method === "POST" && url.pathname === "/api/apps/alpha/delete") {
       apps = apps.filter((app) => app.id !== "alpha");
@@ -707,7 +738,7 @@ try {
     for (const destination of ["create", "cancel-create", "list", "beta", "node-b", "compose"]) {
       await navigate("?agent_id=node-a"); await page.waitVisible('[data-id="alpha"]');
       await page.click('[data-id="alpha"] [data-action="detail"]'); await page.waitVisible("#app-detail");
-      const pending = hold("/api/apps?agent_id=node-a");
+      const pending = hold("/api/apps?agent_id=node-a&refresh=1");
       await page.click("#workspace-refresh"); await eventually(() => pending.seen, `held detail refresh for ${destination}`);
       if (destination === "compose") {
         await page.click('#detail-nav [data-section="compose"]');
@@ -722,7 +753,7 @@ try {
           if (destination === "cancel-create") await closeDraft();
         } else if (destination === "beta") {
           // A newer list refresh supplies the next application while the first stays held.
-          gates.delete("/api/apps?agent_id=node-a");
+          gates.delete("/api/apps?agent_id=node-a&refresh=1");
           await page.click("#workspace-refresh"); await page.waitVisible('[data-id="beta"]');
           await page.click('[data-id="beta"] [data-action="detail"]'); await page.waitVisible("#app-detail");
         } else if (destination === "node-b") {
@@ -942,8 +973,150 @@ try {
       apps = original;
     }
   });
+
+  await test("live container runtime, partial anomaly, probe-unavailable retry and service log jump", async () => {
+    const original = apps;
+    apps = [
+      makeApp("rt-degraded", "node-a", {
+        status: "部分异常",
+        runtime_probe: "ok",
+        runtime_summary: "1/2 服务运行中 · db 已退出 (137)",
+        services: ["web", "db"],
+        service_images: [
+          { name: "web", image: "nginx:1.27", tag: "1.27", runtime_state: "running", health: "healthy", runtime_text: "Up 2 hours (healthy)" },
+          { name: "db", image: "postgres:16", tag: "16", runtime_state: "exited", health: "unhealthy", runtime_text: "Exited (137) 2 minutes ago", exit_code: 137 },
+        ],
+      }),
+      makeApp("rt-unavailable", "node-a", {
+        status: "运行中",
+        runtime_probe: "unavailable",
+        runtime_error: "探测超时",
+        services: ["web"],
+        service_images: [{ name: "web", image: "nginx:1.27", tag: "1.27" }],
+      }),
+    ];
+    try {
+      await navigate("?agent_id=node-a");
+      await page.waitVisible('[data-id="rt-degraded"]');
+      const cardInfo = await page.evaluate(`(() => {
+        const card = document.querySelector('[data-id="rt-degraded"]');
+        const r = card.getBoundingClientRect();
+        return {
+          status: card.querySelector('[data-app-status]')?.textContent?.trim() || '',
+          runtime: card.querySelector('[data-app-runtime]')?.textContent?.trim() || '',
+          height: r.height,
+          rem: parseFloat(getComputedStyle(document.documentElement).fontSize),
+          probeBanner: document.querySelector('#runtime-probe-banner')?.hidden === false,
+          probeCopy: document.querySelector('#runtime-probe-copy')?.textContent || '',
+        };
+      })()`);
+      assert.equal(cardInfo.status, "部分异常");
+      assert.match(cardInfo.runtime, /db 已退出/);
+      assert.ok(cardInfo.height < cardInfo.rem * 16, `card height stays bounded: ${cardInfo.height}`);
+      assert.equal(cardInfo.probeBanner, true, "probe-unavailable banner is shown");
+      assert.match(cardInfo.probeCopy, /实时状态暂不可用.*探测超时/);
+
+      // Retry probe clears the banner once the node responds with ok.
+      apps[1] = { ...apps[1], runtime_probe: "ok", runtime_summary: "1/1 服务运行中", runtime_error: "" };
+      const refreshBefore = requests.filter((r) => r.path === "/api/apps" && r.refresh === "1").length;
+      await page.click("#runtime-probe-retry");
+      await eventually(() => requests.filter((r) => r.path === "/api/apps" && r.refresh === "1").length > refreshBefore, "retry issues ?refresh=1");
+      await page.waitVisible('[data-id="rt-degraded"]');
+      await eventually(() => page.evaluate(`document.querySelector('#runtime-probe-banner')?.hidden === true`), "retry probe hides banner");
+
+      // Overview renders per-service runtime/health badges and jumps directly to service logs.
+      await page.click('[data-id="rt-degraded"] [data-action="detail"]');
+      await page.waitVisible("#app-detail");
+      const svcInfo = await page.evaluate(`Array.from(document.querySelectorAll('#detail-overview .overview-service')).map((row) => ({
+        name: row.querySelector('strong')?.textContent?.trim(),
+        rt: row.querySelector('.service-runtime-badge')?.textContent?.trim(),
+        health: row.querySelector('.service-health-badge')?.textContent?.trim(),
+        text: row.querySelector('.service-runtime-text')?.textContent?.trim(),
+        hasLogJump: Boolean(row.querySelector('[data-action="service-logs"]')),
+      }))`);
+      assert.equal(svcInfo.length, 2);
+      assert.equal(svcInfo[0].name, "web");
+      assert.match(svcInfo[0].health, /健康/);
+      assert.equal(svcInfo[1].name, "db");
+      assert.match(svcInfo[1].rt, /退出/);
+      assert.match(svcInfo[1].health, /健康检查异常/);
+      assert.match(svcInfo[1].text, /137/);
+      assert.ok(svcInfo.every((s) => s.hasLogJump), "every service row provides a 查看日志 shortcut");
+
+      await page.click('#detail-overview [data-action="service-logs"][data-service="db"]');
+      await page.waitVisible("#logs-view");
+      await eventually(() => page.evaluate(`document.querySelector('#logs-service')?.value === 'db' && document.querySelector('#logs-view')?.textContent?.includes('db | runtime log line')`), "service log jump loads db logs");
+      await capture("runtime-degraded-detail", 1440);
+      await page.click("#detail-back");
+    } finally {
+      apps = original;
+    }
+  });
+
+  await test("all-nodes fleet view aggregates metrics, node badges, filters, detail return, and deploy/cleanup target selectors", async () => {
+    const original = apps;
+    apps = [makeApp("alpha", "node-a"), makeApp("bravo", "node-b")];
+    try {
+    await navigate("?agent_id=node-a");
+    await page.waitVisible('[data-id="alpha"]');
+    await page.selectAgent("__all__");
+    await page.waitVisible("#fleet-summary .ui-metric-grid");
+    await page.waitVisible('[data-id="alpha"]');
+    await page.waitVisible('[data-id="bravo"]');
+    assert.ok(requests.some((r) => r.path === "/api/apps" && r.agent === null), "fleet mode requests GET /api/apps without agent_id");
+    const fleet = await page.evaluate(`(() => ({
+      metrics: document.querySelectorAll('#fleet-summary .ui-metric').length,
+      alertText: document.querySelector('#fleet-summary .fleet-node-alert')?.textContent || '',
+      alphaNode: document.querySelector('[data-id="alpha"] .app-card-node')?.textContent?.trim() || '',
+      bravoNode: document.querySelector('[data-id="bravo"] .app-card-node')?.textContent?.trim() || '',
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    }))()`);
+    assert.equal(fleet.metrics, 4, "fleet summary shows 4 metric cards");
+    assert.match(fleet.alertText, /离线节点/, "fleet alert lists offline nodes");
+    assert.equal(fleet.alphaNode, "节点 A");
+    assert.equal(fleet.bravoNode, "节点 B");
+    assert.equal(fleet.overflow, false);
+    await capture("fleet-overview", 1440);
+
+    // Filter by node chip.
+    await page.click('.fleet-node-chip[data-node-filter="node-b"]');
+    assert.equal(await page.visible('[data-id="bravo"]'), true);
+    assert.equal(await page.visible('[data-id="alpha"]'), false);
+    await page.click('.fleet-node-chip[data-node-filter="all"]');
+    assert.equal(await page.visible('[data-id="alpha"]'), true);
+
+    // Entering detail and returning preserves fleet view.
+    await page.click('[data-id="bravo"] [data-action="detail"]');
+    await page.waitVisible("#app-detail");
+    assert.match(await page.evaluate(`document.querySelector('#detail-context').textContent`), /节点 B.*bravo/);
+    await page.click("#detail-back");
+    await page.waitVisible("#fleet-summary");
+    assert.equal(await page.evaluate(`document.querySelector('#agent-select').value`), "__all__");
+
+    // Deploy drawer shows target ready-node selector in fleet mode.
+    await page.click("#deploy-toggle");
+    await page.waitVisible("#create-form");
+    assert.equal(await page.visible("#create-agent-wrap"), true);
+    const deployTargets = await page.evaluate(`Array.from(document.querySelectorAll('#create-agent option:not([disabled])')).map((o) => o.value)`);
+    assert.deepEqual(deployTargets, ["node-a", "node-b"], "deploy target picker offers only online ready nodes");
+    assert.equal(await page.evaluate(`document.querySelector('#create-agent option[value="offline"]')?.disabled`), true, "offline node is disabled in deploy target picker");
+    await closeDraft();
+
+    // Disk Cleanup drawer offers target ready-node switcher in fleet mode.
+    await page.click("#disk-cleanup");
+    await page.waitVisible("#disk-cleanup-dialog");
+    assert.equal(await page.visible("#disk-cleanup-agent-wrap"), true);
+    await page.evaluate(`(() => { const sel = document.querySelector('#disk-cleanup-agent'); sel.value = 'node-b'; sel.dispatchEvent(new Event('change', {bubbles:true})); })()`);
+    await eventually(() => page.evaluate(`document.querySelector('#disk-cleanup-context')?.textContent?.includes('节点 B')`), "disk cleanup switches target node");
+    assert.ok(requests.some((r) => r.path === "/api/disk-cleanup" && r.agent === "node-b"));
+    await page.click("#disk-cleanup-cancel");
+    await eventually(async () => !(await page.visible("#disk-cleanup-dialog")), "disk cleanup closed");
+    } finally {
+      apps = original;
+    }
+  });
   } else if (suite === "compose") {
-    await runCompose({page, test, navigate, hold, requests, state:composeState, capture, eventually});
+    await runCompose({page, test, navigate, hold, requests, state:composeState, capture, eventually, outputDir:resolve(repo,"dist/docker-app-ui-validation/compose")});
   } else if (suite === "operations") {
     await runOperations({page, test, navigate, hold, requests, state:operationsState, capture, eventually});
   } else if (suite === "resources") {

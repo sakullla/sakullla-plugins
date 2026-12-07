@@ -127,19 +127,22 @@ or restoring its previous digest. Upgrade the Agent alongside this plugin for
 the scoped Compose pull, start, and inspection commands.
 
 The management page is a working console rather than a list beside an empty
-column. A sticky command bar carries the brand, the target-node picker with its
-live engine badge and refresh, the top-level **Backup Center** (`备份中心`)
-toggle, and the only primary deployment entry. The page
+column. A sticky command bar carries the brand, the target-node picker (with a
+cross-node **All Nodes** / `全部节点` option when two or more deployed nodes
+exist, live engine badge, and force refresh), the top-level **Backup Center**
+(`备份中心`) toggle, and the only primary deployment entry. The page
 sits on a calm solid canvas with hairline surfaces; status is carried by small
 dots and soft badges rather than colored panels. One toolbar row pairs a
-segmented status filter (all, running, updatable, stopped, each with its count;
-a non-zero update or stopped count is the only colored count) with search (the
-`/` shortcut focuses it). On phones the filter becomes a four-up counter above
-the search. The home page is the card list: a full-width card grid ordered so
-updates, stopped or failed apps, and in-progress publishes come before healthy
-ones, with those two groups labeled when both exist. A card shows the name,
-the status, published ports, up to two service images with their version state,
-and the configured HTTP hosts. Further services stay collapsed as a count.
+segmented status filter (all, running, updatable, stopped/anomalous, each with
+its count; a non-zero update or stopped count is the only colored count) with
+search (the `/` shortcut focuses it). On phones the filter becomes a four-up
+counter above the search. The home page is the card list: a full-width card grid
+ordered so updates, stopped or anomalous apps (`部分异常` / `异常`), and
+in-progress publishes come before healthy ones, with those two groups labeled
+when both exist. A card shows the name, live container status (with concise
+runtime summary when anomalous), node badge in fleet mode, published ports, up
+to two service images with their version state, and the configured HTTP hosts.
+Further services stay collapsed as a count.
 The card footer offers the everyday actions the API allows — open, start,
 update, restart, stop — then `详情`. Those controls stay secondary or ghost;
 the only filled primary on the list is `部署应用`. Arrow keys move between
@@ -165,18 +168,110 @@ most one filled primary action (opening the application); stop uses a secondary
 danger style and delete exists only in the closing danger zone. The overview
 pairs a compact fact strip (state, services, published ports, HTTP ingress) with
 service-image rows, the HTTP ingress entry, storage, the backup summary and run
-parameters. A service-image row is the only image-update entry: version policy
-and update live on each service row, the block header offers the image update
-and rollback for the application, and an update still passes the existing risk
-confirmation. Compose and workspace files use titled editor windows; logs use a
-dark terminal with a themed toolbar and keep their four-second polling, pause
-and copy/download controls. Image names and ingress domains can be copied from
+parameters. Each service row displays live container runtime state, health
+badge, status/exit summary, version policy/update controls, and a direct
+`查看日志` button that opens the logs tab for that service. The block header
+offers the image update and rollback for the application, and high-risk updates
+pass the structured risk confirmation dialog (`#risk-confirm-dialog`). Compose
+and workspace files use titled editor windows with shared `ui-kit` switches,
+segmented controls, and input groups; logs use a dark terminal with a themed
+diagnostics toolbar and keep their four-second snapshot polling, pause, and
+copy/download controls. Image names and ingress domains can be copied from
 the overview and ingress sections. Below 1280px the inventory and work area
 become a single pane: opening an application hides the inventory, the back
 control restores it together with the selected row and focus, and controls keep
 a 44px target without horizontal overflow. Operation feedback floats above the
 page rather than pushing it: a status toast appears and disappears without
 reflowing the content and without intercepting a click.
+
+### Live Container Runtime & Service Health Observation
+
+The Agent execution face exposes a `runtime-status` compose action that runs the
+allowlisted `docker compose ps --all --format=json <service>` per service with
+bounded concurrency (up to 4 services in parallel), parsing container `State`,
+`Health`, `Status`, and `ExitCode` without exposing environment variables. The
+control plane caches snapshots per application for 15 seconds (invalidated on
+write operations and bypassed via `?refresh=1` or the refresh/retry controls)
+and projects `runtime_state`, `health`, `runtime_text`, and `exit_code` onto
+each service row along with application-level `runtime_probe`,
+`runtime_summary`, `runtime_error`, and accurate status (`运行中`, `部分异常`,
+`异常`, `已停止`, `发布中`). When a node is offline or probing fails, the UI
+never fabricates a healthy running status; it displays an explicit
+probe-unavailable banner (`实时状态暂不可用（显示上次已知状态）`) with a retry
+button.
+
+### Compose & `.env` Authoring
+
+- **`docker run` Converter (`POST /api/compose/convert-run`)**: Inside the
+  Deploy drawer, operators can paste single- or multi-line `docker run`
+  commands (including `\` continuations, `sudo`, and `docker container run`) to
+  generate normalized `compose.yaml` and `.env`. Sensitive keys (`PASSWORD`,
+  `SECRET`, `TOKEN`, `KEY`, etc.) are extracted into `.env` and referenced as
+  `${VAR}` in `compose.yaml`; valid `--name` values auto-fill an empty
+  application ID; unrecognized flags are listed as warnings without leaking
+  secret values; conversion errors preserve existing editor content.
+- **Dual-Mode `.env` Editor & `${VAR}` Analysis**: Both the Deploy drawer and
+  the detail Compose tab switch losslessly between **Raw Text (`原始文本`)** and
+  **Key-Value Table (`键值表格`)** via `.ui-segmented`, preserving comments and
+  non-standard lines. Sensitive keys default to masked password inputs with
+  per-row visibility toggles (`.ui-input-group__btn`). Compose `${VAR}`,
+  `${VAR:-default}`, and `${VAR:?msg}` references are analyzed in real time and
+  missing variables can be appended with one click (`补齐缺失变量`).
+- **Pre-Flight Diagnostics, Diff & Risk Review**: `POST /api/apps/preview`
+  reports YAML syntax errors (with line/column locator) and same-node host port
+  conflicts (advisory warning, non-blocking) before submit. Saving edits to an
+  existing application opens `#compose-diff-dialog` with line diffs for
+  `compose.yaml` and redacted `.env` diffs. Privileged containers, host bind
+  mounts, and added capabilities are reviewed in grouped cards inside
+  `#risk-confirm-dialog`.
+- **Offline Templates, Clone & Import/Export**: Built-in offline starter
+  templates are organized by category (`常用`, `Web`, `媒体与文件`,
+  `数据库与缓存`, `实用工具`) and insert freely editable YAML. Applications can
+  be cloned to the current or another online ready node (enforcing a distinct
+  application ID), exported as `compose.yaml` / `.env`, or populated by
+  importing local UTF-8 files within `MaxConfigBytes`.
+
+### Logs Diagnostics Console
+
+- **All-Services Merged View**: Multi-service applications include **All
+  Services (`全部服务`)** (`service: "__all__"`) at the top of the service
+  selector, displaying merged stack logs with colored service-prefix badges;
+  single-service applications remain concise.
+- **Search, Regex & Level Filters**: The diagnostics bar pairs a `.ui-input-group`
+  keyword/regex search input (with match count, previous/next jump, matches-only
+  filter, and graceful invalid-regex feedback) with a `.ui-segmented` level
+  filter (`全部`, `错误`, `警告` with live counts).
+- **Reading Controls & 512 KiB Budget**: Supports line-wrap toggle, fullscreen
+  expansion (`Escape` exits fullscreen only), and preserves active search,
+  level filter, wrap preference, and scroll position across 4-second snapshot
+  refreshes. When Agent log output exceeds the 512 KiB line-aligned tail
+  budget, `logs_truncated` displays a clear tail-fragment notice. When filters
+  are active, copy and download explicitly distinguish filtered output from the
+  full plain-text snapshot without leaking ANSI escape codes.
+
+### Fleet View, Batch Operations & Visual Disk Cleanup
+
+- **Cross-Node `全部节点` Fleet View**: Selecting `全部节点` (`__all__`) fetches
+  `GET api/apps` across deployed nodes, renders a `.ui-metric-grid` node and
+  application summary with offline/unready node alerts and node filter chips,
+  tags each card with its node badge, preserves fleet return after visiting
+  detail views, and exposes target online-ready node selectors in Deploy and
+  Disk Cleanup drawers.
+- **Multi-Select Batch Lifecycle & Safe Batch Update**: Explicit batch mode
+  (`批量操作`) adds card checkboxes, select-all/clear controls, and confirmed
+  batch start, restart, and stop with non-blocking per-app result summaries
+  (`#batch-result`). When updatable applications exist, **Safe Batch Update**
+  (`#batch-update-dialog`) separates non-major, non-risk online candidates from
+  skipped major-version, high-risk, or offline applications and executes
+  selected candidates via asynchronous update polling.
+- **4-Category Visual Disk Cleanup Drawer**: `parseSystemDf` parses all four
+  `docker system df` categories (`Images`, `Containers`, `Local Volumes`,
+  `Build Cache`) into `DiskCleanupReport.Usage` while keeping the allowlisted
+  `docker system df`, `docker image prune -f`, and
+  `docker builder prune -f --keep-storage 2GB` commands unchanged. The
+  `#disk-cleanup-dialog` drawer displays four `.ui-metric` cards, clarifies the
+  safe cleanup scope versus read-only containers and volumes, and presents
+  structured per-step cleanup results.
 
 Every capability from the earlier layout stays reachable: node selection and
 engine state in the command bar, the top-level Backup Center for global S3
@@ -278,13 +373,15 @@ node testing/ui/capture.mjs --plugin docker-app --theme light,dark --size 1440,7
 node testing/ui/capture.mjs --plugin docker-app --theme host --size 1440,768,390 --out dist/ui-capture-host
 ```
 
-Its ten scenes cover the inventory, the deployment drawer, the Backup Center
-snapshots view, the Backup Center S3 repositories view, the detail overview,
-Compose, workspace files, logs, HTTP ingress and app backups. Each scene
-waits for an anchor of the current interface (the segmented status filter with
-its active segment, the overview fact strip, the section panels) before the capture, so a page
-that fails to render records a failing gallery entry instead of a stale image,
-and the requested theme must match the page root or the run fails.
+Its twelve scenes cover the inventory, the cross-node fleet overview, the visual
+disk cleanup drawer, the deployment drawer, the Backup Center snapshots view,
+the Backup Center S3 repositories view, the detail overview, Compose, workspace
+files, logs, HTTP ingress and app backups. Each scene waits for an anchor of
+the current interface (the segmented status filter with its active segment,
+fleet metrics, disk usage metrics, the overview fact strip, the section panels)
+before the capture, so a page that fails to render records a failing gallery
+entry instead of a stale image, and the requested theme must match the page
+root or the run fails.
 
 Theme resolution is owned by the shared kit. The page declares host theme mode,
 so it reads the host's `theme` preference (`localStorage.theme`) before the

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-export async function runCompose({ page, test, navigate, hold, requests, state, capture, eventually }) {
+export async function runCompose({ page, test, navigate, hold, requests, state, capture, eventually, outputDir }) {
   const yaml = 'services:\n  web:\n    image: nginx:1.27\n';
   const draftYAML = 'services:\n  draft:\n    image: nginx:1.28\n';
   const value = (selector) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).value`);
@@ -14,7 +16,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await page.send("Input.insertText", { text: content });
   };
   const reset = async () => {
-    Object.assign(state, { previewError:"", saveError:"", listError:false, detailError:false, risk:false, fileError:false, fileListError:false });
+    Object.assign(state, { previewError:"", saveError:"", listError:false, detailError:false, risk:false, riskItems:null, yamlError:null, portConflicts:null, fileError:false, fileListError:false });
     await navigate("?agent_id=node-a"); await page.waitVisible('[data-id="alpha"]');
   };
   const create = async () => { await page.click("#deploy-toggle"); await page.waitVisible("#create-form"); };
@@ -26,6 +28,18 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await page.waitVisible("#confirm-dialog");
     await page.click(ok ? "#confirm-ok" : "#confirm-cancel");
     await eventually(async () => !(await page.visible("#confirm-dialog")), "confirmation closed");
+    await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+  };
+  const confirmRisk = async (ok) => {
+    await page.waitVisible("#risk-confirm-dialog");
+    await page.click(ok ? "#risk-confirm-ok" : "#risk-confirm-cancel");
+    await eventually(async () => !(await page.visible("#risk-confirm-dialog")), "risk confirmation closed");
+    await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+  };
+  const confirmDiff = async (ok) => {
+    await page.waitVisible("#compose-diff-dialog");
+    await page.click(ok ? "#compose-diff-confirm" : "#compose-diff-cancel");
+    await eventually(async () => !(await page.visible("#compose-diff-dialog")), "diff confirmation closed");
     await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
   };
   const closeDeployProgress = async () => {
@@ -156,13 +170,13 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     assert.equal(await page.evaluate(`document.querySelector('.agent-search-select__trigger').disabled`), true);
     // Enter in the disabled form cannot submit a second request.
     await page.key("Enter");
-    pending.release(); await page.waitVisible("#confirm-dialog");
-    await confirm(false);
+    pending.release(); await page.waitVisible("#risk-confirm-dialog");
+    await confirmRisk(false);
     assert.equal(state.saveCount, saves);
     assert.equal(await value('#create-form textarea[name="env"]'), "FIXTURE_VALUE=memory-only-marker");
-    await page.click("#create-submit"); await page.waitVisible("#confirm-dialog");
+    await page.click("#create-submit"); await page.waitVisible("#risk-confirm-dialog");
     state.listError = true;
-    await confirm(true);
+    await confirmRisk(true);
     await eventually(() => page.evaluate(`document.querySelector('#app-status').dataset.state === 'partial'`), "success with refresh failure");
     await closeDeployProgress();
     assert.equal(state.saveCount, saves + 1);
@@ -209,6 +223,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await detail();
     await fill('#compose-form textarea[name="compose"]', draftYAML);
     await page.key("s", {ctrl:true});
+    await confirmDiff(true);
     await formState("#compose-form", "succeeded");
     await closeDeployProgress();
     assert.equal(state.lastSave.compose, draftYAML);
@@ -219,12 +234,12 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await fill('#compose-form textarea[name="compose"]', draftYAML);
     await fill('#compose-form textarea[name="env"]', "FIXTURE_VALUE=compose-memory-marker");
     state.saveError = "保存失败，请检查配置。";
-    await page.click("#compose-submit"); await formState("#compose-form", "failed");
+    await page.click("#compose-submit"); await confirmDiff(true); await formState("#compose-form", "failed");
     await closeDeployProgress();
     assert.equal(await value('#compose-form textarea[name="env"]'), "FIXTURE_VALUE=compose-memory-marker");
     state.saveError = ""; state.listError = true;
     const saves = state.saveCount;
-    await page.click("#compose-submit"); await formState("#compose-form", "partial");
+    await page.click("#compose-submit"); await confirmDiff(true); await formState("#compose-form", "partial");
     await closeDeployProgress();
     assert.equal(state.saveCount, saves + 1);
     assert.equal(await value('#compose-form textarea[name="env"]'), "FIXTURE_VALUE=compose-memory-marker");
@@ -232,7 +247,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     state.listError = false;
     await page.click("#workspace-refresh"); await page.waitVisible("#compose-form");
     await fill('#compose-form textarea[name="env"]', "");
-    await page.click("#compose-submit"); await eventually(() => state.saveCount === saves + 2, "second save with blank env");
+    await page.click("#compose-submit"); await confirmDiff(true); await eventually(() => state.saveCount === saves + 2, "second save with blank env");
     assert.equal(state.lastSave.env, "", "blank env is forwarded for server-side reuse");
     await eventually(() => page.evaluate(`document.querySelector('#app-status').dataset.state === 'succeeded'`), "save success feedback");
     await closeDeployProgress();
@@ -242,7 +257,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
   });
 
   await test("edits made during list or detail refresh keep their values and dirty baseline", async () => {
-    for (const [path, failure] of [["/api/apps?agent_id=node-a", false], ["/api/apps/alpha", false], ["/api/apps/alpha", true]]) {
+    for (const [path, failure] of [["/api/apps?agent_id=node-a&refresh=1", false], ["/api/apps/alpha?refresh=1", false], ["/api/apps/alpha?refresh=1", true]]) {
       await reset(); await detail();
       const pending = hold(path);
       await page.click("#workspace-refresh"); await eventually(() => pending.seen, `held refresh ${path}`);
@@ -250,7 +265,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
       const env = "FIXTURE_REFRESH=retain-in-memory";
       await fill('#compose-form textarea[name="compose"]', fresh);
       await fill('#compose-form textarea[name="env"]', env);
-      await page.click('#compose-form input[name="auto_update"]');
+      await page.click('#compose-form label.ui-switch');
       const enabled = await page.evaluate(`document.querySelector('#compose-form input[name="auto_update"]').checked`);
       const saves = state.saveCount;
       state.detailError = failure;
@@ -284,12 +299,12 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
 
   await test("older reads cannot invalidate a pending Compose save or confirmation", async () => {
     for (const [oldPath, phase, outcome] of [
-      ["/api/apps?agent_id=node-a", "save", "success"],
-      ["/api/apps/alpha", "save", "success"],
-      ["/api/apps?agent_id=node-a", "preview", "success"],
-      ["/api/apps/alpha", "confirmation", "success"],
-      ["/api/apps?agent_id=node-a", "confirmation", "cancel"],
-      ["/api/apps/alpha", "save", "failure"],
+      ["/api/apps?agent_id=node-a&refresh=1", "save", "success"],
+      ["/api/apps/alpha?refresh=1", "save", "success"],
+      ["/api/apps?agent_id=node-a&refresh=1", "preview", "success"],
+      ["/api/apps/alpha?refresh=1", "confirmation", "success"],
+      ["/api/apps?agent_id=node-a&refresh=1", "confirmation", "cancel"],
+      ["/api/apps/alpha?refresh=1", "save", "failure"],
     ]) {
       await reset(); await detail();
       const oldRead = hold(oldPath);
@@ -303,12 +318,21 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
       state.risk = phase === "confirmation";
       state.saveError = outcome === "failure" ? "保存失败，请稍后重试。" : "";
       await page.click("#compose-submit");
-      if (phase === "preview") await eventually(() => preview.seen, "save preview held");
-      else if (phase === "confirmation") await page.waitVisible("#confirm-dialog");
-      else await eventually(() => write.seen, "save response held");
-      oldRead.release(); await delay(150);
-      if (preview) preview.release();
-      if (phase === "confirmation") await confirm(outcome !== "cancel");
+      if (phase === "preview") {
+        await eventually(() => preview.seen, "save preview held");
+        oldRead.release(); await delay(150);
+        preview.release();
+        await confirmDiff(true);
+      } else if (phase === "confirmation") {
+        await confirmDiff(true);
+        await page.waitVisible("#risk-confirm-dialog");
+        oldRead.release(); await delay(150);
+        await confirmRisk(outcome !== "cancel");
+      } else {
+        await confirmDiff(true);
+        await eventually(() => write.seen, "save response held");
+        oldRead.release(); await delay(150);
+      }
       if (outcome !== "cancel") await eventually(() => write.seen, "one save request reached server");
       write.release();
       await eventually(() => page.evaluate(`document.querySelector('#compose-submit').disabled === false`), "save controls restored");
@@ -329,7 +353,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
 
   await test("deployment and file saves also supersede older workspace reads", async () => {
     await reset(); await detail();
-    const oldList = hold("/api/apps?agent_id=node-a");
+    const oldList = hold("/api/apps?agent_id=node-a&refresh=1");
     await page.click("#workspace-refresh"); await eventually(() => oldList.seen, "old list held before deployment");
     await page.click("#detail-back");
     await create();
@@ -352,7 +376,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await reset(); await detail();
     await page.click('#detail-nav [data-section="files"]'); await page.waitVisible('[data-path="config.txt"]');
     await page.click('[data-path="config.txt"] .files-name'); await page.waitVisible("#files-editor");
-    const oldDetail = hold("/api/apps/alpha");
+    const oldDetail = hold("/api/apps/alpha?refresh=1");
     await page.click("#workspace-refresh"); await eventually(() => oldDetail.seen, "old detail held before file save");
     await fill("#files-editor textarea", "file saved during refresh\n");
     const writes = requests.filter((request) => request.action === "write").length;
@@ -390,5 +414,173 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await page.click("#detail-back"); await page.waitVisible("#app-list");
     assert.equal(await page.visible("#confirm-dialog"), false);
     assert.equal(requests.filter((r) => /install|configure$/.test(r.path)).length, 0);
+  });
+
+  await test("docker run converter extracts secrets to .env, auto-fills app id, warns on unknown flags and preserves edits on error", async () => {
+    await reset(); await create();
+    await fill('#create-form textarea[name="compose"]', draftYAML);
+    await page.click("#docker-run-summary");
+    await page.waitVisible("#docker-run-input");
+    // Error preserves existing Compose editor contents.
+    await fill("#docker-run-input", 'docker run --name "unclosed nginx:1.27');
+    await page.click("#docker-run-convert");
+    await page.waitVisible("#docker-run-error");
+    assert.match(await text("#docker-run-error"), /引号/);
+    assert.equal(await value('#create-form textarea[name="compose"]'), draftYAML, "existing Compose draft survives conversion error");
+
+    // Multi-line sudo docker run with sensitive env and unknown flag.
+    const cmd = [
+      "sudo docker container run -d \\",
+      "  --name demo-run \\",
+      "  -p 8089:80 \\",
+      "  -v ./data:/data \\",
+      "  -e DB_PASSWORD=super-secret-value \\",
+      "  -e APP_MODE=prod \\",
+      "  --restart unless-stopped \\",
+      "  --custom-unknown=foo \\",
+      "  nginx:1.27",
+    ].join("\n");
+    await fill("#docker-run-input", cmd);
+    await page.click("#docker-run-convert");
+    await eventually(async () => (await value('#create-form input[name="id"]')) === "demo-run", "app_id auto-filled from --name");
+    const convertedCompose = await value('#create-form textarea[name="compose"]');
+    const convertedEnv = await value('#create-form textarea[name="env"]');
+    assert.match(convertedCompose, /nginx:1\.27/);
+    assert.match(convertedCompose, /\$\{DB_PASSWORD\}/, "sensitive variable referenced in compose");
+    assert.equal(convertedCompose.includes("super-secret-value"), false, "secret value never stays in compose");
+    assert.match(convertedEnv, /DB_PASSWORD=super-secret-value/, "sensitive variable extracted to .env");
+    await page.waitVisible("#docker-run-warnings");
+    const warningsText = await text("#docker-run-warnings");
+    assert.match(warningsText, /--custom-unknown/);
+    assert.equal(warningsText.includes("super-secret-value"), false, "warnings never leak secret values");
+    await page.click("#create-cancel"); await confirm(true);
+  });
+
+  await test("dual-mode .env KV editor masks secrets, preserves comments, and autofills missing Compose variables", async () => {
+    await reset(); await detail();
+    await fill('#compose-form textarea[name="compose"]', 'services:\n  web:\n    image: nginx:1.27\n    environment:\n      DB_PASSWORD: ${DB_PASSWORD:?missing}\n      API_TOKEN: ${API_TOKEN:?need token}\n      MODE: ${APP_MODE:-prod}\n');
+    await fill('#compose-form textarea[name="env"]', "# Keep this comment\nDB_PASSWORD=top-secret\n");
+    // Switch to KV table mode.
+    await page.click('[data-env-mode-group="compose"] [data-env-mode="kv"]');
+    await page.waitVisible('[data-env-editor="compose"] .env-kv-row');
+    assert.match(await text('[data-env-editor="compose"] [data-env-preserved]'), /无损保留 1 行/);
+    const pwdInputSel = '[data-env-editor="compose"] .env-kv-row[data-env-key="DB_PASSWORD"] .env-kv-value-wrap input';
+    const pwdToggleSel = '[data-env-editor="compose"] .env-kv-row[data-env-key="DB_PASSWORD"] [data-ui-password-toggle]';
+    assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(pwdInputSel)}).type`), "password", "sensitive env key defaults to masked password input");
+    await page.click(pwdToggleSel);
+    assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(pwdInputSel)}).type`), "text", "reveal button shows sensitive value");
+    await page.click(pwdToggleSel);
+    assert.equal(await page.evaluate(`document.querySelector(${JSON.stringify(pwdInputSel)}).type`), "password", "second toggle re-masks sensitive value");
+
+    // Variable strip shows defined, defaulted, and missing_required, and autofills API_TOKEN.
+    await page.waitVisible("#compose-env-vars");
+    const varsSummary = await text("#compose-env-vars");
+    assert.match(varsSummary, /已定义 1/);
+    assert.match(varsSummary, /默认值 1/);
+    assert.match(varsSummary, /缺失必填 1/);
+    assert.ok(await page.visible('#compose-env-vars .env-var-chip[data-var-name="API_TOKEN"][data-status="missing_required"]'));
+    await page.click('[data-env-autofill="compose"]');
+    await page.waitVisible('[data-env-editor="compose"] .env-kv-row[data-env-key="API_TOKEN"]');
+    // Switching back to raw mode keeps comment + autofilled key losslessly.
+    await page.click('[data-env-mode-group="compose"] [data-env-mode="raw"]');
+    const rawEnv = await value('#compose-form textarea[name="env"]');
+    assert.match(rawEnv, /# Keep this comment/);
+    assert.match(rawEnv, /DB_PASSWORD=top-secret/);
+    assert.match(rawEnv, /API_TOKEN=/);
+  });
+
+  await test("pre-flight diagnostics, Compose diff secret redaction, and structured risk confirm dialog", async () => {
+    await reset(); await detail();
+    // 1) YAML syntax error pre-flight with line number.
+    state.yamlError = { line: 4, column: 5, message: "mapping values are not allowed in this context" };
+    await fill('#compose-form textarea[name="compose"]', "services:\n  web:\n    image: nginx:1.27\n    bad: : yaml\n");
+    await page.waitVisible('#compose-preflight .preflight-alert[data-kind="yaml-error"]');
+    assert.match(await text('#compose-preflight .preflight-alert[data-kind="yaml-error"]'), /第 4 行/);
+
+    // 2) Same-node port conflict pre-flight (port 8080 conflicts with beta on node-a) without blocking submit.
+    state.yamlError = null;
+    await fill('#compose-form textarea[name="compose"]', 'services:\n  web:\n    image: nginx:1.28\n    ports:\n      - "8080:80"\n');
+    await fill('#compose-form textarea[name="env"]', "DB_PASSWORD=redact-me-value\nPUBLIC_HOST=alpha.test\n");
+    await page.waitVisible('#compose-preflight .preflight-alert[data-kind="port-conflict"]');
+    assert.match(await text('#compose-preflight .preflight-alert[data-kind="port-conflict"]'), /8080.*beta/);
+
+    // 3) Submit opens #compose-diff-dialog with redacted .env secrets; cancel keeps edits.
+    state.risk = true;
+    state.riskItems = [
+      { kind: "privileged", target: "web" },
+      { kind: "host-mount", target: "/etc/ssl:/etc/ssl" },
+    ];
+    await page.click("#compose-submit");
+    await page.waitVisible("#compose-diff-dialog");
+    const diffText = await text("#compose-diff-content");
+    assert.match(diffText, /compose\.yaml/);
+    assert.match(diffText, /nginx:1\.28/);
+    assert.match(diffText, /DB_PASSWORD=/);
+    assert.equal(diffText.includes("redact-me-value"), false, "sensitive .env value must be masked in diff preview");
+    await capture("compose-diff", 1440);
+    await confirmDiff(false);
+    assert.equal(await value('#compose-form textarea[name="env"]'), "DB_PASSWORD=redact-me-value\nPUBLIC_HOST=alpha.test\n");
+
+    // 4) Confirm diff -> structured #risk-confirm-dialog groups privileged & host-mount -> confirm deploys.
+    const saves = state.saveCount;
+    await page.click("#compose-submit");
+    await confirmDiff(true);
+    await page.waitVisible("#risk-confirm-dialog");
+    assert.ok(await page.visible('#risk-confirm-groups .risk-group[data-kind="privileged"]'));
+    assert.ok(await page.visible('#risk-confirm-groups .risk-group[data-kind="host-mount"]'));
+    await capture("risk-confirm-structured", 1440);
+    await confirmRisk(true);
+    await eventually(() => state.saveCount === saves + 1, "confirmed risk deployment saved");
+    await closeDeployProgress();
+  });
+
+  await test("categorized offline templates, app clone to target node, local file import and export", async () => {
+    await reset(); await create();
+    // Categorized offline templates retain classic IDs and offer extra offline categories.
+    await page.click('#create-template-categories [data-template-category="data"]');
+    const dataCount = await page.evaluate(`document.querySelectorAll('#create-template-list [data-template]').length`);
+    assert.ok(dataCount >= 1, "database/cache category renders offline starter templates");
+    await page.click('#create-template-categories [data-template-category="all"]');
+    for (const id of ["site", "media", "files", "blank"]) {
+      assert.ok(await page.visible(`#create-template-list [data-template="${id}"]`), `classic template ${id} stays available`);
+    }
+    // Verify .ui-switch is used for auto_update.
+    assert.ok(await page.evaluate(`Boolean(document.querySelector('#create-form label.ui-switch input.ui-switch__input[name="auto_update"]'))`), "auto_update uses .ui-switch");
+
+    // Local file import populates compose.yaml via hidden file input.
+    if (outputDir) {
+      await mkdir(outputDir, { recursive: true });
+      const importPath = join(outputDir, "imported-compose.yaml");
+      await writeFile(importPath, "services:\n  imported:\n    image: caddy:2\n");
+      const root = await page.send("DOM.getDocument", {});
+      const input = await page.send("DOM.querySelector", { nodeId: root.root.nodeId, selector: "#create-import-compose-input" });
+      await page.send("DOM.setFileInputFiles", { nodeId: input.nodeId, files: [importPath] });
+      await eventually(async () => (await value('#create-form textarea[name="compose"]')).includes("caddy:2"), "local YAML file imported");
+    }
+    await page.click("#create-cancel"); await confirm(true);
+
+    // Clone app from detail Compose tab onto node-b, rejecting duplicate ID.
+    await detail();
+    // Export buttons trigger without error.
+    await page.click("#compose-export-yaml");
+    await page.click("#compose-clone-app");
+    await page.waitVisible("#create-form");
+    assert.match(await text("#app-create-title"), /克隆应用.*alpha/);
+    assert.equal(await page.visible("#create-agent-wrap"), true, "clone drawer shows target node picker");
+    await fill('#create-form input[name="id"]', "alpha");
+    await page.click("#create-submit");
+    await formState("#create-form", "failed");
+    assert.match(await text("#create-feedback"), /不同的新应用 ID/);
+
+    await fill('#create-form input[name="id"]', "alpha-clone");
+    await page.evaluate(`(() => { const sel = document.querySelector('#create-agent'); sel.value = 'node-b'; sel.dispatchEvent(new Event('change', {bubbles:true})); })()`);
+    // Switching target node re-runs pre-flight for node-b (updating same-node conflict check to bravo).
+    await eventually(() => text("#create-preflight").then((t) => t.includes("bravo")), "node-b pre-flight updates port conflict to bravo");
+    const saves = state.saveCount;
+    await page.click("#create-submit");
+    await eventually(() => state.saveCount === saves + 1, "cloned app deployed");
+    await closeDeployProgress();
+    assert.equal(state.lastSave.id, "alpha-clone");
+    assert.equal(state.lastSave.agent_id, "node-b");
   });
 }

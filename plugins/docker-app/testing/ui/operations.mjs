@@ -28,6 +28,22 @@ export async function runOperations({page,test,navigate,hold,state,capture,event
   const update = () => page.click('#detail-overview [data-action="update"]');
   const policy = () => page.click('#detail-overview [data-action="service-policy"][data-service="web"]');
   const cancelEsc = async (id = "confirm") => { await dialog(id); await page.key("Escape"); await eventually(async () => !(await page.visible(`#${id}-dialog`)), "Escape closes dialog"); await idle(); };
+  const closeRisk = async (ok) => {
+    await page.waitVisible("#risk-confirm-dialog");
+    await page.click(ok ? "#risk-confirm-ok" : "#risk-confirm-cancel");
+    await eventually(async () => !(await page.visible("#risk-confirm-dialog")), "risk dialog closed");
+    await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+  };
+  const waitCleanupLoaded = () => eventually(
+    () => page.evaluate(`document.querySelector('#disk-cleanup-dialog')?.open && document.querySelector('#disk-cleanup-loading')?.hidden === true`),
+    "disk cleanup preview loaded",
+  );
+  const closeCleanup = async (via = "cancel") => {
+    if (via === "escape") await page.key("Escape");
+    else await page.click(via === "close" ? "#disk-cleanup-close" : "#disk-cleanup-cancel");
+    await eventually(async () => !(await page.visible("#disk-cleanup-dialog")), "disk cleanup dialog closed");
+    await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+  };
 
   await test("view and refresh never update images; lifecycle follows actual actions", async () => {
     await reset(); await page.click("#workspace-refresh");
@@ -170,15 +186,15 @@ export async function runOperations({page,test,navigate,hold,state,capture,event
 
   await test("changed server risk digests require fresh confirmation and cancellation applies nothing", async () => {
     await reset(); state.riskDigests = ["risk-a","risk-b"];
-    await update(); await close(true,"update"); await dialog();
-    assert.match(await text("#confirm-body"),/节点.*节点 A.*应用 alpha/);
-    assert.match(await text("#confirm-body"),/fixture-risk-a/);
-    await close(true); await dialog(); assert.match(await text("#confirm-body"),/fixture-risk-b/);
-    await capture("risk-confirm",375); await close(false); await idle();
+    await update(); await close(true,"update"); await page.waitVisible("#risk-confirm-dialog");
+    assert.match(await text("#risk-confirm-context"),/节点.*节点 A.*应用 alpha/);
+    assert.match(await text("#risk-confirm-groups"),/fixture-risk-a/);
+    await closeRisk(true); await page.waitVisible("#risk-confirm-dialog"); assert.match(await text("#risk-confirm-groups"),/fixture-risk-b/);
+    await capture("risk-confirm",375); await closeRisk(false); await idle();
     assert.equal(state.applied.length,0);
     assert.deepEqual(state.calls.map((call) => call.body.confirm),[undefined,"risk-a"]);
     state.riskDigests = ["risk-a","risk-b"];
-    await update(); await close(true,"update"); await close(true); await close(true); await status("succeeded"); await idle();
+    await update(); await close(true,"update"); await closeRisk(true); await closeRisk(true); await status("succeeded"); await idle();
     assert.equal(state.applied.length,1);
     assert.equal(state.applied[0].body.confirm,"risk-b");
   });
@@ -225,17 +241,37 @@ export async function runOperations({page,test,navigate,hold,state,capture,event
     }
   });
 
-  await test("cleanup preview, empty state and repeated cancellations never submit", async () => {
+  await test("cleanup preview, 4-category metrics, empty state and repeated cancellations never submit", async () => {
     await reset(); await page.click("#detail-back");
-    for (const mode of ["empty","cancel","escape","cancel"]) {
+    for (const mode of ["empty","cancel","escape","close"]) {
       state.cleanupPreview.empty = mode === "empty";
-      await page.click("#disk-cleanup"); await dialog();
-      assert.match(await text("#confirm-title"),/节点 A/);
-      if (mode === "empty") assert.equal(await page.visible("#confirm-ok"),false);
-      if (mode === "escape") await cancelEsc(); else await close(false);
+      await page.click("#disk-cleanup"); await waitCleanupLoaded();
+      assert.match(await text("#disk-cleanup-context"),/节点 A/);
+      const categories = await page.evaluate(`Array.from(document.querySelectorAll('#disk-cleanup-metrics .ui-metric')).map((card) => ({cat: card.dataset.category, label: card.querySelector('.ui-metric__label')?.textContent?.trim(), value: card.querySelector('.ui-metric__value')?.textContent?.trim()}))`);
+      assert.deepEqual(categories.map((c) => c.cat), ["images", "build_cache", "containers", "local_volumes"], "disk cleanup drawer shows all 4 df categories");
+      assert.equal(categories[0].value, "1.4GB");
+      assert.equal(categories[2].value, "48MB");
+      assert.equal(categories[3].value, "2.1GB");
+      const scopeCopy = await text("#disk-cleanup-scope");
+      assert.match(scopeCopy, /闲置镜像/);
+      assert.match(scopeCopy, /构建缓存/);
+      assert.match(scopeCopy, /容器与本地数据卷不受影响/);
+      assert.doesNotMatch(scopeCopy, /keep-storage|dangling|SIZE |RECLAIMABLE /);
+      if (mode === "empty") {
+        assert.equal(await page.visible("#disk-cleanup-confirm"), false);
+        assert.equal(await page.visible("#disk-cleanup-empty"), true);
+      } else {
+        assert.equal(await page.visible("#disk-cleanup-confirm"), true);
+      }
+      await closeCleanup(mode === "empty" ? "cancel" : mode);
       await idle(); assert.equal(state.calls.length,0);
     }
-    state.previewError = true; await page.click("#disk-cleanup"); await status("failed"); await idle();
+    state.previewError = true;
+    await page.click("#disk-cleanup"); await waitCleanupLoaded();
+    assert.equal(await page.visible("#disk-cleanup-error"), true);
+    assert.match(await text("#disk-cleanup-error"), /无法读取磁盘占用/);
+    assert.equal(await page.visible("#disk-cleanup-confirm"), false);
+    await closeCleanup("cancel"); await idle();
     assert.equal(state.calls.length,0);
   });
 
@@ -249,19 +285,22 @@ export async function runOperations({page,test,navigate,hold,state,capture,event
         images:"Deleted Images:\nuntagged: sha256:573fcdfd9eba\ndeleted: sha256:573fcdfd9eba\nTotal reclaimed space: 12MB\n",
         builder_cache:"Flag --keep-storage has been deprecated, keep-storage flag has been changed to reserved-space Total: 0B",
       });
-      await page.click("#disk-cleanup"); await dialog();
+      await page.click("#disk-cleanup"); await waitCleanupLoaded();
       if (mode === "partial") await capture("cleanup-confirm",375);
-      if (mode === "success") {
-        const body = await text("#confirm-body");
-        assert.match(body,/闲置镜像/);
-        assert.doesNotMatch(body,/keep-storage|dangling|SIZE |RECLAIMABLE /);
-      }
-      await close(true); await status(mode === "partial" ? "partial" : mode === "accepted-only" ? "failed" : "succeeded"); await idle();
+      await page.click("#disk-cleanup-confirm");
+      await status(mode === "partial" ? "partial" : mode === "accepted-only" ? "failed" : "succeeded"); await idle();
       assert.equal(state.calls.length,1);
       assert.deepEqual(state.calls[0].body,{agent_id:"node-a",confirm:true});
       const message = await text("#app-status");
-      if (mode === "partial") { assert.match(message,/镜像：完成/); assert.match(message,/构建缓存：失败/); }
-      if (mode === "accepted-only") assert.match(message,/未获得可确认的清理结果/);
+      if (mode === "partial") {
+        assert.match(message,/镜像：完成/); assert.match(message,/构建缓存：失败/);
+        assert.equal(await page.visible("#disk-cleanup-result"), true);
+        assert.match(await text("#disk-cleanup-result"), /构建缓存.*失败/);
+      }
+      if (mode === "accepted-only") {
+        assert.match(message,/未获得可确认的清理结果/);
+        assert.equal(await page.visible("#disk-cleanup-error"), true);
+      }
       if (mode === "raw-docker") {
         assert.doesNotMatch(message,/sha256:/);
         assert.doesNotMatch(message,/keep-storage/);
@@ -269,6 +308,7 @@ export async function runOperations({page,test,navigate,hold,state,capture,event
         assert.match(message,/已清理 1 个闲置镜像/);
         assert.match(message,/回收 12MB/);
       }
+      await closeCleanup("cancel");
     }
   });
 
@@ -506,7 +546,7 @@ export async function runOperations({page,test,navigate,hold,state,capture,event
   });
   await test("old refresh cannot change an operation target during confirmation or submission", async () => {
     await reset();
-    const oldList = hold("/api/apps?agent_id=node-a");
+    const oldList = hold("/api/apps?agent_id=node-a&refresh=1");
     await page.click("#workspace-refresh"); await eventually(() => oldList.seen,"old refresh held");
     await page.click('#detail-overview [data-action="delete"]'); await dialog();
     assert.equal(await page.evaluate(`document.querySelector('.agent-search-select__trigger').disabled`),true);
@@ -516,5 +556,82 @@ export async function runOperations({page,test,navigate,hold,state,capture,event
     await close(true); await eventually(() => deletion.seen,"deletion held");
     deletion.release(); await status("succeeded"); await idle();
     assert.deepEqual(state.applied.map((call) => [call.id,call.action]),[["alpha","delete"]]);
+  });
+
+  await test("batch mode executes start/stop/restart with confirmation and non-blocking per-app results", async () => {
+    state.reset();
+    await navigate("?agent_id=node-a");
+    await page.waitVisible('[data-id="alpha"]');
+    await page.click("#batch-mode-toggle");
+    await page.waitVisible("#batch-bar");
+    await page.click("#batch-select-all");
+    assert.equal(await text("#batch-count"), "已选 3 项");
+    await page.click("#batch-clear");
+    assert.equal(await text("#batch-count"), "已选 0 项");
+    assert.equal(await page.evaluate(`document.querySelector('#batch-restart').disabled`), true);
+    await page.click("#batch-select-all");
+    // Cancel in confirmation dialog mutates nothing.
+    await page.click("#batch-restart");
+    await close(false); await idle();
+    assert.equal(state.calls.length, 0);
+
+    // Simulate 1 app failing while the other 2 succeed without interruption.
+    state.failApps = { single: "节点重启超时" };
+    await page.click("#batch-restart");
+    await close(true);
+    await status("partial"); await idle();
+    assert.equal(state.calls.filter((c) => c.action === "restart").length, 3, "all 3 selected apps attempted");
+    await page.waitVisible("#batch-result");
+    const resultText = await text("#batch-result");
+    assert.match(resultText, /成功 2，失败 1/);
+    assert.match(resultText, /single.*失败.*节点重启超时/);
+    await capture("batch-result", 1440);
+  });
+
+  await test("safe batch update separates safe candidates from major/risk/offline apps and executes via async polling", async () => {
+    state.reset();
+    state.asyncUpdates = true;
+    // Clear host mount on alpha so it exercises the major-version skip branch cleanly.
+    state.apps[0].mounts = [];
+    // Add a risky updatable app (flagged by /api/apps/preview) and an offline updatable app.
+    state.apps.push({
+      ...state.apps[1],
+      id: "risky-app",
+      name: "risky-app",
+      service_images: [{ ...state.apps[1].service_images[0] }],
+    });
+    state.apps.push({
+      ...state.apps[1],
+      id: "offline-app",
+      name: "offline-app",
+      agent_id: "offline",
+      service_images: [{ ...state.apps[1].service_images[0] }],
+    });
+    state.previewRisks = { "risky-app": [{ kind: "host-mount", target: "/etc/hosts:/etc/hosts" }] };
+
+    await navigate("?agent_id=__all__");
+    await page.waitVisible('[data-id="single"]');
+    await page.waitVisible("#batch-update-toggle");
+    await page.click("#batch-update-toggle");
+    await page.waitVisible("#batch-update-dialog");
+
+    const safeText = await text("#batch-update-safe-list");
+    const skippedText = await text("#batch-update-skipped-list");
+    assert.match(safeText, /single/, "non-major non-risk online app is a safe candidate");
+    assert.match(skippedText, /alpha.*跨主版本/, "major-version app is skipped");
+    assert.match(skippedText, /risky-app.*高风险/, "risk-probed app is skipped");
+    assert.match(skippedText, /offline-app.*离线/, "offline-node app is skipped");
+    await capture("batch-update-dialog", 1440);
+
+    await page.click("#batch-update-confirm");
+    await eventually(() => page.evaluate(`document.querySelector('#batch-update-progress')?.textContent?.includes('批量更新完成')`), "batch update completed");
+    await idle();
+    assert.deepEqual(state.applied.map((c) => c.id), ["single"], "only the safe candidate was updated");
+    assert.ok(state.imageUpdatePolls >= 2, "safe batch update used async polling");
+    assert.equal(state.apps.find((a) => a.id === "single").version, "nginx:1.28");
+    await page.click("#batch-update-cancel");
+    await eventually(async () => !(await page.visible("#batch-update-dialog")), "batch update dialog closed");
+    await page.waitVisible("#batch-result");
+    assert.match(await text("#batch-result"), /成功 1，跳过 3，失败 0/);
   });
 }

@@ -1,8 +1,8 @@
-import { makeApp, makeBackupRecord, makeBackupRepo } from "./workspace.mjs";
+import { makeApp, makeBackupRecord, makeBackupRepo, makeDiskUsage } from "./workspace.mjs";
 
 const services = () => [
-  { name:"web", image:"nginx:1.27", tag:"1.27", update:true, default_tag:"1.28", candidates:[{tag:"1.28"},{tag:"2.0",major:true}], lock:"", lock_options:[{id:"minor",label:"1.x",constraint:"^1.27"}], ignored:["1.26"] },
-  { name:"db", image:"postgres:16", tag:"16", update:true, default_tag:"17", candidates:[{tag:"17",major:true}], lock:"", lock_options:[{id:"current",label:"16.x",constraint:"^16.0"}], ignored:[] },
+  { name:"web", image:"nginx:1.27", tag:"1.27", update:true, default_tag:"1.28", candidates:[{tag:"1.28"},{tag:"2.0",major:true}], lock:"", lock_options:[{id:"minor",label:"1.x",constraint:"^1.27"}], ignored:["1.26"], runtime_state:"running", health:"healthy", runtime_text:"Up 2 hours (healthy)" },
+  { name:"db", image:"postgres:16", tag:"16", update:true, default_tag:"17", candidates:[{tag:"17",major:true}], lock:"", lock_options:[{id:"current",label:"16.x",constraint:"^16.0"}], ignored:[], runtime_state:"running", health:"healthy", runtime_text:"Up 2 hours (healthy)" },
 ];
 const actions = (history = true) => [
   {id:"stop",label:"停止"},{id:"restart",label:"重启"},{id:"update",label:"更新"},
@@ -130,9 +130,10 @@ const seedApps = () => [
 export const createOperationsState = () => {
   const state = { reset() {
     Object.assign(this, {
-      apps:seedApps(), calls:[], applied:[], listError:false, actionError:"", deleteMode:"", riskDigests:[], previewError:false,
+      apps:seedApps(), calls:[], applied:[], listError:false, actionError:"", failApps:{}, previewRisks:{}, deleteMode:"", riskDigests:[], previewError:false,
       asyncUpdates:false, pendingImageUpdate:null, imageUpdatePolls:0,
-      cleanupPreview:{preview:true,empty:false,status:"success",images:"闲置镜像 120 MB",builder_cache:"构建缓存 80 MB"},
+      cleanupPreview:{preview:true,empty:false,status:"success",images:"闲置镜像 120 MB",builder_cache:"构建缓存 80 MB",usage:makeDiskUsage()},
+      cleanupPreviewByAgent:{},
       cleanupResult:{accepted:true,status:"success",images_status:"success",builder_cache_status:"success",images:"已释放 120 MB",builder_cache:"已释放 80 MB"},
       backupRepos:seedBackupRepos(),
       backups:seedBackups(),
@@ -232,14 +233,17 @@ const decorateApp = (state, app) => {
 
 export async function handleOperationsRequest({url,request,json,state,record}) {
   if (url.pathname === "/api/apps" && request.method === "GET") {
-    if (state.listError === "partial") json({apps:state.apps,error:"入口信息读取失败，应用数据已保留。"});
+    const agentID = url.searchParams.get("agent_id");
+    const list = agentID ? state.apps.filter((app) => app.agent_id === agentID) : state.apps;
+    if (state.listError === "partial") json({apps:list,error:"入口信息读取失败，应用数据已保留。"});
     else if (state.listError) json({error:"列表刷新失败。"},500);
-    else json({apps:state.apps.filter((app) => app.agent_id === url.searchParams.get("agent_id"))});
+    else json({apps:list});
     return true;
   }
   if (url.pathname === "/api/disk-cleanup" && request.method === "GET") {
+    const agentID = url.searchParams.get("agent_id") || "node-a";
     if (state.previewError) json({error:"无法读取磁盘占用。"},500);
-    else json({cleanup:state.cleanupPreview});
+    else json({cleanup:state.cleanupPreviewByAgent?.[agentID] || state.cleanupPreview});
     return true;
   }
   if (url.pathname === "/api/backup/center" && request.method === "GET") {
@@ -274,8 +278,13 @@ export async function handleOperationsRequest({url,request,json,state,record}) {
   for await (const chunk of request) raw += chunk;
   let body = raw ? JSON.parse(raw) : {};
   if (url.pathname === "/api/disk-cleanup") {
-    state.calls.push({id:"node-a",action:"disk-cleanup",body});
+    state.calls.push({id:body.agent_id || "node-a",action:"disk-cleanup",body});
     json(state.cleanupResult === null ? {accepted:true} : {cleanup:state.cleanupResult});
+    return true;
+  }
+  if (url.pathname === "/api/apps/preview") {
+    const items = state.previewRisks?.[body.id] || [];
+    json({ preview: { digest: items.length ? `risk-${body.id}` : "ok", items } });
     return true;
   }
   if (url.pathname === "/api/backup/repositories") {
@@ -438,6 +447,7 @@ export async function handleOperationsRequest({url,request,json,state,record}) {
     }
   }
   if (state.actionError) { json({error:state.actionError},500); return true; }
+  if (state.failApps && state.failApps[id]) { json({error:state.failApps[id]},500); return true; }
   if (action === "update") {
     if (state.riskDigests.length) {
       if (body.confirm === state.riskDigests[0]) state.riskDigests.shift();

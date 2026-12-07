@@ -537,6 +537,114 @@ export async function runResources({page,test,navigate,hold,state,capture,eventu
     await page.click("#logs-pause");
   });
 
+  await test("all-services merged logs render colored service badges and single-service apps stay concise", async () => {
+    await reset("logs", "alpha", () => {
+      state.logs.web = "2026-12-07T10:00:00Z ready\n2026-12-07T10:00:01Z WARN slow upstream\n";
+      state.logs.worker = "2026-12-07T10:00:02Z ERROR job failed\n";
+    });
+    const options = await page.evaluate(`Array.from(document.querySelectorAll('#logs-service option')).map((o) => ({v:o.value,t:o.textContent}))`);
+    assert.deepEqual(options[0], { v: "__all__", t: "全部服务" }, "multi-service app offers 全部服务 at top");
+    await choose("#logs-service", "__all__");
+    await eventually(() => page.evaluate(`document.querySelectorAll('#logs-view .log-service-badge').length === 3`), "merged logs render service badges");
+    assert.ok(state.logsCalls.some((c) => c.service === "__all__"), "all-services request sends service=__all__");
+    const badges = await page.evaluate(`Array.from(document.querySelectorAll('#logs-view .log-service-badge')).map((b) => ({text:b.textContent, tone:b.dataset.tone}))`);
+    assert.deepEqual(badges.map((b) => b.text), ["web", "web", "worker"]);
+    assert.ok(badges.every((b) => b.tone !== ""), "service badges receive visual tone indices");
+    await capture("logs-all-services", 1440);
+    await page.click("#logs-pause");
+
+    // Single-service app does not add __all__.
+    await page.selectAgent("node-b");
+    await page.waitVisible('[data-id="bravo"]');
+    await page.click('[data-id="bravo"] [data-action="detail"]');
+    await page.waitVisible("#app-detail");
+    await page.click('#detail-nav [data-section="logs"]');
+    await page.waitVisible("#logs-service");
+    const singleOpts = await page.evaluate(`Array.from(document.querySelectorAll('#logs-service option')).map((o) => o.value)`);
+    assert.deepEqual(singleOpts, ["web"], "single-service app keeps selector concise");
+  });
+
+  await test("logs diagnostics support search/regex, level filter, wrap, fullscreen Escape, truncation banner and filtered/full copy", async () => {
+    await reset("logs", "alpha", () => {
+      state.logs.web = [
+        "2026-12-07T10:00:00Z INFO server ready",
+        "2026-12-07T10:00:01Z WARN cache miss alpha-key",
+        "2026-12-07T10:00:02Z ERROR database timeout alpha-key",
+        "2026-12-07T10:00:03Z INFO request finished",
+      ].join("\n") + "\n";
+      state.logsTruncated = true;
+    });
+    await eventually(() => text("#logs-view").then((v) => v.includes("request finished")), "diagnostics log snapshot loaded");
+    // Truncation banner is displayed when backend sets logs_truncated=true.
+    assert.equal(await page.visible("#logs-truncated-banner"), true, "truncation banner shown");
+    assert.match(await text("#logs-truncated-banner"), /尾部片段/);
+
+    // Level segmented filter shows accurate counts and filters rows.
+    const counts = await page.evaluate(`({
+      all: document.querySelector('[data-logs-level-count="all"]').textContent,
+      error: document.querySelector('[data-logs-level-count="error"]').textContent,
+      warn: document.querySelector('[data-logs-level-count="warn"]').textContent,
+    })`);
+    assert.deepEqual(counts, { all: "4", error: "1", warn: "1" });
+    await page.click('#logs-level-filter [data-logs-level="error"]');
+    assert.equal(await page.evaluate(`document.querySelectorAll('#logs-view .log-line').length`), 1);
+    assert.match(await text("#logs-view"), /database timeout/);
+    await page.click('#logs-level-filter [data-logs-level="warn"]');
+    assert.equal(await page.evaluate(`document.querySelectorAll('#logs-view .log-line').length`), 1);
+    assert.match(await text("#logs-view"), /cache miss/);
+    await page.click('#logs-level-filter [data-logs-level="all"]');
+    assert.equal(await page.evaluate(`document.querySelectorAll('#logs-view .log-line').length`), 4);
+
+    // Keyword search highlights matches, jumps prev/next, and supports matches-only + filtered vs full copy.
+    await fill("#logs-search", "alpha-key");
+    await eventually(() => page.visible("#logs-match-count"), "match count shown");
+    assert.equal(await text("#logs-match-count"), "命中 1 / 2");
+    assert.equal(await page.evaluate(`document.querySelectorAll('#logs-view mark.log-hit').length`), 2);
+    await page.click("#logs-match-next");
+    assert.equal(await text("#logs-match-count"), "命中 2 / 2");
+    await page.click("#logs-match-prev");
+    assert.equal(await text("#logs-match-count"), "命中 1 / 2");
+
+    await page.click("#logs-matches-only");
+    assert.equal(await page.evaluate(`document.querySelectorAll('#logs-view .log-line').length`), 2);
+    assert.equal(await page.visible("#logs-filter-banner"), true);
+    assert.equal(await text("#logs-copy"), "复制筛选");
+    assert.equal(await page.visible("#logs-copy-full"), true);
+    assert.equal(await page.visible("#logs-download-full"), true);
+
+    await page.evaluate(`Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(t)=>{window.__copiedLog=t;}}})`);
+    await page.click("#logs-copy");
+    await eventually(() => page.evaluate(`(window.__copiedLog||'').split('\\n').length === 2`), "filtered copy copies 2 matching lines");
+    await page.click("#logs-copy-full");
+    await eventually(() => page.evaluate(`(window.__copiedLog||'').split('\\n').length === 4`), "full copy copies all 4 snapshot lines");
+
+    // Regex mode handles invalid regex gracefully without crashing, and supports valid regex.
+    await page.click("#logs-regex");
+    await fill("#logs-search", "[invalid");
+    assert.equal(await page.visible("#logs-regex-error"), true, "invalid regex shows inline alert");
+    assert.equal(await page.evaluate(`document.querySelector('#logs-search').getAttribute('aria-invalid')`), "true");
+    await fill("#logs-search", "ERROR|WARN");
+    assert.equal(await page.visible("#logs-regex-error"), false);
+    assert.equal(await page.evaluate(`document.querySelectorAll('#logs-view .log-line').length`), 2);
+
+    // Wrap toggle & fullscreen expand (Escape exits fullscreen only without leaving detail).
+    await page.click("#logs-wrap");
+    assert.equal(await page.evaluate(`document.querySelector('#logs-view').classList.contains('logs-terminal--nowrap')`), true);
+    await page.click("#logs-fullscreen");
+    assert.equal(await page.evaluate(`document.querySelector('#logs-panel').classList.contains('is-fullscreen')`), true);
+    await page.key("Escape");
+    await eventually(() => page.evaluate(`!document.querySelector('#logs-panel').classList.contains('is-fullscreen')`), "Escape exits fullscreen logs");
+    assert.equal(await page.visible("#app-detail"), true, "Escape from fullscreen keeps detail open");
+
+    // Auto-refresh preserves search query, regex mode, level filter and wrap state.
+    const callsBefore = state.logsCalls.length;
+    await eventually(() => state.logsCalls.length > callsBefore, "auto-refresh ticked with filters active", 7000);
+    assert.equal(await value("#logs-search"), "ERROR|WARN");
+    assert.equal(await page.evaluate(`document.querySelector('#logs-regex').getAttribute('aria-pressed')`), "true");
+    assert.equal(await page.evaluate(`document.querySelector('#logs-view').classList.contains('logs-terminal--nowrap')`), true);
+    await page.click("#logs-pause");
+  });
+
   await test("HTTP entries identify domains, ports, enabled state and actual visit URLs", async () => {
     await reset("http");
     const main = '[data-rule-ref="web-entry"]';
