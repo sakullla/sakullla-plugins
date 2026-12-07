@@ -269,3 +269,79 @@ func TestConvertDockerRunValidationErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestConvertDockerRunQuotesDollarSecretsInDotEnv(t *testing.T) {
+	t.Parallel()
+	cmd := strings.Join([]string{
+		"docker run -d --name auth-app",
+		`-e DB_PASSWORD='p@ss$word'`,
+		`-e BCRYPT_SECRET='$2y$10$abcdef123456'`,
+		`-e MIXED_TOKEN="it's \$100"`,
+		"postgres:16",
+	}, " ")
+
+	result, err := ConvertDockerRun(cmd)
+	if err != nil {
+		t.Fatalf("ConvertDockerRun error: %v", err)
+	}
+	if !strings.Contains(result.Env, "DB_PASSWORD='p@ss$word'\n") {
+		t.Fatalf("expected single-quoted DB_PASSWORD in .env, got:\n%s", result.Env)
+	}
+	if !strings.Contains(result.Env, "BCRYPT_SECRET='$2y$10$abcdef123456'\n") {
+		t.Fatalf("expected single-quoted BCRYPT_SECRET in .env, got:\n%s", result.Env)
+	}
+	if !strings.Contains(result.Env, `MIXED_TOKEN="it's \$100"`+"\n") {
+		t.Fatalf("expected escaped double-quoted MIXED_TOKEN in .env, got:\n%s", result.Env)
+	}
+	if strings.Contains(result.Compose, "p@ss$word") || strings.Contains(result.Compose, "$2y$10$abcdef123456") || strings.Contains(result.Compose, "it's $100") {
+		t.Fatalf("compose leaked secret value:\n%s", result.Compose)
+	}
+
+	parsed := parseComposeEnvironment(result.Env)
+	if parsed["DB_PASSWORD"] != "p@ss$word" || parsed["BCRYPT_SECRET"] != "$2y$10$abcdef123456" || parsed["MIXED_TOKEN"] != "it's $100" {
+		t.Fatalf("parseComposeEnvironment round-trip mismatch: %#v", parsed)
+	}
+}
+
+func TestConvertDockerRunAnonymousReadOnlyMountOmitsInvalidRoSuffix(t *testing.T) {
+	t.Parallel()
+	result, err := ConvertDockerRun(`docker run -d --name vol-app --mount type=volume,target=/data,readonly nginx:1.27`)
+	if err != nil {
+		t.Fatalf("ConvertDockerRun error: %v", err)
+	}
+	if strings.Contains(result.Compose, "/data:ro") {
+		t.Fatalf("anonymous readonly mount must not emit invalid /data:ro:\n%s", result.Compose)
+	}
+	if !strings.Contains(result.Compose, "- /data\n") {
+		t.Fatalf("expected anonymous volume /data in compose:\n%s", result.Compose)
+	}
+	if len(result.Warnings) == 0 {
+		t.Fatalf("expected warning when readonly is omitted on anonymous --mount")
+	}
+	if _, _, err := ParseComposeDocument(result.Compose, result.AppID, "gen-1", ""); err != nil {
+		t.Fatalf("ParseComposeDocument failed: %v", err)
+	}
+}
+
+func TestConvertDockerRunCommentApostropheAndEscapedQuoteWithTrailingSpaces(t *testing.T) {
+	t.Parallel()
+	cmd := strings.Join([]string{
+		"# Don't expose port directly",
+		"docker run -d \\   ",
+		"  --name comment-ok \\   ",
+		`  -e GREETING=it\'s-fine \   `,
+		"  -p 8080:80 \\   ",
+		"  nginx:1.27",
+	}, "\n")
+
+	result, err := ConvertDockerRun(cmd)
+	if err != nil {
+		t.Fatalf("ConvertDockerRun error: %v", err)
+	}
+	if result.AppID != "comment-ok" {
+		t.Fatalf("AppID=%q want comment-ok", result.AppID)
+	}
+	if !strings.Contains(result.Compose, "image: nginx:1.27") || !strings.Contains(result.Compose, "GREETING=it's-fine") {
+		t.Fatalf("unexpected compose:\n%s", result.Compose)
+	}
+}

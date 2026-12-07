@@ -268,13 +268,38 @@ func unquoteDotEnvValue(value string) string {
 		if value[0] == '"' && value[len(value)-1] == '"' {
 			inner := value[1 : len(value)-1]
 			if !hasUnescapedDoubleQuote(inner) {
-				inner = strings.ReplaceAll(inner, `\"`, `"`)
-				inner = strings.ReplaceAll(inner, `\\`, `\`)
-				return inner
+				return unescapeDotEnvDoubleQuoted(inner)
 			}
 		}
 	}
 	return value
+}
+
+func unescapeDotEnvDoubleQuoted(inner string) string {
+	if !strings.ContainsRune(inner, '\\') {
+		return inner
+	}
+	var out strings.Builder
+	out.Grow(len(inner))
+	for i := 0; i < len(inner); i++ {
+		if inner[i] == '\\' && i+1 < len(inner) {
+			i++
+			switch inner[i] {
+			case '"', '$', '\\':
+				out.WriteByte(inner[i])
+			case 'n':
+				out.WriteByte('\n')
+			case 'r':
+				out.WriteByte('\r')
+			default:
+				out.WriteByte('\\')
+				out.WriteByte(inner[i])
+			}
+			continue
+		}
+		out.WriteByte(inner[i])
+	}
+	return out.String()
 }
 
 func hasUnescapedDoubleQuote(value string) bool {

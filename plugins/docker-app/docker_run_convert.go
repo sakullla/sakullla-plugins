@@ -215,7 +215,7 @@ func ConvertDockerRun(command string) (DockerRunConversion, error) {
 				volSpec += ":ro"
 			}
 		} else if readOnly {
-			volSpec += ":ro"
+			addWarning("匿名 --mount 卷暂不支持保留 readonly 属性，已省略只读标记")
 		}
 		service.Volumes = append(service.Volumes, volSpec)
 		if source != "" {
@@ -520,16 +520,29 @@ func normalizeDockerRunSource(source string) string {
 	source = strings.ReplaceAll(source, "\r\n", "\n")
 	source = strings.ReplaceAll(source, "\r", "\n")
 	// Normalize trailing horizontal spaces after a line-continuation backslash
-	// outside quotes (common in copy-pasted docs).
+	// outside quotes and comments (common in copy-pasted docs), matching
+	// splitCommand's quote, escape, and # comment state transitions.
 	var out strings.Builder
 	out.Grow(len(source))
 	var quote rune
 	escaped := false
+	inToken := false
+	skipComment := false
 	for i := 0; i < len(source); i++ {
 		ch := source[i]
+		if skipComment {
+			out.WriteByte(ch)
+			if ch == '\n' {
+				skipComment = false
+			}
+			continue
+		}
 		if escaped {
 			out.WriteByte(ch)
 			escaped = false
+			if quote == 0 && ch != '\n' {
+				inToken = true
+			}
 			continue
 		}
 		if quote != 0 {
@@ -541,8 +554,8 @@ func normalizeDockerRunSource(source string) string {
 			out.WriteByte(ch)
 			continue
 		}
-		if ch == '\'' || ch == '"' {
-			quote = rune(ch)
+		if ch == '#' && !inToken {
+			skipComment = true
 			out.WriteByte(ch)
 			continue
 		}
@@ -557,7 +570,28 @@ func normalizeDockerRunSource(source string) string {
 				i = j
 				continue
 			}
+			if i+1 < len(source) && source[i+1] == '\n' {
+				out.WriteByte('\\')
+				out.WriteByte('\n')
+				i++
+				continue
+			}
+			escaped = true
+			out.WriteByte(ch)
+			continue
 		}
+		if ch == '\'' || ch == '"' {
+			quote = rune(ch)
+			inToken = true
+			out.WriteByte(ch)
+			continue
+		}
+		if ch == ' ' || ch == '\t' || ch == '\n' {
+			inToken = false
+			out.WriteByte(ch)
+			continue
+		}
+		inToken = true
 		out.WriteByte(ch)
 	}
 	return out.String()
@@ -656,7 +690,7 @@ func formatDotEnvValue(value string) string {
 		return ""
 	}
 	needsQuote := strings.TrimSpace(value) != value ||
-		strings.ContainsAny(value, "\n\r\"'#")
+		strings.ContainsAny(value, "\n\r\"'#$")
 	if !needsQuote {
 		return value
 	}
@@ -665,6 +699,7 @@ func formatDotEnvValue(value string) string {
 	}
 	escaped := strings.ReplaceAll(value, `\`, `\\`)
 	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+	escaped = strings.ReplaceAll(escaped, `$`, `\$`)
 	escaped = strings.ReplaceAll(escaped, "\n", `\n`)
 	escaped = strings.ReplaceAll(escaped, "\r", `\r`)
 	return `"` + escaped + `"`
