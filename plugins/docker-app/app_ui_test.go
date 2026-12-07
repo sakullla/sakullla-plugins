@@ -7531,6 +7531,10 @@ func TestAppUIComposeAuthoringLogsDiagnosticsAndUIKitContract(t *testing.T) {
 		"openCloneApp",
 		"exportAppCompose",
 		"exportAppEnv",
+		"cloneSourceID",
+		"await probeEngines(onlineIDs)",
+		"await probeEngine(targetAgentID)",
+		"克隆应用必须输入与原应用不同的新应用 ID",
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("app.js missing R2 authoring behavior %q", want)
@@ -7571,6 +7575,7 @@ func TestAppUIComposeAuthoringLogsDiagnosticsAndUIKitContract(t *testing.T) {
 		"全部服务",
 		"log-service-badge",
 		"compileLogsMatcher",
+		"!compileLogsMatcher().invalid",
 		"jumpLogsMatch",
 		"setLogsFullscreen",
 		"syncLogsWrap",
@@ -7603,9 +7608,15 @@ func TestAppUIComposeAuthoringLogsDiagnosticsAndUIKitContract(t *testing.T) {
 		".logs-panel.is-fullscreen",
 		".log-service-badge",
 		".log-hit",
+		".env-mode-switch .ui-segmented__btn,\n  .create-template-categories .ui-segmented__btn,\n  .logs-level-filter .ui-segmented__btn",
+		".env-kv-row .ui-input,\n  .logs-search-group > .ui-input",
+		"height: var(--app-touch);",
 	} {
 		if !strings.Contains(css, want) {
 			t.Fatalf("style.css missing R2/R3/R5 rule %q", want)
 		}
+	}
+	if strings.Contains(css, "calc(var(--app-touch) - 0.5rem)") {
+		t.Fatal("style.css shrinks mobile touch targets below --app-touch")
 	}
 }

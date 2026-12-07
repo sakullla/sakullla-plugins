@@ -362,6 +362,7 @@ let logsMatchedRows = [];
 let logsActiveMatchIndex = -1;
 let activeTemplateCategory = "all";
 let selectedTemplateName = "blank";
+let cloneSourceID = "";
 let filesDirty = false;
 let filesEditorOpen = false;
 let filesMountedFor = "";
@@ -2720,15 +2721,17 @@ const exportAppEnv = (app, rawOverride) => {
 
 const openCreate = async (options = {}) => {
   const cloneSource = options && options.cloneSource ? options.cloneSource : null;
-  const ready = readyAgents();
-  if (cloneSource) {
-    if (!ready.length) {
-      showStatus("当前没有在线且 Docker 已就绪的节点，无法克隆部署。", true);
-      return;
+  if (cloneSource || isFleetMode()) {
+    const snapshot = contextSnapshot();
+    const onlineIDs = agentsCache.filter((agent) => isAgentOnline(agent)).map((agent) => agent.id);
+    if (onlineIDs.length) {
+      await probeEngines(onlineIDs);
+      if (!contextCurrent(snapshot)) return;
     }
-  } else if (isFleetMode()) {
-    if (!ready.length) {
-      showStatus("当前没有在线且 Docker 已就绪的节点，无法部署。", true);
+    if (!readyAgents().length) {
+      showStatus(cloneSource
+        ? "当前没有在线且 Docker 已就绪的节点，无法克隆部署。"
+        : "当前没有在线且 Docker 已就绪的节点，无法部署。", true);
       return;
     }
   } else if (!engineReady || !agentOnline) {
@@ -2736,6 +2739,7 @@ const openCreate = async (options = {}) => {
   }
   if (view === "detail" && !(await leaveDetail())) return;
   advanceNavigation();
+  cloneSourceID = cloneSource ? String(cloneSource.id || "").trim() : "";
   if (createTitle) createTitle.textContent = cloneSource ? `克隆应用 · ${cloneSource.id}` : "部署应用";
   if (createSubmit) createSubmit.textContent = cloneSource ? "克隆并部署" : "部署";
   if (idInput) {
@@ -2825,13 +2829,19 @@ if (createAgentSelect) {
     if (!createAgentWrap || createAgentWrap.hidden) return;
     const chosen = agentByID(createAgentSelect.value);
     const ctx = document.querySelector("#create-context");
-    if (ctx) ctx.textContent = `目标节点：${agentDisplayName(chosen) || createAgentSelect.value || "未选择节点"}`;
+    if (ctx) {
+      const nodeLabel = agentDisplayName(chosen) || createAgentSelect.value || "未选择节点";
+      ctx.textContent = cloneSourceID
+        ? `克隆自 ${cloneSourceID} · 目标节点：${nodeLabel}`
+        : `目标节点：${nodeLabel}`;
+    }
     schedulePreflight("create", true);
   });
 }
 
 const closeCreate = () => {
   if (createPanel && !createPanel.hidden) advanceNavigation();
+  cloneSourceID = "";
   if (createForm) createForm.reset();
   if (createAgentWrap) createAgentWrap.hidden = true;
   resetDockerRunPanel();
@@ -5673,7 +5683,7 @@ const renderOverview = (app) => {
   cloneBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
   cloneBtn.dataset.action = "clone";
   cloneBtn.append(iconNode("copy"), document.createTextNode("克隆应用"));
-  cloneBtn.disabled = busy || !readyAgents().length;
+  cloneBtn.disabled = busy || !(agentsCache.some((item) => isAgentOnline(item)) || (!isFleetMode() && agentOnline && engineReady));
   cloneBtn.addEventListener("click", () => { if (!busy) openCloneApp(app); });
   const exportYamlBtn = document.createElement("button");
   exportYamlBtn.type = "button";
@@ -7757,7 +7767,7 @@ const logsFullPlainText = () => {
 };
 
 const logsFilterActive = () => Boolean(
-  logsLevelFilter !== "all" || (logsSearchQuery && logsMatchesOnly)
+  logsLevelFilter !== "all" || (logsSearchQuery && logsMatchesOnly && !compileLogsMatcher().invalid)
 );
 
 const logsFileName = (filtered = false) => {
@@ -10911,15 +10921,6 @@ const submitCompose = async (form, updating) => {
   const targetAgentID = updating
     ? effectiveAgentIDFor(detailApp)
     : (usingCreateSelect ? String(createAgentSelect.value || "").trim() : selectedAgentID);
-  const targetReady = updating
-    ? isAppNodeReady(detailApp)
-    : (usingCreateSelect
-      ? Boolean(targetAgentID && isAgentOnline(agentByID(targetAgentID)) && cachedEngine(targetAgentID)?.ready === true)
-      : Boolean(selectedAgentID && agentOnline && engineReady));
-  if (!targetAgentID || !targetReady) {
-    showFormFeedback(form, "当前节点无法部署，请检查节点状态。");
-    return;
-  }
   const nextApp = {
     id: updating ? detailApp.id : String(data.get("id") || "").trim(),
     agent_id: targetAgentID,
@@ -10927,10 +10928,48 @@ const submitCompose = async (form, updating) => {
     env: String(data.get("env") || ""),
     auto_update: data.get("auto_update") === "on",
   };
+  if (!updating && cloneSourceID) {
+    if (nextApp.id === cloneSourceID) {
+      const msg = "克隆应用必须输入与原应用不同的新应用 ID。";
+      if (idInput) showFieldFeedback(idInput, msg);
+      showFormFeedback(form, msg);
+      idInput?.focus();
+      return;
+    }
+    if (lastApps.some((item) => item && item.id === nextApp.id)) {
+      const msg = `应用 ID「${nextApp.id}」已存在，请填写新的应用 ID。`;
+      if (idInput) showFieldFeedback(idInput, msg);
+      showFormFeedback(form, msg);
+      idInput?.focus();
+      return;
+    }
+  }
   const scope = updating ? "compose" : "create";
   setBusy(true, false);
   showFormFeedback(form, updating ? "正在保存 Compose…" : "正在部署应用…", "running");
   try {
+    let targetReady = false;
+    if (updating) {
+      targetReady = isAppNodeReady(detailApp);
+    } else if (usingCreateSelect) {
+      const agent = agentByID(targetAgentID);
+      if (targetAgentID && isAgentOnline(agent)) {
+        let engine = cachedEngine(targetAgentID);
+        if (!engine) {
+          engine = (!isFleetMode() && targetAgentID === selectedAgentID && engineReady)
+            ? { ready: true }
+            : await probeEngine(targetAgentID);
+        }
+        targetReady = engine?.ready === true;
+      }
+    } else {
+      targetReady = Boolean(selectedAgentID && agentOnline && engineReady);
+    }
+    if (!targetAgentID || !targetReady) {
+      showFormFeedback(form, "当前节点无法部署，请检查节点状态。");
+      setBusy(false);
+      return;
+    }
     const previewed = await sendPluginJSON("api/apps/preview", {
       id: nextApp.id,
       agent_id: nextApp.agent_id,

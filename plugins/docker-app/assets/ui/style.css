@@ -6413,10 +6413,31 @@ body.logs-fullscreen-open {
     min-height: var(--app-touch);
   }
 
+  .env-mode-switch .ui-segmented__btn,
+  .create-template-categories .ui-segmented__btn,
+  .logs-level-filter .ui-segmented__btn {
+    min-width: var(--app-touch);
+    min-height: var(--app-touch);
+  }
+
+  .env-kv-row .ui-input,
+  .logs-search-group > .ui-input,
+  .docker-run-panel > summary,
+  .ui-switch {
+    min-height: var(--app-touch);
+  }
+
+  .env-kv-row .ui-input-group > .ui-input,
+  .logs-search-group > .ui-input {
+    padding-right: calc(var(--app-touch) + 0.35rem);
+  }
+
   .env-kv-row .ui-input-group__btn,
   .logs-regex-btn {
-    min-width: calc(var(--app-touch) - 0.5rem);
-    height: calc(var(--app-touch) - 0.5rem);
+    right: 0;
+    min-width: var(--app-touch);
+    min-height: var(--app-touch);
+    height: var(--app-touch);
   }
 
   .files-row-actions .ui-btn--icon.ui-btn--sm {
