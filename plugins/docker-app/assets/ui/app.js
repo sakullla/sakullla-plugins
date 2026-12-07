@@ -82,12 +82,52 @@ const restoreCancel = document.querySelector("#restore-cancel");
 const restoreConfirm = document.querySelector("#restore-confirm");
 const composeForm = document.querySelector("#compose-form");
 const composeSubmit = document.querySelector("#compose-submit");
+const composeCloneApp = document.querySelector("#compose-clone-app");
+const composeExportYaml = document.querySelector("#compose-export-yaml");
+const composeExportEnv = document.querySelector("#compose-export-env");
+const composeImportCompose = document.querySelector("#compose-import-compose");
+const composeImportComposeInput = document.querySelector("#compose-import-compose-input");
+const composeImportEnv = document.querySelector("#compose-import-env");
+const composeImportEnvInput = document.querySelector("#compose-import-env-input");
+const composePreflight = document.querySelector("#compose-preflight");
+const composeEnvVars = document.querySelector("#compose-env-vars");
+const createImportCompose = document.querySelector("#create-import-compose");
+const createImportComposeInput = document.querySelector("#create-import-compose-input");
+const createImportEnv = document.querySelector("#create-import-env");
+const createImportEnvInput = document.querySelector("#create-import-env-input");
+const createPreflight = document.querySelector("#create-preflight");
+const createEnvVars = document.querySelector("#create-env-vars");
+const createTemplateCategories = document.querySelector("#create-template-categories");
+const createTemplateList = document.querySelector("#create-template-list");
+const dockerRunPanel = document.querySelector("#docker-run-panel");
+const dockerRunInput = document.querySelector("#docker-run-input");
+const dockerRunConvert = document.querySelector("#docker-run-convert");
+const dockerRunClear = document.querySelector("#docker-run-clear");
+const dockerRunError = document.querySelector("#docker-run-error");
+const dockerRunWarnings = document.querySelector("#docker-run-warnings");
+const logsPanel = document.querySelector("#logs-panel");
 const logsService = document.querySelector("#logs-service");
 const logsRefresh = document.querySelector("#logs-refresh");
 const logsPause = document.querySelector("#logs-pause");
 const logsFollow = document.querySelector("#logs-follow");
 const logsCopy = document.querySelector("#logs-copy");
+const logsCopyFull = document.querySelector("#logs-copy-full");
 const logsDownload = document.querySelector("#logs-download");
+const logsDownloadFull = document.querySelector("#logs-download-full");
+const logsWrapBtn = document.querySelector("#logs-wrap");
+const logsFullscreenBtn = document.querySelector("#logs-fullscreen");
+const logsSearchInput = document.querySelector("#logs-search");
+const logsRegexBtn = document.querySelector("#logs-regex");
+const logsMatchCount = document.querySelector("#logs-match-count");
+const logsMatchPrev = document.querySelector("#logs-match-prev");
+const logsMatchNext = document.querySelector("#logs-match-next");
+const logsMatchesOnlyBtn = document.querySelector("#logs-matches-only");
+const logsRegexError = document.querySelector("#logs-regex-error");
+const logsLevelFilterNode = document.querySelector("#logs-level-filter");
+const logsTruncatedBanner = document.querySelector("#logs-truncated-banner");
+const logsFilterBanner = document.querySelector("#logs-filter-banner");
+const logsFilterSummary = document.querySelector("#logs-filter-summary");
+const logsFilterClear = document.querySelector("#logs-filter-clear");
 const logsShell = document.querySelector(".logs-terminal-shell");
 const logsStatus = document.querySelector("#logs-status");
 const logsView = document.querySelector("#logs-view");
@@ -168,6 +208,18 @@ const confirmTitle = document.querySelector("#confirm-title");
 const confirmBody = document.querySelector("#confirm-body");
 const confirmOk = document.querySelector("#confirm-ok");
 const confirmCancel = document.querySelector("#confirm-cancel");
+const riskConfirmDialog = document.querySelector("#risk-confirm-dialog");
+const riskConfirmContext = document.querySelector("#risk-confirm-context");
+const riskConfirmGroups = document.querySelector("#risk-confirm-groups");
+const riskConfirmCancel = document.querySelector("#risk-confirm-cancel");
+const riskConfirmOk = document.querySelector("#risk-confirm-ok");
+const riskConfirmClose = document.querySelector("#risk-confirm-close");
+const composeDiffDialog = document.querySelector("#compose-diff-dialog");
+const composeDiffContext = document.querySelector("#compose-diff-context");
+const composeDiffContent = document.querySelector("#compose-diff-content");
+const composeDiffCancel = document.querySelector("#compose-diff-cancel");
+const composeDiffConfirm = document.querySelector("#compose-diff-confirm");
+const composeDiffClose = document.querySelector("#compose-diff-close");
 const updateDialog = document.querySelector("#update-dialog");
 const updateForm = document.querySelector("#update-form");
 const updateCopy = document.querySelector("#update-copy");
@@ -296,6 +348,20 @@ let logsTimer = null;
 let logsLoaded = false;
 let logsSnapshotKey = "";
 let logsSeq = 0;
+const ALL_SERVICES_LOG_TARGET = "__all__";
+const MAX_CONFIG_BYTES = 1048576;
+let logsRawText = "";
+let logsTruncated = false;
+let logsSearchQuery = "";
+let logsSearchRegex = false;
+let logsMatchesOnly = false;
+let logsLevelFilter = "all";
+let logsWrap = true;
+let logsFullscreen = false;
+let logsMatchedRows = [];
+let logsActiveMatchIndex = -1;
+let activeTemplateCategory = "all";
+let selectedTemplateName = "blank";
 let filesDirty = false;
 let filesEditorOpen = false;
 let filesMountedFor = "";
@@ -308,19 +374,87 @@ const ENGINE_PROBE_CONCURRENCY = 3;
 const LOG_REFRESH_MS = 4000;
 const OFFICIAL_INSTALL_SCRIPT = "curl -fsSL https://get.docker.com | sh";
 const COMPOSE_TEMPLATES = {
-  blank: { compose: "" },
+  blank: {
+    id: "blank",
+    category: "web",
+    featured: true,
+    name: "空白",
+    desc: "手写 YAML",
+    kind: "blank",
+    compose: "",
+  },
   site: {
     id: "site",
+    category: "web",
+    featured: true,
+    name: "静态站点",
+    desc: "Nginx 页面",
+    kind: "site",
     compose: "services:\n  web:\n    image: nginx:1.27\n    ports:\n      - \"8080:80\"\n    volumes:\n      - ./html:/usr/share/nginx/html\n",
+  },
+  caddy: {
+    id: "caddy",
+    category: "web",
+    featured: false,
+    name: "反向代理",
+    desc: "Caddy 服务",
+    kind: "site",
+    compose: "services:\n  caddy:\n    image: caddy:2-alpine\n    restart: unless-stopped\n    ports:\n      - \"8080:80\"\n    volumes:\n      - ./Caddyfile:/etc/caddy/Caddyfile\n      - ./data:/data\n      - ./config:/config\n",
   },
   media: {
     id: "media",
+    category: "media",
+    featured: true,
+    name: "媒体库",
+    desc: "Jellyfin",
+    kind: "media",
     compose: "services:\n  media:\n    image: jellyfin/jellyfin:latest\n    ports:\n      - \"8096:8096\"\n    volumes:\n      - ./config:/config\n      - ./media:/media\n",
   },
   files: {
     id: "files",
+    category: "media",
+    featured: true,
+    name: "文件站点",
+    desc: "文件浏览",
+    kind: "files",
     compose: "services:\n  files:\n    image: filebrowser/filebrowser:latest\n    ports:\n      - \"8080:80\"\n    volumes:\n      - ./data:/srv\n",
   },
+  postgres: {
+    id: "postgres",
+    category: "data",
+    featured: false,
+    name: "PostgreSQL",
+    desc: "关系数据库",
+    kind: "data",
+    compose: "services:\n  db:\n    image: postgres:16-alpine\n    restart: unless-stopped\n    ports:\n      - \"5432:5432\"\n    environment:\n      POSTGRES_USER: ${POSTGRES_USER:-app}\n      POSTGRES_DB: ${POSTGRES_DB:-app}\n      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请设置数据库密码}\n    volumes:\n      - ./pgdata:/var/lib/postgresql/data\n",
+    env: "POSTGRES_USER=app\nPOSTGRES_DB=app\nPOSTGRES_PASSWORD=\n",
+  },
+  redis: {
+    id: "redis",
+    category: "data",
+    featured: false,
+    name: "Redis",
+    desc: "内存缓存",
+    kind: "data",
+    compose: "services:\n  redis:\n    image: redis:7-alpine\n    restart: unless-stopped\n    command: [\"redis-server\", \"--appendonly\", \"yes\", \"--requirepass\", \"${REDIS_PASSWORD:?请设置缓存密码}\"]\n    ports:\n      - \"6379:6379\"\n    volumes:\n      - ./redis:/data\n",
+    env: "REDIS_PASSWORD=\n",
+  },
+  uptime: {
+    id: "uptime",
+    category: "tools",
+    featured: false,
+    name: "服务探活",
+    desc: "Uptime Kuma",
+    kind: "tools",
+    compose: "services:\n  uptime:\n    image: louislam/uptime-kuma:1\n    restart: unless-stopped\n    ports:\n      - \"3001:3001\"\n    volumes:\n      - ./data:/app/data\n",
+  },
+};
+const TEMPLATE_CATEGORY_ORDER = {
+  all: ["site", "media", "files", "blank"],
+  web: ["site", "caddy", "blank"],
+  media: ["media", "files"],
+  data: ["postgres", "redis"],
+  tools: ["uptime"],
 };
 
 const panelAuthHeaders = () => {
@@ -404,6 +538,9 @@ const sendPluginJSON = async (path, body, options = {}) => {
     throw Object.assign(new Error(payload.error || payload.message || "保存失败"), {
       status: response.status,
       preview: payload.preview,
+      yamlError: payload.yaml_error,
+      portConflicts: payload.port_conflicts,
+      variables: payload.variables,
       hasMessage: Boolean(payload.error || payload.message),
     });
   }
@@ -412,44 +549,492 @@ const sendPluginJSON = async (path, body, options = {}) => {
 
 const sendPluginDelete = (path) => sendPluginJSON(path, undefined, { method: "DELETE" });
 
+const isSensitiveEnvName = (name) => {
+  const parts = String(name || "").trim().toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    if (part === "PASSWORD" || part === "PASSWD" || part === "SECRET" || part === "CREDENTIAL" || part === "CREDENTIALS" || part === "AUTHORIZATION") return true;
+    if (part === "TOKEN" && (i === parts.length - 1 || (i + 1 < parts.length && (parts[i + 1] === "VALUE" || parts[i + 1] === "SECRET")))) return true;
+    if (part === "KEY" && i === parts.length - 1 && (i === 0 || parts[i - 1] !== "PUBLIC")) return true;
+  }
+  return false;
+};
+
+const unquoteDotEnvValue = (raw) => {
+  const value = String(raw || "").trim();
+  if (value.length >= 2) {
+    if (value[0] === "'" && value[value.length - 1] === "'" && !value.slice(1, -1).includes("'")) {
+      return value.slice(1, -1);
+    }
+    if (value[0] === '"' && value[value.length - 1] === '"') {
+      const inner = value.slice(1, -1);
+      let escaped = false;
+      let hasUnescapedQuote = false;
+      for (let i = 0; i < inner.length; i += 1) {
+        const ch = inner[i];
+        if (escaped) { escaped = false; continue; }
+        if (ch === "\\") { escaped = true; continue; }
+        if (ch === '"') { hasUnescapedQuote = true; break; }
+      }
+      if (!hasUnescapedQuote) {
+        let out = "";
+        for (let i = 0; i < inner.length; i += 1) {
+          if (inner[i] === "\\" && i + 1 < inner.length) {
+            i += 1;
+            if (inner[i] === '"' || inner[i] === "$" || inner[i] === "\\") out += inner[i];
+            else if (inner[i] === "n") out += "\n";
+            else if (inner[i] === "r") out += "\r";
+            else out += `\\${inner[i]}`;
+          } else {
+            out += inner[i];
+          }
+        }
+        return out;
+      }
+    }
+  }
+  return value;
+};
+
+const formatDotEnvValue = (value) => {
+  const text = String(value ?? "");
+  if (!text) return "";
+  const needsQuote = text.trim() !== text || /[\n\r"'#$]/.test(text);
+  if (!needsQuote) return text;
+  if (!/['\n\r]/.test(text)) return `'${text}'`;
+  const escaped = text
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\$/g, "\\$")
+    .replace(/\n/g, "\\n")
+    .replace(/\r/g, "\\r");
+  return `"${escaped}"`;
+};
+
+const parseDotEnvEntries = (text) => {
+  const normalized = String(text || "").replace(/\r\n/g, "\n");
+  const trailingNewline = normalized.endsWith("\n");
+  const rawLines = normalized ? (trailingNewline ? normalized.slice(0, -1).split("\n") : normalized.split("\n")) : [];
+  const entries = rawLines.map((line) => {
+    const match = line.match(/^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/);
+    if (!match) return { kind: "raw", text: line };
+    return {
+      kind: "kv",
+      prefix: match[1] || "",
+      key: match[2],
+      value: unquoteDotEnvValue(match[3]),
+      originalLine: line,
+      dirty: false,
+    };
+  });
+  return { entries, trailingNewline };
+};
+
+const serializeDotEnvEntries = (entries, trailingNewline = false) => {
+  const lines = [];
+  entries.forEach((entry) => {
+    if (entry.kind === "raw") {
+      lines.push(entry.text);
+      return;
+    }
+    if (!entry.dirty && entry.originalLine !== null && entry.originalLine !== undefined) {
+      lines.push(entry.originalLine);
+      return;
+    }
+    const key = String(entry.key || "").trim();
+    if (!key) return;
+    lines.push(`${entry.prefix || ""}${key}=${formatDotEnvValue(entry.value)}`);
+  });
+  if (!lines.length) return "";
+  return lines.join("\n") + (trailingNewline ? "\n" : "");
+};
+
+const parseDotEnvMap = (text) => {
+  const values = new Map();
+  const { entries } = parseDotEnvEntries(text);
+  entries.forEach((entry) => {
+    if (entry.kind === "kv" && entry.key) values.set(entry.key, entry.value);
+  });
+  return values;
+};
+
+const redactDotEnvLine = (line) => {
+  const match = String(line || "").match(/^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/);
+  if (!match) return String(line || "");
+  const key = match[2];
+  const rawVal = match[3] || "";
+  if (isSensitiveEnvName(key) && rawVal.trim() !== "") {
+    return `${match[1] || ""}${key}=***`;
+  }
+  return String(line || "");
+};
+
+const analyzeComposeVariablesLocal = (compose, envText) => {
+  if (!String(compose || "").trim()) return [];
+  const values = parseDotEnvMap(envText);
+  const text = String(compose || "")
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => (line.trim().startsWith("#") ? "" : line))
+    .join("\n");
+  const pattern = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:\-|\-|:\?|\?)([^}]*))?\}/g;
+  const rank = { missing_required: 4, missing_optional: 3, defaulted: 2, defined: 1 };
+  const byName = new Map();
+  for (const match of text.matchAll(pattern)) {
+    const idx = match.index || 0;
+    let dollars = 0;
+    for (let cursor = idx - 1; cursor >= 0 && text[cursor] === "$"; cursor -= 1) dollars += 1;
+    if (dollars % 2 === 1) continue;
+    const name = match[1];
+    const op = match[2] || "";
+    const arg = match[3] || "";
+    const found = values.has(name);
+    const val = found ? values.get(name) : "";
+    const candidate = {
+      name,
+      status: "defined",
+      default: "",
+      message: "",
+      sensitive: isSensitiveEnvName(name),
+    };
+    if (op === ":?") {
+      candidate.message = arg.trim();
+      candidate.status = found && val !== "" ? "defined" : "missing_required";
+    } else if (op === "?") {
+      candidate.message = arg.trim();
+      candidate.status = found ? "defined" : "missing_required";
+    } else if (op === ":-") {
+      candidate.default = arg;
+      candidate.status = found && val !== "" ? "defined" : "defaulted";
+    } else if (op === "-") {
+      candidate.default = arg;
+      candidate.status = found ? "defined" : "defaulted";
+    } else {
+      candidate.status = found ? "defined" : "missing_optional";
+    }
+    const existing = byName.get(name);
+    if (!existing) {
+      byName.set(name, candidate);
+    } else {
+      if ((rank[candidate.status] || 0) > (rank[existing.status] || 0)) existing.status = candidate.status;
+      if (!existing.default && candidate.default) existing.default = candidate.default;
+      if (!existing.message && candidate.message) existing.message = candidate.message;
+    }
+  }
+  return Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name));
+};
+
+const computeLineDiff = (beforeText, afterText) => {
+  const split = (value) => {
+    const norm = String(value || "").replace(/\r\n/g, "\n");
+    if (!norm) return [];
+    const lines = norm.split("\n");
+    if (lines.length && lines[lines.length - 1] === "") lines.pop();
+    return lines;
+  };
+  const a = split(beforeText);
+  const b = split(afterText);
+  if (a.length === b.length && a.every((line, idx) => line === b[idx])) return [];
+  const MAX_LCS_LINES = 600;
+  if (a.length > MAX_LCS_LINES || b.length > MAX_LCS_LINES) {
+    const out = [];
+    a.forEach((text) => out.push({ kind: "del", text }));
+    b.forEach((text) => out.push({ kind: "add", text }));
+    return out;
+  }
+  const n = a.length;
+  const m = b.length;
+  const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const full = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      full.push({ kind: "ctx", text: a[i] });
+      i += 1;
+      j += 1;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      full.push({ kind: "del", text: a[i] });
+      i += 1;
+    } else {
+      full.push({ kind: "add", text: b[j] });
+      j += 1;
+    }
+  }
+  while (i < n) { full.push({ kind: "del", text: a[i] }); i += 1; }
+  while (j < m) { full.push({ kind: "add", text: b[j] }); j += 1; }
+  // Collapse unchanged stretches to keep context readable.
+  const keep = new Uint8Array(full.length);
+  const CTX = 2;
+  for (let k = 0; k < full.length; k += 1) {
+    if (full[k].kind !== "ctx") {
+      for (let c = Math.max(0, k - CTX); c <= Math.min(full.length - 1, k + CTX); c += 1) keep[c] = 1;
+    }
+  }
+  const compact = [];
+  let skipped = false;
+  for (let k = 0; k < full.length; k += 1) {
+    if (keep[k]) {
+      if (skipped) { compact.push({ kind: "ctx", text: "···" }); skipped = false; }
+      compact.push(full[k]);
+    } else {
+      skipped = true;
+    }
+  }
+  return compact;
+};
+
 const requiresRiskConfirm = (preview) => {
   const items = Array.isArray(preview && preview.items) ? preview.items : [];
   return items.some((item) => item.kind === "privileged" || item.kind === "host-mount" || item.kind === "capability");
 };
 
+const RISK_META = {
+  privileged: {
+    title: "特权模式（privileged）",
+    severity: "danger",
+    badge: "高风险",
+    desc: "容器将获得近似宿主机 root 的设备与内核权限，请仅对可信镜像启用。",
+  },
+  "host-mount": {
+    title: "宿主机路径挂载（host-mount）",
+    severity: "danger",
+    badge: "宿主机访问",
+    desc: "容器可直接读写所挂载的宿主机路径或套接字，请确认路径范围安全可控。",
+  },
+  capability: {
+    title: "额外内核能力（cap_add）",
+    severity: "warning",
+    badge: "权限扩展",
+    desc: "容器将获得额外的 Linux 内核能力，扩大系统调用权限范围。",
+  },
+  network: {
+    title: "宿主机网络配置",
+    severity: "warning",
+    badge: "网络范围",
+    desc: "容器将使用宿主机网络或共享网络命名空间。",
+  },
+  volume: {
+    title: "数据卷挂载",
+    severity: "warning",
+    badge: "存储",
+    desc: "请确认相关挂载卷符合预期。",
+  },
+  rule: {
+    title: "额外安全规则",
+    severity: "warning",
+    badge: "规则",
+    desc: "请核对以下配置项。",
+  },
+};
+
 const riskConfirmBody = (preview) => {
-  const labels = {
-    privileged: "特权模式",
-    "host-mount": "宿主机挂载",
-    capability: "额外权限",
-    network: "网络",
-    volume: "数据卷",
-    rule: "规则",
-  };
   const items = Array.isArray(preview && preview.items) ? preview.items : [];
   if (!items.length) return "该配置包含高风险项。";
-  return items.map((item) => `${labels[item.kind] || item.kind}${item.target ? `：${item.target}` : ""}`).join("\n");
+  return items.map((item) => `${(RISK_META[item.kind] && RISK_META[item.kind].title) || item.kind}${item.target ? `：${item.target}` : ""}`).join("\n");
+};
+
+const renderRiskConfirmGroups = (preview) => {
+  if (!riskConfirmGroups) return;
+  riskConfirmGroups.replaceChildren();
+  const items = Array.isArray(preview && preview.items) ? preview.items : [];
+  const grouped = new Map();
+  items.forEach((item) => {
+    const kind = String(item.kind || "other");
+    if (!grouped.has(kind)) grouped.set(kind, []);
+    grouped.get(kind).push(item.target || kind);
+  });
+  const order = ["privileged", "host-mount", "capability", ...Array.from(grouped.keys()).filter((k) => !["privileged", "host-mount", "capability"].includes(k))];
+  order.forEach((kind) => {
+    const targets = grouped.get(kind);
+    if (!targets || !targets.length) return;
+    const meta = RISK_META[kind] || { title: kind, severity: "warning", badge: "需确认", desc: "请核对以下高风险配置目标。" };
+    const card = document.createElement("section");
+    card.className = "risk-group";
+    card.dataset.kind = kind;
+    card.dataset.severity = meta.severity;
+    const head = document.createElement("div");
+    head.className = "risk-group__head";
+    const title = document.createElement("strong");
+    title.textContent = meta.title;
+    const badge = document.createElement("span");
+    badge.className = `ui-badge ui-badge--plain ${meta.severity === "danger" ? "ui-badge--danger" : "ui-badge--warning"}`;
+    badge.textContent = `${meta.badge} · ${targets.length}`;
+    head.append(title, badge);
+    const desc = document.createElement("p");
+    desc.className = "risk-group__desc";
+    desc.textContent = meta.desc;
+    const list = document.createElement("ul");
+    list.className = "risk-group__targets";
+    targets.forEach((targetText) => {
+      const li = document.createElement("li");
+      li.textContent = targetText;
+      list.append(li);
+    });
+    card.append(head, desc, list);
+    riskConfirmGroups.append(card);
+  });
 };
 
 const confirmComposeRisk = async (preview, target) => {
   if (!requiresRiskConfirm(preview)) return true;
   const agent = agentsCache.find((agent) => agent.id === target.agent_id);
-  const ok = await askConfirm({
-    title: "确认高风险配置",
-    body: `节点 ${agentDisplayName(agent) || target.agent_id} · 应用 ${target.id}\n${riskConfirmBody(preview)}`,
-    confirm: "继续",
-    cancel: "取消",
-    danger: true,
+  const contextText = `节点 ${agentDisplayName(agent) || target.agent_id} · 应用 ${target.id}`;
+  if (!riskConfirmDialog || typeof riskConfirmDialog.showModal !== "function") {
+    const ok = await askConfirm({
+      title: "确认高风险配置",
+      body: `${contextText}\n${riskConfirmBody(preview)}`,
+      confirm: "继续",
+      cancel: "取消",
+      danger: true,
+    });
+    if (!ok) showStatus("已取消，应用未更改。", false);
+    return ok;
+  }
+  if (riskConfirmDialog.open) return false;
+  if (dialogClosures.has(riskConfirmDialog)) await dialogClosures.get(riskConfirmDialog);
+  if (riskConfirmContext) riskConfirmContext.textContent = contextText;
+  renderRiskConfirmGroups(preview);
+  const ok = await new Promise((resolve) => {
+    const previous = statusNode?.textContent || "";
+    const previousState = statusNode?.dataset.state;
+    showStatus("等待确认高风险配置。", false, "confirming");
+    const onClose = () => {
+      showStatus(previous, previousState === "failed", previousState);
+      resolve(riskConfirmDialog.returnValue === "ok");
+    };
+    riskConfirmDialog.addEventListener("close", onClose, { once: true });
+    openDialog(riskConfirmDialog, riskConfirmCancel);
   });
   if (!ok) showStatus("已取消，应用未更改。", false);
   return ok;
 };
+
+if (riskConfirmClose) {
+  riskConfirmClose.addEventListener("click", () => {
+    if (riskConfirmDialog?.open) {
+      riskConfirmDialog.returnValue = "cancel";
+      riskConfirmDialog.close();
+    }
+  });
+}
+
+const buildDiffSectionNode = (filename, lines, options = {}) => {
+  const block = document.createElement("section");
+  block.className = "compose-diff-block";
+  const head = document.createElement("div");
+  head.className = "compose-diff-block__head";
+  const title = document.createElement("strong");
+  title.textContent = filename;
+  head.append(title);
+  if (options.note) {
+    const noteBadge = document.createElement("span");
+    noteBadge.className = "ui-badge ui-badge--plain";
+    noteBadge.textContent = options.badge || "无变更";
+    head.append(noteBadge);
+    block.append(head);
+    const note = document.createElement("p");
+    note.className = "compose-diff-note";
+    note.textContent = options.note;
+    block.append(note);
+    return block;
+  }
+  const addCount = lines.filter((line) => line.kind === "add").length;
+  const delCount = lines.filter((line) => line.kind === "del").length;
+  const stats = document.createElement("span");
+  stats.className = "compose-diff-stats";
+  const addSpan = document.createElement("span");
+  addSpan.className = "compose-diff-stat--add";
+  addSpan.textContent = `+${addCount}`;
+  const delSpan = document.createElement("span");
+  delSpan.className = "compose-diff-stat--del";
+  delSpan.textContent = `-${delCount}`;
+  stats.append(addSpan, delSpan);
+  head.append(stats);
+  block.append(head);
+  const pre = document.createElement("pre");
+  pre.className = "compose-diff-lines";
+  lines.forEach((entry) => {
+    const row = document.createElement("span");
+    row.className = "compose-diff-line";
+    row.dataset.kind = entry.kind;
+    const prefix = entry.kind === "add" ? "+ " : entry.kind === "del" ? "- " : "  ";
+    const displayText = options.redactEnv ? redactDotEnvLine(entry.text) : entry.text;
+    row.textContent = `${prefix}${displayText}`;
+    pre.append(row);
+  });
+  block.append(pre);
+  return block;
+};
+
+const confirmComposeDiff = async (currentApp, nextApp) => {
+  if (!composeDiffDialog || typeof composeDiffDialog.showModal !== "function" || !currentApp) return true;
+  if (composeDiffDialog.open) return false;
+  if (dialogClosures.has(composeDiffDialog)) await dialogClosures.get(composeDiffDialog);
+  const agent = agentsCache.find((item) => item.id === nextApp.agent_id);
+  if (composeDiffContext) {
+    composeDiffContext.textContent = `节点 ${agentDisplayName(agent) || nextApp.agent_id} · 应用 ${nextApp.id}`;
+  }
+  if (composeDiffContent) {
+    composeDiffContent.replaceChildren();
+    const yamlDiff = computeLineDiff(currentApp.compose || "", nextApp.compose || "");
+    if (yamlDiff.length) {
+      composeDiffContent.append(buildDiffSectionNode("compose.yaml", yamlDiff));
+    } else {
+      composeDiffContent.append(buildDiffSectionNode("compose.yaml", [], { note: "compose.yaml 内容无变更。", badge: "无变更" }));
+    }
+    const oldEnv = currentApp.env || "";
+    const newEnv = nextApp.env || "";
+    if (!newEnv && oldEnv) {
+      composeDiffContent.append(buildDiffSectionNode(".env", [], { note: "留空 .env 将复用节点上的已有文件。", badge: "复用已有" }));
+    } else {
+      const envDiff = computeLineDiff(oldEnv, newEnv);
+      if (envDiff.length) {
+        composeDiffContent.append(buildDiffSectionNode(".env", envDiff, { redactEnv: true }));
+      } else {
+        composeDiffContent.append(buildDiffSectionNode(".env", [], { note: ".env 内容无变更。", badge: "无变更" }));
+      }
+    }
+    if ((currentApp.auto_update === true) !== (nextApp.auto_update === true)) {
+      composeDiffContent.append(buildDiffSectionNode("自动更新策略", [], {
+        note: `自动更新：${currentApp.auto_update === true ? "已开启" : "已关闭"} → ${nextApp.auto_update === true ? "已开启" : "已关闭"}`,
+        badge: "策略变更",
+      }));
+    }
+  }
+  return new Promise((resolve) => {
+    const previous = statusNode?.textContent || "";
+    const previousState = statusNode?.dataset.state;
+    showStatus("等待确认配置变更。", false, "confirming");
+    const onClose = () => {
+      showStatus(previous, previousState === "failed", previousState);
+      resolve(composeDiffDialog.returnValue === "ok");
+    };
+    composeDiffDialog.addEventListener("close", onClose, { once: true });
+    openDialog(composeDiffDialog, composeDiffCancel);
+  });
+};
+
+if (composeDiffClose) {
+  composeDiffClose.addEventListener("click", () => {
+    if (composeDiffDialog?.open) {
+      composeDiffDialog.returnValue = "cancel";
+      composeDiffDialog.close();
+    }
+  });
+}
 
 const deployComposePayload = async (payload) => {
   const previewed = await sendPluginJSON("api/apps/preview", {
     id: payload.id,
     agent_id: payload.agent_id,
     compose: payload.compose,
+    env: payload.env || "",
   });
   if (!(await confirmComposeRisk(previewed.preview, payload))) return null;
   const next = { ...payload };
@@ -1409,6 +1994,11 @@ const restoreComposeForm = (form, values) => {
     else { field.value = value; if (field.tagName === "TEXTAREA") paintCodeEditor(field); }
   });
   updateDraftIndicators();
+  const scope = form === createForm ? "create" : "compose";
+  if (typeof envEditors !== "undefined" && envEditors[scope]) {
+    envEditors[scope].syncFromTextarea();
+  }
+  if (typeof clearPreflight === "function") clearPreflight(scope);
 };
 const createDraft = makeDraft(() => readComposeForm(createForm), (value) => restoreComposeForm(createForm, value));
 const composeDraft = makeDraft(() => readComposeForm(composeForm), (value) => restoreComposeForm(composeForm, value));
@@ -1436,10 +2026,455 @@ const confirmDiscardDrafts = async (ids = ["create", "compose", "file"], { disca
   return true;
 };
 const confirmLeaveEditor = () => confirmDiscardDrafts();
+
+// Dual-mode .env editor (raw text <-> lossless KV table with sensitive masking)
+// and live ${VAR} reference status strip + one-click autofill.
+const preflightState = {
+  create: { timer: 0, seq: 0, controller: null },
+  compose: { timer: 0, seq: 0, controller: null },
+};
+
+const preflightNodeFor = (scope) => (scope === "create" ? createPreflight : composePreflight);
+
+const clearPreflight = (scope) => {
+  const state = preflightState[scope];
+  if (state) {
+    clearTimeout(state.timer);
+    state.timer = 0;
+    state.seq += 1;
+    if (state.controller) { state.controller.abort(); state.controller = null; }
+  }
+  const node = preflightNodeFor(scope);
+  if (node) {
+    node.replaceChildren();
+    node.hidden = true;
+  }
+};
+
+const renderPreflight = (scope, { yamlError = null, portConflicts = null } = {}) => {
+  const node = preflightNodeFor(scope);
+  if (!node) return;
+  node.replaceChildren();
+  const conflicts = Array.isArray(portConflicts) ? portConflicts : [];
+  if (!yamlError && !conflicts.length) {
+    node.hidden = true;
+    return;
+  }
+  if (yamlError && (yamlError.message || yamlError.line)) {
+    const alert = document.createElement("div");
+    alert.className = "preflight-alert";
+    alert.dataset.tone = "danger";
+    alert.dataset.kind = "yaml-error";
+    alert.append(iconNode("alert"));
+    const body = document.createElement("div");
+    body.className = "preflight-alert__body";
+    const strong = document.createElement("strong");
+    strong.textContent = yamlError.line > 0
+      ? `YAML 语法错误（第 ${yamlError.line} 行${yamlError.column > 0 ? `，第 ${yamlError.column} 列` : ""}）`
+      : "YAML 语法预检异常";
+    const msg = document.createElement("span");
+    msg.textContent = yamlError.message || "请检查 Compose YAML 缩进与结构。";
+    body.append(strong, msg);
+    alert.append(body);
+    node.append(alert);
+  }
+  if (conflicts.length) {
+    const alert = document.createElement("div");
+    alert.className = "preflight-alert";
+    alert.dataset.tone = "warning";
+    alert.dataset.kind = "port-conflict";
+    alert.append(iconNode("alert"));
+    const body = document.createElement("div");
+    body.className = "preflight-alert__body";
+    const strong = document.createElement("strong");
+    strong.textContent = "同节点宿主机端口冲突预警（不阻断显式提交）";
+    const list = document.createElement("ul");
+    list.className = "preflight-alert__list";
+    conflicts.forEach((conflict) => {
+      const li = document.createElement("li");
+      const statusLabel = conflict.status || (conflict.running ? "运行中" : "已停止");
+      li.textContent = `端口 ${conflict.port} 已被同节点应用 ${conflict.app_id}（${statusLabel}）声明占用`;
+      list.append(li);
+    });
+    body.append(strong, list);
+    alert.append(body);
+    node.append(alert);
+  }
+  node.hidden = false;
+};
+
+const preflightTargetAgent = (scope) => {
+  if (scope === "compose") return detailApp ? effectiveAgentIDFor(detailApp) : "";
+  if (createAgentWrap && !createAgentWrap.hidden && createAgentSelect) {
+    return String(createAgentSelect.value || "").trim();
+  }
+  return isFleetMode() ? "" : selectedAgentID;
+};
+
+const runPreflightNow = async (scope) => {
+  const state = preflightState[scope];
+  if (!state) return;
+  const composeField = scope === "create" ? composeInput : detailComposeInput;
+  const envField = scope === "create" ? envInput : detailEnvInput;
+  if (!composeField) return;
+  const compose = composeField.value || "";
+  const env = envField ? envField.value || "" : "";
+  if (!compose.trim()) {
+    clearPreflight(scope);
+    return;
+  }
+  if (state.controller) state.controller.abort();
+  const controller = new AbortController();
+  state.controller = controller;
+  const seq = ++state.seq;
+  const id = scope === "compose"
+    ? (detailApp ? detailApp.id : "")
+    : (idInput ? idInput.value.trim() : "");
+  const agentID = preflightTargetAgent(scope);
+  try {
+    const res = await sendPluginJSON("api/apps/preview", {
+      id,
+      agent_id: agentID,
+      compose,
+      env,
+    }, { signal: controller.signal });
+    if (seq !== state.seq) return;
+    renderPreflight(scope, { yamlError: res.yaml_error || null, portConflicts: res.port_conflicts || [] });
+    if (Array.isArray(res.variables) && envEditors[scope]) {
+      envEditors[scope].renderVariables(res.variables);
+    }
+  } catch (error) {
+    if (error.name === "AbortError" || seq !== state.seq) return;
+    if (error.yamlError || (Array.isArray(error.portConflicts) && error.portConflicts.length)) {
+      renderPreflight(scope, { yamlError: error.yamlError || null, portConflicts: error.portConflicts || [] });
+    } else {
+      renderPreflight(scope, {});
+    }
+    if (Array.isArray(error.variables) && envEditors[scope]) {
+      envEditors[scope].renderVariables(error.variables);
+    }
+  } finally {
+    if (state.controller === controller) state.controller = null;
+  }
+};
+
+const schedulePreflight = (scope, immediate = false) => {
+  const state = preflightState[scope];
+  if (!state) return;
+  clearTimeout(state.timer);
+  state.timer = 0;
+  const composeField = scope === "create" ? composeInput : detailComposeInput;
+  if (!composeField || !composeField.value.trim()) {
+    clearPreflight(scope);
+    return;
+  }
+  if (immediate) {
+    runPreflightNow(scope);
+    return;
+  }
+  state.timer = setTimeout(() => {
+    state.timer = 0;
+    runPreflightNow(scope);
+  }, 420);
+};
+
+const buildEnvPasswordToggleButton = () => {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "ui-input-group__btn";
+  btn.setAttribute("data-ui-password-toggle", "");
+  btn.setAttribute("aria-pressed", "false");
+  btn.setAttribute("data-label-show", "显示变量值");
+  btn.setAttribute("data-label-hide", "隐藏变量值");
+  btn.setAttribute("aria-label", "显示变量值");
+  btn.title = "显示变量值";
+  const showIcon = document.createElement("span");
+  showIcon.setAttribute("data-ui-password-icon", "show");
+  showIcon.setAttribute("aria-hidden", "true");
+  showIcon.append(iconNode("eye"));
+  const hideIcon = document.createElement("span");
+  hideIcon.setAttribute("data-ui-password-icon", "hide");
+  hideIcon.setAttribute("aria-hidden", "true");
+  hideIcon.append(iconNode("eye-off"));
+  btn.append(showIcon, hideIcon);
+  return btn;
+};
+
+const createEnvEditorController = (scope, form, composeField, envField, varsNode) => {
+  const card = form ? form.querySelector(`[data-env-editor="${scope}"]`) : null;
+  if (!card || !envField) {
+    return {
+      mode: "raw",
+      setMode: () => {},
+      syncFromTextarea: () => {},
+      renderVariables: () => {},
+    };
+  }
+  const rawPane = card.querySelector('[data-env-pane="raw"]');
+  const kvPane = card.querySelector('[data-env-pane="kv"]');
+  const kvList = card.querySelector("[data-env-kv-list]");
+  const preservedNote = card.querySelector("[data-env-preserved]");
+  const addButton = card.querySelector("[data-env-add]");
+  const modeButtons = Array.from(card.querySelectorAll("[data-env-mode]"));
+  let mode = "raw";
+  let entries = [];
+  let trailingNewline = false;
+
+  const touchScope = () => {
+    (scope === "create" ? createDraft : composeDraft).touch();
+    updateDraftIndicators();
+    renderVariables();
+    schedulePreflight(scope);
+  };
+
+  const commitEntriesToTextarea = () => {
+    envField.value = serializeDotEnvEntries(entries, trailingNewline);
+    paintCodeEditor(envField);
+    touchScope();
+  };
+
+  const buildValueCell = (entry) => {
+    const sensitive = isSensitiveEnvName(entry.key);
+    const wrap = document.createElement("div");
+    wrap.className = sensitive ? "ui-input-group env-kv-value-wrap" : "env-kv-value-wrap";
+    wrap.dataset.sensitive = sensitive ? "true" : "false";
+    const valInput = document.createElement("input");
+    valInput.className = "ui-input";
+    valInput.type = sensitive ? "password" : "text";
+    valInput.autocomplete = sensitive ? "new-password" : "off";
+    valInput.spellcheck = false;
+    valInput.value = entry.value;
+    valInput.placeholder = sensitive ? "敏感值（默认掩码）" : "变量值";
+    valInput.setAttribute("aria-label", entry.key ? `${entry.key} 的值` : "变量值");
+    valInput.addEventListener("input", () => {
+      entry.value = valInput.value;
+      entry.dirty = true;
+      commitEntriesToTextarea();
+    });
+    wrap.append(valInput);
+    if (sensitive) wrap.append(buildEnvPasswordToggleButton());
+    return { wrap, valInput };
+  };
+
+  const renderKVRows = ({ focusKey = "" } = {}) => {
+    if (!kvList) return;
+    kvList.replaceChildren();
+    const preservedLines = entries.filter((entry) => entry.kind === "raw" && entry.text.trim() !== "");
+    if (preservedNote) {
+      if (preservedLines.length) {
+        preservedNote.textContent = `已无损保留 ${preservedLines.length} 行注释或自定义语句，切换回原始文本不会丢失。`;
+        preservedNote.hidden = false;
+      } else {
+        preservedNote.textContent = "";
+        preservedNote.hidden = true;
+      }
+    }
+    const kvEntries = entries.filter((entry) => entry.kind === "kv");
+    if (!kvEntries.length) {
+      const empty = document.createElement("p");
+      empty.className = "env-kv-empty";
+      empty.textContent = "当前没有环境变量。点击下方「新增变量」添加，或一键补齐 Compose 缺失变量。";
+      kvList.append(empty);
+      return;
+    }
+    let focusTarget = null;
+    kvEntries.forEach((entry) => {
+      const row = document.createElement("div");
+      row.className = "env-kv-row";
+      row.dataset.envKey = entry.key || "";
+      const keyInput = document.createElement("input");
+      keyInput.className = "ui-input";
+      keyInput.type = "text";
+      keyInput.spellcheck = false;
+      keyInput.autocomplete = "off";
+      keyInput.value = entry.key;
+      keyInput.placeholder = "VARIABLE_NAME";
+      keyInput.setAttribute("aria-label", "变量名");
+      let valueCell = buildValueCell(entry);
+      if (focusKey && entry.key === focusKey) focusTarget = valueCell.valInput;
+      keyInput.addEventListener("input", () => {
+        const wasSensitive = isSensitiveEnvName(entry.key);
+        entry.key = keyInput.value;
+        entry.dirty = true;
+        row.dataset.envKey = entry.key;
+        const nowSensitive = isSensitiveEnvName(entry.key);
+        if (wasSensitive !== nowSensitive) {
+          const nextCell = buildValueCell(entry);
+          valueCell.wrap.replaceWith(nextCell.wrap);
+          valueCell = nextCell;
+        } else {
+          valueCell.valInput.setAttribute("aria-label", entry.key ? `${entry.key} 的值` : "变量值");
+        }
+        commitEntriesToTextarea();
+      });
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm";
+      removeBtn.setAttribute("aria-label", `删除变量 ${entry.key || ""}`.trim());
+      removeBtn.title = "删除变量";
+      removeBtn.append(iconNode("trash"));
+      removeBtn.addEventListener("click", () => {
+        const idx = entries.indexOf(entry);
+        if (idx >= 0) entries.splice(idx, 1);
+        renderKVRows();
+        commitEntriesToTextarea();
+      });
+      row.append(keyInput, valueCell.wrap, removeBtn);
+      kvList.append(row);
+    });
+    if (focusTarget) focusTarget.focus();
+  };
+
+  const syncFromTextarea = ({ focusKey = "" } = {}) => {
+    const parsed = parseDotEnvEntries(envField.value || "");
+    entries = parsed.entries;
+    trailingNewline = parsed.trailingNewline;
+    if (mode === "kv") renderKVRows({ focusKey });
+    renderVariables();
+  };
+
+  const setMode = (nextMode) => {
+    const target = nextMode === "kv" ? "kv" : "raw";
+    mode = target;
+    modeButtons.forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.envMode === target));
+    });
+    if (rawPane) rawPane.hidden = target !== "raw";
+    if (kvPane) kvPane.hidden = target !== "kv";
+    if (target === "kv") {
+      syncFromTextarea();
+    } else {
+      paintCodeEditor(envField);
+    }
+  };
+
+  const autofillMissingVariables = (missingVars) => {
+    if (!Array.isArray(missingVars) || !missingVars.length) return;
+    const existing = parseDotEnvMap(envField.value || "");
+    const toAdd = missingVars.filter((item) => item && item.name && !existing.has(item.name));
+    if (!toAdd.length) {
+      // If a required variable already exists with empty value, focus it in KV mode or textarea.
+      const firstEmpty = missingVars[0]?.name || "";
+      if (mode === "kv") renderKVRows({ focusKey: firstEmpty });
+      else envField.focus();
+      return;
+    }
+    const current = envField.value || "";
+    const prefix = current && !current.endsWith("\n") ? "\n" : "";
+    const appended = toAdd.map((item) => `${item.name}=${item.default ? formatDotEnvValue(item.default) : ""}`).join("\n");
+    envField.value = `${current}${prefix}${appended}\n`;
+    paintCodeEditor(envField);
+    syncFromTextarea({ focusKey: toAdd[0].name });
+    touchScope();
+    showStatus(`已补齐 ${toAdd.length} 个缺失变量到 .env。`, false);
+  };
+
+  const renderVariables = (serverVariables) => {
+    if (!varsNode) return;
+    const list = Array.isArray(serverVariables) && serverVariables.length
+      ? serverVariables
+      : analyzeComposeVariablesLocal(composeField ? composeField.value : "", envField.value || "");
+    if (!list.length) {
+      varsNode.replaceChildren();
+      varsNode.hidden = true;
+      return;
+    }
+    const counts = { defined: 0, defaulted: 0, missing_required: 0, missing_optional: 0 };
+    list.forEach((item) => { if (counts[item.status] !== undefined) counts[item.status] += 1; });
+    const missing = list.filter((item) => item.status === "missing_required" || item.status === "missing_optional");
+    varsNode.replaceChildren();
+    const head = document.createElement("div");
+    head.className = "env-vars-head";
+    const summary = document.createElement("span");
+    const title = document.createElement("strong");
+    title.textContent = `Compose 变量引用（${list.length}）`;
+    const parts = [];
+    if (counts.defined) parts.push(`已定义 ${counts.defined}`);
+    if (counts.defaulted) parts.push(`默认值 ${counts.defaulted}`);
+    if (counts.missing_required) parts.push(`缺失必填 ${counts.missing_required}`);
+    if (counts.missing_optional) parts.push(`未定义 ${counts.missing_optional}`);
+    summary.append(title, document.createTextNode(parts.length ? ` · ${parts.join(" · ")}` : ""));
+    head.append(summary);
+    if (missing.length) {
+      const fillBtn = document.createElement("button");
+      fillBtn.type = "button";
+      fillBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+      fillBtn.setAttribute("data-env-autofill", scope);
+      fillBtn.textContent = "补齐缺失变量";
+      fillBtn.addEventListener("click", () => { if (!busy) autofillMissingVariables(missing); });
+      head.append(fillBtn);
+    }
+    const chipWrap = document.createElement("div");
+    chipWrap.className = "env-vars-list";
+    const stateLabel = {
+      defined: "已定义",
+      defaulted: "默认值",
+      missing_required: "缺失必填",
+      missing_optional: "未定义",
+    };
+    list.forEach((item) => {
+      const chipNode = document.createElement("span");
+      chipNode.className = "env-var-chip";
+      chipNode.dataset.status = item.status;
+      chipNode.dataset.varName = item.name;
+      if (item.sensitive) chipNode.dataset.sensitive = "true";
+      const label = document.createElement("span");
+      label.textContent = item.name;
+      const stateNode = document.createElement("span");
+      stateNode.className = "env-var-chip__state";
+      stateNode.textContent = stateLabel[item.status] || item.status;
+      chipNode.append(label, stateNode);
+      if (item.message) chipNode.title = item.message;
+      else if (item.default) chipNode.title = `默认值：${item.default}`;
+      chipWrap.append(chipNode);
+    });
+    varsNode.append(head, chipWrap);
+    varsNode.hidden = false;
+  };
+
+  modeButtons.forEach((button) => {
+    button.addEventListener("click", () => {
+      if (busy) return;
+      setMode(button.dataset.envMode);
+    });
+  });
+
+  if (addButton) {
+    addButton.addEventListener("click", () => {
+      if (busy) return;
+      const entry = { kind: "kv", prefix: "", key: "", value: "", originalLine: null, dirty: true };
+      entries.push(entry);
+      renderKVRows();
+      const rows = kvList ? kvList.querySelectorAll(".env-kv-row input") : [];
+      if (rows.length >= 2) rows[rows.length - 2].focus();
+    });
+  }
+
+  return {
+    get mode() { return mode; },
+    setMode,
+    syncFromTextarea,
+    renderVariables,
+  };
+};
+
+const envEditors = {
+  create: createEnvEditorController("create", createForm, composeInput, envInput, createEnvVars),
+  compose: createEnvEditorController("compose", composeForm, detailComposeInput, detailEnvInput, composeEnvVars),
+};
+
 [createForm, composeForm].forEach((form) => {
-  const changed = () => {
+  const scope = form === createForm ? "create" : "compose";
+  const changed = (event) => {
+    const field = event?.target;
+    // KV inputs commit directly to textarea and already call touch/preflight.
+    if (field instanceof HTMLElement && field.closest('[data-env-pane="kv"]')) return;
     (form === createForm ? createDraft : composeDraft).touch();
     updateDraftIndicators();
+    if (field === composeInput || field === envInput || field === detailComposeInput || field === detailEnvInput) {
+      envEditors[scope]?.renderVariables();
+      schedulePreflight(scope);
+    }
   };
   form.addEventListener("input", changed);
   form.addEventListener("change", changed);
@@ -1450,29 +2485,249 @@ window.addEventListener("beforeunload", (event) => {
   event.returnValue = "";
 });
 
+const TEMPLATE_SVG = {
+  site: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M3 8h14"/></svg>',
+  media: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M8.2 7.2 13.2 10 8.2 12.8z" fill="currentColor" stroke="none"/></svg>',
+  files: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3.5 7.5V6A1.5 1.5 0 0 1 5 4.5h3l1.5 2H15A1.5 1.5 0 0 1 16.5 8v7A1.5 1.5 0 0 1 15 16.5H5A1.5 1.5 0 0 1 3.5 15z"/></svg>',
+  data: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><ellipse cx="10" cy="5.5" rx="6" ry="2.2"/><path d="M4 5.5v4.5c0 1.2 2.7 2.2 6 2.2s6-1 6-2.2V5.5"/><path d="M4 10v4.5c0 1.2 2.7 2.2 6 2.2s6-1 6-2.2V10"/></svg>',
+  tools: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10h3.5l2-5 3 10 2-5H17"/></svg>',
+  blank: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M10 5.5v9M5.5 10h9"/></svg>',
+};
+
 const markCreateTemplate = (name) => {
+  selectedTemplateName = name || "blank";
   const root = createTemplates || createPanel;
   if (!root) return;
   root.querySelectorAll("[data-template]").forEach((button) => {
-    button.setAttribute("aria-pressed", button.dataset.template === name ? "true" : "false");
+    button.setAttribute("aria-pressed", button.dataset.template === selectedTemplateName ? "true" : "false");
   });
 };
+
+const renderCreateTemplates = (category = activeTemplateCategory) => {
+  activeTemplateCategory = TEMPLATE_CATEGORY_ORDER[category] ? category : "all";
+  if (createTemplateCategories) {
+    createTemplateCategories.querySelectorAll("[data-template-category]").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.templateCategory === activeTemplateCategory));
+    });
+  }
+  if (!createTemplateList) return;
+  const ids = TEMPLATE_CATEGORY_ORDER[activeTemplateCategory] || TEMPLATE_CATEGORY_ORDER.all;
+  createTemplateList.replaceChildren();
+  ids.forEach((id) => {
+    const template = COMPOSE_TEMPLATES[id];
+    if (!template) return;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "template-card";
+    button.dataset.template = id;
+    button.setAttribute("aria-pressed", String(selectedTemplateName === id));
+    const iconWrap = document.createElement("span");
+    iconWrap.className = "template-card-icon";
+    iconWrap.dataset.kind = template.kind || "site";
+    iconWrap.setAttribute("aria-hidden", "true");
+    iconWrap.innerHTML = TEMPLATE_SVG[template.kind] || TEMPLATE_SVG.site;
+    const copy = document.createElement("span");
+    copy.className = "template-card-copy";
+    const strong = document.createElement("strong");
+    strong.textContent = template.name || id;
+    const desc = document.createElement("span");
+    desc.textContent = template.desc || "";
+    copy.append(strong, desc);
+    button.append(iconWrap, copy);
+    createTemplateList.append(button);
+  });
+};
+
+if (createTemplateCategories) {
+  createTemplateCategories.addEventListener("click", (event) => {
+    const btn = event.target instanceof HTMLElement ? event.target.closest("[data-template-category]") : null;
+    if (!btn || busy) return;
+    renderCreateTemplates(btn.dataset.templateCategory);
+  });
+}
 
 const applyCreateTemplate = async (name) => {
   const template = COMPOSE_TEMPLATES[name];
   if (!template || !composeInput || busy) return;
   if (composeInput.value !== createDraft.baseline.compose && !(await confirmDiscardDrafts(["create"], { discard: false }))) return;
   composeInput.value = template.compose || "";
+  if (envInput && template.env !== undefined) {
+    envInput.value = template.env;
+    paintCodeEditor(envInput);
+    envEditors.create.syncFromTextarea();
+  }
   createDraft.touch();
   paintCodeEditor(composeInput);
   markCreateTemplate(name);
   updateDraftIndicators();
+  envEditors.create.renderVariables();
+  schedulePreflight("create");
   composeInput.focus();
 };
 
-const openCreate = async () => {
-  if (isFleetMode()) {
-    if (!readyAgents().length) {
+// docker run -> Compose/.env converter panel inside Deploy drawer.
+const resetDockerRunPanel = () => {
+  if (dockerRunInput) dockerRunInput.value = "";
+  if (dockerRunError) { dockerRunError.textContent = ""; dockerRunError.hidden = true; }
+  if (dockerRunWarnings) { dockerRunWarnings.replaceChildren(); dockerRunWarnings.hidden = true; }
+  if (dockerRunPanel) dockerRunPanel.open = false;
+};
+
+const renderDockerRunWarnings = (warnings) => {
+  if (!dockerRunWarnings) return;
+  dockerRunWarnings.replaceChildren();
+  const items = Array.isArray(warnings) ? warnings.filter(Boolean) : [];
+  if (!items.length) {
+    dockerRunWarnings.hidden = true;
+    return;
+  }
+  const heading = document.createElement("strong");
+  heading.textContent = `转换完成，有 ${items.length} 项未完全转换或需人工核对的参数：`;
+  const ul = document.createElement("ul");
+  items.forEach((msg) => {
+    const li = document.createElement("li");
+    li.textContent = String(msg);
+    ul.append(li);
+  });
+  dockerRunWarnings.append(heading, ul);
+  dockerRunWarnings.hidden = false;
+};
+
+const convertDockerRunCommand = async () => {
+  if (!dockerRunInput || busy) return;
+  const command = dockerRunInput.value || "";
+  if (dockerRunError) { dockerRunError.textContent = ""; dockerRunError.hidden = true; }
+  if (dockerRunWarnings) { dockerRunWarnings.replaceChildren(); dockerRunWarnings.hidden = true; }
+  if (!command.trim()) {
+    if (dockerRunError) {
+      dockerRunError.textContent = "请输入 docker run 命令后再转换。";
+      dockerRunError.hidden = false;
+    }
+    dockerRunInput.focus();
+    return;
+  }
+  if (dockerRunConvert) dockerRunConvert.disabled = true;
+  try {
+    const res = await sendPluginJSON("api/compose/convert-run", { command });
+    if (composeInput) {
+      composeInput.value = res.compose || "";
+      paintCodeEditor(composeInput);
+    }
+    if (envInput) {
+      envInput.value = res.env || "";
+      paintCodeEditor(envInput);
+      envEditors.create.syncFromTextarea();
+    }
+    if (idInput && !idInput.value.trim() && res.app_id) {
+      idInput.value = res.app_id;
+    }
+    renderDockerRunWarnings(res.warnings);
+    createDraft.touch();
+    updateDraftIndicators();
+    envEditors.create.renderVariables();
+    schedulePreflight("create", true);
+    showStatus("已将 docker run 转换为 Compose 配置。", false);
+  } catch (error) {
+    // Preserve existing editor inputs on conversion error.
+    if (dockerRunError) {
+      dockerRunError.textContent = error.message || "docker run 转换失败，请检查命令格式。";
+      dockerRunError.hidden = false;
+    }
+  } finally {
+    if (dockerRunConvert) dockerRunConvert.disabled = busy;
+  }
+};
+
+if (dockerRunConvert) {
+  dockerRunConvert.addEventListener("click", () => { convertDockerRunCommand(); });
+}
+if (dockerRunClear) {
+  dockerRunClear.addEventListener("click", () => {
+    if (dockerRunInput) dockerRunInput.value = "";
+    if (dockerRunError) { dockerRunError.textContent = ""; dockerRunError.hidden = true; }
+    if (dockerRunWarnings) { dockerRunWarnings.replaceChildren(); dockerRunWarnings.hidden = true; }
+    dockerRunInput?.focus();
+  });
+}
+
+// Local file import for compose.yaml and .env (with 1MiB size + strict UTF-8 guard).
+const bindLocalFileImport = (button, input, targetField, scope, label) => {
+  if (!button || !input || !targetField) return;
+  const form = scope === "create" ? createForm : composeForm;
+  button.addEventListener("click", () => {
+    if (busy) return;
+    input.value = "";
+    input.click();
+  });
+  input.addEventListener("change", async () => {
+    const file = input.files && input.files[0];
+    input.value = "";
+    if (!file) return;
+    if (file.size > MAX_CONFIG_BYTES) {
+      showFormFeedback(form, `${label}文件超过 1MiB 上限，无法导入。`);
+      return;
+    }
+    try {
+      const buffer = await file.arrayBuffer();
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+      if (text.includes("\u0000")) {
+        showFormFeedback(form, `${label}文件包含无效二进制控制字符，无法导入。`);
+        return;
+      }
+      targetField.value = text;
+      paintCodeEditor(targetField);
+      if (targetField === envInput || targetField === detailEnvInput) {
+        envEditors[scope]?.syncFromTextarea();
+      } else {
+        envEditors[scope]?.renderVariables();
+      }
+      (scope === "create" ? createDraft : composeDraft).touch();
+      updateDraftIndicators();
+      schedulePreflight(scope, true);
+      showFormFeedback(form, `已导入 ${file.name}。`, "info");
+    } catch (_error) {
+      showFormFeedback(form, `${label}文件不是有效的 UTF-8 文本，无法导入。`);
+    }
+  });
+};
+
+bindLocalFileImport(createImportCompose, createImportComposeInput, composeInput, "create", "Compose");
+bindLocalFileImport(createImportEnv, createImportEnvInput, envInput, "create", ".env");
+bindLocalFileImport(composeImportCompose, composeImportComposeInput, detailComposeInput, "compose", "Compose");
+bindLocalFileImport(composeImportEnv, composeImportEnvInput, detailEnvInput, "compose", ".env");
+
+const exportAppCompose = (app, rawOverride) => {
+  if (!app) return;
+  const text = rawOverride !== undefined ? rawOverride : (app.compose || "");
+  if (!text.trim()) {
+    showStatus("当前没有可导出的 compose.yaml 内容。", true);
+    return;
+  }
+  downloadTextFile(`${app.id}-compose.yaml`, text);
+  showStatus("已导出 compose.yaml。", false);
+};
+
+const exportAppEnv = (app, rawOverride) => {
+  if (!app) return;
+  const text = rawOverride !== undefined ? rawOverride : (app.env || "");
+  if (!text.trim()) {
+    showStatus("当前应用没有可导出的 .env 内容。", true);
+    return;
+  }
+  downloadTextFile(`${app.id}.env`, text);
+  showStatus("已导出 .env。", false);
+};
+
+const openCreate = async (options = {}) => {
+  const cloneSource = options && options.cloneSource ? options.cloneSource : null;
+  const ready = readyAgents();
+  if (cloneSource) {
+    if (!ready.length) {
+      showStatus("当前没有在线且 Docker 已就绪的节点，无法克隆部署。", true);
+      return;
+    }
+  } else if (isFleetMode()) {
+    if (!ready.length) {
       showStatus("当前没有在线且 Docker 已就绪的节点，无法部署。", true);
       return;
     }
@@ -1481,25 +2736,28 @@ const openCreate = async () => {
   }
   if (view === "detail" && !(await leaveDetail())) return;
   advanceNavigation();
-  if (createTitle) createTitle.textContent = "部署应用";
-  if (createSubmit) createSubmit.textContent = "部署";
+  if (createTitle) createTitle.textContent = cloneSource ? `克隆应用 · ${cloneSource.id}` : "部署应用";
+  if (createSubmit) createSubmit.textContent = cloneSource ? "克隆并部署" : "部署";
   if (idInput) {
     idInput.value = "";
     idInput.readOnly = false;
+    idInput.placeholder = cloneSource ? `${cloneSource.id}-copy` : "media";
   }
   if (composeInput) {
-    composeInput.value = "";
+    composeInput.value = cloneSource ? (cloneSource.compose || "") : "";
     paintCodeEditor(composeInput);
   }
   if (envInput) {
-    envInput.value = "";
+    envInput.value = cloneSource ? (cloneSource.env || "") : "";
     paintCodeEditor(envInput);
   }
-  if (autoUpdateInput) autoUpdateInput.checked = false;
+  if (autoUpdateInput) autoUpdateInput.checked = cloneSource ? cloneSource.auto_update === true : false;
   let targetName = agentDisplayName(selectedAgent());
   if (createAgentWrap && createAgentSelect) {
-    if (isFleetMode()) {
-      const preferred = fleetNodeFilter !== "all" ? fleetNodeFilter : "";
+    if (isFleetMode() || cloneSource) {
+      const preferred = cloneSource
+        ? cloneSource.agent_id
+        : (fleetNodeFilter !== "all" ? fleetNodeFilter : "");
       const chosen = populateReadyAgentSelect(createAgentSelect, preferred);
       createAgentWrap.hidden = false;
       targetName = agentDisplayName(agentByID(chosen)) || chosen || "未选择节点";
@@ -1508,24 +2766,67 @@ const openCreate = async () => {
       createAgentWrap.hidden = true;
     }
   }
+  resetDockerRunPanel();
+  renderCreateTemplates("all");
   markCreateTemplate("blank");
+  envEditors.create.setMode("raw");
+  envEditors.create.syncFromTextarea();
+  clearPreflight("create");
   createDraft.capture();
   updateDraftIndicators();
-  document.querySelector("#create-context").textContent = `目标节点：${targetName}`;
+  document.querySelector("#create-context").textContent = cloneSource
+    ? `克隆自 ${cloneSource.id} · 目标节点：${targetName}`
+    : `目标节点：${targetName}`;
   showFormFeedback(createForm, "");
   clearFormFieldFeedback(createForm);
   createPanel.hidden = false;
   openDialog(createPanel, idInput);
   syncListPanel();
+  if (cloneSource) schedulePreflight("create", true);
   if (idInput) idInput.focus();
 };
 
+const openCloneApp = async (sourceApp) => {
+  if (!sourceApp || busy) return;
+  const source = {
+    id: sourceApp.id,
+    agent_id: sourceApp.agent_id,
+    compose: detailComposeInput && view === "detail" && detailSection === "compose"
+      ? detailComposeInput.value
+      : (sourceApp.compose || ""),
+    env: detailEnvInput && view === "detail" && detailSection === "compose"
+      ? detailEnvInput.value
+      : (sourceApp.env || ""),
+    auto_update: detailAutoUpdateInput && view === "detail" && detailSection === "compose"
+      ? detailAutoUpdateInput.checked
+      : sourceApp.auto_update === true,
+  };
+  await openCreate({ cloneSource: source });
+};
+
+if (composeCloneApp) {
+  composeCloneApp.addEventListener("click", () => {
+    if (detailApp && !busy) openCloneApp(detailApp);
+  });
+}
+if (composeExportYaml) {
+  composeExportYaml.addEventListener("click", () => {
+    if (detailApp && !busy) exportAppCompose(detailApp, detailComposeInput ? detailComposeInput.value : detailApp.compose);
+  });
+}
+if (composeExportEnv) {
+  composeExportEnv.addEventListener("click", () => {
+    if (detailApp && !busy) exportAppEnv(detailApp, detailEnvInput ? detailEnvInput.value : detailApp.env);
+  });
+}
+
 if (createAgentSelect) {
   createAgentSelect.addEventListener("change", () => {
-    if (!isFleetMode()) return;
+    if (!createAgentWrap || createAgentWrap.hidden) return;
     const chosen = agentByID(createAgentSelect.value);
     const ctx = document.querySelector("#create-context");
     if (ctx) ctx.textContent = `目标节点：${agentDisplayName(chosen) || createAgentSelect.value || "未选择节点"}`;
+    schedulePreflight("create", true);
   });
 }
 
@@ -1533,15 +2834,23 @@ const closeCreate = () => {
   if (createPanel && !createPanel.hidden) advanceNavigation();
   if (createForm) createForm.reset();
   if (createAgentWrap) createAgentWrap.hidden = true;
+  resetDockerRunPanel();
+  clearPreflight("create");
+  envEditors.create.setMode("raw");
+  envEditors.create.syncFromTextarea();
   createDraft.capture();
   updateDraftIndicators();
-  if (idInput) idInput.readOnly = false;
+  if (idInput) {
+    idInput.readOnly = false;
+    idInput.placeholder = "media";
+  }
   if (createTitle) createTitle.textContent = "部署应用";
   if (createSubmit) createSubmit.textContent = "部署";
   if (createPanel) {
     if (createPanel.open) createPanel.close();
     createPanel.hidden = true;
   }
+  renderCreateTemplates("all");
   markCreateTemplate("blank");
   requestAnimationFrame(() => {
     paintCodeEditor(composeInput);
@@ -3950,6 +5259,8 @@ const fillCompose = (app, revision = composeDraft.revision) => {
   if (detailAutoUpdateInput) detailAutoUpdateInput.checked = app.auto_update === true;
   composeFilledFor = app.id;
   composeDraftOwner = owner;
+  envEditors.compose.syncFromTextarea();
+  clearPreflight("compose");
   composeDraft.capture();
   updateDraftIndicators();
 };
@@ -4355,6 +5666,29 @@ const renderOverview = (app) => {
   if (user) addRow(rows(run), "容器用户", user);
   addRow(rows(run), "自动更新", app.auto_update === true ? "已开启" : "默认关闭");
   if (hasUpdate) addRow(rows(run), "更新", "镜像有新版本");
+  const configActions = document.createElement("div");
+  configActions.className = "overview-config-actions";
+  const cloneBtn = document.createElement("button");
+  cloneBtn.type = "button";
+  cloneBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+  cloneBtn.dataset.action = "clone";
+  cloneBtn.append(iconNode("copy"), document.createTextNode("克隆应用"));
+  cloneBtn.disabled = busy || !readyAgents().length;
+  cloneBtn.addEventListener("click", () => { if (!busy) openCloneApp(app); });
+  const exportYamlBtn = document.createElement("button");
+  exportYamlBtn.type = "button";
+  exportYamlBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+  exportYamlBtn.dataset.action = "export-compose";
+  exportYamlBtn.append(iconNode("download"), document.createTextNode("导出 compose.yaml"));
+  exportYamlBtn.addEventListener("click", () => { if (!busy) exportAppCompose(app); });
+  const exportEnvBtn = document.createElement("button");
+  exportEnvBtn.type = "button";
+  exportEnvBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+  exportEnvBtn.dataset.action = "export-env";
+  exportEnvBtn.append(iconNode("download"), document.createTextNode("导出 .env"));
+  exportEnvBtn.addEventListener("click", () => { if (!busy) exportAppEnv(app); });
+  configActions.append(cloneBtn, exportYamlBtn, exportEnvBtn);
+  run.append(configActions);
 
   const net = addBlock("HTTP 入口", railColumn, "globe");
   if (app.rules_error) addRow(rows(net), "读取状态", app.rules_error);
@@ -6315,17 +7649,26 @@ const fillLogServices = (app) => {
   const previous = logsService ? logsService.value : "";
   if (!logsService) return;
   logsService.replaceChildren();
+  if (services.length > 1) {
+    const allOption = document.createElement("option");
+    allOption.value = ALL_SERVICES_LOG_TARGET;
+    allOption.textContent = "全部服务";
+    logsService.append(allOption);
+  }
   services.forEach((name) => {
     const option = document.createElement("option");
     option.value = name;
     option.textContent = name;
     logsService.append(option);
   });
-  if (pendingLogService && services.includes(pendingLogService)) {
+  const allowed = (val) => val && (services.includes(val) || (services.length > 1 && val === ALL_SERVICES_LOG_TARGET));
+  if (pendingLogService && allowed(pendingLogService)) {
     logsService.value = pendingLogService;
     pendingLogService = "";
-  } else if (previous && services.includes(previous)) {
+  } else if (allowed(previous)) {
     logsService.value = previous;
+  } else if (services.length) {
+    logsService.value = services[0];
   }
 };
 
@@ -6362,12 +7705,40 @@ const syncLogsFollow = () => {
   logsFollow.textContent = logsFollowing ? "跟随最新" : "已暂停跟随";
 };
 
+const syncLogsWrap = () => {
+  if (logsWrapBtn) {
+    logsWrapBtn.setAttribute("aria-pressed", String(logsWrap));
+    logsWrapBtn.textContent = logsWrap ? "自动换行" : "单行滚动";
+  }
+  if (logsView) logsView.classList.toggle("logs-terminal--nowrap", !logsWrap);
+};
+
+const setLogsFullscreen = (next) => {
+  const target = Boolean(next);
+  if (logsFullscreen === target) return;
+  logsFullscreen = target;
+  if (logsPanel) logsPanel.classList.toggle("is-fullscreen", logsFullscreen);
+  document.body.classList.toggle("logs-fullscreen-open", logsFullscreen);
+  if (logsFullscreenBtn) {
+    logsFullscreenBtn.setAttribute("aria-pressed", String(logsFullscreen));
+    logsFullscreenBtn.setAttribute("aria-label", logsFullscreen ? "退出全屏日志" : "全屏查看日志");
+    logsFullscreenBtn.title = logsFullscreen ? "退出全屏日志（Esc）" : "全屏查看日志";
+    const iconUse = logsFullscreenBtn.querySelector("use");
+    if (iconUse) iconUse.setAttribute("href", logsFullscreen ? "#i-minimize" : "#i-maximize");
+    const span = logsFullscreenBtn.querySelector("span");
+    if (span) span.textContent = logsFullscreen ? "退出全屏" : "全屏";
+  }
+};
+
 const scrollLogsToEnd = ({ smooth = false } = {}) => {
   if (!logsShell) return;
   const behavior = smooth && !window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "smooth" : "auto";
   if (typeof logsShell.scrollTo === "function") logsShell.scrollTo({ top: logsShell.scrollHeight, behavior });
   else logsShell.scrollTop = logsShell.scrollHeight;
 };
+
+const LOG_CONTROLS_RE = /\x1b(?:\[([0-?]*)([ -/]*)([@-~])|\][^\x07\x1b]*(?:\x07|\x1b\\|$)|[@-_])|[\x00-\x08\x0b-\x1f\x7f]/g;
+const stripLogControls = (text) => String(text || "").replace(LOG_CONTROLS_RE, "");
 
 // R7: the terminal paints one block-level row per line, so the painted DOM has
 // no line breaks of its own. Copy and download rebuild the snapshot row by row,
@@ -6380,10 +7751,97 @@ const logsSnapshotText = () => {
   return rows.map((row) => (row.textContent === " " ? "" : row.textContent)).join("\n");
 };
 
-const logsFileName = () => {
+const logsFullPlainText = () => {
+  if (!logsRawText) return "";
+  return stripLogControls(logsRawText.replace(/\n$/, ""));
+};
+
+const logsFilterActive = () => Boolean(
+  logsLevelFilter !== "all" || (logsSearchQuery && logsMatchesOnly)
+);
+
+const logsFileName = (filtered = false) => {
   const app = detailApp ? detailApp.id : "app";
-  const service = logsService && logsService.value ? logsService.value : "logs";
-  return `${app}-${service}.log`;
+  const rawService = logsService && logsService.value ? logsService.value : "logs";
+  const service = rawService === ALL_SERVICES_LOG_TARGET ? "all-services" : rawService;
+  return `${app}-${service}${filtered ? "-filtered" : ""}.log`;
+};
+
+const escapeLogRegExp = (value) => String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const compileLogsMatcher = () => {
+  const query = logsSearchQuery;
+  if (!query) return { regex: null, invalid: false };
+  try {
+    const source = logsSearchRegex ? query : escapeLogRegExp(query);
+    return { regex: new RegExp(source, "gi"), invalid: false };
+  } catch (_error) {
+    return { regex: null, invalid: true };
+  }
+};
+
+const serviceBadgeTone = (serviceName) => {
+  const name = String(serviceName || "");
+  let hash = 0;
+  for (let i = 0; i < name.length; i += 1) hash = ((hash * 31) + name.charCodeAt(i)) >>> 0;
+  return String(hash % 6);
+};
+
+const appendHighlightedText = (parent, text, regex, styleFn) => {
+  if (!text) return false;
+  if (!regex) {
+    if (styleFn) {
+      const span = document.createElement("span");
+      span.textContent = text;
+      styleFn(span);
+      parent.append(span);
+    } else {
+      parent.append(document.createTextNode(text));
+    }
+    return false;
+  }
+  regex.lastIndex = 0;
+  let matched = false;
+  let lastIndex = 0;
+  let m;
+  while ((m = regex.exec(text)) !== null) {
+    const piece = m[0];
+    if (piece.length === 0) {
+      regex.lastIndex = m.index + 1;
+      if (regex.lastIndex > text.length) break;
+      continue;
+    }
+    matched = true;
+    if (m.index > lastIndex) {
+      const before = text.slice(lastIndex, m.index);
+      if (styleFn) {
+        const span = document.createElement("span");
+        span.textContent = before;
+        styleFn(span);
+        parent.append(span);
+      } else {
+        parent.append(document.createTextNode(before));
+      }
+    }
+    const mark = document.createElement("mark");
+    mark.className = "log-hit";
+    mark.textContent = piece;
+    if (styleFn) styleFn(mark);
+    parent.append(mark);
+    lastIndex = m.index + piece.length;
+  }
+  if (lastIndex < text.length) {
+    const tail = text.slice(lastIndex);
+    if (styleFn) {
+      const span = document.createElement("span");
+      span.textContent = tail;
+      styleFn(span);
+      parent.append(span);
+    } else {
+      parent.append(document.createTextNode(tail));
+    }
+  }
+  return matched;
 };
 
 const logPalette = ["#1e293b", "#f87171", "#4ade80", "#facc15", "#60a5fa", "#e879f9", "#22d3ee", "#e2e8f0", "#94a3b8", "#fca5a5", "#86efac", "#fde68a", "#93c5fd", "#f0abfc", "#67e8f9", "#ffffff"];
@@ -6394,18 +7852,18 @@ const logIndexedColor = (index) => {
   const channel = (n) => n ? 55 + n * 40 : 0;
   return `rgb(${channel(Math.floor(value / 36))},${channel(Math.floor(value / 6) % 6)},${channel(value % 6)})`;
 };
-const appendLogANSI = (node, line, state) => {
+const appendLogANSI = (node, line, state, highlightRegex = null) => {
+  const applyStyle = (el) => {
+    if (state.fg) el.style.color = state.fg;
+    if (state.bg) el.style.backgroundColor = state.bg;
+    if (state.bold) el.style.fontWeight = "700";
+    if (state.dim) el.style.opacity = "0.7";
+    if (state.italic) el.style.fontStyle = "italic";
+    if (state.underline) el.style.textDecoration = "underline";
+  };
   const append = (text) => {
     if (!text) return;
-    const span = document.createElement("span");
-    span.textContent = text;
-    if (state.fg) span.style.color = state.fg;
-    if (state.bg) span.style.backgroundColor = state.bg;
-    if (state.bold) span.style.fontWeight = "700";
-    if (state.dim) span.style.opacity = "0.7";
-    if (state.italic) span.style.fontStyle = "italic";
-    if (state.underline) span.style.textDecoration = "underline";
-    node.append(span);
+    appendHighlightedText(node, text, highlightRegex, applyStyle);
   };
   // Only SGR changes presentation. OSC links, cursor movement and other
   // terminal commands are discarded; log content always stays a text node.
@@ -6447,46 +7905,239 @@ const appendLogANSI = (node, line, state) => {
   append(line.slice(start));
 };
 
+const syncLogsMatchNav = () => {
+  const hasQuery = Boolean(logsSearchQuery);
+  const total = logsMatchedRows.length;
+  if (logsMatchCount) {
+    if (!hasQuery || (logsRegexError && !logsRegexError.hidden)) {
+      logsMatchCount.hidden = true;
+      logsMatchCount.textContent = "";
+    } else {
+      logsMatchCount.hidden = false;
+      logsMatchCount.textContent = total > 0
+        ? `命中 ${logsActiveMatchIndex + 1} / ${total}`
+        : "0 条匹配";
+    }
+  }
+  if (logsMatchPrev) {
+    logsMatchPrev.hidden = !hasQuery;
+    logsMatchPrev.disabled = total === 0;
+  }
+  if (logsMatchNext) {
+    logsMatchNext.hidden = !hasQuery;
+    logsMatchNext.disabled = total === 0;
+  }
+};
+
+const jumpLogsMatch = (delta) => {
+  if (!logsMatchedRows.length) return;
+  if (logsActiveMatchIndex >= 0 && logsMatchedRows[logsActiveMatchIndex]) {
+    logsMatchedRows[logsActiveMatchIndex].classList.remove("is-current-match");
+  }
+  logsActiveMatchIndex = (logsActiveMatchIndex + delta + logsMatchedRows.length) % logsMatchedRows.length;
+  const target = logsMatchedRows[logsActiveMatchIndex];
+  if (target) {
+    target.classList.add("is-current-match");
+    logsScrollingByReader = false;
+    logsFollowing = false;
+    syncLogsFollow();
+    if (typeof target.scrollIntoView === "function") target.scrollIntoView({ block: "center" });
+  }
+  syncLogsMatchNav();
+};
+
+const syncLogsFilterControls = (totalLines, shownLines) => {
+  const filtered = logsFilterActive();
+  if (logsTruncatedBanner) logsTruncatedBanner.hidden = !logsTruncated;
+  if (logsFilterBanner && logsFilterSummary) {
+    if (filtered && totalLines > 0) {
+      logsFilterSummary.textContent = `当前已启用筛选（展示 ${shownLines} / ${totalLines} 行），可按需复制或下载筛选视图或完整快照。`;
+      logsFilterBanner.hidden = false;
+    } else {
+      logsFilterSummary.textContent = "";
+      logsFilterBanner.hidden = true;
+    }
+  }
+  if (logsCopy) logsCopy.textContent = filtered ? "复制筛选" : "复制";
+  if (logsCopyFull) logsCopyFull.hidden = !filtered;
+  if (logsDownload) logsDownload.textContent = filtered ? "下载筛选" : "下载";
+  if (logsDownloadFull) logsDownloadFull.hidden = !filtered;
+  if (logsLevelFilterNode) {
+    logsLevelFilterNode.querySelectorAll("[data-logs-level]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.logsLevel === logsLevelFilter));
+    });
+  }
+  if (logsRegexBtn) logsRegexBtn.setAttribute("aria-pressed", String(logsSearchRegex));
+  if (logsMatchesOnlyBtn) logsMatchesOnlyBtn.setAttribute("aria-pressed", String(logsMatchesOnly));
+};
+
+const updateLogsLevelCounts = (counts) => {
+  if (!logsLevelFilterNode) return;
+  ["all", "error", "warn"].forEach((key) => {
+    const node = logsLevelFilterNode.querySelector(`[data-logs-level-count="${key}"]`);
+    if (node) node.textContent = String(counts[key] || 0);
+  });
+};
+
 const paintLogsView = () => {
   if (!logsView) return;
-  const raw = logsView.textContent || "";
-  if (!raw) return;
+  const raw = logsRawText;
+  const { regex, invalid } = compileLogsMatcher();
+  if (logsRegexError) logsRegexError.hidden = !invalid;
+  if (logsSearchInput) {
+    if (invalid) logsSearchInput.setAttribute("aria-invalid", "true");
+    else logsSearchInput.removeAttribute("aria-invalid");
+  }
+  const previousMatchIndex = logsActiveMatchIndex;
+  logsMatchedRows = [];
+  logsActiveMatchIndex = -1;
+  syncLogsWrap();
+  if (!raw) {
+    logsView.replaceChildren();
+    updateLogsLevelCounts({ all: 0, error: 0, warn: 0 });
+    syncLogsFilterControls(0, 0);
+    syncLogsMatchNav();
+    if (logsEmpty) {
+      logsEmpty.textContent = "当前服务的快照没有日志。";
+      logsEmpty.hidden = !logsLoaded;
+    }
+    return;
+  }
+  const allServicesMode = logsService && logsService.value === ALL_SERVICES_LOG_TARGET;
   const frag = document.createDocumentFragment();
   const ansi = {};
-  raw.replace(/\n$/, "").split("\n").forEach((line) => {
+  const lines = raw.replace(/\n$/, "").split("\n");
+  const counts = { all: lines.length, error: 0, warn: 0 };
+  let shownLines = 0;
+  lines.forEach((line) => {
+    const plain = stripLogControls(line);
+    const lower = plain.toLowerCase();
+    let level = "";
+    if (/\b(error|fatal|panic|fail|failed)\b/.test(lower)) { level = "error"; counts.error += 1; }
+    else if (/\b(warn|warning)\b/.test(lower)) { level = "warn"; counts.warn += 1; }
+    else if (/\b(ready|started|listening)\b/.test(lower)) { level = "ok"; }
+
+    // Advance ANSI state even for filtered-out lines so cross-line colors stay faithful.
+    const lineHasANSI = line.includes("\x1b") || Object.keys(ansi).length > 0;
     const row = document.createElement("span");
     row.className = "log-line";
-    const lower = line.toLowerCase();
-    if (/\b(error|fatal|panic|fail|failed)\b/.test(lower)) row.dataset.level = "error";
-    else if (/\b(warn|warning)\b/.test(lower)) row.dataset.level = "warn";
-    else if (/\b(ready|started|listening)\b/.test(lower)) row.dataset.level = "ok";
-    const time = line.match(/^(\d{4}-\d{2}-\d{2}[T ][\d:.Z+-]+)\s*(.*)$/);
-    if (line.includes("\x1b") || Object.keys(ansi).length) {
-      appendLogANSI(row, line || " ", ansi);
-    } else if (time) {
-      const stamp = document.createElement("span");
-      stamp.className = "log-time";
-      stamp.textContent = `${time[1]} `;
-      const rest = document.createElement("span");
-      rest.textContent = time[2];
-      row.append(stamp, rest);
-    } else {
-      row.textContent = line || " ";
+    if (level) row.dataset.level = level;
+
+    let searchHit = false;
+    if (regex) {
+      regex.lastIndex = 0;
+      const probe = regex.exec(plain);
+      searchHit = Boolean(probe && probe[0].length > 0);
+      regex.lastIndex = 0;
     }
+
+    const levelVisible = logsLevelFilter === "all" || level === logsLevelFilter;
+    const searchVisible = !regex || !logsMatchesOnly || searchHit;
+    const visible = levelVisible && searchVisible;
+
+    const svcMatch = allServicesMode ? line.match(/^([A-Za-z0-9_.-]+)\s*\|\s?(.*)$/) : null;
+    if (svcMatch) {
+      const badge = document.createElement("span");
+      badge.className = "log-service-badge";
+      badge.dataset.tone = serviceBadgeTone(svcMatch[1]);
+      appendHighlightedText(badge, svcMatch[1], regex);
+      const sep = document.createElement("span");
+      sep.className = "log-service-sep";
+      sep.textContent = " | ";
+      const body = document.createElement("span");
+      const rest = svcMatch[2];
+      if (rest.includes("\x1b") || Object.keys(ansi).length > 0) {
+        appendLogANSI(body, rest || " ", ansi, regex);
+      } else {
+        const time = rest.match(/^(\d{4}-\d{2}-\d{2}[T ][\d:.Z+-]+)\s*(.*)$/);
+        if (time) {
+          const stamp = document.createElement("span");
+          stamp.className = "log-time";
+          appendHighlightedText(stamp, `${time[1]} `, regex);
+          const msg = document.createElement("span");
+          appendHighlightedText(msg, time[2], regex);
+          body.append(stamp, msg);
+        } else {
+          appendHighlightedText(body, rest, regex);
+        }
+      }
+      row.append(badge, sep, body);
+    } else if (lineHasANSI) {
+      appendLogANSI(row, line || " ", ansi, regex);
+    } else {
+      const time = line.match(/^(\d{4}-\d{2}-\d{2}[T ][\d:.Z+-]+)\s*(.*)$/);
+      if (time) {
+        const stamp = document.createElement("span");
+        stamp.className = "log-time";
+        appendHighlightedText(stamp, `${time[1]} `, regex);
+        const rest = document.createElement("span");
+        appendHighlightedText(rest, time[2], regex);
+        row.append(stamp, rest);
+      } else if (regex) {
+        appendHighlightedText(row, line || " ", regex);
+      } else {
+        row.textContent = line || " ";
+      }
+    }
+
+    if (!visible) return;
+    shownLines += 1;
+    if (searchHit) logsMatchedRows.push(row);
     frag.append(row);
   });
   logsView.replaceChildren(frag);
+  if (logsMatchedRows.length) {
+    logsActiveMatchIndex = previousMatchIndex >= 0
+      ? Math.min(previousMatchIndex, logsMatchedRows.length - 1)
+      : 0;
+    logsMatchedRows[logsActiveMatchIndex].classList.add("is-current-match");
+  }
+  updateLogsLevelCounts(counts);
+  syncLogsFilterControls(lines.length, shownLines);
+  syncLogsMatchNav();
+  if (logsEmpty) {
+    if (shownLines === 0) {
+      logsEmpty.textContent = lines.length > 0 ? "当前筛选条件下没有匹配的日志行。" : "当前服务的快照没有日志。";
+      logsEmpty.hidden = false;
+    } else {
+      logsEmpty.hidden = true;
+    }
+  }
+};
+
+const resetLogsFilters = () => {
+  logsSearchQuery = "";
+  logsSearchRegex = false;
+  logsMatchesOnly = false;
+  logsLevelFilter = "all";
+  logsMatchedRows = [];
+  logsActiveMatchIndex = -1;
+  if (logsSearchInput) {
+    logsSearchInput.value = "";
+    logsSearchInput.removeAttribute("aria-invalid");
+  }
+  if (logsRegexError) logsRegexError.hidden = true;
+  syncLogsFilterControls(0, 0);
+  syncLogsMatchNav();
 };
 
 const resetLogsTerminal = () => {
   logsSeq += 1;
   logsLoaded = false;
   logsSnapshotKey = "";
+  logsRawText = "";
+  logsTruncated = false;
+  logsMatchedRows = [];
+  logsActiveMatchIndex = -1;
   logsFollowing = true;
   syncLogsFollow();
   if (logsView) { logsView.textContent = ""; logsView.dataset.error = "false"; }
   if (logsEmpty) logsEmpty.hidden = true;
+  if (logsTruncatedBanner) logsTruncatedBanner.hidden = true;
+  if (logsFilterBanner) logsFilterBanner.hidden = true;
   if (logsShell) logsShell.scrollTop = 0;
+  updateLogsLevelCounts({ all: 0, error: 0, warn: 0 });
+  syncLogsMatchNav();
   setLogsState("", false);
 };
 const logsContextCurrent = () => detailApp && view === "detail" && detailSection === "logs";
@@ -6502,7 +8153,8 @@ const fetchLogs = async () => {
   const appID = detailApp.id;
   const key = `${selectedAgentID}/${appID}/${service}`;
   if (logsSnapshotKey !== key) { resetLogsTerminal(); logsSnapshotKey = key; }
-  logsContext.textContent = `节点 ${agentDisplayName(effectiveAgentFor(detailApp)) || detailApp.agent_id || ""} · 应用 ${appID} · 服务 ${service} · 最近 200 行 · 每 4 秒读取快照`;
+  const serviceLabel = service === ALL_SERVICES_LOG_TARGET ? "全部服务" : service;
+  logsContext.textContent = `节点 ${agentDisplayName(effectiveAgentFor(detailApp)) || detailApp.agent_id || ""} · 应用 ${appID} · 服务 ${serviceLabel} · 最近 200 行 · 每 4 秒读取快照`;
   const seq = ++logsSeq;
   const context = contextSnapshot();
   const current = () => seq === logsSeq && contextCurrent(context) && logsContextCurrent() && detailApp.id === appID && logsService.value === service;
@@ -6510,11 +8162,12 @@ const fetchLogs = async () => {
   try {
     const payload = await sendPluginJSON(`api/apps/${encodeURIComponent(appID)}/logs`, { service });
     if (!current()) return;
+    logsRawText = payload.logs || "";
+    logsTruncated = Boolean(payload.logs_truncated);
     logsView.textContent = payload.logs || "";
     logsView.dataset.error = "false";
-    paintLogsView();
     logsLoaded = true;
-    logsEmpty.hidden = !!payload.logs;
+    paintLogsView();
     // A fresh snapshot keeps following the reader who was at the end.
     if (logsFollowing) scrollLogsToEnd();
     setLogsState(`${logsPaused ? "已暂停自动刷新" : "自动刷新"} · 最近读取 ${new Date().toLocaleTimeString()}`, false);
@@ -6648,7 +8301,11 @@ const paintDetail = (app, composeRevision) => {
   renderHTTP(app);
   renderBackup(app);
   fillLogServices(app);
-  if (appChanged) resetLogsTerminal();
+  if (appChanged) {
+    setLogsFullscreen(false);
+    resetLogsFilters();
+    resetLogsTerminal();
+  }
   scheduleImageRefresh([app]);
 };
 
@@ -6659,7 +8316,10 @@ const setDetailSection = async (section) => {
   if (next !== "files" && !(await filesWorkspace.confirmLeave())) return false;
   if (!navigationCurrent(navigation)) return false;
   if (next !== detailSection) advanceNavigation();
-  if (detailSection === "logs" && next !== "logs") stopLogPolling();
+  if (detailSection === "logs" && next !== "logs") {
+    setLogsFullscreen(false);
+    stopLogPolling();
+  }
   detailSection = next;
   if (view === "detail") syncLocation();
   document.querySelectorAll("[data-section-panel]").forEach((panel) => {
@@ -6731,8 +8391,11 @@ const leaveDetail = async ({ force } = {}) => {
   if (!force && !(await confirmLeaveEditor())) return false;
   if (!navigationCurrent(navigation)) return false;
   advanceNavigation();
+  setLogsFullscreen(false);
   stopLogPolling();
+  resetLogsFilters();
   resetLogsTerminal();
+  clearPreflight("compose");
   filesWorkspace.unbind();
   view = "list";
   selectedAppID = "";
@@ -7006,7 +8669,13 @@ document.addEventListener("keydown", (event) => {
 });
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
-  if (busy || document.querySelector("dialog[open]")) return;
+  if (document.querySelector("dialog[open]")) return;
+  if (logsFullscreen) {
+    event.preventDefault();
+    setLogsFullscreen(false);
+    return;
+  }
+  if (busy) return;
   const target = event.target;
   if (target instanceof HTMLElement && (target.matches("input, textarea, select") || target.isContentEditable)) return;
   if (view === "backup-center") {
@@ -8784,10 +10453,10 @@ if (createPanel) {
 
 const templateRoot = createTemplates || createPanel;
 if (templateRoot) {
-  templateRoot.querySelectorAll("[data-template]").forEach((button) => {
-    button.addEventListener("click", () => {
-      applyCreateTemplate(button.dataset.template);
-    });
+  templateRoot.addEventListener("click", (event) => {
+    const button = event.target instanceof HTMLElement ? event.target.closest("[data-template]") : null;
+    if (!button) return;
+    applyCreateTemplate(button.dataset.template);
   });
 }
 
@@ -8896,6 +10565,21 @@ if (logsCopy) {
   });
 }
 
+if (logsCopyFull) {
+  logsCopyFull.addEventListener("click", async () => {
+    const text = logsFullPlainText();
+    if (!text) {
+      showStatus("当前没有可复制的完整日志。", true);
+      return;
+    }
+    try {
+      await copyText(text);
+    } catch (error) {
+      showStatus(error.message, true);
+    }
+  });
+}
+
 if (logsDownload) {
   logsDownload.addEventListener("click", () => {
     const text = logsSnapshotText();
@@ -8903,8 +10587,91 @@ if (logsDownload) {
       showStatus("当前没有可下载的日志。", true);
       return;
     }
-    downloadTextFile(logsFileName(), text);
-    showStatus("已下载当前日志快照。", false);
+    const filtered = logsFilterActive();
+    downloadTextFile(logsFileName(filtered), text);
+    showStatus(filtered ? "已下载当前筛选后的日志快照。" : "已下载当前日志快照。", false);
+  });
+}
+
+if (logsDownloadFull) {
+  logsDownloadFull.addEventListener("click", () => {
+    const text = logsFullPlainText();
+    if (!text) {
+      showStatus("当前没有可下载的完整日志。", true);
+      return;
+    }
+    downloadTextFile(logsFileName(false), text);
+    showStatus("已下载完整日志快照。", false);
+  });
+}
+
+if (logsWrapBtn) {
+  syncLogsWrap();
+  logsWrapBtn.addEventListener("click", () => {
+    logsWrap = !logsWrap;
+    syncLogsWrap();
+  });
+}
+
+if (logsFullscreenBtn) {
+  logsFullscreenBtn.addEventListener("click", () => {
+    if (view !== "detail" || detailSection !== "logs") return;
+    setLogsFullscreen(!logsFullscreen);
+  });
+}
+
+if (logsSearchInput) {
+  logsSearchInput.addEventListener("input", () => {
+    logsSearchQuery = logsSearchInput.value || "";
+    logsActiveMatchIndex = -1;
+    paintLogsView();
+  });
+  logsSearchInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      jumpLogsMatch(event.shiftKey ? -1 : 1);
+    }
+  });
+}
+
+if (logsRegexBtn) {
+  logsRegexBtn.addEventListener("click", () => {
+    logsSearchRegex = !logsSearchRegex;
+    logsActiveMatchIndex = -1;
+    paintLogsView();
+  });
+}
+
+if (logsMatchPrev) {
+  logsMatchPrev.addEventListener("click", () => { jumpLogsMatch(-1); });
+}
+
+if (logsMatchNext) {
+  logsMatchNext.addEventListener("click", () => { jumpLogsMatch(1); });
+}
+
+if (logsMatchesOnlyBtn) {
+  logsMatchesOnlyBtn.addEventListener("click", () => {
+    logsMatchesOnly = !logsMatchesOnly;
+    logsActiveMatchIndex = -1;
+    paintLogsView();
+  });
+}
+
+if (logsLevelFilterNode) {
+  logsLevelFilterNode.addEventListener("click", (event) => {
+    const btn = event.target instanceof HTMLElement ? event.target.closest("[data-logs-level]") : null;
+    if (!btn) return;
+    logsLevelFilter = btn.dataset.logsLevel || "all";
+    logsActiveMatchIndex = -1;
+    paintLogsView();
+  });
+}
+
+if (logsFilterClear) {
+  logsFilterClear.addEventListener("click", () => {
+    resetLogsFilters();
+    paintLogsView();
   });
 }
 
@@ -9140,12 +10907,13 @@ const submitCompose = async (form, updating) => {
     return;
   }
   const data = new FormData(form);
+  const usingCreateSelect = !updating && createAgentWrap && !createAgentWrap.hidden && createAgentSelect;
   const targetAgentID = updating
     ? effectiveAgentIDFor(detailApp)
-    : (isFleetMode() ? String(createAgentSelect?.value || "").trim() : selectedAgentID);
+    : (usingCreateSelect ? String(createAgentSelect.value || "").trim() : selectedAgentID);
   const targetReady = updating
     ? isAppNodeReady(detailApp)
-    : (isFleetMode()
+    : (usingCreateSelect
       ? Boolean(targetAgentID && isAgentOnline(agentByID(targetAgentID)) && cachedEngine(targetAgentID)?.ready === true)
       : Boolean(selectedAgentID && agentOnline && engineReady));
   if (!targetAgentID || !targetReady) {
@@ -9159,6 +10927,7 @@ const submitCompose = async (form, updating) => {
     env: String(data.get("env") || ""),
     auto_update: data.get("auto_update") === "on",
   };
+  const scope = updating ? "compose" : "create";
   setBusy(true, false);
   showFormFeedback(form, updating ? "正在保存 Compose…" : "正在部署应用…", "running");
   try {
@@ -9166,7 +10935,17 @@ const submitCompose = async (form, updating) => {
       id: nextApp.id,
       agent_id: nextApp.agent_id,
       compose: nextApp.compose,
+      env: nextApp.env,
     });
+    renderPreflight(scope, { yamlError: previewed.yaml_error || null, portConflicts: previewed.port_conflicts || [] });
+    if (Array.isArray(previewed.variables) && envEditors[scope]) {
+      envEditors[scope].renderVariables(previewed.variables);
+    }
+    if (updating && !(await confirmComposeDiff(detailApp, nextApp))) {
+      showFormFeedback(form, "已取消，输入已保留。", "cancelled");
+      setBusy(false);
+      return;
+    }
     if (!(await confirmComposeRisk(previewed.preview, nextApp))) {
       showFormFeedback(form, "已取消，输入已保留。", "cancelled");
       setBusy(false);
@@ -9190,6 +10969,9 @@ const submitCompose = async (form, updating) => {
     }
     deployPollTimer = setTimeout(pollDeploy, 1500);
   } catch (error) {
+    if (error.yamlError || (Array.isArray(error.portConflicts) && error.portConflicts.length)) {
+      renderPreflight(scope, { yamlError: error.yamlError || null, portConflicts: error.portConflicts || [] });
+    }
     showFormFeedback(form, error.message);
     showStatus(error.message, true);
     if (deployProgressPhase) deployProgressPhase.textContent = error.message;

@@ -135,6 +135,16 @@
     <symbol id="i-maximize" viewBox="0 0 24 24">
       <path d="M15 4h5v5M9 20H4v-5M20 4l-6 6M4 20l6-6"/>
     </symbol>
+    <symbol id="i-minimize" viewBox="0 0 24 24">
+      <path d="M4 14h6v6M20 10h-6V4M14 10l6-6M10 14l-6 6"/>
+    </symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24">
+      <path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/>
+      <circle cx="12" cy="12" r="2.75"/>
+    </symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24">
+      <path d="M3 3l18 18M10.6 10.6a2.75 2.75 0 0 0 3.8 3.8M9.9 5.3A9.8 9.8 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-3.1 4.1M6.4 6.4A17.2 17.2 0 0 0 2.5 12s3.5 6.5 9.5 6.5a9.6 9.6 0 0 0 3.7-.7"/>
+    </symbol>
   </svg>
 
   <header class="page-head ui-page-head app-commandbar">
@@ -441,18 +451,37 @@
             <section id="detail-overview" class="detail-section" data-section-panel="overview" role="tabpanel" aria-labelledby="tab-overview"></section>
 
             <section id="detail-compose" class="detail-section" data-section-panel="compose" role="tabpanel" aria-labelledby="tab-compose" hidden>
-              <div class="section-head">
+              <div class="section-head compose-section-head">
                 <div>
                   <p class="section-kicker">DEPLOYMENT SOURCE</p>
                   <h3>Compose 配置</h3>
                   <p class="section-copy">修改后会重新部署当前应用。留空 .env 会复用节点上的已有文件。</p>
                 </div>
-                <p id="compose-dirty" class="draft-marker" hidden><span aria-hidden="true"></span>有未保存的输入</p>
+                <div class="compose-section-actions">
+                  <p id="compose-dirty" class="draft-marker" hidden><span aria-hidden="true"></span>有未保存的输入</p>
+                  <button id="compose-clone-app" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+                    <svg class="ui-icon" aria-hidden="true"><use href="#i-copy"></use></svg><span>克隆应用</span>
+                  </button>
+                  <button id="compose-export-yaml" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+                    <svg class="ui-icon" aria-hidden="true"><use href="#i-download"></use></svg><span>导出 compose.yaml</span>
+                  </button>
+                  <button id="compose-export-env" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+                    <svg class="ui-icon" aria-hidden="true"><use href="#i-download"></use></svg><span>导出 .env</span>
+                  </button>
+                </div>
               </div>
               <form id="compose-form" method="post" aria-describedby="compose-feedback">
                 <p id="compose-feedback" class="form-feedback" data-form-feedback role="alert" hidden></p>
                 <div class="editor-card">
-                  <div class="editor-card__bar" aria-hidden="true"><span class="editor-card__dot"></span><span class="editor-card__name">compose.yaml</span><span class="editor-card__hint">Ctrl / ⌘ + S 保存</span></div>
+                  <div class="editor-card__bar">
+                    <span class="editor-card__dot" aria-hidden="true"></span>
+                    <span class="editor-card__name">compose.yaml</span>
+                    <span class="editor-card__hint">Ctrl / ⌘ + S 保存</span>
+                    <button id="compose-import-compose" class="ui-btn ui-btn--ghost ui-btn--sm editor-card__action" type="button">
+                      <svg class="ui-icon" aria-hidden="true"><use href="#i-upload"></use></svg><span>导入 YAML</span>
+                    </button>
+                    <input id="compose-import-compose-input" type="file" accept=".yaml,.yml,text/yaml,text/plain" class="ui-sr-only" tabindex="-1" aria-hidden="true">
+                  </div>
                   <label class="code-field code-field--flush">Compose YAML
                     <span class="code-editor" data-lang="yaml">
                       <pre class="code-editor__highlight" aria-hidden="true"></pre>
@@ -460,18 +489,47 @@
                     </span>
                   </label>
                 </div>
-                <div class="editor-card editor-card--env">
-                  <div class="editor-card__bar" aria-hidden="true"><span class="editor-card__dot"></span><span class="editor-card__name">.env</span><span class="editor-card__hint">可选</span></div>
-                  <label class="code-field code-field--flush">Compose .env
-                    <span class="code-editor" data-lang="env">
-                      <pre class="code-editor__highlight" aria-hidden="true"></pre>
-                      <textarea name="env" class="code-editor__input" spellcheck="false" autocomplete="off" placeholder="留空表示复用已有文件"></textarea>
-                    </span>
-                  </label>
+                <div id="compose-preflight" class="preflight-panel" role="status" aria-live="polite" hidden></div>
+                <div class="editor-card editor-card--env" data-env-editor="compose">
+                  <div class="editor-card__bar">
+                    <span class="editor-card__dot" aria-hidden="true"></span>
+                    <span class="editor-card__name">.env</span>
+                    <div class="ui-segmented env-mode-switch" role="group" aria-label=".env 编辑模式" data-env-mode-group="compose">
+                      <button type="button" class="ui-segmented__btn" data-env-mode="raw" aria-pressed="true">原始文本</button>
+                      <button type="button" class="ui-segmented__btn" data-env-mode="kv" aria-pressed="false">键值表格</button>
+                    </div>
+                    <button id="compose-import-env" class="ui-btn ui-btn--ghost ui-btn--sm editor-card__action" type="button">
+                      <svg class="ui-icon" aria-hidden="true"><use href="#i-upload"></use></svg><span>导入 .env</span>
+                    </button>
+                    <input id="compose-import-env-input" type="file" accept=".env,text/plain" class="ui-sr-only" tabindex="-1" aria-hidden="true">
+                  </div>
+                  <div data-env-pane="raw">
+                    <label class="code-field code-field--flush">Compose .env
+                      <span class="code-editor" data-lang="env">
+                        <pre class="code-editor__highlight" aria-hidden="true"></pre>
+                        <textarea name="env" class="code-editor__input" spellcheck="false" autocomplete="off" placeholder="留空表示复用已有文件"></textarea>
+                      </span>
+                    </label>
+                  </div>
+                  <div class="env-kv-pane" data-env-pane="kv" hidden>
+                    <p class="env-kv-preserved" data-env-preserved hidden></p>
+                    <div class="env-kv-list" data-env-kv-list></div>
+                    <div class="env-kv-footer">
+                      <button type="button" class="ui-btn ui-btn--secondary ui-btn--sm" data-env-add>
+                        <svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg><span>新增变量</span>
+                      </button>
+                      <span class="hint">敏感变量默认掩码展示，点击右侧按钮可单行显隐。</span>
+                    </div>
+                  </div>
                 </div>
+                <div id="compose-env-vars" class="env-vars-strip" role="status" aria-live="polite" hidden></div>
                 <p class="hint">.env 会保存在应用配置和目标 Agent，并在编辑时回显；已有应用留空保存会复用当前值。</p>
                 <div class="form-footer">
-                  <label class="inline-check"><input name="auto_update" type="checkbox"> 自动更新（默认关闭）</label>
+                  <label class="ui-switch">
+                    <input class="ui-switch__input" name="auto_update" type="checkbox" role="switch">
+                    <span class="ui-switch__track" aria-hidden="true"></span>
+                    <span class="ui-switch__label">自动更新（默认关闭）</span>
+                  </label>
                   <button type="submit" class="ui-btn" id="compose-submit">保存 Compose</button>
                 </div>
               </form>
@@ -487,13 +545,19 @@
                 </div>
                 <p id="logs-context" class="resource-context"></p>
               </div>
-              <div class="logs-panel">
+              <div id="logs-panel" class="logs-panel">
                 <div class="logs-chrome">
                   <span class="logs-chrome__title">容器日志</span>
                   <span class="logs-chrome__live"><i></i>实时</span>
                   <div class="logs-chrome__actions">
                     <button id="logs-copy" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">复制</button>
+                    <button id="logs-copy-full" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" hidden>复制完整</button>
                     <button id="logs-download" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">下载</button>
+                    <button id="logs-download-full" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" hidden>下载完整</button>
+                    <button id="logs-wrap" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="true">自动换行</button>
+                    <button id="logs-fullscreen" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false" aria-label="全屏查看日志" title="全屏查看日志">
+                      <svg class="ui-icon" aria-hidden="true"><use href="#i-maximize"></use></svg><span>全屏</span>
+                    </button>
                   </div>
                 </div>
                 <div class="logs-toolbar">
@@ -502,6 +566,38 @@
                   <button id="logs-pause" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">暂停</button>
                   <button id="logs-follow" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="true">跟随最新</button>
                   <p id="logs-status" class="hint">自动刷新</p>
+                </div>
+                <div class="logs-diagnostics-bar">
+                  <div class="logs-search-area">
+                    <div class="ui-input-group logs-search-group">
+                      <input id="logs-search" class="ui-input" type="search" placeholder="搜索日志关键词或正则…" aria-label="搜索日志" autocomplete="off">
+                      <button id="logs-regex" class="ui-input-group__btn logs-regex-btn" type="button" aria-pressed="false" aria-label="切换正则表达式模式" title="切换正则表达式模式">.*</button>
+                    </div>
+                    <span id="logs-match-count" class="logs-match-count" role="status" hidden></span>
+                    <button id="logs-match-prev" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-label="上一条匹配" title="上一条匹配" hidden>上一条</button>
+                    <button id="logs-match-next" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-label="下一条匹配" title="下一条匹配" hidden>下一条</button>
+                    <button id="logs-matches-only" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">仅看匹配</button>
+                    <p id="logs-regex-error" class="ui-error-text logs-regex-error" role="alert" hidden>正则表达式无效</p>
+                  </div>
+                  <div id="logs-level-filter" class="ui-segmented logs-level-filter" role="group" aria-label="日志级别过滤">
+                    <button type="button" class="ui-segmented__btn" data-logs-level="all" aria-pressed="true">
+                      <span>全部</span><span class="ui-segmented__count" data-logs-level-count="all">0</span>
+                    </button>
+                    <button type="button" class="ui-segmented__btn" data-logs-level="error" aria-pressed="false">
+                      <span class="ui-segmented__dot" aria-hidden="true"></span><span>错误</span><span class="ui-segmented__count" data-logs-level-count="error">0</span>
+                    </button>
+                    <button type="button" class="ui-segmented__btn" data-logs-level="warn" aria-pressed="false">
+                      <span class="ui-segmented__dot ui-segmented__dot--warning" aria-hidden="true"></span><span>警告</span><span class="ui-segmented__count" data-logs-level-count="warn">0</span>
+                    </button>
+                  </div>
+                </div>
+                <div id="logs-truncated-banner" class="logs-truncated-banner" role="status" hidden>
+                  <svg class="ui-icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+                  <span>日志较长，当前展示尾部片段（已按 512 KiB 预算截断）。</span>
+                </div>
+                <div id="logs-filter-banner" class="logs-filter-banner" role="status" hidden>
+                  <span id="logs-filter-summary"></span>
+                  <button id="logs-filter-clear" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">清除筛选</button>
                 </div>
                 <p id="logs-empty" class="logs-empty" hidden>当前服务的快照没有日志。</p>
                 <div class="logs-terminal-shell"><pre id="logs-view" class="logs-terminal"></pre></div>
@@ -769,12 +865,34 @@
         <label class="ui-field">应用 ID
           <input class="ui-input" name="id" required autocomplete="off" spellcheck="false" placeholder="media" pattern="^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$">
         </label>
+        <details id="docker-run-panel" class="ui-help docker-run-panel">
+          <summary id="docker-run-summary">从 docker run 命令快速转换</summary>
+          <div class="ui-help__body docker-run-body">
+            <label class="ui-field">
+              <span class="ui-label">docker run 命令 <span class="ui-label__optional">支持多行 \ 续行、sudo 与敏感变量自动拆离到 .env</span></span>
+              <textarea id="docker-run-input" class="ui-textarea docker-run-input" rows="4" spellcheck="false" autocomplete="off" placeholder="docker run -d --name demo -p 8080:80 -e DB_PASSWORD=secret --restart unless-stopped nginx:1.27"></textarea>
+            </label>
+            <div class="docker-run-actions">
+              <button id="docker-run-convert" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">转换为 Compose</button>
+              <button id="docker-run-clear" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">清空命令</button>
+            </div>
+            <p id="docker-run-error" class="form-feedback" role="alert" hidden></p>
+            <div id="docker-run-warnings" class="docker-run-warnings" role="status" hidden></div>
+          </div>
+        </details>
         <div class="create-templates" id="create-templates">
           <div class="create-templates-head">
             <span class="create-templates-label">选择起步模板</span>
-            <p class="hint">模板只填入 YAML，之后仍可修改。</p>
+            <p class="hint">内置离线模板仅填入可编辑 YAML，之后仍可自由修改。</p>
           </div>
-          <div class="create-template-list" role="group" aria-label="起步模板">
+          <div id="create-template-categories" class="ui-segmented create-template-categories" role="group" aria-label="起步模板分类">
+            <button type="button" class="ui-segmented__btn" data-template-category="all" aria-pressed="true">常用</button>
+            <button type="button" class="ui-segmented__btn" data-template-category="web" aria-pressed="false">Web</button>
+            <button type="button" class="ui-segmented__btn" data-template-category="media" aria-pressed="false">媒体与文件</button>
+            <button type="button" class="ui-segmented__btn" data-template-category="data" aria-pressed="false">数据库与缓存</button>
+            <button type="button" class="ui-segmented__btn" data-template-category="tools" aria-pressed="false">实用工具</button>
+          </div>
+          <div id="create-template-list" class="create-template-list" role="group" aria-label="起步模板">
             <button type="button" class="template-card" data-template="site" aria-pressed="false">
               <span class="template-card-icon" data-kind="site" aria-hidden="true">
                 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M3 8h14"/></svg>
@@ -814,7 +932,15 @@
           </div>
         </div>
         <div class="editor-card">
-          <div class="editor-card__bar" aria-hidden="true"><span class="editor-card__dot"></span><span class="editor-card__name">compose.yaml</span><span class="editor-card__hint">YAML</span></div>
+          <div class="editor-card__bar">
+            <span class="editor-card__dot" aria-hidden="true"></span>
+            <span class="editor-card__name">compose.yaml</span>
+            <span class="editor-card__hint">YAML</span>
+            <button id="create-import-compose" class="ui-btn ui-btn--ghost ui-btn--sm editor-card__action" type="button">
+              <svg class="ui-icon" aria-hidden="true"><use href="#i-upload"></use></svg><span>导入 YAML</span>
+            </button>
+            <input id="create-import-compose-input" type="file" accept=".yaml,.yml,text/yaml,text/plain" class="ui-sr-only" tabindex="-1" aria-hidden="true">
+          </div>
           <label class="code-field code-field--flush">Compose YAML
             <span class="code-editor" data-lang="yaml">
               <pre class="code-editor__highlight" aria-hidden="true"></pre>
@@ -822,20 +948,49 @@
             </span>
           </label>
         </div>
-        <div class="editor-card editor-card--env">
-          <div class="editor-card__bar" aria-hidden="true"><span class="editor-card__dot"></span><span class="editor-card__name">.env</span><span class="editor-card__hint">可选</span></div>
-          <label class="code-field code-field--flush">Compose .env
-            <span class="code-editor" data-lang="env">
-              <pre class="code-editor__highlight" aria-hidden="true"></pre>
-              <textarea name="env" class="code-editor__input" spellcheck="false" autocomplete="off" placeholder="可选：VARIABLE=value"></textarea>
-            </span>
-          </label>
+        <div id="create-preflight" class="preflight-panel" role="status" aria-live="polite" hidden></div>
+        <div class="editor-card editor-card--env" data-env-editor="create">
+          <div class="editor-card__bar">
+            <span class="editor-card__dot" aria-hidden="true"></span>
+            <span class="editor-card__name">.env</span>
+            <div class="ui-segmented env-mode-switch" role="group" aria-label=".env 编辑模式" data-env-mode-group="create">
+              <button type="button" class="ui-segmented__btn" data-env-mode="raw" aria-pressed="true">原始文本</button>
+              <button type="button" class="ui-segmented__btn" data-env-mode="kv" aria-pressed="false">键值表格</button>
+            </div>
+            <button id="create-import-env" class="ui-btn ui-btn--ghost ui-btn--sm editor-card__action" type="button">
+              <svg class="ui-icon" aria-hidden="true"><use href="#i-upload"></use></svg><span>导入 .env</span>
+            </button>
+            <input id="create-import-env-input" type="file" accept=".env,text/plain" class="ui-sr-only" tabindex="-1" aria-hidden="true">
+          </div>
+          <div data-env-pane="raw">
+            <label class="code-field code-field--flush">Compose .env
+              <span class="code-editor" data-lang="env">
+                <pre class="code-editor__highlight" aria-hidden="true"></pre>
+                <textarea name="env" class="code-editor__input" spellcheck="false" autocomplete="off" placeholder="可选：VARIABLE=value"></textarea>
+              </span>
+            </label>
+          </div>
+          <div class="env-kv-pane" data-env-pane="kv" hidden>
+            <p class="env-kv-preserved" data-env-preserved hidden></p>
+            <div class="env-kv-list" data-env-kv-list></div>
+            <div class="env-kv-footer">
+              <button type="button" class="ui-btn ui-btn--secondary ui-btn--sm" data-env-add>
+                <svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg><span>新增变量</span>
+              </button>
+              <span class="hint">敏感变量默认掩码展示，点击右侧按钮可单行显隐。</span>
+            </div>
+          </div>
         </div>
+        <div id="create-env-vars" class="env-vars-strip" role="status" aria-live="polite" hidden></div>
         <p class="hint">.env 会保存在应用配置和目标 Agent，并在编辑时回显；已有应用留空保存会复用当前值。</p>
         <p class="hint hint-footnote">相对路径映射到应用工作目录。未点更新不会换镜像。</p>
       </div>
       <div class="ui-dialog__footer create-footer">
-        <label class="inline-check"><input name="auto_update" type="checkbox"> 自动更新（默认关闭）</label>
+        <label class="ui-switch create-footer-switch">
+          <input class="ui-switch__input" name="auto_update" type="checkbox" role="switch">
+          <span class="ui-switch__track" aria-hidden="true"></span>
+          <span class="ui-switch__label">自动更新（默认关闭）</span>
+        </label>
         <button type="button" class="ui-btn ui-btn--secondary" id="create-cancel">取消</button>
         <button type="submit" class="ui-btn" id="create-submit">部署</button>
       </div>
@@ -1086,6 +1241,54 @@
         <button type="button" class="ui-btn ui-btn--danger" id="disk-cleanup-confirm" hidden>开始清理</button>
       </div>
     </div>
+  </dialog>
+
+  <dialog id="risk-confirm-dialog" class="ui-dialog risk-dialog" aria-labelledby="risk-confirm-title" aria-describedby="risk-confirm-desc">
+    <form method="dialog" class="files-dialog-form">
+      <div class="ui-dialog__head confirm-head">
+        <span class="confirm-mark" aria-hidden="true"><svg class="ui-icon ui-icon--lg"><use href="#i-shield"></use></svg></span>
+        <div>
+          <p class="section-kicker">HIGH RISK REVIEW</p>
+          <h3 id="risk-confirm-title" class="ui-dialog__title">确认高风险配置</h3>
+          <p id="risk-confirm-desc" class="ui-dialog__desc">以下配置会扩大容器对宿主机的访问范围，请逐项核对后再确认继续。</p>
+        </div>
+        <button type="button" class="ui-btn ui-btn--ghost ui-btn--icon" id="risk-confirm-close" aria-label="关闭风险确认">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+      <div class="ui-dialog__body risk-dialog-body">
+        <p id="risk-confirm-context" class="risk-dialog-context"></p>
+        <div id="risk-confirm-groups" class="risk-groups"></div>
+        <p class="hint">取消将保留当前输入，不会修改目标节点上的应用。</p>
+      </div>
+      <div class="ui-dialog__footer dialog-actions">
+        <button type="submit" value="cancel" class="ui-btn ui-btn--secondary" id="risk-confirm-cancel">取消</button>
+        <button type="submit" value="ok" class="ui-btn ui-btn--danger" id="risk-confirm-ok">确认风险并继续</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="compose-diff-dialog" class="ui-dialog compose-diff-dialog" aria-labelledby="compose-diff-title" aria-describedby="compose-diff-desc">
+    <form method="dialog" class="files-dialog-form">
+      <div class="ui-dialog__head">
+        <div>
+          <p class="section-kicker">CHANGE PREVIEW</p>
+          <h3 id="compose-diff-title" class="ui-dialog__title">确认配置变更</h3>
+          <p id="compose-diff-desc" class="ui-dialog__desc">核对 Compose 与 .env 差异后再重新部署；敏感环境变量值已自动脱敏。</p>
+        </div>
+        <button type="button" class="ui-btn ui-btn--ghost ui-btn--icon" id="compose-diff-close" aria-label="关闭变更对比">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+      <div class="ui-dialog__body compose-diff-body">
+        <p id="compose-diff-context" class="compose-diff-context"></p>
+        <div id="compose-diff-content" class="compose-diff-content"></div>
+      </div>
+      <div class="ui-dialog__footer dialog-actions">
+        <button type="submit" value="cancel" class="ui-btn ui-btn--secondary" id="compose-diff-cancel">返回修改</button>
+        <button type="submit" value="ok" class="ui-btn" id="compose-diff-confirm">确认并重新部署</button>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="confirm-dialog" class="ui-dialog confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-body">

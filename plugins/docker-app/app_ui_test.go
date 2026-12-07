@@ -7447,3 +7447,165 @@ func TestAppUILiveRuntimeFleetBatchAndDiskCleanupContract(t *testing.T) {
 		}
 	}
 }
+
+func TestAppUIComposeAuthoringLogsDiagnosticsAndUIKitContract(t *testing.T) {
+	t.Parallel()
+	htmlBytes, err := appUIAssets.ReadFile("assets/ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scriptBytes, err := appUIAssets.ReadFile("assets/ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cssBytes, err := appUIAssets.ReadFile("assets/ui/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(htmlBytes)
+	js := string(scriptBytes)
+	css := string(cssBytes)
+
+	// R2: docker run converter, categorized offline templates, local file import,
+	// dual-mode .env KV editor, ${VAR} status strip, pre-flight, risk & diff dialogs, clone/export.
+	for _, want := range []string{
+		`id="docker-run-panel"`,
+		`id="docker-run-input"`,
+		`id="docker-run-convert"`,
+		`id="docker-run-error"`,
+		`id="docker-run-warnings"`,
+		`id="create-template-categories"`,
+		`data-template-category="all"`,
+		`data-template-category="web"`,
+		`data-template-category="media"`,
+		`data-template-category="data"`,
+		`data-template-category="tools"`,
+		`id="create-import-compose"`,
+		`id="create-import-env"`,
+		`id="compose-import-compose"`,
+		`id="compose-import-env"`,
+		`id="create-preflight"`,
+		`id="compose-preflight"`,
+		`id="create-env-vars"`,
+		`id="compose-env-vars"`,
+		`data-env-editor="create"`,
+		`data-env-editor="compose"`,
+		`data-env-mode="raw"`,
+		`data-env-mode="kv"`,
+		`data-env-kv-list`,
+		`data-env-add`,
+		`id="compose-clone-app"`,
+		`id="compose-export-yaml"`,
+		`id="compose-export-env"`,
+		`id="risk-confirm-dialog"`,
+		`id="risk-confirm-groups"`,
+		`id="compose-diff-dialog"`,
+		`id="compose-diff-content"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html missing R2 authoring hook %q", want)
+		}
+	}
+	for _, want := range []string{
+		"api/compose/convert-run",
+		"convertDockerRunCommand",
+		"renderDockerRunWarnings",
+		"TEMPLATE_CATEGORY_ORDER",
+		"renderCreateTemplates",
+		"bindLocalFileImport",
+		`new TextDecoder("utf-8", { fatal: true })`,
+		"isSensitiveEnvName",
+		"parseDotEnvEntries",
+		"serializeDotEnvEntries",
+		"redactDotEnvLine",
+		"analyzeComposeVariablesLocal",
+		"createEnvEditorController",
+		"补齐缺失变量",
+		"data-ui-password-toggle",
+		"ui-input-group__btn",
+		"schedulePreflight",
+		"renderPreflight",
+		"renderRiskConfirmGroups",
+		"confirmComposeDiff",
+		"computeLineDiff",
+		"openCloneApp",
+		"exportAppCompose",
+		"exportAppEnv",
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("app.js missing R2 authoring behavior %q", want)
+		}
+	}
+
+	// R3: all-services merged logs, search/regex/jump, level segmented filter,
+	// wrap/fullscreen (Escape exits fullscreen only), truncation banner, filtered/full copy & download.
+	for _, want := range []string{
+		`id="logs-panel"`,
+		`id="logs-copy-full"`,
+		`id="logs-download-full"`,
+		`id="logs-wrap"`,
+		`id="logs-fullscreen"`,
+		`class="ui-input-group logs-search-group"`,
+		`id="logs-search"`,
+		`id="logs-regex"`,
+		`id="logs-match-count"`,
+		`id="logs-match-prev"`,
+		`id="logs-match-next"`,
+		`id="logs-matches-only"`,
+		`id="logs-regex-error"`,
+		`id="logs-level-filter"`,
+		`class="ui-segmented logs-level-filter"`,
+		`data-logs-level="all"`,
+		`data-logs-level="error"`,
+		`data-logs-level="warn"`,
+		`id="logs-truncated-banner"`,
+		`id="logs-filter-banner"`,
+		`id="logs-filter-clear"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html missing R3 logs diagnostics hook %q", want)
+		}
+	}
+	for _, want := range []string{
+		`ALL_SERVICES_LOG_TARGET = "__all__"`,
+		"全部服务",
+		"log-service-badge",
+		"compileLogsMatcher",
+		"jumpLogsMatch",
+		"setLogsFullscreen",
+		"syncLogsWrap",
+		"logsFullPlainText",
+		"logsFilterActive",
+		"payload.logs_truncated",
+		"if (logsFullscreen)",
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("app.js missing R3 logs diagnostics behavior %q", want)
+		}
+	}
+
+	// R5: all auto_update checkboxes use .ui-switch and stay CSP-clean.
+	autoUpdateSwitches := strings.Count(html, `<input class="ui-switch__input" name="auto_update" type="checkbox" role="switch">`)
+	if autoUpdateSwitches != 2 {
+		t.Fatalf("expected 2 auto_update .ui-switch controls, got %d", autoUpdateSwitches)
+	}
+	if strings.Contains(html, `<label class="inline-check"><input name="auto_update"`) {
+		t.Fatal("legacy inline-check auto_update checkbox remains in index.html")
+	}
+	for _, want := range []string{
+		".docker-run-panel",
+		".env-kv-row",
+		".env-vars-strip",
+		".preflight-alert",
+		".risk-dialog",
+		".compose-diff-dialog",
+		".logs-diagnostics-bar",
+		".logs-panel.is-fullscreen",
+		".log-service-badge",
+		".log-hit",
+	} {
+		if !strings.Contains(css, want) {
+			t.Fatalf("style.css missing R2/R3/R5 rule %q", want)
+		}
+	}
+}
