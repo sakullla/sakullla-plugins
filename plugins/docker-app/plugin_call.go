@@ -55,20 +55,21 @@ func (execCommandRunner) Run(ctx context.Context, dir, name string, args ...stri
 }
 
 type composeCallRequest struct {
-	Action     string   `json:"action"`
-	AgentID    string   `json:"agent_id"`
-	AppID      string   `json:"app_id"`
-	Compose    string   `json:"compose"`
-	Env        string   `json:"env"`
-	WorkDir    string   `json:"workdir"`
-	Service    string   `json:"service"`
-	Services   []string `json:"services,omitempty"`
-	Fence      uint64   `json:"fence"`
-	Image      string   `json:"image"`
-	Images     []string `json:"images"`
-	KeepImages []string `json:"keep_images"`
-	InstanceID string   `json:"instance_id"`
-	RuleRef    string   `json:"rule_ref"`
+	Action     string                    `json:"action"`
+	AgentID    string                    `json:"agent_id"`
+	AppID      string                    `json:"app_id"`
+	Apps       []composeRuntimeBatchItem `json:"apps,omitempty"`
+	Compose    string                    `json:"compose"`
+	Env        string                    `json:"env"`
+	WorkDir    string                    `json:"workdir"`
+	Service    string                    `json:"service"`
+	Services   []string                  `json:"services,omitempty"`
+	Fence      uint64                    `json:"fence"`
+	Image      string                    `json:"image"`
+	Images     []string                  `json:"images"`
+	KeepImages []string                  `json:"keep_images"`
+	InstanceID string                    `json:"instance_id"`
+	RuleRef    string                    `json:"rule_ref"`
 }
 
 type imageCallRequest struct {
@@ -177,11 +178,14 @@ func (controller *Controller) callCompose(ctx context.Context, payload []byte) (
 	if err := json.Unmarshal(payload, &request); err != nil {
 		return nil, errors.New("compose payload is invalid")
 	}
+	action := strings.TrimSpace(request.Action)
+	root := controller.callWorkDirRoot(request.WorkDir)
+	if action == "runtime-status-batch" {
+		return controller.observeComposeRuntimeStatusBatch(ctx, root, request)
+	}
 	if !validID(request.AppID) {
 		return nil, errors.New("compose app id is invalid")
 	}
-	action := strings.TrimSpace(request.Action)
-	root := controller.callWorkDirRoot(request.WorkDir)
 	switch action {
 	case "apply":
 		if strings.TrimSpace(request.Compose) == "" {
@@ -1034,15 +1038,11 @@ func (controller *Controller) registryIndexDigest(ctx context.Context, image str
 	ctx, cancel := context.WithTimeout(ctx, registryLookupTimeout)
 	defer cancel()
 	if registry, repository := splitDockerRepository(image); registry == "docker.io" {
-		mirrors, err := controller.dockerRegistryMirrors(ctx)
-		if err == nil {
+		if mirrors, err := controller.dockerRegistryMirrors(ctx); err == nil {
 			for _, mirror := range mirrors {
 				if digest, err := mirrorIndexDigest(ctx, mirror, image, repository); err == nil && digest != "" {
 					return digest
 				}
-			}
-			if len(mirrors) > 0 {
-				return ""
 			}
 		}
 	}
@@ -1140,17 +1140,12 @@ func (controller *Controller) dockerImageTagEntries(ctx context.Context, image s
 		return nil, errors.New(imageObserveRequiredMessage)
 	}
 	if registry == "docker.io" {
-		mirrors, err := controller.dockerRegistryMirrors(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, mirror := range mirrors {
-			if entries, err := listMirrorTagEntries(ctx, mirror, repository); err == nil {
-				return entries, nil
+		if mirrors, err := controller.dockerRegistryMirrors(ctx); err == nil {
+			for _, mirror := range mirrors {
+				if entries, err := listMirrorTagEntries(ctx, mirror, repository); err == nil {
+					return entries, nil
+				}
 			}
-		}
-		if len(mirrors) > 0 {
-			return nil, errors.New("configured Docker registry mirrors could not list image tags")
 		}
 		return listDockerHubTagEntries(ctx, repository)
 	}
@@ -1220,10 +1215,7 @@ func listRegistryTagEntries(ctx context.Context, registry, repository string) ([
 		query.Set("n", strconv.Itoa(maxListedTags))
 	}
 	endpoint.RawQuery = query.Encode()
-	if registry == "ghcr.io" {
-		return listGHCRTagPages(ctx, endpoint, repository)
-	}
-	return listMirrorTagPages(ctx, endpoint, false)
+	return listOCITagPages(ctx, endpoint, registry, repository)
 }
 
 func fetchImageTagJSON(ctx context.Context, url string) ([]byte, error) {
@@ -2261,17 +2253,12 @@ func (controller *Controller) dockerRegistryDigest(ctx context.Context, image, c
 	ctx, cancel := context.WithTimeout(ctx, registryLookupTimeout)
 	defer cancel()
 	if registry, repository := splitDockerRepository(image); registry == "docker.io" {
-		mirrors, err := controller.dockerRegistryMirrors(ctx)
-		if err != nil {
-			return ""
-		}
-		for _, mirror := range mirrors {
-			if digest, err := mirrorImageDigest(ctx, mirror, image, repository, current, arch); err == nil && digest != "" {
-				return digest
+		if mirrors, err := controller.dockerRegistryMirrors(ctx); err == nil {
+			for _, mirror := range mirrors {
+				if digest, err := mirrorImageDigest(ctx, mirror, image, repository, current, arch); err == nil && digest != "" {
+					return digest
+				}
 			}
-		}
-		if len(mirrors) > 0 {
-			return ""
 		}
 	}
 	var index string

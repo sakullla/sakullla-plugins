@@ -1557,3 +1557,75 @@ func TestHostCapabilityRuntimeObserveAppRuntimeSendsRuntimeStatusAction(t *testi
 		t.Fatalf("seen=%#v obs=%+v", seen, obs)
 	}
 }
+
+func TestHostCapabilityRuntimeObserveAppsRuntimeBatchSendsSingleRPCAndFallsBack(t *testing.T) {
+	t.Parallel()
+	var (
+		batchCalls int
+		seenAction string
+	)
+	client := hostCallFunc(func(_ context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+		batchCalls++
+		var envelope struct {
+			AgentID string          `json:"agent_id"`
+			Name    string          `json:"name"`
+			Payload json.RawMessage `json:"payload"`
+		}
+		if err := json.Unmarshal(call.Payload, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		var body composeCallRequest
+		if err := json.Unmarshal(envelope.Payload, &body); err != nil {
+			t.Fatal(err)
+		}
+		seenAction = body.Action
+		return copyHostResult(AppRuntimeBatchObservation{
+			Apps: map[string]AppRuntimeObservation{
+				"app-1": {Services: []ServiceRuntimeStatus{{Service: "web", State: RuntimeStateRunning}}},
+				"app-2": {Services: []ServiceRuntimeStatus{{Service: "db", State: RuntimeStateRunning}}},
+			},
+		}, target)
+	})
+	runtime := newHostCapabilityRuntime(client)
+	apps := []App{
+		{ID: "app-1", AgentID: "agent-1", Compose: "services:\n  web:\n    image: nginx:1.27\n"},
+		{ID: "app-2", AgentID: "agent-1", Compose: "services:\n  db:\n    image: postgres:16\n"},
+	}
+	got, err := runtime.ObserveAppsRuntimeBatch(context.Background(), "agent-1", apps)
+	if err != nil {
+		t.Fatalf("ObserveAppsRuntimeBatch err=%v", err)
+	}
+	if batchCalls != 1 || seenAction != "runtime-status-batch" || len(got) != 2 {
+		t.Fatalf("batchCalls=%d action=%q got=%+v", batchCalls, seenAction, got)
+	}
+
+	// Older agent fallback: unknown runtime-status-batch falls back to per-app runtime-status.
+	var actions []string
+	fallbackClient := hostCallFunc(func(_ context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+		var envelope struct {
+			Payload json.RawMessage `json:"payload"`
+		}
+		if err := json.Unmarshal(call.Payload, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		var body composeCallRequest
+		if err := json.Unmarshal(envelope.Payload, &body); err != nil {
+			t.Fatal(err)
+		}
+		actions = append(actions, body.Action)
+		if body.Action == "runtime-status-batch" {
+			return errors.New(`compose action "runtime-status-batch" is unknown`)
+		}
+		return copyHostResult(AppRuntimeObservation{
+			Services: []ServiceRuntimeStatus{{Service: body.Services[0], State: RuntimeStateRunning}},
+		}, target)
+	})
+	fallbackRuntime := newHostCapabilityRuntime(fallbackClient)
+	got, err = fallbackRuntime.ObserveAppsRuntimeBatch(context.Background(), "agent-1", apps)
+	if err != nil {
+		t.Fatalf("fallback ObserveAppsRuntimeBatch err=%v", err)
+	}
+	if len(actions) != 3 || actions[0] != "runtime-status-batch" || actions[1] != "runtime-status" || len(got) != 2 {
+		t.Fatalf("actions=%v got=%+v", actions, got)
+	}
+}

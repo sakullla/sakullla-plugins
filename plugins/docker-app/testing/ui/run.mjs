@@ -137,6 +137,7 @@ const gates = new Map();
 // The workspace suite uses this to prove a failed refresh keeps the rows that
 // were already on screen instead of clearing the list.
 let workspaceListError = false;
+let runtimeStatusPayload = null;
 let apps = [makeApp("alpha"), makeApp("beta"), longApp, makeApp("bravo", "node-b")];
 const appSummary = ({compose: _compose, env: _env, ...summary}) => summary;
 const server = createServer(async (request, response) => {
@@ -214,6 +215,30 @@ const server = createServer(async (request, response) => {
       if (suite === "workspace" && workspaceListError) return json({error:"列表读取失败。"}, 500);
       const list = record.agent ? apps.filter((app) => app.agent_id === record.agent) : apps;
       return json({ apps: list.map(appSummary) });
+    }
+    if (url.pathname === "/api/apps/runtime-status") {
+      if (Array.isArray(runtimeStatusPayload)) {
+        return json({ runtime: runtimeStatusPayload });
+      }
+      const list = record.agent ? apps.filter((app) => app.agent_id === record.agent) : apps;
+      return json({
+        runtime: list.map((app) => ({
+          id: app.id,
+          agent_id: app.agent_id,
+          status: app.status,
+          runtime_probe: app.runtime_probe || "ok",
+          runtime_summary: app.runtime_summary || "",
+          runtime_error: app.runtime_error || "",
+          runtime_checking: false,
+          service_images: (app.service_images || []).map((svc) => ({
+            name: svc.name,
+            runtime_state: svc.runtime_state || "",
+            health: svc.health || "",
+            runtime_text: svc.runtime_text || "",
+            exit_code: svc.exit_code || 0,
+          })),
+        })),
+      });
     }
     if (url.pathname === "/api/disk-cleanup") {
       if (request.method === "GET") {
@@ -1015,6 +1040,21 @@ try {
       assert.ok(cardInfo.height < cardInfo.rem * 16, `card height stays bounded: ${cardInfo.height}`);
       assert.equal(cardInfo.probeBanner, true, "probe-unavailable banner is shown");
       assert.match(cardInfo.probeCopy, /实时状态暂不可用.*探测超时/);
+      const unavailableCard = await page.evaluate(`(() => {
+        const card = document.querySelector('[data-id="rt-unavailable"]');
+        return {
+          status: card?.dataset.status || '',
+          bucket: card?.dataset.bucket || '',
+          fleetRank: card?.dataset.fleetRank || '',
+          tone: card?.querySelector('[data-app-runtime]')?.dataset.tone || '',
+          stoppedChip: document.querySelector('.inventory-chip[data-filter="stopped"] b')?.textContent?.trim() || '',
+        };
+      })()`);
+      assert.equal(unavailableCard.status, "运行中", "transient probe unavailable preserves running status");
+      assert.equal(unavailableCard.bucket, "running", "transient probe unavailable does not count as stopped");
+      assert.equal(unavailableCard.fleetRank, "running", "transient probe unavailable does not inflate attention");
+      assert.equal(unavailableCard.tone, "muted", "transient probe unavailable uses neutral muted tone");
+      assert.equal(unavailableCard.stoppedChip, "1", "only truly degraded app counts outside running");
 
       // Retry probe clears the banner once the node responds with ok.
       apps[1] = { ...apps[1], runtime_probe: "ok", runtime_summary: "1/1 服务运行中", runtime_error: "" };
@@ -1048,7 +1088,35 @@ try {
       await eventually(() => page.evaluate(`document.querySelector('#logs-service')?.value === 'db' && document.querySelector('#logs-view')?.textContent?.includes('db | runtime log line')`), "service log jump loads db logs");
       await capture("runtime-degraded-detail", 1440);
       await page.click("#detail-back");
+
+      // Stale-while-revalidate async hydration: GET /api/apps returns immediately with runtime_checking=true,
+      // then /api/apps/runtime-status incrementally updates cards.
+      apps = [
+        makeApp("rt-swr", "node-a", {
+          status: "运行中",
+          runtime_checking: true,
+          services: ["web"],
+          service_images: [{ name: "web", image: "nginx:1.27", tag: "1.27" }],
+        }),
+      ];
+      runtimeStatusPayload = [
+        {
+          id: "rt-swr",
+          agent_id: "node-a",
+          status: "运行中",
+          runtime_probe: "ok",
+          runtime_summary: "1/1 运行中",
+          runtime_checking: false,
+          service_images: [{ name: "web", runtime_state: "running", health: "healthy", runtime_text: "Up 5m (healthy)" }],
+        },
+      ];
+      const rtBefore = requests.filter((r) => r.path === "/api/apps/runtime-status").length;
+      await navigate("?agent_id=node-a");
+      await page.waitVisible('[data-id="rt-swr"]');
+      await eventually(() => requests.filter((r) => r.path === "/api/apps/runtime-status").length > rtBefore, "SWR list hydrates via /api/apps/runtime-status");
+      await eventually(() => page.evaluate(`document.querySelector('[data-id="rt-swr"] .app-port-count')?.textContent?.includes('1/1 运行中')`), "runtime-status patches card summary");
     } finally {
+      runtimeStatusPayload = null;
       apps = original;
     }
   });

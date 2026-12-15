@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -67,18 +69,177 @@ func TestImageTagsUseDaemonMirrorCatalogAndKeepPaginationOnMirror(t *testing.T) 
 	}
 }
 
-func TestConfiguredMirrorFailureDoesNotFallBackToDockerHub(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
-	defer server.Close()
+func TestConfiguredMirrorFailureFallsBackToDirectRegistry(t *testing.T) {
+	mirrorServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer mirrorServer.Close()
+
+	hubServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/repositories/example/worker/tags" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"results":[{"name":"latest"},{"name":"v1.2.3"}],"next":null}`))
+	}))
+	defer hubServer.Close()
+
 	previous := dockerHubTagListURL
-	dockerHubTagListURL = func(string) string { t.Error("configured mirror failure fell back to Hub"); return server.URL }
-	defer func() { dockerHubTagListURL = previous }()
-	controller := daemonMirrorController(t, server.URL, "example/worker@sha256:"+strings.Repeat("a", 64))
-	if _, err := controller.dockerImageTags(context.Background(), "example/worker:latest"); err == nil {
-		t.Fatal("failed mirror listing looked like an empty repository")
+	dockerHubTagListURL = func(repository string) string {
+		return hubServer.URL + "/v2/repositories/" + repository + "/tags"
 	}
-	if _, err := controller.callImageObserve(context.Background(), imageCallRequest{Image: "example/worker:latest"}); err == nil {
-		t.Fatal("failed mirror digest looked up to date")
+	defer func() { dockerHubTagListURL = previous }()
+
+	current := "example/worker@sha256:" + strings.Repeat("a", 64)
+	latestDigest := "sha256:" + strings.Repeat("b", 64)
+	controller := newCallController(t, t.TempDir(), nil, nil)
+	controller.commandRunner = CommandRunnerFunc(func(_ context.Context, _, name string, args ...string) ([]byte, error) {
+		if name == "docker" && len(args) == 3 && args[0] == "info" && args[2] == registryMirrorInfoFormat {
+			return json.Marshal([]string{mirrorServer.URL})
+		}
+		if name == "docker" && len(args) == 5 && args[0] == "image" && args[1] == "inspect" && args[3] == localImageDigestFormat {
+			return []byte("amd64\n" + current), nil
+		}
+		if name == "docker" && len(args) == 6 && args[0] == "buildx" && args[1] == "imagetools" {
+			return []byte(latestDigest), nil
+		}
+		return nil, errors.New("not needed")
+	})
+
+	tags, err := controller.dockerImageTags(context.Background(), "example/worker:latest")
+	if err != nil || strings.Join(tags, ",") != "latest,v1.2.3" {
+		t.Fatalf("expected fallback to Docker Hub when mirror returns 502, got tags=%v err=%v", tags, err)
+	}
+	raw, err := controller.callImageObserve(context.Background(), imageCallRequest{Image: "example/worker:latest"})
+	if err != nil {
+		t.Fatalf("expected fallback to direct digest lookup when mirror returns 502: %v", err)
+	}
+	var observed struct {
+		Current string `json:"current_digest"`
+		Latest  string `json:"latest_digest"`
+	}
+	if err := json.Unmarshal(raw, &observed); err != nil {
+		t.Fatal(err)
+	}
+	if observed.Latest != "example/worker@"+latestDigest {
+		t.Fatalf("unexpected fallback digest: %#v", observed)
+	}
+
+	// Also verify docker info failure gracefully falls back to direct Docker Hub.
+	controllerNoInfo := newCallController(t, t.TempDir(), nil, nil)
+	controllerNoInfo.commandRunner = CommandRunnerFunc(func(_ context.Context, _, _ string, _ ...string) ([]byte, error) {
+		return nil, errors.New("docker info timed out")
+	})
+	tags, err = controllerNoInfo.dockerImageTags(context.Background(), "example/worker:latest")
+	if err != nil || strings.Join(tags, ",") != "latest,v1.2.3" {
+		t.Fatalf("expected fallback to Docker Hub when docker info fails, got tags=%v err=%v", tags, err)
+	}
+}
+
+func TestDockerRegistryMirrorsCachedWithTTLAndSingleflight(t *testing.T) {
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	var infoCalls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	controller := newCallController(t, t.TempDir(), nil, nil)
+	controller.commandRunner = CommandRunnerFunc(func(_ context.Context, _, name string, args ...string) ([]byte, error) {
+		if name == "docker" && len(args) == 3 && args[0] == "info" {
+			if infoCalls.Add(1) == 1 {
+				close(started)
+				<-release
+			}
+			return []byte(`["https://mirror.example.test"]`), nil
+		}
+		return nil, errors.New("unexpected command")
+	})
+	controller.runtimeNow = func() time.Time { return now }
+
+	// Concurrent callers share a single docker info execution via singleflight.
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			mirrors, err := controller.dockerRegistryMirrors(context.Background())
+			if err != nil || len(mirrors) != 1 || mirrors[0].String() != "https://mirror.example.test" {
+				t.Errorf("mirrors=%v err=%v", mirrors, err)
+			}
+		}()
+	}
+	<-started
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	if infoCalls.Load() != 1 {
+		t.Fatalf("expected 1 singleflight docker info call, got %d", infoCalls.Load())
+	}
+
+	// Repeated call within 10m TTL hits cache.
+	now = now.Add(5 * time.Minute)
+	if mirrors, err := controller.dockerRegistryMirrors(context.Background()); err != nil || len(mirrors) != 1 {
+		t.Fatalf("cached mirrors=%v err=%v", mirrors, err)
+	}
+	if infoCalls.Load() != 1 {
+		t.Fatalf("expected cache hit within 10m TTL, got %d calls", infoCalls.Load())
+	}
+
+	// Advancing past 10m TTL re-probes docker info.
+	now = now.Add(registryMirrorCacheTTL)
+	if mirrors, err := controller.dockerRegistryMirrors(context.Background()); err != nil || len(mirrors) != 1 {
+		t.Fatalf("refreshed mirrors=%v err=%v", mirrors, err)
+	}
+	if infoCalls.Load() != 2 {
+		t.Fatalf("expected re-probe after 10m TTL, got %d calls", infoCalls.Load())
+	}
+}
+
+func TestGenericOCIBearerChallengeNegotiation(t *testing.T) {
+	var tokenRequests atomic.Int32
+	var server *httptest.Server
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/token":
+			tokenRequests.Add(1)
+			if r.URL.Query().Get("service") != "container_registry" || r.URL.Query().Get("scope") != "repository:gitea/gitea:pull" {
+				t.Errorf("unexpected token query: %s", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"access_token":"gitea-anon-jwt"}`))
+		case "/v2/gitea/gitea/tags/list":
+			if r.Header.Get("Authorization") != "Bearer gitea-anon-jwt" {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="`+server.URL+`/v2/token",service="container_registry",scope="repository:gitea/gitea:pull"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"name":"gitea/gitea","tags":["1.22.0","1.23.1","1.23.2"]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	previousURL, previousClient := registryTagListURL, imageTagHTTPClient
+	registryTagListURL = func(_, repository string) string {
+		return server.URL + "/v2/" + repository + "/tags/list"
+	}
+	imageTagHTTPClient = server.Client()
+	t.Cleanup(func() { registryTagListURL, imageTagHTTPClient = previousURL, previousClient })
+
+	controller := newCallController(t, t.TempDir(), nil, nil)
+	tags, err := controller.dockerImageTags(context.Background(), "docker.gitea.com/gitea/gitea:1.23.1")
+	if err != nil {
+		t.Fatalf("generic OCI Bearer tag lookup failed: %v", err)
+	}
+	if strings.Join(tags, ",") != "1.22.0,1.23.1,1.23.2" || tokenRequests.Load() != 1 {
+		t.Fatalf("tags=%v tokenRequests=%d", tags, tokenRequests.Load())
+	}
+
+	// Verify HTTPS->HTTP scheme downgrade and SSRF private realm are rejected.
+	httpsEndpoint, _ := url.Parse("https://docker.gitea.com/v2/gitea/gitea/tags/list")
+	if _, err := resolveBearerTokenURL(httpsEndpoint, bearerChallenge{Realm: "http://docker.gitea.com/v2/token"}, "gitea/gitea"); err == nil {
+		t.Fatal("expected HTTPS->HTTP realm downgrade to be rejected")
+	}
+	if _, err := resolveBearerTokenURL(httpsEndpoint, bearerChallenge{Realm: "https://169.254.169.254/latest/meta-data"}, "gitea/gitea"); err == nil {
+		t.Fatal("expected link-local SSRF realm to be rejected")
 	}
 }
 

@@ -318,6 +318,20 @@ let pendingDetailForceRefresh = false;
 let batchUpdateRunning = false;
 let diskCleanupState = { agentID: "", preview: null, loading: false, running: false, seq: 0 };
 let workspaceSeq = 0;
+let workspaceAbortController = null;
+let runtimeStatusAbortController = null;
+let imageRefreshAbortController = null;
+const runtimeStatusInFlight = new Map();
+const isAbortError = (error) => Boolean(error && (error.name === "AbortError" || error.code === 20));
+const resetWorkspaceControllers = () => {
+  if (workspaceAbortController) workspaceAbortController.abort();
+  if (runtimeStatusAbortController) runtimeStatusAbortController.abort();
+  if (imageRefreshAbortController) imageRefreshAbortController.abort();
+  runtimeStatusAbortController = null;
+  imageRefreshAbortController = null;
+  workspaceAbortController = new AbortController();
+  return workspaceAbortController.signal;
+};
 let contextVersion = 0;
 let readVersion = 0;
 let detailRequest = 0;
@@ -5094,7 +5108,7 @@ const renderApp = (app) => {
     if (appRuntimeUnavailable(app)) {
       runtimeNode.textContent = "实时状态暂不可用（显示上次已知状态）";
       runtimeNode.title = app.runtime_error || runtimeNode.textContent;
-      runtimeNode.dataset.tone = "warning";
+      runtimeNode.dataset.tone = app.status === "运行中" ? "muted" : "warning";
       runtimeNode.hidden = false;
     } else if (app.runtime_summary && (app.status === "部分异常" || app.status === "异常")) {
       runtimeNode.textContent = app.runtime_summary;
@@ -5303,7 +5317,7 @@ const renderOverview = (app) => {
   if (appRuntimeUnavailable(app)) {
     const notice = document.createElement("div");
     notice.className = "overview-runtime-notice";
-    notice.dataset.tone = "warning";
+    notice.dataset.tone = statusValue === "运行中" ? "muted" : "warning";
     notice.setAttribute("role", "status");
     const copy = document.createElement("div");
     copy.className = "overview-runtime-notice__copy";
@@ -8499,7 +8513,11 @@ const showDetail = async (appID, section, composeRevision = composeDraft.revisio
 const loadEngine = async () => {
   if (!selectedAgentID) return null;
   const snapshot = contextSnapshot();
-  const payload = await panelJSON(`api/engine?agent_id=${encodeURIComponent(snapshot.agent)}`);
+  const signal = workspaceAbortController?.signal;
+  const payload = await panelJSON(
+    `api/engine?agent_id=${encodeURIComponent(snapshot.agent)}`,
+    signal ? { signal } : {},
+  );
   const engine = payload.engine || null;
   if (contextCurrent(snapshot)) {
     rememberEngine(snapshot.agent, engine);
@@ -8551,6 +8569,9 @@ const showContext = (which) => {
 let imageRefreshTimer = null;
 let imageRefreshAgent = "";
 let imageRefreshAttempts = 0;
+const appHasPendingImageListing = (app) => Boolean(
+  app && (app.image_checking || serviceImages(app).some((service) => service.listing === "pending")),
+);
 const scheduleImageRefresh = (apps) => {
   clearTimeout(imageRefreshTimer);
   imageRefreshTimer = null;
@@ -8558,11 +8579,12 @@ const scheduleImageRefresh = (apps) => {
     imageRefreshAgent = selectedAgentID;
     imageRefreshAttempts = 0;
   }
-  if (!apps.some((app) => app.image_checking)) {
+  if (!apps.some(appHasPendingImageListing)) {
     imageRefreshAttempts = 0;
     return;
   }
-  if (imageRefreshAttempts >= 10) return;
+  if (imageRefreshAttempts >= 24) return;
+  const delay = imageRefreshAttempts < 8 ? 1500 : imageRefreshAttempts < 16 ? 2500 : 4000;
   const snapshot = contextSnapshot();
   imageRefreshTimer = setTimeout(async () => {
     imageRefreshTimer = null;
@@ -8570,21 +8592,27 @@ const scheduleImageRefresh = (apps) => {
     if (busy || !createPanel.hidden || view === "backup-center" || (view === "detail" && detailSection !== "overview")) { scheduleImageRefresh(apps); return; }
     imageRefreshAttempts += 1;
     const navigation = navigationSnapshot();
+    if (imageRefreshAbortController) imageRefreshAbortController.abort();
+    const controller = new AbortController();
+    imageRefreshAbortController = controller;
     try {
       if (view === "detail") {
         await showDetail(selectedAppID, detailSection);
       } else {
         const payload = snapshot.agent === ALL_NODES_ID
-          ? await panelJSON("api/apps")
-          : await panelJSON(`api/apps?agent_id=${encodeURIComponent(snapshot.agent)}`);
+          ? await panelJSON("api/apps", { signal: controller.signal })
+          : await panelJSON(`api/apps?agent_id=${encodeURIComponent(snapshot.agent)}`, { signal: controller.signal });
         if (!navigationCurrent(navigation)) return;
         renderApps(payload.apps);
         syncListPanel();
       }
-    } catch (_error) {
+    } catch (error) {
+      if (isAbortError(error)) return;
       if (navigationCurrent(navigation)) scheduleImageRefresh(apps);
+    } finally {
+      if (imageRefreshAbortController === controller) imageRefreshAbortController = null;
     }
-  }, 1500);
+  }, delay);
 };
 
 const applyInventoryFilter = () => {
@@ -9763,7 +9791,72 @@ const retainWorkspaceAfterFailure = (error, previous) => {
   return true;
 };
 
-const renderFleetWorkspace = async ({ seq, snapshot, navigation, keepDetailID, keepDetailApp, keepSection, composeRevision, forceRefresh }) => {
+const mergeRuntimePatchIntoApp = (app, patch) => {
+  if (!app || !patch) return app;
+  const byService = new Map(
+    (Array.isArray(patch.service_images) ? patch.service_images : [])
+      .filter((item) => item && item.name)
+      .map((item) => [item.name, item]),
+  );
+  const nextServices = Array.isArray(app.service_images)
+    ? app.service_images.map((svc) => {
+      const update = svc && svc.name ? byService.get(svc.name) : null;
+      if (!update) return svc;
+      return {
+        ...svc,
+        runtime_state: update.runtime_state || "",
+        health: update.health || "",
+        runtime_text: update.runtime_text || "",
+        exit_code: update.exit_code || 0,
+      };
+    })
+    : app.service_images;
+  return {
+    ...app,
+    status: patch.status || app.status,
+    runtime_probe: patch.runtime_probe || "",
+    runtime_summary: patch.runtime_summary || "",
+    runtime_error: patch.runtime_error || "",
+    runtime_checking: Boolean(patch.runtime_checking),
+    actions: Array.isArray(patch.actions) && patch.actions.length ? patch.actions : app.actions,
+    service_images: nextServices,
+  };
+};
+
+const hydrateAppsRuntime = async ({ seq, snapshot, apps }) => {
+  const list = Array.isArray(apps) ? apps : [];
+  if (!list.some((app) => app && app.runtime_checking)) return;
+  const agentKey = snapshot.agent || ALL_NODES_ID;
+  const path = agentKey === ALL_NODES_ID
+    ? "api/apps/runtime-status"
+    : `api/apps/runtime-status?agent_id=${encodeURIComponent(agentKey)}`;
+  if (runtimeStatusAbortController) runtimeStatusAbortController.abort();
+  const controller = new AbortController();
+  runtimeStatusAbortController = controller;
+  let pending = runtimeStatusInFlight.get(path);
+  if (!pending) {
+    pending = panelJSON(path, { signal: controller.signal })
+      .finally(() => {
+        if (runtimeStatusInFlight.get(path) === pending) runtimeStatusInFlight.delete(path);
+      });
+    runtimeStatusInFlight.set(path, pending);
+  }
+  try {
+    const payload = await pending;
+    if (seq !== workspaceSeq || !contextCurrent(snapshot)) return;
+    const updates = Array.isArray(payload && payload.runtime) ? payload.runtime : [];
+    if (!updates.length) return;
+    const byID = new Map(updates.map((item) => [item.id, item]));
+    const merged = lastApps.map((app) => (byID.has(app.id) ? mergeRuntimePatchIntoApp(app, byID.get(app.id)) : app));
+    renderApps(merged);
+  } catch (error) {
+    if (isAbortError(error) || seq !== workspaceSeq || !contextCurrent(snapshot)) return;
+  } finally {
+    if (runtimeStatusAbortController === controller) runtimeStatusAbortController = null;
+  }
+};
+
+const renderFleetWorkspace = async ({ seq, snapshot, navigation, keepDetailID, keepDetailApp, keepSection, composeRevision, forceRefresh, signal }) => {
   showContext("");
   workspaceNode.hidden = false;
   const onlineIDs = agentsCache.filter(isAgentOnline).map((agent) => agent.id);
@@ -9773,12 +9866,12 @@ const renderFleetWorkspace = async ({ seq, snapshot, navigation, keepDetailID, k
   let payload;
   try {
     const [appsPayload] = await Promise.all([
-      panelJSON(forceRefresh ? "api/apps?refresh=1" : "api/apps"),
+      panelJSON(forceRefresh ? "api/apps?refresh=1" : "api/apps", signal ? { signal } : {}),
       probeEngines(onlineIDs),
     ]);
     payload = appsPayload;
   } catch (error) {
-    if (seq !== workspaceSeq || !navigationCurrent(navigation)) return;
+    if (isAbortError(error) || seq !== workspaceSeq || !navigationCurrent(navigation)) return;
     throw error;
   }
   if (seq !== workspaceSeq || !contextCurrent(snapshot)) return;
@@ -9789,6 +9882,9 @@ const renderFleetWorkspace = async ({ seq, snapshot, navigation, keepDetailID, k
   const deployedSet = new Set(agentsCache.map((agent) => agent.id));
   const fleetApps = (Array.isArray(payload.apps) ? payload.apps : []).filter((app) => !deployedSet.size || !app.agent_id || deployedSet.has(app.agent_id));
   renderApps(fleetApps);
+  if (!forceRefresh) {
+    void hydrateAppsRuntime({ seq, snapshot, apps: fleetApps });
+  }
   if (!navigationCurrent(navigation) || detailApp !== keepDetailApp) return;
   if (payload.error) showStatus(payload.error, true);
   if (keepDetailID) {
@@ -9815,6 +9911,7 @@ const renderWorkspace = async () => {
   pendingForceRefresh = false;
   clearWorkspaceStale();
   const seq = ++workspaceSeq;
+  const signal = resetWorkspaceControllers();
   const snapshot = contextSnapshot();
   const pendingRestore = restoreTarget;
   restoreTarget = null;
@@ -9844,7 +9941,7 @@ const renderWorkspace = async () => {
     return;
   }
   if (isFleetMode()) {
-    return await renderFleetWorkspace({ seq, snapshot, navigation, keepDetailID, keepDetailApp, keepSection, composeRevision, forceRefresh });
+    return await renderFleetWorkspace({ seq, snapshot, navigation, keepDetailID, keepDetailApp, keepSection, composeRevision, forceRefresh, signal });
   }
   if (!agentOnline) {
     leaveDetail({ force: true });
@@ -9857,7 +9954,7 @@ const renderWorkspace = async () => {
   try {
     engine = await loadEngine();
   } catch (error) {
-    if (seq !== workspaceSeq) return;
+    if (isAbortError(error) || seq !== workspaceSeq) return;
     leaveDetail({ force: true });
     renderEngineBadge(null);
     showContext(error.denied ? "denied" : "detection-failed");
@@ -9879,16 +9976,19 @@ const renderWorkspace = async () => {
   let payload;
   try {
     payload = forceRefresh
-      ? await panelJSON(`api/apps?agent_id=${encodeURIComponent(snapshot.agent)}&refresh=1`)
-      : await panelJSON(`api/apps?agent_id=${encodeURIComponent(snapshot.agent)}`);
+      ? await panelJSON(`api/apps?agent_id=${encodeURIComponent(snapshot.agent)}&refresh=1`, { signal })
+      : await panelJSON(`api/apps?agent_id=${encodeURIComponent(snapshot.agent)}`, { signal });
   } catch (error) {
-    if (seq !== workspaceSeq || !navigationCurrent(navigation)) return;
+    if (isAbortError(error) || seq !== workspaceSeq || !navigationCurrent(navigation)) return;
     throw error;
   }
   if (seq !== workspaceSeq || !contextCurrent(snapshot)) return;
   // Collection data belongs to the node; restoring a detail page also belongs to
   // the exact navigation and detail object that initiated this refresh.
   renderApps(payload.apps);
+  if (!forceRefresh) {
+    void hydrateAppsRuntime({ seq, snapshot, apps: payload.apps });
+  }
   if (!navigationCurrent(navigation) || detailApp !== keepDetailApp) return;
   if (payload.error) showStatus(payload.error, true);
   if (keepDetailID) {
@@ -9983,6 +10083,7 @@ const refreshWorkspace = async ({ forceRefresh = true } = {}) => {
     pendingForceRefresh = forceRefresh;
     await renderWorkspace();
   } catch (error) {
+    if (isAbortError(error)) return;
     // The retained list already carries its own stale banner, so the toast is
     // reserved for the case where there is nothing left to show.
     if (!retainWorkspaceAfterFailure(error, previous)) showStatus(error.message, true);

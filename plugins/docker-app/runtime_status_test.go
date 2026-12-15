@@ -284,30 +284,49 @@ func TestControllerRuntimeCacheTTLRefreshAndWriteInvalidation(t *testing.T) {
 		return resp
 	}
 
-	// 1. Cold fetch probes once.
+	// 1. Cold fetch returns immediately via SWR (non-blocking) with RuntimeChecking=true,
+	//    and kicks off a singleflight background probe.
 	first := getList("/api/apps?agent_id=agent-1")
-	if probes.Load() != 1 || len(first.Apps) != 1 || first.Apps[0].RuntimeProbe != RuntimeProbeOK || first.Apps[0].Status != OpsStatusRunning {
-		t.Fatalf("first fetch probes=%d apps=%+v", probes.Load(), first.Apps)
+	if len(first.Apps) != 1 || first.Apps[0].Status != OpsStatusRunning || !first.Apps[0].RuntimeChecking {
+		t.Fatalf("first SWR fetch apps=%+v", first.Apps)
+	}
+	// Joining /api/apps/runtime-status waits for the singleflight probe without duplicating RPCs.
+	rtRec := httptest.NewRecorder()
+	controller.ServeHTTP(rtRec, uiRequest(http.MethodGet, "/api/apps/runtime-status?agent_id=agent-1", ""))
+	if rtRec.Code != http.StatusOK {
+		t.Fatalf("GET runtime-status=%d body=%s", rtRec.Code, rtRec.Body.String())
+	}
+	var rtResp appAPIResponse
+	if err := json.Unmarshal(rtRec.Body.Bytes(), &rtResp); err != nil {
+		t.Fatal(err)
+	}
+	if probes.Load() != 1 || len(rtResp.Runtime) != 1 || rtResp.Runtime[0].RuntimeProbe != RuntimeProbeOK || rtResp.Runtime[0].Status != OpsStatusRunning {
+		t.Fatalf("runtime-status probes=%d runtime=%+v", probes.Load(), rtResp.Runtime)
 	}
 
-	// 2. Within 15s TTL: cached (no new probe).
-	now = now.Add(10 * time.Second)
-	_ = getList("/api/apps?agent_id=agent-1")
-	if probes.Load() != 1 {
-		t.Fatalf("expected cache hit within 15s, probes=%d", probes.Load())
+	// 2. Within 60s TTL: cached (no new probe) and RuntimeProbeOK returned immediately.
+	now = now.Add(30 * time.Second)
+	cachedList := getList("/api/apps?agent_id=agent-1")
+	if probes.Load() != 1 || len(cachedList.Apps) != 1 || cachedList.Apps[0].RuntimeProbe != RuntimeProbeOK || cachedList.Apps[0].RuntimeChecking {
+		t.Fatalf("expected cache hit within 60s, probes=%d apps=%+v", probes.Load(), cachedList.Apps)
 	}
 
-	// 3. Explicit ?refresh=1 bypasses TTL.
-	_ = getList("/api/apps?agent_id=agent-1&refresh=1")
-	if probes.Load() != 2 {
-		t.Fatalf("expected ?refresh=1 to bypass cache, probes=%d", probes.Load())
+	// 3. Explicit ?refresh=1 bypasses TTL and probes synchronously.
+	refreshed := getList("/api/apps?agent_id=agent-1&refresh=1")
+	if probes.Load() != 2 || len(refreshed.Apps) != 1 || refreshed.Apps[0].RuntimeProbe != RuntimeProbeOK {
+		t.Fatalf("expected ?refresh=1 to bypass cache, probes=%d apps=%+v", probes.Load(), refreshed.Apps)
 	}
 
-	// 4. Advance past 15s TTL -> probes again.
-	now = now.Add(16 * time.Second)
-	_ = getList("/api/apps?agent_id=agent-1")
-	if probes.Load() != 3 {
-		t.Fatalf("expected TTL expiry to re-probe, probes=%d", probes.Load())
+	// 4. Advance past 60s TTL -> SWR serves stale observation immediately and refreshes via runtime-status.
+	now = now.Add(runtimeObservationTTL + time.Second)
+	staleList := getList("/api/apps?agent_id=agent-1")
+	if len(staleList.Apps) != 1 || staleList.Apps[0].Status != OpsStatusRunning || !staleList.Apps[0].RuntimeChecking {
+		t.Fatalf("expected stale-while-revalidate response, apps=%+v", staleList.Apps)
+	}
+	rtRec2 := httptest.NewRecorder()
+	controller.ServeHTTP(rtRec2, uiRequest(http.MethodGet, "/api/apps/runtime-status?agent_id=agent-1", ""))
+	if rtRec2.Code != http.StatusOK || probes.Load() != 3 {
+		t.Fatalf("expected TTL expiry to re-probe once via singleflight, status=%d probes=%d", rtRec2.Code, probes.Load())
 	}
 
 	// 5. Write operation (stop) invalidates cache immediately.
@@ -538,7 +557,7 @@ func TestAppViewRuntimeProbeFailureNeverFakesRunning(t *testing.T) {
 	if online.RuntimeProbe != RuntimeProbeOK || online.Status != OpsStatusRunning {
 		t.Fatalf("online view=%+v", online)
 	}
-	now = now.Add(20 * time.Second)
+	now = now.Add(runtimeObservationTTL + 5*time.Second)
 	failProbe.Store(true)
 	afterOffline := fetch()
 	if afterOffline.RuntimeProbe != RuntimeProbeUnavailable || afterOffline.Status == OpsStatusRunning {
@@ -560,12 +579,12 @@ func TestAppViewRuntimeProbeFailureNeverFakesRunning(t *testing.T) {
 		},
 	}
 	obsMu.Unlock()
-	now = now.Add(20 * time.Second)
+	now = now.Add(runtimeObservationTTL + 5*time.Second)
 	partial := fetch()
 	if partial.Status != OpsStatusPartialAnomaly {
 		t.Fatalf("expected partial anomaly, got %+v", partial)
 	}
-	now = now.Add(20 * time.Second)
+	now = now.Add(runtimeObservationTTL + 5*time.Second)
 	failProbe.Store(true)
 	partialOffline := fetch()
 	if partialOffline.RuntimeProbe != RuntimeProbeUnavailable || partialOffline.Status != OpsStatusPartialAnomaly {
@@ -624,20 +643,33 @@ func TestObserveAppsRuntimeHangingAgentDoesNotStarveCachedOrOnlineAgents(t *test
 	}
 	controller.mu.Unlock()
 
+	// 1. GET /api/apps returns immediately without blocking on agent-hang.
+	swrStart := time.Now()
+	swrRec := httptest.NewRecorder()
+	controller.ServeHTTP(swrRec, uiRequest(http.MethodGet, "/api/apps", ""))
+	if swrRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/apps status=%d body=%s", swrRec.Code, swrRec.Body.String())
+	}
+	if elapsed := time.Since(swrStart); elapsed > 100*time.Millisecond {
+		t.Fatalf("GET /api/apps blocked for %v on hanging agent", elapsed)
+	}
+
+	// 2. Synchronous runtime-status probe serves z-cached from cache and probes online agent
+	//    without being starved by agent-hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
-	req := uiRequest(http.MethodGet, "/api/apps", "").WithContext(ctx)
+	req := uiRequest(http.MethodGet, "/api/apps/runtime-status", "").WithContext(ctx)
 	rec := httptest.NewRecorder()
 	controller.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/apps status=%d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("GET /api/apps/runtime-status status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var resp appAPIResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	byID := make(map[string]appView, len(resp.Apps))
-	for _, view := range resp.Apps {
+	byID := make(map[string]appRuntimeStatusView, len(resp.Runtime))
+	for _, view := range resp.Runtime {
 		byID[view.ID] = view
 	}
 
@@ -653,8 +685,313 @@ func TestObserveAppsRuntimeHangingAgentDoesNotStarveCachedOrOnlineAgents(t *test
 		}
 	}
 	for _, id := range []string{"a1", "a2", "a3", "a4", "a5"} {
-		if got := byID[id]; got.RuntimeProbe != RuntimeProbeUnavailable || got.Status == OpsStatusRunning {
-			t.Fatalf("hanging agent app %s did not degrade safely: %+v", id, got)
+		if got := byID[id]; got.RuntimeProbe != RuntimeProbeUnavailable || got.Status != OpsStatusRunning || got.RuntimeSummary != "状态待更新" {
+			t.Fatalf("hanging agent app %s did not preserve running state with neutral probe indicator: %+v", id, got)
 		}
+	}
+}
+
+func TestObserveComposeRuntimeStatusBatchSingleDockerPS(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	var (
+		mu    sync.Mutex
+		calls [][]string
+	)
+	runner := CommandRunnerFunc(func(_ context.Context, _ string, name string, args ...string) ([]byte, error) {
+		mu.Lock()
+		calls = append(calls, append([]string{name}, args...))
+		mu.Unlock()
+		if name == "docker" && len(args) == 4 && args[0] == "ps" && args[1] == "--all" && args[2] == "--format" && args[3] == "{{json .}}" {
+			lines := []string{
+				`{"ID":"c1","Names":"media-web-1","State":"running","Status":"Up 2 hours (healthy)","Labels":"com.docker.compose.project=media,com.docker.compose.service=web"}`,
+				`{"ID":"c2","Names":"media-db-1","State":"exited","Status":"Exited (137) 5 seconds ago","Labels":"com.docker.compose.project=media,com.docker.compose.service=db"}`,
+				`{"ID":"c3","Names":"git-server-1","State":"running","Status":"Up 10 seconds (health: starting)","Labels":"com.docker.compose.project=git,com.docker.compose.service=server"}`,
+				`{"ID":"c4","Names":"vault-app-1","State":"running","Status":"Up 1 hour (unhealthy)","Labels":"com.docker.compose.project=vault,com.docker.compose.service=app"}`,
+				`{"ID":"c5","Names":"vault-worker-1","State":"restarting","Status":"Restarting (1) 2 seconds ago","Labels":"com.docker.compose.project=vault,com.docker.compose.service=worker"}`,
+			}
+			return []byte(strings.Join(lines, "\n")), nil
+		}
+		t.Errorf("unexpected command: %s %v", name, args)
+		return nil, errors.New("unexpected command")
+	})
+
+	controller := newCallController(t, root, runner, nil)
+	payload, err := json.Marshal(map[string]any{
+		"action": "runtime-status-batch",
+		"apps": []map[string]any{
+			{"app_id": "media", "services": []string{"web", "db"}},
+			{"app_id": "git", "services": []string{"server"}},
+			{"app_id": "vault", "services": []string{"app", "worker"}},
+			{"app_id": "stopped-app", "services": []string{"api"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, payload)
+	if err != nil {
+		t.Fatalf("runtime-status-batch failed: %v", err)
+	}
+	mu.Lock()
+	callCount := len(calls)
+	mu.Unlock()
+	if callCount != 1 {
+		t.Fatalf("expected exactly 1 docker ps call, got %d: %v", callCount, calls)
+	}
+
+	var batch AppRuntimeBatchObservation
+	if err := json.Unmarshal(raw, &batch); err != nil {
+		t.Fatal(err)
+	}
+	wantMedia := []ServiceRuntimeStatus{
+		{Service: "web", State: RuntimeStateRunning, Health: "healthy", Status: "Up 2 hours (healthy)"},
+		{Service: "db", State: RuntimeStateExited, Status: "Exited (137) 5 seconds ago", ExitCode: 137},
+	}
+	if !reflect.DeepEqual(batch.Apps["media"].Services, wantMedia) {
+		t.Fatalf("media=%#v want=%#v", batch.Apps["media"].Services, wantMedia)
+	}
+	wantGit := []ServiceRuntimeStatus{
+		{Service: "server", State: RuntimeStateStarting, Health: RuntimeStateStarting, Status: "Up 10 seconds (health: starting)"},
+	}
+	if !reflect.DeepEqual(batch.Apps["git"].Services, wantGit) {
+		t.Fatalf("git=%#v want=%#v", batch.Apps["git"].Services, wantGit)
+	}
+	wantVault := []ServiceRuntimeStatus{
+		{Service: "app", State: RuntimeStateUnhealthy, Health: "unhealthy", Status: "Up 1 hour (unhealthy)"},
+		{Service: "worker", State: RuntimeStateRestarting, Status: "Restarting (1) 2 seconds ago", ExitCode: 1},
+	}
+	if !reflect.DeepEqual(batch.Apps["vault"].Services, wantVault) {
+		t.Fatalf("vault=%#v want=%#v", batch.Apps["vault"].Services, wantVault)
+	}
+	wantStopped := []ServiceRuntimeStatus{
+		{Service: "api", State: RuntimeStateMissing},
+	}
+	if !reflect.DeepEqual(batch.Apps["stopped-app"].Services, wantStopped) {
+		t.Fatalf("stopped-app=%#v want=%#v", batch.Apps["stopped-app"].Services, wantStopped)
+	}
+}
+
+func TestObserveComposeRuntimeStatusBatchFallsBackWhenDockerPSDisallowed(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	var composeCalls atomic.Int32
+	runner := CommandRunnerFunc(func(_ context.Context, _ string, name string, args ...string) ([]byte, error) {
+		if name == "docker" && len(args) > 0 && args[0] == "ps" {
+			return []byte("Docker command is not allowed\n"), errors.New("exit status 1")
+		}
+		if name == "docker" && len(args) == 5 && args[0] == "compose" && args[1] == "ps" && args[2] == "--all" && args[3] == "--format=json" {
+			composeCalls.Add(1)
+			return []byte(`{"Service":"` + args[4] + `","State":"running","Health":"healthy","Status":"Up 1m (healthy)"}`), nil
+		}
+		t.Errorf("unexpected command: %s %v", name, args)
+		return nil, errors.New("unexpected")
+	})
+
+	controller := newCallController(t, root, runner, nil)
+	payload, _ := json.Marshal(map[string]any{
+		"action": "runtime-status-batch",
+		"apps": []map[string]any{
+			{"app_id": "app-1", "services": []string{"web"}},
+			{"app_id": "app-2", "services": []string{"api"}},
+		},
+	})
+	raw, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, payload)
+	if err != nil {
+		t.Fatalf("fallback batch failed: %v", err)
+	}
+	if composeCalls.Load() != 2 {
+		t.Fatalf("expected 2 allowlisted compose ps fallback calls, got %d", composeCalls.Load())
+	}
+	var batch AppRuntimeBatchObservation
+	if err := json.Unmarshal(raw, &batch); err != nil {
+		t.Fatal(err)
+	}
+	if batch.Apps["app-1"].Services[0].State != RuntimeStateRunning || batch.Apps["app-2"].Services[0].State != RuntimeStateRunning {
+		t.Fatalf("unexpected fallback result: %#v", batch)
+	}
+}
+
+type batchTestRuntimeObserver struct {
+	batchCalls  atomic.Int32
+	singleCalls atomic.Int32
+	delay       time.Duration
+	err         error
+	states      map[string]string
+}
+
+func (observer *batchTestRuntimeObserver) ObserveAppRuntime(ctx context.Context, app App) (AppRuntimeObservation, error) {
+	observer.singleCalls.Add(1)
+	if observer.delay > 0 {
+		select {
+		case <-time.After(observer.delay):
+		case <-ctx.Done():
+			return AppRuntimeObservation{}, ctx.Err()
+		}
+	}
+	if observer.err != nil {
+		return AppRuntimeObservation{}, observer.err
+	}
+	state := observer.states[app.ID]
+	if state == "" {
+		state = RuntimeStateRunning
+	}
+	return AppRuntimeObservation{Services: []ServiceRuntimeStatus{{Service: "web", State: state, Health: "healthy"}}}, nil
+}
+
+func (observer *batchTestRuntimeObserver) ObserveAppsRuntimeBatch(ctx context.Context, _ string, apps []App) (map[string]AppRuntimeObservation, error) {
+	observer.batchCalls.Add(1)
+	if observer.delay > 0 {
+		select {
+		case <-time.After(observer.delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if observer.err != nil {
+		return nil, observer.err
+	}
+	out := make(map[string]AppRuntimeObservation, len(apps))
+	for _, app := range apps {
+		state := observer.states[app.ID]
+		if state == "" {
+			state = RuntimeStateRunning
+		}
+		out[app.ID] = AppRuntimeObservation{Services: []ServiceRuntimeStatus{{Service: "web", State: state, Health: "healthy", Status: "Up 5m (healthy)"}}}
+	}
+	return out, nil
+}
+
+func TestHighLatencyBatchObserverSingleflightAndNonBlockingGETApps(t *testing.T) {
+	observer := &batchTestRuntimeObserver{delay: 250 * time.Millisecond}
+	const compose = `services:\n  web:\n    image: nginx:1.27\n`
+	config := `{"apps":[` +
+		`{"id":"app-1","agent_id":"agent-wan","generation":"generation-1","compose":"` + compose + `"},` +
+		`{"id":"app-2","agent_id":"agent-wan","generation":"generation-1","compose":"` + compose + `"},` +
+		`{"id":"app-3","agent_id":"agent-wan","generation":"generation-1","compose":"` + compose + `"},` +
+		`{"id":"app-4","agent_id":"agent-wan","generation":"generation-1","compose":"` + compose + `"},` +
+		`{"id":"app-5","agent_id":"agent-wan","generation":"generation-1","compose":"` + compose + `"},` +
+		`{"id":"app-6","agent_id":"agent-wan","generation":"generation-1","compose":"` + compose + `"}` +
+		`]}`
+	catalog := NewReportedEngineCatalog()
+	catalog.Replace(AgentEngineReport{AgentID: "agent-wan", Online: true, Installed: true, Version: "27.1.1"})
+	controller := newUIControllerWithOptions(t, uiControllerOptions{
+		source:          catalog,
+		runtimeObserver: observer,
+		config:          config,
+	})
+	for _, id := range []string{"app-1", "app-2", "app-3", "app-4", "app-5", "app-6"} {
+		_ = controller.setAppRunning(context.Background(), id, true)
+	}
+
+	// 1. GET /api/apps returns immediately (<100ms) without blocking on the 250ms WAN batch RPC.
+	start := time.Now()
+	listRec := httptest.NewRecorder()
+	controller.ServeHTTP(listRec, uiRequest(http.MethodGet, "/api/apps?agent_id=agent-wan", ""))
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/apps status=%d body=%s", listRec.Code, listRec.Body.String())
+	}
+	if elapsed := time.Since(start); elapsed >= 150*time.Millisecond {
+		t.Fatalf("GET /api/apps blocked on WAN RPC for %v", elapsed)
+	}
+	var listResp appAPIResponse
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(listResp.Apps) != 6 {
+		t.Fatalf("expected 6 apps, got %d", len(listResp.Apps))
+	}
+	for _, app := range listResp.Apps {
+		if app.Status != OpsStatusRunning || !app.RuntimeChecking {
+			t.Fatalf("app %s expected running+checking on SWR cold start, got %+v", app.ID, app)
+		}
+	}
+
+	// 2. Two concurrent GET /api/apps/runtime-status calls join the SAME singleflight batch RPC.
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rtRec := httptest.NewRecorder()
+			controller.ServeHTTP(rtRec, uiRequest(http.MethodGet, "/api/apps/runtime-status?agent_id=agent-wan", ""))
+			if rtRec.Code != http.StatusOK {
+				t.Errorf("runtime-status status=%d", rtRec.Code)
+				return
+			}
+			var rtResp appAPIResponse
+			if err := json.Unmarshal(rtRec.Body.Bytes(), &rtResp); err != nil {
+				t.Errorf("decode runtime-status: %v", err)
+				return
+			}
+			if len(rtResp.Runtime) != 6 {
+				t.Errorf("expected 6 runtime entries, got %d", len(rtResp.Runtime))
+			}
+			for _, item := range rtResp.Runtime {
+				if item.RuntimeProbe != RuntimeProbeOK || item.Status != OpsStatusRunning {
+					t.Errorf("unexpected runtime item: %+v", item)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	if observer.batchCalls.Load() != 1 || observer.singleCalls.Load() != 0 {
+		t.Fatalf("expected exactly 1 batch RPC and 0 per-app RPCs, got batch=%d single=%d", observer.batchCalls.Load(), observer.singleCalls.Load())
+	}
+}
+
+func TestTransientRuntimeProbeTimeoutPreservesRunningState(t *testing.T) {
+	t.Parallel()
+	app := App{
+		ID:      "media",
+		AgentID: "agent-wan",
+		Compose: "services:\n  web:\n    image: nginx:1.27\n",
+	}
+
+	// Case 1: last-known running observation + transient deadline exceeded.
+	viewWithHistory := projectAppView(app, true, Deployment{}, "", nil, nil)
+	applyRuntimeObservation(&viewWithHistory, true, Deployment{}, appRuntimeProbeResult{
+		Enabled:      true,
+		OK:           false,
+		AgentOffline: false,
+		HasLastKnown: true,
+		Observation: AppRuntimeObservation{
+			Services: []ServiceRuntimeStatus{{Service: "web", State: RuntimeStateRunning, Health: "healthy"}},
+		},
+		Error: publicRuntimeProbeError(context.DeadlineExceeded),
+	})
+	if viewWithHistory.RuntimeProbe != RuntimeProbeUnavailable {
+		t.Fatalf("expected RuntimeProbeUnavailable, got %q", viewWithHistory.RuntimeProbe)
+	}
+	if viewWithHistory.Status != OpsStatusRunning {
+		t.Fatalf("transient timeout overwrote running status to %q", viewWithHistory.Status)
+	}
+	if viewWithHistory.RuntimeSummary != "状态待更新" {
+		t.Fatalf("expected neutral summary 状态待更新, got %q", viewWithHistory.RuntimeSummary)
+	}
+
+	// Case 2: cold running app (no cache yet) + transient deadline exceeded.
+	viewColdRunning := projectAppView(app, true, Deployment{}, "", nil, nil)
+	applyRuntimeObservation(&viewColdRunning, true, Deployment{}, appRuntimeProbeResult{
+		Enabled:      true,
+		OK:           false,
+		AgentOffline: false,
+		Error:        publicRuntimeProbeError(context.DeadlineExceeded),
+	})
+	if viewColdRunning.Status != OpsStatusRunning || viewColdRunning.RuntimeProbe != RuntimeProbeUnavailable {
+		t.Fatalf("cold running app degraded falsely on transient timeout: %+v", viewColdRunning)
+	}
+
+	// Case 3: confirmed ErrAgentOffline still never fakes running.
+	viewOffline := projectAppView(app, true, Deployment{}, "", nil, nil)
+	applyRuntimeObservation(&viewOffline, true, Deployment{}, appRuntimeProbeResult{
+		Enabled:      true,
+		OK:           false,
+		AgentOffline: true,
+		Error:        publicRuntimeProbeError(ErrAgentOffline),
+	})
+	if viewOffline.Status == OpsStatusRunning || viewOffline.RuntimeProbe != RuntimeProbeUnavailable {
+		t.Fatalf("confirmed offline node faked running: %+v", viewOffline)
 	}
 }

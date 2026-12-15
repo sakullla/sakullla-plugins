@@ -3,6 +3,7 @@ package dockerapp
 import (
 	"context"
 	"errors"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -131,13 +132,23 @@ type Controller struct {
 	appRuntime         map[string]bool
 	runtimeCache       map[string]cachedAppRuntime
 	runtimeCacheEpoch  map[string]uint64
+	runtimeInFlight    map[string]*runtimeBatchFlight
 	runtimeNow         func() time.Time
 	imageCache         map[string]cachedImageObservation
 	imageRefresh       map[string]bool
+	imagePending       map[string]bool
+	imagePendingOrder  []string
+	imageTagInFlight   map[string]*imageTagFlight
 	imageObserveToken  map[string]uint64
 	imageDeleteEpoch   map[string]uint64
 	imageSlots         chan struct{}
 	imageUpdateLocks   sync.Map // app ID -> *sync.Mutex; serializes observation commits and manual digest updates.
+	mirrorMu           sync.Mutex
+	mirrorCache        []*url.URL
+	mirrorCacheAt      time.Time
+	mirrorCacheOK      bool
+	mirrorCacheErr     error
+	mirrorInFlight     *mirrorLookupFlight
 	uiDeploy           DeploySupervisor
 	deployMu           sync.Mutex
 	deployRuns         map[string]*activeDeploy
@@ -161,6 +172,7 @@ type cachedImageObservation struct {
 	TagsByImage       map[string][]string
 	TagEntriesByImage map[string][]ImageTagEntry
 	FailedByImage     map[string]bool
+	FailedAtByImage   map[string]time.Time
 	DigestsByService  map[ServiceImage]cachedImageDigest
 	ObservedAt        time.Time
 }
@@ -210,7 +222,10 @@ func NewController(config ControllerConfig) (*Controller, error) {
 		commandRunner:     config.CommandRunner, callImages: config.CallImages, uiAppState: config.UIAppState,
 		backupSecrets: config.BackupSecrets, uiBackup: config.UIBackup, uiDeploy: config.UIDeploy,
 		appRuntime: map[string]bool{}, runtimeCache: map[string]cachedAppRuntime{}, runtimeCacheEpoch: map[string]uint64{},
-		imageCache: map[string]cachedImageObservation{}, imageRefresh: map[string]bool{}, imageObserveToken: map[string]uint64{}, imageDeleteEpoch: map[string]uint64{},
+		runtimeInFlight: map[string]*runtimeBatchFlight{},
+		imageCache: map[string]cachedImageObservation{}, imageRefresh: map[string]bool{}, imagePending: map[string]bool{},
+		imageTagInFlight: map[string]*imageTagFlight{},
+		imageObserveToken: map[string]uint64{}, imageDeleteEpoch: map[string]uint64{},
 		imageSlots: make(chan struct{}, 2),
 		uiRollout:  Rollout{Store: deployments, Executor: config.UIRolloutExecutor, Auditor: auditor},
 	}
@@ -386,9 +401,20 @@ func (controller *Controller) stop(context.Context, *rpcplugin.Generation) error
 	controller.configDocument = nil
 	controller.runtimeCache = map[string]cachedAppRuntime{}
 	controller.runtimeCacheEpoch = map[string]uint64{}
+	controller.runtimeInFlight = map[string]*runtimeBatchFlight{}
+	controller.imagePending = map[string]bool{}
+	controller.imagePendingOrder = nil
+	controller.imageTagInFlight = map[string]*imageTagFlight{}
 	controller.commit = nil
 	controller.epoch = nil
 	controller.mu.Unlock()
+	controller.mirrorMu.Lock()
+	controller.mirrorCache = nil
+	controller.mirrorCacheAt = time.Time{}
+	controller.mirrorCacheOK = false
+	controller.mirrorCacheErr = nil
+	controller.mirrorInFlight = nil
+	controller.mirrorMu.Unlock()
 	return nil
 }
 

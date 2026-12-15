@@ -256,6 +256,8 @@ func (runtime *hostCapabilityRuntime) ReadLogsSnapshot(ctx context.Context, app 
 	return result, nil
 }
 
+var _ BatchAppRuntimeObserver = (*hostCapabilityRuntime)(nil)
+
 func (runtime *hostCapabilityRuntime) ObserveAppRuntime(ctx context.Context, app App) (AppRuntimeObservation, error) {
 	services := appServiceNames(app)
 	if len(services) == 0 {
@@ -269,6 +271,64 @@ func (runtime *hostCapabilityRuntime) ObserveAppRuntime(ctx context.Context, app
 		return AppRuntimeObservation{}, err
 	}
 	return result, nil
+}
+
+func (runtime *hostCapabilityRuntime) ObserveAppsRuntimeBatch(ctx context.Context, agentID string, apps []App) (map[string]AppRuntimeObservation, error) {
+	if !validAgentID(agentID) {
+		return nil, ErrAgentOffline
+	}
+	if len(apps) == 0 {
+		return map[string]AppRuntimeObservation{}, nil
+	}
+	observations := make(map[string]AppRuntimeObservation, len(apps))
+	items := make([]composeRuntimeBatchItem, 0, len(apps))
+	itemApps := make([]App, 0, len(apps))
+	for _, app := range apps {
+		services := appServiceNames(app)
+		if len(services) == 0 {
+			observations[app.ID] = AppRuntimeObservation{Services: []ServiceRuntimeStatus{}}
+			continue
+		}
+		items = append(items, composeRuntimeBatchItem{
+			AppID:    app.ID,
+			Services: services,
+		})
+		itemApps = append(itemApps, app)
+	}
+	if len(items) == 0 {
+		return observations, nil
+	}
+	var result AppRuntimeBatchObservation
+	err := runtime.compose(ctx, map[string]any{
+		"action":   "runtime-status-batch",
+		"agent_id": agentID,
+		"apps":     items,
+	}, &result)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "is unknown") {
+			return runtime.observeAppsRuntimePerAppFallback(ctx, itemApps, observations)
+		}
+		return nil, err
+	}
+	for _, app := range itemApps {
+		if obs, ok := result.Apps[app.ID]; ok {
+			observations[app.ID] = obs
+		} else {
+			observations[app.ID] = AppRuntimeObservation{Services: []ServiceRuntimeStatus{}}
+		}
+	}
+	return observations, nil
+}
+
+func (runtime *hostCapabilityRuntime) observeAppsRuntimePerAppFallback(ctx context.Context, apps []App, base map[string]AppRuntimeObservation) (map[string]AppRuntimeObservation, error) {
+	for _, app := range apps {
+		obs, err := runtime.ObserveAppRuntime(ctx, app)
+		if err != nil {
+			return nil, err
+		}
+		base[app.ID] = obs
+	}
+	return base, nil
 }
 
 func (runtime *hostCapabilityRuntime) RemoveApp(ctx context.Context, app App) error {

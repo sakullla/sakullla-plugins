@@ -42,6 +42,8 @@ const (
 	diskCleanupAgentIDRequiredError     = "agent_id is required"
 	diskCleanupAgentIDInvalidError      = "agent_id is invalid"
 	imageObservationTTL                 = 5 * time.Minute
+	imageFailureObservationTTL          = 90 * time.Second
+	imageBackgroundObserveTimeout       = 25 * time.Second
 	appDetailImageRefreshTimeout        = time.Second
 )
 
@@ -60,11 +62,12 @@ type appView struct {
 	ID             string              `json:"id"`
 	AgentID        string              `json:"agent_id,omitempty"`
 	Name           string              `json:"name"`
-	Status         string              `json:"status"`
-	RuntimeProbe   string              `json:"runtime_probe,omitempty"`
-	RuntimeSummary string              `json:"runtime_summary,omitempty"`
-	RuntimeError   string              `json:"runtime_error,omitempty"`
-	Notice         string              `json:"notice,omitempty"`
+	Status          string              `json:"status"`
+	RuntimeProbe    string              `json:"runtime_probe,omitempty"`
+	RuntimeSummary  string              `json:"runtime_summary,omitempty"`
+	RuntimeError    string              `json:"runtime_error,omitempty"`
+	RuntimeChecking bool                `json:"runtime_checking,omitempty"`
+	Notice          string              `json:"notice,omitempty"`
 	ImageChecking bool                `json:"image_checking,omitempty"`
 	Version       string              `json:"version"`
 	Compose       string              `json:"compose,omitempty"`
@@ -289,9 +292,30 @@ type portConflictView struct {
 	Running bool   `json:"running"`
 }
 
+type appRuntimeServiceView struct {
+	Name         string `json:"name"`
+	RuntimeState string `json:"runtime_state,omitempty"`
+	Health       string `json:"health,omitempty"`
+	RuntimeText  string `json:"runtime_text,omitempty"`
+	ExitCode     int    `json:"exit_code,omitempty"`
+}
+
+type appRuntimeStatusView struct {
+	ID              string                  `json:"id"`
+	AgentID         string                  `json:"agent_id,omitempty"`
+	Status          string                  `json:"status"`
+	RuntimeProbe    string                  `json:"runtime_probe,omitempty"`
+	RuntimeSummary  string                  `json:"runtime_summary,omitempty"`
+	RuntimeError    string                  `json:"runtime_error,omitempty"`
+	RuntimeChecking bool                    `json:"runtime_checking,omitempty"`
+	Actions         []OpsAction             `json:"actions,omitempty"`
+	ServiceImages   []appRuntimeServiceView `json:"service_images,omitempty"`
+}
+
 type appAPIResponse struct {
-	Apps             []appView             `json:"apps,omitempty"`
-	App              *appView              `json:"app,omitempty"`
+	Apps             []appView              `json:"apps,omitempty"`
+	Runtime          []appRuntimeStatusView `json:"runtime,omitempty"`
+	App              *appView               `json:"app,omitempty"`
 	Logs             string                `json:"logs,omitempty"`
 	LogsTruncated    bool                  `json:"logs_truncated,omitempty"`
 	Deploy           *DeployProgress       `json:"deploy,omitempty"`
@@ -352,6 +376,10 @@ func (controller *Controller) ServeHTTP(writer http.ResponseWriter, request *htt
 	}
 	if path == "/api/apps" {
 		controller.serveAppCollection(writer, request)
+		return
+	}
+	if path == "/api/apps/runtime-status" {
+		controller.serveAppRuntimeStatus(writer, request)
 		return
 	}
 	if path == "/api/apps/preview" {
@@ -450,7 +478,15 @@ func (controller *Controller) serveAppCollection(writer http.ResponseWriter, req
 		agentID := strings.TrimSpace(request.URL.Query().Get("agent_id"))
 		forceRefresh := strings.TrimSpace(request.URL.Query().Get("refresh")) == "1"
 		controller.publishHTTPBackendOffers(request.Context())
-		views, listErr := controller.projectAppViewsWithRefresh(request.Context(), agentID, false, false, forceRefresh)
+		var (
+			views   []appView
+			listErr error
+		)
+		if forceRefresh {
+			views, listErr = controller.projectAppViewsWithRefresh(request.Context(), agentID, false, false, true)
+		} else {
+			views, listErr = controller.projectAppViewsCached(request.Context(), agentID)
+		}
 		response := appAPIResponse{Apps: views, Access: struct {
 			CanRead  bool `json:"can_read"`
 			CanWrite bool `json:"can_write"`
@@ -1895,6 +1931,7 @@ func (controller *Controller) invalidateObservation(appID string) {
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
 	delete(controller.imageCache, appID)
+	delete(controller.imagePending, appID)
 	controller.imageRefresh[appID] = true
 	controller.imageObserveToken[appID]++
 	controller.imageDeleteEpoch[appID]++
@@ -1910,6 +1947,7 @@ func (controller *Controller) pinComposeSaveObservation(appID string) {
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
 	delete(controller.imageCache, appID)
+	delete(controller.imagePending, appID)
 	controller.imageDeleteEpoch[appID]++
 	controller.imageRefresh[appID] = true
 }
@@ -1957,6 +1995,7 @@ func (controller *Controller) clearAppRuntime(ctx context.Context, appID string)
 	controller.runtimeCacheEpoch[appID]++
 	delete(controller.imageCache, appID)
 	delete(controller.imageRefresh, appID)
+	delete(controller.imagePending, appID)
 	delete(controller.imageUpdateJobs, appID)
 	controller.imageObserveToken[appID]++
 	controller.mu.Unlock()
@@ -2005,11 +2044,58 @@ func (controller *Controller) appCollectionResponse(ctx context.Context, agentID
 	return response
 }
 
-func (controller *Controller) projectAppViews(ctx context.Context, agentID string, refreshTags, refreshDigests bool) ([]appView, error) {
-	return controller.projectAppViewsWithRefresh(ctx, agentID, refreshTags, refreshDigests, false)
+func (controller *Controller) serveAppRuntimeStatus(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodGet && request.Method != http.MethodHead {
+		writer.Header().Set("Allow", "GET, HEAD")
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	agentID := strings.TrimSpace(request.URL.Query().Get("agent_id"))
+	forceRefresh := strings.TrimSpace(request.URL.Query().Get("refresh")) == "1"
+	filtered := controller.filteredApps(agentID)
+	runtimeProbes := controller.observeAppsRuntime(request.Context(), filtered, forceRefresh)
+	items := make([]appRuntimeStatusView, 0, len(filtered))
+	for _, app := range filtered {
+		running := controller.appIsRunning(app.ID)
+		var deployment Deployment
+		if controller.uiRollout.Store != nil {
+			if record, ok, err := controller.uiRollout.Store.Load(request.Context(), app.ID); err == nil && ok {
+				deployment = record.Value
+			}
+		}
+		latest := controller.cachedLatestDigest(app)
+		view := projectAppView(app, running, deployment, latest, nil, nil)
+		applyRuntimeObservation(&view, running, deployment, runtimeProbes[app.ID])
+		services := make([]appRuntimeServiceView, 0, len(view.ServiceImages))
+		for _, svc := range view.ServiceImages {
+			services = append(services, appRuntimeServiceView{
+				Name:         svc.Name,
+				RuntimeState: svc.RuntimeState,
+				Health:       svc.Health,
+				RuntimeText:  svc.RuntimeText,
+				ExitCode:     svc.ExitCode,
+			})
+		}
+		items = append(items, appRuntimeStatusView{
+			ID:              view.ID,
+			AgentID:         view.AgentID,
+			Status:          view.Status,
+			RuntimeProbe:    view.RuntimeProbe,
+			RuntimeSummary:  view.RuntimeSummary,
+			RuntimeError:    view.RuntimeError,
+			RuntimeChecking: view.RuntimeChecking,
+			Actions:         view.Actions,
+			ServiceImages:   services,
+		})
+	}
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{Runtime: items})
 }
 
-func (controller *Controller) projectAppViewsWithRefresh(ctx context.Context, agentID string, refreshTags, refreshDigests, forceRuntimeRefresh bool) ([]appView, error) {
+func (controller *Controller) filteredApps(agentID string) []App {
 	apps := controller.Apps()
 	filtered := make([]App, 0, len(apps))
 	for _, app := range apps {
@@ -2018,7 +2104,26 @@ func (controller *Controller) projectAppViewsWithRefresh(ctx context.Context, ag
 		}
 		filtered = append(filtered, app)
 	}
+	return filtered
+}
+
+func (controller *Controller) projectAppViews(ctx context.Context, agentID string, refreshTags, refreshDigests bool) ([]appView, error) {
+	return controller.projectAppViewsWithRefresh(ctx, agentID, refreshTags, refreshDigests, false)
+}
+
+func (controller *Controller) projectAppViewsCached(ctx context.Context, agentID string) ([]appView, error) {
+	filtered := controller.filteredApps(agentID)
+	runtimeProbes := controller.observeAppsRuntimeCachedOrSchedule(filtered)
+	return controller.buildAppViews(ctx, filtered, false, false, runtimeProbes)
+}
+
+func (controller *Controller) projectAppViewsWithRefresh(ctx context.Context, agentID string, refreshTags, refreshDigests, forceRuntimeRefresh bool) ([]appView, error) {
+	filtered := controller.filteredApps(agentID)
 	runtimeProbes := controller.observeAppsRuntime(ctx, filtered, forceRuntimeRefresh)
+	return controller.buildAppViews(ctx, filtered, refreshTags, refreshDigests, runtimeProbes)
+}
+
+func (controller *Controller) buildAppViews(ctx context.Context, filtered []App, refreshTags, refreshDigests bool, runtimeProbes map[string]appRuntimeProbeResult) ([]appView, error) {
 	views := make([]appView, 0, len(filtered))
 	rulesByAgent := map[string][]HostHTTPRule{}
 	ruleErrorsByAgent := map[string]error{}
@@ -2101,7 +2206,7 @@ func (controller *Controller) appViewForWithRuntime(ctx context.Context, app App
 	view := projectAppView(app, running, deployment, latest, controller.tagsForApp(observationCtx, app, refreshTags), controller.serviceDigestAvailability(observationCtx, app, deployment, refreshDigests))
 	applyRuntimeObservation(&view, running, deployment, probe)
 	controller.mu.Lock()
-	view.ImageChecking = recovering || controller.imageRefresh[app.ID]
+	view.ImageChecking = recovering || controller.imageRefresh[app.ID] || controller.imagePending[app.ID]
 	controller.mu.Unlock()
 	ports := view.Ports
 	if len(ports) == 0 {
@@ -2417,6 +2522,66 @@ func (controller *Controller) persistCatalogCompose(ctx context.Context, appID, 
 	return controller.replaceApps(ctx, apps)
 }
 
+type imageTagFlight struct {
+	done    chan struct{}
+	tags    []string
+	entries []ImageTagEntry
+	err     error
+}
+
+func (controller *Controller) fetchImageTagsSingleflight(ctx context.Context, app App, image string) ([]string, []ImageTagEntry, error) {
+	entryLister := asImageTagEntryLister(controller.uiImageObserver)
+	lister := asImageTagLister(controller.uiImageObserver)
+	if lister == nil && entryLister == nil {
+		return nil, nil, nil
+	}
+	key := app.AgentID + "\x00" + image
+	controller.mu.Lock()
+	if controller.imageTagInFlight == nil {
+		controller.imageTagInFlight = map[string]*imageTagFlight{}
+	}
+	if flight := controller.imageTagInFlight[key]; flight != nil {
+		controller.mu.Unlock()
+		select {
+		case <-flight.done:
+			return append([]string(nil), flight.tags...), append([]ImageTagEntry(nil), flight.entries...), flight.err
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+	}
+	flight := &imageTagFlight{done: make(chan struct{})}
+	controller.imageTagInFlight[key] = flight
+	controller.mu.Unlock()
+
+	subject := App{ID: app.ID, AgentID: app.AgentID, Image: image}
+	var (
+		listed  []string
+		entries []ImageTagEntry
+		err     error
+	)
+	if entryLister != nil {
+		entries, err = entryLister.ListImageTagEntries(ctx, subject)
+		listed = imageTagNames(entries)
+	} else {
+		listed, err = lister.ListImageTags(ctx, subject)
+		entries = imageTagEntriesFromNames(listed)
+	}
+	if err == nil && listed == nil {
+		listed = []string{}
+	}
+	flight.tags = append([]string(nil), listed...)
+	flight.entries = append([]ImageTagEntry(nil), entries...)
+	flight.err = err
+
+	controller.mu.Lock()
+	if controller.imageTagInFlight[key] == flight {
+		delete(controller.imageTagInFlight, key)
+	}
+	controller.mu.Unlock()
+	close(flight.done)
+	return listed, entries, err
+}
+
 func (controller *Controller) listAppImageTags(ctx context.Context, app App) (listed map[string][]string, entries map[string][]ImageTagEntry, failed []string) {
 	entryLister := asImageTagEntryLister(controller.uiImageObserver)
 	lister := asImageTagLister(controller.uiImageObserver)
@@ -2454,30 +2619,20 @@ func (controller *Controller) listAppImageTags(ctx context.Context, app App) (li
 		checks.Go(func() {
 			for index := worker; index < len(results) && ctx.Err() == nil; index += workers {
 				result := &results[index]
-				subject := App{ID: app.ID, AgentID: app.AgentID, Image: result.image}
-				if entryLister != nil {
-					result.details, result.err = entryLister.ListImageTagEntries(ctx, subject)
-					result.tags = imageTagNames(result.details)
-				} else {
-					result.tags, result.err = lister.ListImageTags(ctx, subject)
-					result.details = imageTagEntriesFromNames(result.tags)
-				}
-				if result.err == nil && result.tags == nil {
-					result.tags = []string{}
-				}
+				result.tags, result.details, result.err = controller.fetchImageTagsSingleflight(ctx, app, result.image)
 			}
 		})
 	}
 	checks.Wait()
 	for _, result := range results {
-		if result.err != nil {
+		if result.err != nil || result.tags == nil {
+			// Also mark images skipped due to timeout/cancellation as failed so
+			// badges settle to a clear terminal state instead of sticking on pending.
 			failed = append(failed, result.image)
 			continue
 		}
-		if result.tags != nil {
-			listed[result.image] = result.tags
-			entries[result.image] = result.details
-		}
+		listed[result.image] = result.tags
+		entries[result.image] = result.details
 	}
 	return listed, entries, failed
 }
@@ -2501,10 +2656,13 @@ func (controller *Controller) cachedImageTagFailed(appID, image string) bool {
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
 	cached, ok := controller.imageCache[appID]
-	if !ok || imageObservationExpired(cached.ObservedAt) {
+	if !ok || !cached.FailedByImage[image] {
 		return false
 	}
-	return cached.FailedByImage[image]
+	if failedAt, hasAt := cached.FailedAtByImage[image]; hasAt {
+		return time.Since(failedAt) < imageFailureObservationTTL
+	}
+	return !imageObservationExpired(cached.ObservedAt)
 }
 
 func (controller *Controller) storeImageTags(appID, image string, tags []string, entries []ImageTagEntry) {
@@ -2521,6 +2679,9 @@ func (controller *Controller) storeImageTags(appID, image string, tags []string,
 	cached.TagEntriesByImage[image] = append([]ImageTagEntry(nil), entries...)
 	if cached.FailedByImage != nil {
 		delete(cached.FailedByImage, image)
+	}
+	if cached.FailedAtByImage != nil {
+		delete(cached.FailedAtByImage, image)
 	}
 	if cached.ObservedAt.IsZero() {
 		cached.ObservedAt = time.Now()
@@ -2554,9 +2715,14 @@ func (controller *Controller) storeImageTagFailure(appID, image string) {
 	if cached.FailedByImage == nil {
 		cached.FailedByImage = map[string]bool{}
 	}
+	if cached.FailedAtByImage == nil {
+		cached.FailedAtByImage = map[string]time.Time{}
+	}
+	now := time.Now()
 	cached.FailedByImage[image] = true
+	cached.FailedAtByImage[image] = now
 	if cached.ObservedAt.IsZero() {
-		cached.ObservedAt = time.Now()
+		cached.ObservedAt = now
 	}
 	controller.imageCache[appID] = cached
 }
@@ -2593,16 +2759,74 @@ func imageObservationExpired(observed time.Time) bool {
 	return observed.IsZero() || time.Since(observed) >= imageObservationTTL
 }
 
+func imageObservationNeedsRetry(cached cachedImageObservation) bool {
+	if imageObservationExpired(cached.ObservedAt) {
+		return true
+	}
+	if len(cached.FailedByImage) > 0 && len(cached.FailedAtByImage) > 0 {
+		for image, failed := range cached.FailedByImage {
+			if !failed {
+				continue
+			}
+			if failedAt, ok := cached.FailedAtByImage[image]; ok && time.Since(failedAt) >= imageFailureObservationTTL {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (controller *Controller) enqueuePendingImageObservationLocked(appID string) {
+	if strings.TrimSpace(appID) == "" {
+		return
+	}
+	if controller.imagePending == nil {
+		controller.imagePending = map[string]bool{}
+	}
+	if controller.imagePending[appID] || len(controller.imagePendingOrder) >= MaxApps {
+		return
+	}
+	controller.imagePending[appID] = true
+	controller.imagePendingOrder = append(controller.imagePendingOrder, appID)
+}
+
+func (controller *Controller) drainNextPendingImageObservation() {
+	for {
+		controller.mu.Lock()
+		var nextID string
+		for len(controller.imagePendingOrder) > 0 {
+			candidate := controller.imagePendingOrder[0]
+			controller.imagePendingOrder = controller.imagePendingOrder[1:]
+			if controller.imagePending[candidate] {
+				delete(controller.imagePending, candidate)
+				nextID = candidate
+				break
+			}
+		}
+		controller.mu.Unlock()
+		if nextID == "" {
+			return
+		}
+		app, found := controller.appByID(nextID)
+		if !found {
+			continue
+		}
+		controller.scheduleImageObservation(app)
+		return
+	}
+}
+
 func (controller *Controller) scheduleImageObservation(app App) {
 	if controller.uiImageObserver == nil || app.ID == "" || app.Image == "" {
 		return
 	}
 	controller.mu.Lock()
 	cached, cachedOK := controller.imageCache[app.ID]
-	if controller.imageRefresh[app.ID] || cachedOK && cached.Image == app.Image && !imageObservationExpired(cached.ObservedAt) {
+	if controller.imageRefresh[app.ID] || cachedOK && cached.Image == app.Image && !imageObservationNeedsRetry(cached) {
 		controller.mu.Unlock()
 		return
 	}
+	delete(controller.imagePending, app.ID)
 	controller.imageRefresh[app.ID] = true
 	controller.imageObserveToken[app.ID]++
 	token := controller.imageObserveToken[app.ID]
@@ -2614,13 +2838,17 @@ func (controller *Controller) scheduleImageObservation(app App) {
 	default:
 		controller.mu.Lock()
 		controller.clearImageRefreshIfCurrentLocked(app.ID, token, epoch)
+		controller.enqueuePendingImageObservationLocked(app.ID)
 		controller.mu.Unlock()
 	}
 }
 
 func (controller *Controller) observeImageInBackground(app App, token, epoch uint64) {
-	defer func() { <-controller.imageSlots }()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer func() {
+		<-controller.imageSlots
+		controller.drainNextPendingImageObservation()
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), imageBackgroundObserveTimeout)
 	defer cancel()
 	controller.mu.Lock()
 	live, ok := controller.snapshotObservationLocked(app, token, epoch)
@@ -2703,15 +2931,21 @@ func (controller *Controller) observeImageInBackground(app App, token, epoch uin
 			if cached.FailedByImage == nil {
 				cached.FailedByImage = map[string]bool{}
 			}
+			if cached.FailedAtByImage == nil {
+				cached.FailedAtByImage = map[string]time.Time{}
+			}
 			for image, tags := range listed {
 				cached.TagsByImage[image] = append([]string(nil), tags...)
 				cached.TagEntriesByImage[image] = append([]ImageTagEntry(nil), listedEntries[image]...)
 				delete(cached.FailedByImage, image)
+				delete(cached.FailedAtByImage, image)
 			}
+			failedAt := time.Now()
 			for _, image := range failed {
 				delete(cached.TagsByImage, image)
 				delete(cached.TagEntriesByImage, image)
 				cached.FailedByImage[image] = true
+				cached.FailedAtByImage[image] = failedAt
 			}
 		}
 		controller.imageCache[app.ID] = cached

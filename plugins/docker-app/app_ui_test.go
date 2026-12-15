@@ -7351,7 +7351,9 @@ func TestAppUILiveRuntimeFleetBatchAndDiskCleanupContract(t *testing.T) {
 		"fleet-node-chip",
 		"app-card-node",
 		"populateReadyAgentSelect",
-		`panelJSON(forceRefresh ? "api/apps?refresh=1" : "api/apps")`,
+		`forceRefresh ? "api/apps?refresh=1" : "api/apps"`,
+		"api/apps/runtime-status",
+		"workspaceAbortController",
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("app.js missing R4 fleet behavior %q", want)
@@ -7618,5 +7620,93 @@ func TestAppUIComposeAuthoringLogsDiagnosticsAndUIKitContract(t *testing.T) {
 	}
 	if strings.Contains(css, "calc(var(--app-touch) - 0.5rem)") {
 		t.Fatal("style.css shrinks mobile touch targets below --app-touch")
+	}
+}
+
+func TestPendingImageObservationQueueSettlesAllAppsWithoutHanging(t *testing.T) {
+	observer := &uiTestObserver{
+		tagsByImage: map[string][]string{
+			"nginx:1.27.0":                    {"1.27.0", "1.27.1"},
+			"postgres:16.1":                   {"16.1", "16.2"},
+			"redis:7.2.0":                     {"7.2.0"},
+			"docker.gitea.com/gitea:1.23.0":   {"1.23.0", "1.23.1"},
+			"ghcr.io/example/worker:2.0.0":    {"2.0.0"},
+		},
+		listErrByImage: map[string]error{
+			"broken.example/app:1.0.0": errors.New("registry unavailable"),
+		},
+	}
+	config := `{"apps":[` +
+		`{"id":"app-1","agent_id":"agent-1","generation":"generation-1","compose":"services:\n  web:\n    image: nginx:1.27.0\n"},` +
+		`{"id":"app-2","agent_id":"agent-1","generation":"generation-1","compose":"services:\n  db:\n    image: postgres:16.1\n"},` +
+		`{"id":"app-3","agent_id":"agent-1","generation":"generation-1","compose":"services:\n  cache:\n    image: redis:7.2.0\n"},` +
+		`{"id":"app-4","agent_id":"agent-1","generation":"generation-1","compose":"services:\n  git:\n    image: docker.gitea.com/gitea:1.23.0\n"},` +
+		`{"id":"app-5","agent_id":"agent-1","generation":"generation-1","compose":"services:\n  worker:\n    image: ghcr.io/example/worker:2.0.0\n"},` +
+		`{"id":"app-6","agent_id":"agent-1","generation":"generation-1","compose":"services:\n  broken:\n    image: broken.example/app:1.0.0\n"}` +
+		`]}`
+	controller := newUIControllerWithOptions(t, uiControllerOptions{
+		observer: observer,
+		config:   config,
+	})
+
+	// Initial GET /api/apps schedules all 6 apps across the bounded 2-slot worker pool + pending queue.
+	rec := httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/apps?agent_id=agent-1", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/apps status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Wait until every single app finishes draining from the pending queue.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		controller.mu.Lock()
+		active := false
+		for _, id := range []string{"app-1", "app-2", "app-3", "app-4", "app-5", "app-6"} {
+			if controller.imageRefresh[id] || controller.imagePending[id] {
+				active = true
+				break
+			}
+			if _, ok := controller.imageCache[id]; !ok {
+				active = true
+				break
+			}
+		}
+		controller.mu.Unlock()
+		if !active {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Second GET /api/apps must show every single app settled (zero stuck on "pending").
+	settledRec := httptest.NewRecorder()
+	controller.ServeHTTP(settledRec, uiRequest(http.MethodGet, "/api/apps?agent_id=agent-1", ""))
+	if settledRec.Code != http.StatusOK {
+		t.Fatalf("settled GET /api/apps status=%d", settledRec.Code)
+	}
+	var resp appAPIResponse
+	if err := json.Unmarshal(settledRec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Apps) != 6 {
+		t.Fatalf("expected 6 apps, got %d", len(resp.Apps))
+	}
+	byID := make(map[string]appView, len(resp.Apps))
+	for _, app := range resp.Apps {
+		byID[app.ID] = app
+		if app.ImageChecking {
+			t.Fatalf("app %s still marked image_checking after queue drained", app.ID)
+		}
+		for _, svc := range app.ServiceImages {
+			if svc.Listing == serviceListingPending {
+				t.Fatalf("app %s service %s stuck on pending: %+v", app.ID, svc.Name, svc)
+			}
+		}
+	}
+	if !byID["app-1"].ServiceImages[0].Update || !byID["app-4"].ServiceImages[0].Update {
+		t.Fatalf("expected app-1 and app-4 updates settled: app1=%+v app4=%+v", byID["app-1"].ServiceImages, byID["app-4"].ServiceImages)
+	}
+	if byID["app-6"].ServiceImages[0].Listing != serviceListingFailed {
+		t.Fatalf("expected app-6 failed listing to settle to failed state, got %+v", byID["app-6"].ServiceImages)
 	}
 }
