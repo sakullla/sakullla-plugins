@@ -191,7 +191,7 @@ func TestOfficialSourcesCarryChineseDisplayCopy(t *testing.T) {
 		"accelerator-sources": {name: "资源加速"},
 		"ip-policy":           {name: "IP 策略"},
 		"rate-limit":          {name: "速率限制", declaredUI: true},
-		"cloudflare-dns":      {name: "Cloudflare DNS"},
+		"cloudflare-dns":      {name: "多 DNS 凭证中心"},
 		"docker-app":          {name: "Docker 应用"},
 		"doh":                 {name: "HTTPS 域名解析"},
 		"reverse-l4":          {name: "四层反向穿透"},

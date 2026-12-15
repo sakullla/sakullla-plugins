@@ -6,7 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -395,5 +397,74 @@ func TestMappingUICreatesResolvesAndRedactsOverseasProviders(t *testing.T) {
 	service.ServeHTTP(ssrf, uiJSONRequest(http.MethodPost, "/api/mappings", `{"suffix":"bad.example.com","provider":"webhook","webhook_url":"https://127.0.0.1/hook"}`, "operation/ui-ssrf"))
 	if ssrf.Code != http.StatusBadRequest {
 		t.Fatalf("SSRF webhook create status=%d, want 400", ssrf.Code)
+	}
+}
+
+func TestSSRFGuardedWebhookClientDualStackFallbackAndReuse(t *testing.T) {
+	t.Parallel()
+
+	// 1. Dual-stack fallback: first validated IP fails to dial, second succeeds.
+	var dialed []string
+	client := newSSRFGuardedWebhookClientWithDeps(
+		func(_ context.Context, host string) ([]net.IPAddr, error) {
+			if host != "dns-hook.example.com" {
+				t.Errorf("unexpected lookup host = %q", host)
+			}
+			return []net.IPAddr{
+				{IP: net.ParseIP("2606:4700:4700::1111")},
+				{IP: net.ParseIP("93.184.216.34")},
+			}, nil
+		},
+		func(_ context.Context, _ string, addr string) (net.Conn, error) {
+			dialed = append(dialed, addr)
+			if len(dialed) == 1 {
+				return nil, errors.New("ipv6 unreachable")
+			}
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		},
+	)
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok || transport.DialContext == nil {
+		t.Fatalf("expected *http.Transport with DialContext")
+	}
+	conn, err := transport.DialContext(context.Background(), "tcp", "dns-hook.example.com:443")
+	if err != nil {
+		t.Fatalf("dual-stack fallback dial failed: %v", err)
+	}
+	_ = conn.Close()
+	if len(dialed) != 2 || dialed[0] != "[2606:4700:4700::1111]:443" || dialed[1] != "93.184.216.34:443" {
+		t.Fatalf("unexpected dial sequence: %v", dialed)
+	}
+
+	// 2. Fail closed before dialing ANY IP if any resolved IP is disallowed.
+	var blockedDialed []string
+	mixedClient := newSSRFGuardedWebhookClientWithDeps(
+		func(_ context.Context, _ string) ([]net.IPAddr, error) {
+			return []net.IPAddr{
+				{IP: net.ParseIP("93.184.216.34")},
+				{IP: net.ParseIP("127.0.0.1")},
+			}, nil
+		},
+		func(_ context.Context, _ string, addr string) (net.Conn, error) {
+			blockedDialed = append(blockedDialed, addr)
+			return nil, errors.New("should not be dialed")
+		},
+	)
+	mixedTransport := mixedClient.Transport.(*http.Transport)
+	if _, err := mixedTransport.DialContext(context.Background(), "tcp", "dns-hook.example.com:443"); !errors.Is(err, errSSRFBlocked) {
+		t.Fatalf("mixed public+loopback dial err = %v, want errSSRFBlocked", err)
+	}
+	if len(blockedDialed) != 0 {
+		t.Fatalf("disallowed resolution must not dial any address, got %v", blockedDialed)
+	}
+
+	// 3. providerDNSClient reuses a single SSRF-guarded http.Client instance across calls.
+	providerClient := newProviderDNSClient(nil)
+	first := providerClient.webhookHTTPClient()
+	second := providerClient.webhookHTTPClient()
+	if first == nil || first != second {
+		t.Fatalf("expected providerDNSClient to reuse a single webhook http.Client instance")
 	}
 }

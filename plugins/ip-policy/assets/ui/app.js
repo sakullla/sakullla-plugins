@@ -20,6 +20,8 @@ const state = {
   cursor: "",
   page: 1,
   eventSeq: 0,
+  loadedEventPath: "",
+  eventPathTimer: 0,
 };
 const authHeaders = () => {
   const headers = { "Content-Type": "application/json" };
@@ -1654,6 +1656,8 @@ const renderEventPage = () => {
   $("#events-next").disabled = state.page * 10 >= rows.length;
 };
 const loadEvents = async () => {
+  clearTimeout(state.eventPathTimer);
+  state.eventPathTimer = 0;
   const seq = ++state.eventSeq,
     node = state.node;
   $("#events-prev").disabled = true;
@@ -1661,6 +1665,7 @@ const loadEvents = async () => {
   $("#events").replaceChildren();
   $("#events-empty").hidden = false;
   if (!node) {
+    state.loadedEventPath = "";
     $("#events-empty").textContent = "先选择节点，再查看它的 IP 策略诊断记录。";
     return;
   }
@@ -1676,6 +1681,7 @@ const loadEvents = async () => {
     if (payload.issues?.some((issue) => issue.includes("诊断事件")))
       throw new Error("诊断记录暂时不可用，请稍后重试。");
     state.recentEvents = Array.isArray(payload.events) ? payload.events : [];
+    state.loadedEventPath = pathFilter.toLowerCase();
     state.page = 1;
     $("#event-retention").textContent =
       "仅显示现有接口返回的最近记录，下面的翻页只对本次结果分组；不代表完整历史。记录保存和清理由控制面板统一管理。";
@@ -1683,6 +1689,7 @@ const loadEvents = async () => {
   } catch (error) {
     if (seq !== state.eventSeq) return;
     state.recentEvents = [];
+    state.loadedEventPath = "";
     $("#events-empty").textContent = errorText(error) + " 请稍后点击“刷新事件”重试。";
     $("#event-retention").textContent =
       "读取未完成，不能据此判断是否发生拦截。";
@@ -1704,13 +1711,43 @@ $("#event-mode").onchange = () => {
 if ($("#event-window")) {
   $("#event-window").onchange = () => {
     state.page = 1;
-    renderEventPage();
+    if (state.node) loadEvents();
+    else renderEventPage();
   };
 }
 if ($("#event-path")) {
+  const scheduleEventPathReload = (immediate = false) => {
+    clearTimeout(state.eventPathTimer);
+    state.eventPathTimer = 0;
+    if (!state.node) return;
+    const currentPath = ($("#event-path")?.value || "").trim().toLowerCase();
+    const loadedPath = state.loadedEventPath || "";
+    const widenedOrCleared =
+      loadedPath !== "" &&
+      (currentPath === "" || !currentPath.includes(loadedPath));
+    if (!widenedOrCleared && !immediate) return;
+    if (immediate || currentPath === "") {
+      loadEvents();
+      return;
+    }
+    state.eventPathTimer = setTimeout(() => {
+      state.eventPathTimer = 0;
+      loadEvents();
+    }, 250);
+  };
   $("#event-path").oninput = () => {
     state.page = 1;
     renderEventPage();
+    scheduleEventPathReload(false);
+  };
+  $("#event-path").onchange = () => {
+    state.page = 1;
+    const currentPath = ($("#event-path")?.value || "").trim().toLowerCase();
+    if (state.node && currentPath !== (state.loadedEventPath || "")) {
+      scheduleEventPathReload(true);
+    } else {
+      renderEventPage();
+    }
   };
 }
 $("#event-search").oninput = () => {

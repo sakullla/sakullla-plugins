@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -42,16 +43,19 @@ type providerRecord struct {
 }
 
 type providerDNSClient struct {
-	httpClient *http.Client
-	bases      map[string]string
-	now        func() time.Time
-	nonce      func() string
+	httpClient    *http.Client
+	webhookClient *http.Client
+	webhookOnce   sync.Once
+	bases         map[string]string
+	now           func() time.Time
+	nonce         func() string
 }
 
 func newProviderDNSClient(bases map[string]string) *providerDNSClient {
 	return &providerDNSClient{
-		httpClient: &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		bases:      bases,
+		httpClient:    &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		webhookClient: newSSRFGuardedWebhookClient(),
+		bases:         bases,
 	}
 }
 

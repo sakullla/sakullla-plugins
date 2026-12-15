@@ -818,7 +818,7 @@ func (client *providerDNSClient) webhookCall(ctx context.Context, credential pro
 	}
 	httpClient := client.httpClient
 	if !allowTestHTTP {
-		httpClient = newSSRFGuardedWebhookClient()
+		httpClient = client.webhookHTTPClient()
 	}
 	body, status, err := roundTripWithClient(httpClient, request, credential)
 	if err != nil {
@@ -853,8 +853,27 @@ func (client *providerDNSClient) webhookCall(ctx context.Context, credential pro
 
 var errSSRFBlocked = errors.New("webhook target resolved to a disallowed address")
 
+type webhookIPLookupFunc func(ctx context.Context, host string) ([]net.IPAddr, error)
+type webhookDialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+func (client *providerDNSClient) webhookHTTPClient() *http.Client {
+	if client == nil {
+		return newSSRFGuardedWebhookClient()
+	}
+	client.webhookOnce.Do(func() {
+		if client.webhookClient == nil {
+			client.webhookClient = newSSRFGuardedWebhookClient()
+		}
+	})
+	return client.webhookClient
+}
+
 func newSSRFGuardedWebhookClient() *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	return newSSRFGuardedWebhookClientWithDeps(net.DefaultResolver.LookupIPAddr, dialer.DialContext)
+}
+
+func newSSRFGuardedWebhookClientWithDeps(lookup webhookIPLookupFunc, dial webhookDialFunc) *http.Client {
 	transport := &http.Transport{
 		Proxy:               nil,
 		TLSHandshakeTimeout: 10 * time.Second,
@@ -867,7 +886,7 @@ func newSSRFGuardedWebhookClient() *http.Client {
 			if isDisallowedWebhookHost(normalizedHost) {
 				return nil, errSSRFBlocked
 			}
-			ips, err := net.DefaultResolver.LookupIPAddr(ctx, normalizedHost)
+			ips, err := lookup(ctx, normalizedHost)
 			if err != nil || len(ips) == 0 {
 				return nil, errSSRFBlocked
 			}
@@ -876,7 +895,21 @@ func newSSRFGuardedWebhookClient() *http.Client {
 					return nil, errSSRFBlocked
 				}
 			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+			var lastErr error
+			for _, ip := range ips {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return nil, ctxErr
+				}
+				conn, dialErr := dial(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+			}
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, errSSRFBlocked
 		},
 	}
 	return &http.Client{
