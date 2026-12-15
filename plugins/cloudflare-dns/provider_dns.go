@@ -65,6 +65,14 @@ func providerAPIHost(provider string) (string, error) {
 		return "api.dnspod.com", nil
 	case ProviderTencentDNS:
 		return "dnspod.tencentcloudapi.com", nil
+	case ProviderRoute53:
+		return "route53.amazonaws.com", nil
+	case ProviderDigitalOcean:
+		return "api.digitalocean.com", nil
+	case ProviderHetzner:
+		return "dns.hetzner.com", nil
+	case ProviderPorkbun:
+		return "api.porkbun.com", nil
 	default:
 		return "", ErrInvalidInput
 	}
@@ -78,6 +86,16 @@ func (client *providerDNSClient) Ensure(ctx context.Context, credential provider
 		return client.dnspodEnsure(ctx, credential, zone, record)
 	case ProviderTencentDNS:
 		return client.tencentEnsure(ctx, credential, zone, record)
+	case ProviderRoute53:
+		return client.route53Ensure(ctx, credential, zone, record)
+	case ProviderDigitalOcean:
+		return client.digitalOceanEnsure(ctx, credential, zone, record)
+	case ProviderHetzner:
+		return client.hetznerEnsure(ctx, credential, zone, record)
+	case ProviderPorkbun:
+		return client.porkbunEnsure(ctx, credential, zone, record)
+	case ProviderWebhook:
+		return client.webhookEnsure(ctx, credential, zone, record)
 	default:
 		return "", ErrInvalidInput
 	}
@@ -94,6 +112,16 @@ func (client *providerDNSClient) DeleteTXT(ctx context.Context, credential provi
 		return client.dnspodDelete(ctx, credential, zone, record)
 	case ProviderTencentDNS:
 		return client.tencentDelete(ctx, credential, zone, record)
+	case ProviderRoute53:
+		return client.route53Delete(ctx, credential, zone, record)
+	case ProviderDigitalOcean:
+		return client.digitalOceanDelete(ctx, credential, zone, record)
+	case ProviderHetzner:
+		return client.hetznerDelete(ctx, credential, zone, record)
+	case ProviderPorkbun:
+		return client.porkbunDelete(ctx, credential, zone, record)
+	case ProviderWebhook:
+		return client.webhookDelete(ctx, credential, zone, record)
 	default:
 		return "", ErrInvalidInput
 	}
@@ -138,7 +166,11 @@ func (client *providerDNSClient) resolve(provider string) (string, string, error
 }
 
 func (client *providerDNSClient) roundTrip(request *http.Request, credential providerCredential) ([]byte, int, error) {
-	response, err := client.httpClient.Do(request)
+	return roundTripWithClient(client.httpClient, request, credential)
+}
+
+func roundTripWithClient(httpClient *http.Client, request *http.Request, credential providerCredential) ([]byte, int, error) {
+	response, err := httpClient.Do(request)
 	if err != nil {
 		return nil, 0, providerFailure(credential, "", "upstream unreachable")
 	}

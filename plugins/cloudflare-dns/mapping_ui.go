@@ -53,6 +53,12 @@ type mappingWriteRequest struct {
 	TokenID         string `json:"token_id"`
 	SecretID        string `json:"secret_id"`
 	SecretKey       string `json:"secret_key"`
+	SecretAccessKey string `json:"secret_access_key"`
+	HostedZoneID    string `json:"hosted_zone_id"`
+	APIKey          string `json:"api_key"`
+	SecretAPIKey    string `json:"secret_api_key"`
+	WebhookURL      string `json:"webhook_url"`
+	WebhookSecret   string `json:"webhook_secret"`
 	Confirm         string `json:"confirm"`
 }
 
@@ -499,6 +505,12 @@ func (body *mappingWriteRequest) clearSecrets() {
 	body.TokenID = ""
 	body.SecretID = ""
 	body.SecretKey = ""
+	body.SecretAccessKey = ""
+	body.HostedZoneID = ""
+	body.APIKey = ""
+	body.SecretAPIKey = ""
+	body.WebhookURL = ""
+	body.WebhookSecret = ""
 }
 
 func credentialMaterial(body mappingWriteRequest) (string, []byte, error) {
@@ -509,7 +521,21 @@ func credentialMaterial(body mappingWriteRequest) (string, []byte, error) {
 	if providerID == ProviderCloudflare {
 		return providerID, []byte(body.Token), nil
 	}
-	credential := providerCredential{Provider: providerID, AccessKeyID: body.AccessKeyID, AccessKeySecret: body.AccessKeySecret, TokenID: body.TokenID, Token: body.Token, SecretID: body.SecretID, SecretKey: body.SecretKey}
+	credential := providerCredential{
+		Provider:        providerID,
+		AccessKeyID:     body.AccessKeyID,
+		AccessKeySecret: body.AccessKeySecret,
+		TokenID:         body.TokenID,
+		Token:           body.Token,
+		SecretID:        body.SecretID,
+		SecretKey:       body.SecretKey,
+		SecretAccessKey: body.SecretAccessKey,
+		HostedZoneID:    body.HostedZoneID,
+		APIKey:          body.APIKey,
+		SecretAPIKey:    body.SecretAPIKey,
+		WebhookURL:      body.WebhookURL,
+		WebhookSecret:   body.WebhookSecret,
+	}
 	encoded, err := encodeProviderCredential(credential)
 	credential.clear()
 	if err != nil {

@@ -18,6 +18,8 @@ type runtimeStub struct {
 	defaultMode     pluginsdk.PolicyMode
 	policyErr       error
 	staleResponse   bool
+	events          []pluginsdk.PolicyEvent
+	lastEventCall   pluginsdk.EventListRequest
 }
 
 func (runtime *runtimeStub) policyState() (pluginsdk.PolicyStageIdentity, pluginsdk.PolicySettingsSnapshot) {
@@ -116,7 +118,19 @@ func (*runtimeStub) DatasetStatus(context.Context, pluginsdk.DatasetStatusReques
 func (*runtimeStub) DatasetCatalog(context.Context, pluginsdk.DatasetCatalogRequest) (pluginsdk.DatasetCatalogResponse, error) {
 	return pluginsdk.DatasetCatalogResponse{}, nil
 }
-func (*runtimeStub) Call(context.Context, pluginsdk.HostRuntimeCall, any) error { return nil }
+func (runtime *runtimeStub) Call(_ context.Context, call pluginsdk.HostRuntimeCall, result any) error {
+	if call.Operation == pluginsdk.HostRuntimeEventList {
+		var req pluginsdk.EventListRequest
+		if err := json.Unmarshal(call.Payload, &req); err != nil {
+			return err
+		}
+		runtime.lastEventCall = req
+		if out, ok := result.(*pluginsdk.EventListResponse); ok {
+			out.Events = append([]pluginsdk.PolicyEvent(nil), runtime.events...)
+		}
+	}
+	return nil
+}
 
 func entrySnapshot(kind, id, token string) pluginsdk.PolicyEntrySnapshot {
 	mode := pluginsdk.PolicyModeObserve

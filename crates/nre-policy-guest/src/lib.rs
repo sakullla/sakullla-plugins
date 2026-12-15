@@ -35,7 +35,8 @@ pub use event::PolicySecurityEvent;
 pub use host::WasmHost;
 pub use host::{HostClient, HostImport, HostLimits, HostTransport};
 pub use message::{
-    BytesResponse, EvaluateRequest, GrantedScopes, InitRequest, NormalizedHttpResponse,
+    BytesResponse, EvaluateRequest, GrantedScopes, InitRequest, MonotonicNowResponse,
+    NormalizedHttpResponse, StateCompareAndSwapRequest, StateCompareAndSwapResponse,
     encode_evaluate_error, encode_evaluate_success,
 };
 pub use reason::{GuestError, ReasonCode};

@@ -190,6 +190,10 @@ func projectFields() (string, error) {
 		{"dataset_query_request", "nre.plugin.policy.v1.DatasetQueryRequest", [][2]string{{"REFERENCE", "reference"}, {"CLASSIFICATIONS", "classifications"}, {"MAX_DURATION_MICROS", "max_duration_micros"}, {"MAX_RESPONSE_BYTES", "max_response_bytes"}}},
 		{"dataset_match", "nre.plugin.policy.v1.DatasetMatch", [][2]string{{"INDEX", "index"}, {"MATCHED", "matched"}, {"COVERAGE", "coverage"}}},
 		{"dataset_query_response", "nre.plugin.policy.v1.DatasetQueryResponse", [][2]string{{"REFERENCE", "reference"}, {"STATUS", "status"}, {"MATCHES", "matches"}}},
+		{"monotonic_now_request", "nre.plugin.policy.v1.MonotonicNowRequest", [][2]string{}},
+		{"monotonic_now_response", "nre.plugin.policy.v1.MonotonicNowResponse", [][2]string{{"NANOSECONDS", "nanoseconds"}}},
+		{"state_compare_and_swap_request", "nre.plugin.policy.v1.StateCompareAndSwapRequest", [][2]string{{"KEY", "key"}, {"EXPECTED_PRESENT", "expected_present"}, {"EXPECTED_VALUE", "expected_value"}, {"NEW_VALUE", "new_value"}, {"TTL_MS", "ttl_ms"}}},
+		{"state_compare_and_swap_response", "nre.plugin.policy.v1.StateCompareAndSwapResponse", [][2]string{{"SWAPPED", "swapped"}, {"CURRENT_PRESENT", "current_present"}, {"CURRENT_VALUE", "current_value"}}},
 	}
 	var output strings.Builder
 	for _, projection := range projections {
@@ -307,6 +311,8 @@ pub const HOST_ADD_METRIC: &str = "` + pluginsdk.PolicyHostAddMetric + `";
 pub const HOST_READ_TRUSTED_SOURCE: &str = "` + pluginsdk.PolicyHostReadTrustedSource + `";
 pub const HOST_DATASET_QUERY: &str = "` + pluginsdk.PolicyHostDatasetQuery + `";
 pub const HOST_DATASET_RESOLVE: &str = "` + pluginsdk.PolicyHostDatasetResolve + `";
+pub const HOST_MONOTONIC_NOW: &str = "` + pluginsdk.PolicyHostMonotonicNow + `";
+pub const HOST_STATE_CAS: &str = "` + pluginsdk.PolicyHostStateCAS + `";
 
 pub const MAX_TIMEOUT_MILLISECONDS: u32 = ` + fmt.Sprint(pluginsdk.PolicyV1MaxTimeoutMilliseconds) + `;
 pub const MIN_MEMORY_BYTES: u64 = ` + fmt.Sprint(pluginsdk.PolicyV1MinMemoryBytes) + `;
@@ -377,5 +383,7 @@ unsafe extern "C" {
     pub(crate) fn ` + pluginsdk.PolicyHostReadTrustedSource + `(request_ptr: u32, request_len: u32, response_ptr: u32, response_capacity: u32) -> u64;
     pub(crate) fn ` + pluginsdk.PolicyHostDatasetQuery + `(request_ptr: u32, request_len: u32, response_ptr: u32, response_capacity: u32) -> u64;
     pub(crate) fn ` + pluginsdk.PolicyHostDatasetResolve + `(request_ptr: u32, request_len: u32, response_ptr: u32, response_capacity: u32) -> u64;
+    pub(crate) fn ` + pluginsdk.PolicyHostMonotonicNow + `(request_ptr: u32, request_len: u32, response_ptr: u32, response_capacity: u32) -> u64;
+    pub(crate) fn ` + pluginsdk.PolicyHostStateCAS + `(request_ptr: u32, request_len: u32, response_ptr: u32, response_capacity: u32) -> u64;
 }
 `))

@@ -3,17 +3,22 @@
 
 //! Bounded, node-local GCRA admission logic.
 //!
-//! Time and atomic mutation are explicit inputs. The production artifact does
-//! not derive time from a wall clock or emulate compare-and-swap with StateGet
-//! and StatePut when the canonical Host lacks those capabilities.
+//! Time and atomic mutation are provided via canonical `nre:policy/v1` host
+//! capabilities (`nre_host_monotonic_now` and `nre_host_state_cas`).
 
+mod config;
 mod gcra;
 mod limiter;
+mod runtime;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
+pub use config::{
+    ConfigDecodeError, GlobalBucketConfig, HttpRateConfig, L4RateConfig, RateLimitConfig,
+};
 pub use gcra::{BucketSpec, ConfigError, GcraState, Preview};
 pub use limiter::{
     Admission, AdmissionKind, CounterKey, DecisionReason, LocalLimiter, MonotonicInstant, StableId,
 };
+pub use runtime::{RateLimitRuntime, RuntimeEvalError, RuntimeEvaluation};

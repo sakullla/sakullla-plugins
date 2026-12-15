@@ -4,8 +4,9 @@ use nre_policy_guest::{
     DatasetReference, DatasetResolveRequest, EvaluateRequest, FrameWriter, HostClient, HostImport,
     HostLimits, HostTransport, InitRequest, NormalizedHttpResponse, POLICY_ABI_V1, PolicyAction,
     PolicyResourceBudget, ReasonCode, RuntimeErrorCode, SecurityEventAction, SecurityEventCode,
-    SecurityEventReason, TrustedSourceAuthority, WireCursor, WireLimits, encode_evaluate_error,
-    encode_evaluate_success, pack_host_result, pack_policy_buffer, unpack_policy_buffer,
+    SecurityEventReason, StateCompareAndSwapRequest, TrustedSourceAuthority, WireCursor,
+    WireLimits, encode_evaluate_error, encode_evaluate_success, pack_host_result,
+    pack_policy_buffer, unpack_policy_buffer,
 };
 
 #[test]
@@ -14,7 +15,7 @@ fn generated_contract_identity_and_values_match_canonical_sdk() {
     assert_eq!(ABI_MAJOR_VERSION, 1);
     assert_eq!(
         CANONICAL_DESCRIPTOR_SET_SHA256,
-        "2abec011209434be336af2a245d10268c891914aa6f12b60c8eea2d71a8d5170"
+        "2b55df735a5d9b66ed0a7d0e2230f75b6c8594db98e07d5b1f49df1c7de11f00"
     );
     assert_eq!(AbiStatus::ResourceExhausted as u32, 3);
     assert_eq!(RuntimeErrorCode::IncompatibleAbi as u32, 6);
@@ -35,6 +36,8 @@ fn generated_contract_identity_and_values_match_canonical_sdk() {
         HostImport::DatasetResolve.name(),
         "nre_host_dataset_resolve"
     );
+    assert_eq!(HostImport::MonotonicNow.name(), "nre_host_monotonic_now");
+    assert_eq!(HostImport::StateCas.name(), "nre_host_state_cas");
     assert_eq!(
         unpack_policy_buffer(pack_policy_buffer(0x1234, 99)),
         (0x1234, 99)
@@ -182,7 +185,10 @@ impl HostTransport for ExecutedThenExhaustedHost {
     fn call(&mut self, import: HostImport, _: &[u8], response: &mut [u8]) -> u64 {
         assert!(matches!(
             import,
-            HostImport::StatePut | HostImport::EmitEvent | HostImport::AddMetric
+            HostImport::StatePut
+                | HostImport::StateCas
+                | HostImport::EmitEvent
+                | HostImport::AddMetric
         ));
         // Model a Host that performed the side effect but could not encode its
         // response in the supplied window. Reissuing this request would apply
@@ -228,6 +234,23 @@ fn side_effecting_imports_are_not_retried_after_exhaustion() {
     );
     assert_eq!(metrics.calls_used(), 1);
     assert_eq!(metrics.into_transport().calls, 1);
+
+    let mut cas =
+        HostClient::<_, 64, 32>::new(ExecutedThenExhaustedHost::default(), limits).unwrap();
+    assert_eq!(
+        cas.state_cas(StateCompareAndSwapRequest {
+            key: "bucket",
+            expected_present: false,
+            expected_value: &[],
+            new_value: b"next",
+            ttl_ms: 1000,
+        })
+        .unwrap_err()
+        .reason,
+        ReasonCode::HostResourceExhausted
+    );
+    assert_eq!(cas.calls_used(), 1);
+    assert_eq!(cas.into_transport().calls, 1);
 }
 
 struct OversizedHost;
@@ -337,6 +360,18 @@ impl HostTransport for SecurityHost {
                     .unwrap();
                 pack_host_result(AbiStatus::Ok, writer.len() as u32)
             }
+            HostImport::MonotonicNow => {
+                let mut writer = FrameWriter::new(response);
+                writer.write_varint_field(1, 987_654_321).unwrap();
+                pack_host_result(AbiStatus::Ok, writer.len() as u32)
+            }
+            HostImport::StateCas => {
+                let mut writer = FrameWriter::new(response);
+                writer.write_varint_field(1, 1).unwrap();
+                writer.write_varint_field(2, 1).unwrap();
+                writer.write_bytes_field(3, b"next-val").unwrap();
+                pack_host_result(AbiStatus::Ok, writer.len() as u32)
+            }
             _ => pack_host_result(AbiStatus::Unavailable, 0),
         }
     }
@@ -392,4 +427,23 @@ fn security_import_helpers_round_trip_typed_bounded_frames() {
     let matched = response.matches().next().unwrap().unwrap();
     assert!(!matched.matched);
     assert_eq!(matched.coverage, DatasetMatchCoverage::Unknown);
+}
+
+#[test]
+fn monotonic_now_and_state_cas_round_trip_typed_bounded_frames() {
+    let mut host = HostClient::<_, 256, 256>::new(SecurityHost, HostLimits::new(4, 256)).unwrap();
+    assert_eq!(host.monotonic_now().unwrap(), 987_654_321);
+
+    let cas = host
+        .state_cas(StateCompareAndSwapRequest {
+            key: "rate:http:src:1",
+            expected_present: false,
+            expected_value: &[],
+            new_value: b"next-val",
+            ttl_ms: 5_000,
+        })
+        .unwrap();
+    assert!(cas.swapped);
+    assert!(cas.current_present);
+    assert_eq!(cas.current_value, b"next-val");
 }

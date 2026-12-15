@@ -70,10 +70,12 @@ type HTTPEntry struct {
 
 type SecurityEvent struct {
 	Site        string `json:"site"`
+	Path        string `json:"path,omitempty"`
 	RuleID      string `json:"rule_id"`
 	Digest      string `json:"digest"`
 	Disposition string `json:"disposition"`
 	Reason      string `json:"reason,omitempty"`
+	CreatedAt   string `json:"created_at,omitempty"`
 }
 
 func ParseConfiguration(raw []byte) (Configuration, error) {

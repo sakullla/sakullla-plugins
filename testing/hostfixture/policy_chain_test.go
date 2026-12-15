@@ -46,8 +46,8 @@ func TestPolicyChainCanonicalArtifactsFailClosedWithoutCapabilities(t *testing.T
 	if ipStatus != pluginsdk.PolicyStatusOK {
 		t.Fatalf("IP artifact with current trusted-source/dataset capabilities status = %d", ipStatus)
 	}
-	if rateStatus != pluginsdk.PolicyStatusIncompatibleABI {
-		t.Fatalf("rate artifact without monotonic/atomic capabilities status = %d", rateStatus)
+	if rateStatus != pluginsdk.PolicyStatusPermissionDenied {
+		t.Fatalf("rate artifact without monotonic/atomic capabilities status = %d, want PermissionDenied", rateStatus)
 	}
 	if wafStatus != pluginsdk.PolicyStatusOK {
 		t.Fatalf("WAF artifact canonical init status = %d", wafStatus)
@@ -60,6 +60,20 @@ func TestPolicyChainCanonicalArtifactsFailClosedWithoutCapabilities(t *testing.T
 		if session.evaluateCount != 0 || session.eventCount != 0 || session.statePutCount != 0 {
 			t.Fatalf("stage %s ran before init gate: evaluates=%d events=%d state_puts=%d", results[index].Stage, session.evaluateCount, session.eventCount, session.statePutCount)
 		}
+	}
+
+	now := uint64(1_000_000_000)
+	rateSession, rateOKStatus := startWAFArtifact(t, rateArtifact, rateLimitOptions([]byte(`{"enabled":true}`), &now, make(map[string][]byte)))
+	sessions = append(sessions, rateSession)
+	if rateOKStatus != pluginsdk.PolicyStatusOK {
+		t.Fatalf("rate artifact with monotonic/atomic capabilities status = %d, want OK", rateOKStatus)
+	}
+	if err := GateCanonicalPolicyChain([]PolicyArtifactInit{
+		{Stage: "ip-policy", Status: ipStatus},
+		{Stage: "rate-limit", Status: rateOKStatus},
+		{Stage: "waf", Status: wafStatus},
+	}); err != nil {
+		t.Fatalf("canonical policy chain with all capabilities failed gate: %v", err)
 	}
 }
 

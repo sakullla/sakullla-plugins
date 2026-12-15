@@ -189,11 +189,22 @@ func (controller *Controller) state(request *http.Request) APIResponse {
 		response.Datasets = append(response.Datasets, view)
 	}
 	if nodeID != "" {
-		var events pluginsdk.EventListResponse
-		if err := controller.runtime.Call(request.Context(), pluginsdk.HostRuntimeCall{Operation: pluginsdk.HostRuntimeEventList, Payload: mustJSON(pluginsdk.EventListRequest{AgentID: nodeID})}, &events); err != nil {
-			response.Issues = append(response.Issues, "诊断事件暂时不可用")
+		eventReq := pluginsdk.EventListRequest{
+			AgentID:     nodeID,
+			Path:        strings.TrimSpace(request.URL.Query().Get("path")),
+			Disposition: strings.TrimSpace(request.URL.Query().Get("disposition")),
+			Since:       strings.TrimSpace(request.URL.Query().Get("since")),
+			Until:       strings.TrimSpace(request.URL.Query().Get("until")),
+		}
+		if eventReq.Validate() != nil {
+			response.Issues = append(response.Issues, "事件筛选参数无效")
 		} else {
-			response.Events = events.Events
+			var events pluginsdk.EventListResponse
+			if err := controller.runtime.Call(request.Context(), pluginsdk.HostRuntimeCall{Operation: pluginsdk.HostRuntimeEventList, Payload: mustJSON(eventReq)}, &events); err != nil {
+				response.Issues = append(response.Issues, "诊断事件暂时不可用")
+			} else {
+				response.Events = events.Events
+			}
 		}
 	}
 	return response

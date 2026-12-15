@@ -1546,9 +1546,20 @@ const reasonLabel = (value) =>
     budget_exceeded: "检查超过资源预算",
     coverage_unknown: "该地址族没有覆盖数据",
   })[value] || (value ? "检查未完成" : "命中策略规则");
+const formatEventTime = (value) => {
+  if (!value) return "时间未提供";
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime())
+    ? String(value)
+    : parsed.toLocaleString("zh-CN");
+};
+const eventWindowCutoff = (windowKey) => {
+  const durations = { "1h": 3600e3, "24h": 86400e3, "7d": 7 * 86400e3 };
+  const ms = durations[windowKey];
+  return ms ? Date.now() - ms : 0;
+};
 const renderEvents = (rows) => {
-  const showTime = rows.some((row) => row.created_at);
-  $("#tab-events th:first-child").hidden = !showTime;
+  $("#tab-events th:first-child").hidden = false;
   $("#events").innerHTML = rows
     .map((row) => {
       const e = row.metadata
@@ -1556,6 +1567,7 @@ const renderEvents = (rows) => {
             ...row.metadata,
             action: row.metadata.action || row.result,
             created_at: row.created_at,
+            path: row.path || row.metadata.path,
             code: row.action,
           }
         : row;
@@ -1579,16 +1591,12 @@ const renderEvents = (rows) => {
         ...(state.payload?.entry_overlay?.rules || []),
       ].find((r) => r.id === (c.rule_id || e.rule_id));
       return (
-        "<tr><td" +
-        (showTime ? "" : " hidden") +
-        ">" +
-        esc(
-          e.created_at
-            ? new Date(e.created_at).toLocaleString("zh-CN")
-            : "时间未提供",
-        ) +
+        '<tr><td class="ui-mono">' +
+        esc(formatEventTime(e.created_at)) +
         "</td><td>" +
         esc(c.source_address || e.source_address || "未提供") +
+        '</td><td class="ui-mono">' +
+        esc(e.path || "—") +
         "</td><td>" +
         esc(target ? entryName(target) : e.site || "入口信息未提供") +
         "<small>" +
@@ -1606,6 +1614,9 @@ const renderEvents = (rows) => {
 };
 const renderEventPage = () => {
   const mode = $("#event-mode").value,
+    windowKey = $("#event-window")?.value || "",
+    cutoff = eventWindowCutoff(windowKey),
+    pathFilter = ($("#event-path")?.value || "").trim().toLowerCase(),
     search = $("#event-search").value.trim().toLowerCase();
   const rows = (state.recentEvents || []).filter((e) => {
     const value = e.disposition || e.action || e.context?.mode;
@@ -1614,10 +1625,14 @@ const renderEventPage = () => {
       : value === "observe"
         ? "observe"
         : "skip";
-    return (
-      (!mode || mode === result) &&
-      (!search || JSON.stringify(e).toLowerCase().includes(search))
-    );
+    if (mode && mode !== result) return false;
+    if (pathFilter && !String(e.path || "").toLowerCase().includes(pathFilter))
+      return false;
+    if (cutoff) {
+      const ts = Date.parse(e.created_at || "");
+      if (Number.isNaN(ts) || ts < cutoff) return false;
+    }
+    return !search || JSON.stringify(e).toLowerCase().includes(search);
   });
   state.page = Math.max(
     1,
@@ -1651,9 +1666,12 @@ const loadEvents = async () => {
   }
   $("#events-empty").textContent = "正在读取最近记录…";
   try {
-    const payload = await api(
-      "api/state?" + new URLSearchParams({ node_id: node }),
-    );
+    const params = new URLSearchParams({ node_id: node });
+    const pathFilter = ($("#event-path")?.value || "").trim();
+    if (pathFilter) params.set("path", pathFilter);
+    const cutoff = eventWindowCutoff($("#event-window")?.value || "");
+    if (cutoff) params.set("since", new Date(cutoff).toISOString());
+    const payload = await api("api/state?" + params);
     if (seq !== state.eventSeq || node !== state.node) return;
     if (payload.issues?.some((issue) => issue.includes("诊断事件")))
       throw new Error("诊断记录暂时不可用，请稍后重试。");
@@ -1683,6 +1701,18 @@ $("#event-mode").onchange = () => {
   state.page = 1;
   renderEventPage();
 };
+if ($("#event-window")) {
+  $("#event-window").onchange = () => {
+    state.page = 1;
+    renderEventPage();
+  };
+}
+if ($("#event-path")) {
+  $("#event-path").oninput = () => {
+    state.page = 1;
+    renderEventPage();
+  };
+}
 $("#event-search").oninput = () => {
   state.page = 1;
   renderEventPage();

@@ -53,6 +53,16 @@ impl GcraState {
         }
     }
 
+    pub const fn from_theoretical_arrival_ns(theoretical_arrival_ns: u64) -> Self {
+        Self {
+            theoretical_arrival_ns,
+        }
+    }
+
+    pub const fn theoretical_arrival_ns(self) -> u64 {
+        self.theoretical_arrival_ns
+    }
+
     pub fn preview(self, now_ns: u64, spec: BucketSpec) -> Result<Preview, ConfigError> {
         let spec = spec.validate()?;
         let earliest = self

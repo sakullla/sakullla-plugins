@@ -204,6 +204,8 @@ type wafArtifactOptions struct {
 	datasetStatus       pluginsdk.DatasetQueryStatus
 	datasetMatches      map[string]pluginsdk.DatasetMatch
 	extensionPoint      string
+	monotonicNow        func() uint64
+	atomicState         map[string][]byte
 }
 
 type policyArtifactSession struct {
@@ -263,6 +265,15 @@ func startWAFArtifact(t *testing.T, artifact []byte, options wafArtifactOptions)
 		"trusted_source_authenticated": []byte("true"),
 		"body_window_complete":         []byte(map[bool]string{true: "true", false: "false"}[complete]),
 	}
+	atomicState := options.atomicState
+	if atomicState == nil {
+		atomicState = make(map[string][]byte)
+	}
+	var defaultNow uint64 = 1_000_000_000
+	monotonicNow := options.monotonicNow
+	if monotonicNow == nil {
+		monotonicNow = func() uint64 { return defaultNow }
+	}
 	host := runtime.NewHostModuleBuilder(pluginsdk.PolicyHostModule)
 	for name, signature := range pluginsdk.PolicyV1HostFunctions() {
 		name := name
@@ -294,10 +305,30 @@ func startWAFArtifact(t *testing.T, artifact []byte, options wafArtifactOptions)
 				}
 				response, err = marshalWAFBytesResponse(body[:limit], true)
 			case pluginsdk.PolicyHostStateGet:
-				response, err = marshalWAFBytesResponse(nil, true)
+				message := decodeWAFPolicyMessage(t, "StateGetRequest", request)
+				key := wafMessageString(t, message, "key")
+				value, found := atomicState[key]
+				response, err = marshalWAFBytesResponse(value, found)
 			case pluginsdk.PolicyHostStatePut:
 				session.statePutCount++
 				response = nil
+			case pluginsdk.PolicyHostMonotonicNow:
+				response, err = marshalMonotonicNowResponse(monotonicNow())
+			case pluginsdk.PolicyHostStateCAS:
+				message := decodeWAFPolicyMessage(t, "StateCompareAndSwapRequest", request)
+				key := wafMessageString(t, message, "key")
+				expectedPresent := message.ProtoReflect().Get(wafField(t, message, "expected_present")).Bool()
+				expectedValue := message.ProtoReflect().Get(wafField(t, message, "expected_value")).Bytes()
+				newValue := message.ProtoReflect().Get(wafField(t, message, "new_value")).Bytes()
+				current, exists := atomicState[key]
+				swapped := false
+				if expectedPresent == exists && (!expectedPresent || bytes.Equal(current, expectedValue)) {
+					atomicState[key] = append([]byte(nil), newValue...)
+					current = atomicState[key]
+					exists = true
+					swapped = true
+				}
+				response, err = marshalStateCASResponse(swapped, exists, current)
 			case pluginsdk.PolicyHostEmitEvent:
 				session.eventCount++
 				event, decodeErr := pluginsdk.UnmarshalPolicySecurityEvent(request, int(pluginsdk.PolicyV1MaxInputFrameBytes))
@@ -541,6 +572,28 @@ func marshalWAFBytesResponse(value []byte, found bool) ([]byte, error) {
 	message := dynamicpb.NewMessage(descriptor)
 	message.Set(descriptor.Fields().ByName("value"), protoreflect.ValueOfBytes(value))
 	message.Set(descriptor.Fields().ByName("found"), protoreflect.ValueOfBool(found))
+	return (proto.MarshalOptions{Deterministic: true}).Marshal(message)
+}
+
+func marshalMonotonicNowResponse(nanoseconds uint64) ([]byte, error) {
+	descriptor, err := protoschema.Message("nre.plugin.policy.v1.MonotonicNowResponse")
+	if err != nil {
+		return nil, err
+	}
+	message := dynamicpb.NewMessage(descriptor)
+	message.Set(descriptor.Fields().ByName("nanoseconds"), protoreflect.ValueOfUint64(nanoseconds))
+	return (proto.MarshalOptions{Deterministic: true}).Marshal(message)
+}
+
+func marshalStateCASResponse(swapped, currentPresent bool, currentValue []byte) ([]byte, error) {
+	descriptor, err := protoschema.Message("nre.plugin.policy.v1.StateCompareAndSwapResponse")
+	if err != nil {
+		return nil, err
+	}
+	message := dynamicpb.NewMessage(descriptor)
+	message.Set(descriptor.Fields().ByName("swapped"), protoreflect.ValueOfBool(swapped))
+	message.Set(descriptor.Fields().ByName("current_present"), protoreflect.ValueOfBool(currentPresent))
+	message.Set(descriptor.Fields().ByName("current_value"), protoreflect.ValueOfBytes(currentValue))
 	return (proto.MarshalOptions{Deterministic: true}).Marshal(message)
 }
 

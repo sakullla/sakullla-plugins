@@ -73,13 +73,16 @@ func TestCanonicalProviderAndRelativeRecordName(t *testing.T) {
 	if err != nil || cloudflare != ProviderCloudflare {
 		t.Fatalf("empty provider = %q, %v", cloudflare, err)
 	}
-	for _, provider := range []string{ProviderCloudflare, ProviderAliyun, ProviderDNSPodCN, ProviderDNSPodCOM, ProviderTencentDNS} {
+	for _, provider := range []string{
+		ProviderCloudflare, ProviderAliyun, ProviderDNSPodCN, ProviderDNSPodCOM, ProviderTencentDNS,
+		ProviderRoute53, ProviderDigitalOcean, ProviderHetzner, ProviderPorkbun, ProviderWebhook,
+	} {
 		got, err := canonicalProvider(strings.ToUpper(provider))
 		if err != nil || got != provider {
 			t.Fatalf("canonicalProvider(%q)=(%q,%v)", provider, got, err)
 		}
 	}
-	if _, err := canonicalProvider("route53"); err == nil {
+	if _, err := canonicalProvider("unknown-dns"); err == nil {
 		t.Fatal("unknown provider accepted")
 	}
 	relative, err := relativeRecordName("Example.COM", "_acme-challenge.example.com.")

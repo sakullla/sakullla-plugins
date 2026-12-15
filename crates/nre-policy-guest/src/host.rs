@@ -1,8 +1,9 @@
 use crate::abi_generated::{self, field};
 use crate::{
     AbiStatus, BytesResponse, DatasetQueryRequest, DatasetQueryResponse, DatasetResolveRequest,
-    DatasetResolveResponse, FrameWriter, GuestError, NormalizedHttpResponse, PolicySecurityEvent,
-    PolicyTrustedSourceResponse, ReasonCode, SecurityEventAction, SecurityEventCode, WireLimits,
+    DatasetResolveResponse, FrameWriter, GuestError, MonotonicNowResponse, NormalizedHttpResponse,
+    PolicySecurityEvent, PolicyTrustedSourceResponse, ReasonCode, SecurityEventAction,
+    SecurityEventCode, StateCompareAndSwapRequest, StateCompareAndSwapResponse, WireLimits,
     unpack_host_result,
 };
 
@@ -18,6 +19,8 @@ pub enum HostImport {
     StatePut,
     EmitEvent,
     AddMetric,
+    MonotonicNow,
+    StateCas,
 }
 
 impl HostImport {
@@ -37,6 +40,8 @@ impl HostImport {
             Self::StatePut => abi_generated::HOST_STATE_PUT,
             Self::EmitEvent => abi_generated::HOST_EMIT_EVENT,
             Self::AddMetric => abi_generated::HOST_ADD_METRIC,
+            Self::MonotonicNow => abi_generated::HOST_MONOTONIC_NOW,
+            Self::StateCas => abi_generated::HOST_STATE_CAS,
         }
     }
 
@@ -50,6 +55,7 @@ impl HostImport {
                 | Self::DatasetResolve
                 | Self::ReadBodyWindow
                 | Self::StateGet
+                | Self::MonotonicNow
         )
     }
 }
@@ -88,6 +94,12 @@ impl HostTransport for WasmHost {
                 }
                 HostImport::DatasetResolve => {
                     abi_generated::nre_host_dataset_resolve(args.0, args.1, args.2, args.3)
+                }
+                HostImport::MonotonicNow => {
+                    abi_generated::nre_host_monotonic_now(args.0, args.1, args.2, args.3)
+                }
+                HostImport::StateCas => {
+                    abi_generated::nre_host_state_cas(args.0, args.1, args.2, args.3)
                 }
                 _ => call_required_host(import, request, response),
             }
@@ -307,6 +319,28 @@ where
         writer.write_bytes_field(field::state_put_request::VALUE, value)?;
         let request_length = writer.len();
         self.invoke_empty(HostImport::StatePut, request_length)
+    }
+
+    pub fn monotonic_now(&mut self) -> Result<u64, GuestError> {
+        let response_length = self.invoke(HostImport::MonotonicNow, 0)?;
+        let response = self
+            .response
+            .get(..response_length)
+            .ok_or_else(response_exhausted)?;
+        Ok(MonotonicNowResponse::decode(response, self.limits.response_wire)?.nanoseconds)
+    }
+
+    pub fn state_cas(
+        &mut self,
+        request: StateCompareAndSwapRequest<'_>,
+    ) -> Result<StateCompareAndSwapResponse<'_>, GuestError> {
+        let request_length = request.encode(&mut self.request)?;
+        let response_length = self.invoke(HostImport::StateCas, request_length)?;
+        let response = self
+            .response
+            .get(..response_length)
+            .ok_or_else(response_exhausted)?;
+        StateCompareAndSwapResponse::decode(response, self.limits.response_wire)
     }
 
     pub fn emit_event(

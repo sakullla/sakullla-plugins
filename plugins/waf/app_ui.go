@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"embed"
 
@@ -154,6 +155,24 @@ func paginateWAFState(response *wafAPIResponse, query url.Values) error {
 	}
 	entryQuery := strings.ToLower(strings.TrimSpace(query.Get("entry_query")))
 	eventQuery := strings.ToLower(strings.TrimSpace(query.Get("event_query")))
+	eventPath := strings.ToLower(strings.TrimSpace(query.Get("event_path")))
+	var eventSince, eventUntil *time.Time
+	if raw := strings.TrimSpace(query.Get("event_since")); raw != "" {
+		parsed, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return ErrInvalidConfig
+		}
+		utc := parsed.UTC()
+		eventSince = &utc
+	}
+	if raw := strings.TrimSpace(query.Get("event_until")); raw != "" {
+		parsed, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return ErrInvalidConfig
+		}
+		utc := parsed.UTC()
+		eventUntil = &utc
+	}
 	entries := make([]HTTPEntry, 0, len(response.Entries))
 	for _, entry := range response.Entries {
 		mode := entry.Mode
@@ -174,8 +193,27 @@ func paginateWAFState(response *wafAPIResponse, query url.Values) error {
 				mode = "skip"
 			}
 		}
-		text := strings.ToLower(strings.Join([]string{event.Site, event.RuleID, event.Reason, event.Digest}, " "))
-		if (eventMode == "" || mode == eventMode) && strings.Contains(text, eventQuery) {
+		if eventMode != "" && mode != eventMode {
+			continue
+		}
+		if eventPath != "" && !strings.Contains(strings.ToLower(event.Path), eventPath) {
+			continue
+		}
+		if eventSince != nil || eventUntil != nil {
+			parsedTime, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(event.CreatedAt))
+			if err != nil {
+				continue
+			}
+			utc := parsedTime.UTC()
+			if eventSince != nil && utc.Before(*eventSince) {
+				continue
+			}
+			if eventUntil != nil && utc.After(*eventUntil) {
+				continue
+			}
+		}
+		text := strings.ToLower(strings.Join([]string{event.Site, event.Path, event.RuleID, event.Reason, event.Digest, event.CreatedAt}, " "))
+		if strings.Contains(text, eventQuery) {
 			events = append(events, event)
 		}
 	}

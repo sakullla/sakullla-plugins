@@ -61,8 +61,9 @@ func TestHostRuntimePersistsConfigOverlayAndEvents(t *testing.T) {
 		PolicyRef: &pluginsdk.PolicyRef{ID: "waf-instance", Overlay: json.RawMessage(`{"mode":"observe"}`)},
 	}}
 	host.events = []pluginsdk.PolicyEvent{{
-		Site: "app.example.com", RuleID: "path-traversal", Digest: "abc",
+		Site: "app.example.com", Path: "/api/v1/search", RuleID: "path-traversal", Digest: "abc",
 		Disposition: ModeObserve, Reason: "rule_matched", Code: hostWAFRuleMatchCode,
+		CreatedAt: "2026-10-17T08:12:00Z",
 	}}
 	runtime := newHostCapabilityRuntime(host)
 	if err := runtime.SetMode(context.Background(), "agent-1", "12", ModeDeny); err != nil {
@@ -86,7 +87,7 @@ func TestHostRuntimePersistsConfigOverlayAndEvents(t *testing.T) {
 		t.Fatalf("instance.config request = %#v", host.lastConfig)
 	}
 	events, err := runtime.ListEvents(context.Background(), "agent-1")
-	if err != nil || len(events) != 1 || events[0].RuleID != "path-traversal" || events[0].Reason != "rule_matched" {
+	if err != nil || len(events) != 1 || events[0].RuleID != "path-traversal" || events[0].Reason != "rule_matched" || events[0].Path != "/api/v1/search" || events[0].CreatedAt != "2026-10-17T08:12:00Z" {
 		t.Fatalf("events=%#v err=%v", events, err)
 	}
 	if host.lastEventList.AgentID != "agent-1" || host.lastEventList.Code != hostWAFRuleMatchCode {

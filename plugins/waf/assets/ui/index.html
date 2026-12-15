@@ -298,9 +298,29 @@
                   id="event-query"
                   type="search"
                   maxlength="256"
-                  placeholder="搜索站点或规则 ID"
+                  placeholder="搜索站点、路径或规则 ID"
                   autocomplete="off"
                 />
+              </div>
+              <div class="ui-field waf-toolbar__filter">
+                <label class="ui-sr-only" for="event-path">请求路径</label>
+                <input
+                  class="ui-input"
+                  id="event-path"
+                  type="search"
+                  maxlength="256"
+                  placeholder="按路径筛选，如 /api/"
+                  autocomplete="off"
+                />
+              </div>
+              <div class="ui-field waf-toolbar__filter">
+                <label class="ui-sr-only" for="event-since">时间范围</label>
+                <select class="ui-select" id="event-since">
+                  <option value="">全部时间</option>
+                  <option value="1h">最近 1 小时</option>
+                  <option value="24h">最近 24 小时</option>
+                  <option value="7d">最近 7 天</option>
+                </select>
               </div>
               <div class="ui-field waf-toolbar__filter">
                 <label class="ui-sr-only" for="event-mode">处理结果</label>
@@ -329,7 +349,8 @@
               <table class="ui-table waf-events-table" aria-label="安全事件列表">
                 <thead>
                   <tr>
-                    <th scope="col">站点</th>
+                    <th scope="col">时间</th>
+                    <th scope="col">站点 / 路径</th>
                     <th scope="col">命中规则 / 原因</th>
                     <th scope="col">处理结果</th>
                     <th scope="col" class="waf-table-actions"><span class="ui-sr-only">操作</span></th>
@@ -628,7 +649,7 @@
         <div>
           <p class="ui-eyebrow">请求检查记录</p>
           <h2 class="ui-dialog__title" id="event-dialog-title">安全事件详情</h2>
-          <p class="ui-dialog__desc">现有事件接口不提供发生时间和请求路径。</p>
+          <p class="ui-dialog__desc">查看事件发生时间、请求路径与命中规则，确认误报后可直接创建路径排除。</p>
         </div>
         <button
           class="ui-btn ui-btn--icon ui-btn--ghost"

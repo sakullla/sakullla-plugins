@@ -233,9 +233,42 @@ func TestUIKeepsTouchTargetsAndFailureFeedbackReadable(t *testing.T) {
 		"网络连接失败",
 		"删除后立即对该入口生效，且无法撤销",
 		`$("#load-error-detail")`,
+		`$("#event-path")`,
+		`$("#event-window")`,
 	} {
 		if !strings.Contains(string(app), text) {
 			t.Fatalf("app.js is missing %q", text)
 		}
+	}
+}
+
+func TestStateForwardsEventPathAndTimeFilters(t *testing.T) {
+	runtime := &runtimeStub{
+		events: []pluginsdk.PolicyEvent{
+			{
+				Code:        "ip.rule_match",
+				Disposition: "deny",
+				Reason:      "rule_matched",
+				CreatedAt:   "2026-10-17T08:15:00Z",
+				Path:        "/api/v1/login",
+				AgentID:     "local",
+			},
+		},
+	}
+	controller := activeUIController(t, runtime)
+	rec := httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/state?node_id=local&path=/api/v1&since=2026-10-17T08:00:00Z&disposition=deny", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("state status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var payload APIResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.lastEventCall.AgentID != "local" || runtime.lastEventCall.Path != "/api/v1" || runtime.lastEventCall.Since != "2026-10-17T08:00:00Z" || runtime.lastEventCall.Disposition != "deny" {
+		t.Fatalf("event.list request = %+v", runtime.lastEventCall)
+	}
+	if len(payload.Events) != 1 || payload.Events[0].Path != "/api/v1/login" || payload.Events[0].CreatedAt != "2026-10-17T08:15:00Z" {
+		t.Fatalf("events = %+v", payload.Events)
 	}
 }

@@ -695,7 +695,7 @@ const entryStatus = (entry) => {
 
 const listState = {
   entry: { page: 1, query: "", mode: "" },
-  event: { page: 1, query: "", mode: "" },
+  event: { page: 1, query: "", path: "", since: "", mode: "" },
 };
 let activeTab = "overview";
 let activeRuleTab = "managed";
@@ -786,9 +786,11 @@ const renderPagination = (kind, info) => {
   if (count) count.textContent = info.total;
 };
 
-const showEvents = (mode = "", query = "") => {
-  listState.event = { page: 1, query, mode };
+const showEvents = (mode = "", query = "", path = "", since = "") => {
+  listState.event = { page: 1, query, path, since, mode };
   $("#event-query").value = query;
+  if ($("#event-path")) $("#event-path").value = path;
+  if ($("#event-since")) $("#event-since").value = since;
   $("#event-mode").value = mode;
   switchTab("events");
   refreshWorkspace();
@@ -914,12 +916,35 @@ const renderEntries = (entries = []) => {
   });
 };
 
+const formatEventTime = (value) => {
+  if (!value) return "未记录";
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime())
+    ? String(value)
+    : parsed.toLocaleString("zh-CN");
+};
+
+const eventSinceTimestamp = (windowKey) => {
+  const durations = { "1h": 3600e3, "24h": 86400e3, "7d": 7 * 86400e3 };
+  const ms = durations[windowKey];
+  return ms ? new Date(Date.now() - ms).toISOString() : "";
+};
+
+const exclusionPathPrefill = (rawPath) => {
+  const trimmed = String(rawPath || "").trim();
+  if (!trimmed.startsWith("/")) return "";
+  const cut = trimmed.search(/[?#\r\n\x00]/);
+  const clean = cut >= 0 ? trimmed.slice(0, cut) : trimmed;
+  return clean.slice(0, 96);
+};
+
 const eventDetail = (event) => {
   detailEvent = event;
   const fields = [
     ["处理结果", eventLabel(event)],
+    ["发生时间", formatEventTime(event.created_at)],
     ["站点", event.site || "未标记"],
-    ["请求路径", "现有接口未提供，请结合业务请求确认"],
+    ["请求路径", event.path || "未提供"],
     ["命中规则", event.rule_id || "未命中具体规则"],
     ["检查说明", reasonLabel(event.reason)],
     ["来源指纹", event.digest || "未提供"],
@@ -953,10 +978,20 @@ const eventDetail = (event) => {
 
 const eventRow = (event) => {
   const row = document.createElement("tr");
+  const timeCell = document.createElement("td");
+  timeCell.className = "ui-mono";
+  timeCell.textContent = formatEventTime(event.created_at);
+
   const siteCell = document.createElement("td");
   const site = document.createElement("strong");
   site.textContent = event.site || "未标记站点";
   siteCell.append(site);
+  if (event.path) {
+    const pathLine = document.createElement("small");
+    pathLine.className = "ui-mono";
+    pathLine.textContent = event.path;
+    siteCell.append(pathLine);
+  }
 
   const ruleCell = document.createElement("td");
   const rule = document.createElement("span");
@@ -978,14 +1013,19 @@ const eventRow = (event) => {
   detailButton.addEventListener("click", () => eventDetail(event));
   actionCell.append(detailButton);
 
-  row.append(siteCell, ruleCell, statusCell, actionCell);
+  row.append(timeCell, siteCell, ruleCell, statusCell, actionCell);
   return row;
 };
 
 const renderEvents = () => {
   if (eventList) eventList.replaceChildren();
   const events = latestEvents?.events || [];
-  const filtered = Boolean(listState.event.query || listState.event.mode);
+  const filtered = Boolean(
+    listState.event.query ||
+      listState.event.path ||
+      listState.event.since ||
+      listState.event.mode,
+  );
   events.forEach((event) => eventList?.append(eventRow(event)));
   const empty = Boolean(eventFailure) || events.length === 0;
   if (eventEmpty) eventEmpty.hidden = !empty;
@@ -999,7 +1039,7 @@ const renderEvents = () => {
   $("#event-count").textContent = eventFailure ? "—" : latestEvents?.total || 0;
   renderPagination("event", eventFailure ? null : latestEvents);
   $("#event-retention").textContent =
-    "仅展示现有宿主接口返回的近期记录；分页和筛选限于这些记录。接口不提供完整历史、发生时间和请求路径。";
+    "展示宿主策略事件存储返回的近期记录（含发生时间与请求路径），支持按时间、路径与结果筛选。";
 };
 
 const ruleGroups = (rules = []) => {
@@ -1083,7 +1123,7 @@ const openRuleDialog = (kind, event = null) => {
   clearFormFieldErrors(exclusionForm);
   if (!custom && event && exclusionForm) {
     exclusionForm.elements.rule_id.value = event.rule_id;
-    exclusionForm.elements.path_prefix.value = "";
+    exclusionForm.elements.path_prefix.value = exclusionPathPrefill(event.path);
   }
   markFormClean(customForm);
   markFormClean(exclusionForm);
@@ -1585,6 +1625,9 @@ const renderWorkspace = async () => {
   });
   query.set("event_page", listState.event.page);
   query.set("event_query", listState.event.query);
+  if (listState.event.path) query.set("event_path", listState.event.path);
+  const sinceISO = eventSinceTimestamp(listState.event.since);
+  if (sinceISO) query.set("event_since", sinceISO);
   query.set("event_mode", listState.event.mode);
   try {
     const payload = await panelJSON(`api/state?${query}`);
@@ -1645,10 +1688,17 @@ $("#refresh-state")?.addEventListener("click", refreshWorkspace);
     listState[kind].page = 1;
     listState[kind].query = $("#" + kind + "-query").value.trim();
     listState[kind].mode = $("#" + kind + "-mode").value;
+    if (kind === "event") {
+      listState.event.path = ($("#event-path")?.value || "").trim();
+      listState.event.since = $("#event-since")?.value || "";
+    }
     refreshWorkspace();
   };
   $("#" + kind + "-search-form")?.addEventListener("submit", search);
   $("#" + kind + "-mode")?.addEventListener("change", search);
+  if (kind === "event") {
+    $("#event-since")?.addEventListener("change", search);
+  }
 });
 
 agentPicker.onChange = async (value) => {
@@ -1673,10 +1723,15 @@ agentPicker.onChange = async (value) => {
   latestState = null;
   latestEvents = null;
   ["entry", "event"].forEach((kind) => {
-    listState[kind] = { page: 1, query: "", mode: "" };
+    listState[kind] =
+      kind === "event"
+        ? { page: 1, query: "", path: "", since: "", mode: "" }
+        : { page: 1, query: "", mode: "" };
     $("#" + kind + "-query").value = "";
     $("#" + kind + "-mode").value = "";
   });
+  if ($("#event-path")) $("#event-path").value = "";
+  if ($("#event-since")) $("#event-since").value = "";
   const url = new URL(window.location.href);
   if (selectedAgentID) url.searchParams.set("agent_id", selectedAgentID);
   else url.searchParams.delete("agent_id");

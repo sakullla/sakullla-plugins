@@ -613,8 +613,8 @@ func TestPluginYAMLDeclaresResourceGroupForHostCatalog(t *testing.T) {
 	text := string(raw)
 	for _, want := range []string{
 		"resource.group.ref: resource-group/cloudflare-dns",
-		"resource.group.label: Cloudflare DNS",
-		"resource.group.description: 按域名后缀隔离 Token 映射",
+		"resource.group.label: 多 DNS 凭证中心",
+		"resource.group.description: 按域名后缀隔离多 DNS 服务商凭证映射",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("plugin.yaml must declare %q: %s", want, text)

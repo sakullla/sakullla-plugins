@@ -20,10 +20,10 @@ const entries = [
 ];
 
 const events = [
-  { id: "event-1", site: "media.example.test", rule_id: "managed-sqli-union", reason: "rule_matched", disposition: "deny", digest: "a19b8b6b57c2f90a" },
-  { id: "event-2", site: "api.example.test", rule_id: "managed-xss-script", reason: "rule_matched", disposition: "observe", digest: "b27c91aa10de4412" },
-  { id: "event-3", site: "files.example.test", rule_id: "managed-path-traversal", reason: "body_window_skipped", disposition: "observe", digest: "c38d02bb21ef5523" },
-  { id: "event-4", site: "admin.example.test", rule_id: "managed-sqli-schema", reason: "rule_matched", disposition: "deny", digest: "d49e13cc32fa6634" },
+  { id: "event-1", created_at: "2026-10-17T08:12:00Z", site: "media.example.test", path: "/api/v1/items?id=1", rule_id: "managed-sqli-union", reason: "rule_matched", disposition: "deny", digest: "a19b8b6b57c2f90a" },
+  { id: "event-2", created_at: "2026-10-17T08:10:00Z", site: "api.example.test", path: "/search/comments", rule_id: "managed-xss-script", reason: "rule_matched", disposition: "observe", digest: "b27c91aa10de4412" },
+  { id: "event-3", created_at: "2026-10-17T08:05:00Z", site: "files.example.test", path: "/uploads/archive.zip", rule_id: "managed-path-traversal", reason: "body_window_skipped", disposition: "observe", digest: "c38d02bb21ef5523" },
+  { id: "event-4", created_at: "2026-10-17T08:01:00Z", site: "admin.example.test", path: "/admin/export", rule_id: "managed-sqli-schema", reason: "rule_matched", disposition: "deny", digest: "d49e13cc32fa6634" },
 ];
 
 const modeOf = (event) => (event.disposition === "deny" ? "deny" : event.reason !== "rule_matched" ? "skip" : "observe");

@@ -105,6 +105,7 @@ const stateFor = (url) => {
       disposition: index % 2 === 0 ? "deny" : "observe",
       reason: "rule_matched",
       created_at: `2026-10-17T0${index}:15:00Z`,
+      path: index % 2 === 0 ? "/api/v1/login" : "/media/stream",
       context: { node_id: node, entry_id: "1", source_address: `192.0.2.${index + 8}`, rule_id: index % 2 === 0 ? "rule-lab" : "entry-rule-1" },
     })),
     datasets: config.datasets.map((definition) => ({

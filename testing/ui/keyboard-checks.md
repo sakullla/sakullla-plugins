@@ -63,7 +63,7 @@
 | shadowsocks-server | listens | #create-toggle | Tab | 通过：Tab ×1 → button#create-toggle.ui-btn（:focus-visible=真，outline 2px，box-shadow） |
 | shadowsocks-server | listens | #create-toggle | Enter | 通过：打开 #create-dialog，焦点进入对话框（input.ui-input（:focus-visible=真，box-shadow）） |
 | shadowsocks-server | listens | #create-toggle | Esc | 通过：关闭 #create-dialog，焦点回到 button#create-toggle.ui-btn（:focus-visible=真，outline 2px，box-shadow） |
-| waf | events | #event-list tr button | Tab | 通过：Tab ×7 → button.ui-btn.ui-btn--ghost.ui-btn--sm（:focus-visible=真，outline 2px，box-shadow） |
+| waf | events | #event-list tr button | Tab | 通过：Tab ×9 → button.ui-btn.ui-btn--ghost.ui-btn--sm（:focus-visible=真，outline 2px，box-shadow） |
 | waf | events | #event-list tr button | Enter | 通过：打开 #event-dialog，焦点进入对话框（button.ui-btn.ui-btn--icon.ui-btn--ghost（:focus-visible=真，outline 2px，box-shadow）） |
 | waf | events | #event-list tr button | Esc | 通过：关闭 #event-dialog，焦点回到 button.ui-btn.ui-btn--ghost.ui-btn--sm（:focus-visible=真，outline 2px，box-shadow） |
 | webdav | files | #mkdir-button | Tab | 通过：Tab ×4 → button#mkdir-button.ui-btn.ui-btn--secondary（:focus-visible=真，outline 2px，box-shadow） |

@@ -172,10 +172,12 @@ func projectHostPolicyEvent(item pluginsdk.PolicyEvent) (SecurityEvent, bool) {
 	}
 	return SecurityEvent{
 		Site:        strings.TrimSpace(item.Site),
+		Path:        strings.TrimSpace(item.Path),
 		RuleID:      strings.TrimSpace(item.RuleID),
 		Digest:      strings.TrimSpace(item.Digest),
 		Disposition: disposition,
 		Reason:      strings.TrimSpace(item.Reason),
+		CreatedAt:   strings.TrimSpace(item.CreatedAt),
 	}, true
 }
 

@@ -227,6 +227,91 @@ impl<'a> NormalizedHttpResponse<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MonotonicNowResponse {
+    pub nanoseconds: u64,
+}
+
+impl MonotonicNowResponse {
+    pub fn decode(frame: &[u8], limits: WireLimits) -> Result<Self, GuestError> {
+        let mut cursor = WireCursor::new(frame, limits)?;
+        let mut nanoseconds = None;
+        while let Some(current) = cursor.next_field()? {
+            if current.number == field::monotonic_now_response::NANOSECONDS {
+                set_once(&mut nanoseconds, as_varint(current.value)?)?;
+            }
+        }
+        Ok(Self {
+            nanoseconds: nanoseconds.unwrap_or(0),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StateCompareAndSwapRequest<'a> {
+    pub key: &'a str,
+    pub expected_present: bool,
+    pub expected_value: &'a [u8],
+    pub new_value: &'a [u8],
+    pub ttl_ms: u64,
+}
+
+impl StateCompareAndSwapRequest<'_> {
+    pub fn encode(self, output: &mut [u8]) -> Result<usize, GuestError> {
+        let mut writer = FrameWriter::new(output);
+        writer.write_string_field(field::state_compare_and_swap_request::KEY, self.key)?;
+        if self.expected_present {
+            writer
+                .write_varint_field(field::state_compare_and_swap_request::EXPECTED_PRESENT, 1)?;
+        }
+        writer.write_bytes_field(
+            field::state_compare_and_swap_request::EXPECTED_VALUE,
+            self.expected_value,
+        )?;
+        writer.write_bytes_field(
+            field::state_compare_and_swap_request::NEW_VALUE,
+            self.new_value,
+        )?;
+        writer.write_varint_field(field::state_compare_and_swap_request::TTL_MS, self.ttl_ms)?;
+        Ok(writer.len())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StateCompareAndSwapResponse<'a> {
+    pub swapped: bool,
+    pub current_present: bool,
+    pub current_value: &'a [u8],
+}
+
+impl<'a> StateCompareAndSwapResponse<'a> {
+    pub fn decode(frame: &'a [u8], limits: WireLimits) -> Result<Self, GuestError> {
+        let mut cursor = WireCursor::new(frame, limits)?;
+        let mut swapped = None;
+        let mut current_present = None;
+        let mut current_value = None;
+        while let Some(current) = cursor.next_field()? {
+            match current.number {
+                field::state_compare_and_swap_response::SWAPPED => {
+                    set_once(&mut swapped, as_bool(current.value)?)?
+                }
+                field::state_compare_and_swap_response::CURRENT_PRESENT => {
+                    set_once(&mut current_present, as_bool(current.value)?)?
+                }
+                field::state_compare_and_swap_response::CURRENT_VALUE => {
+                    set_once(&mut current_value, as_bytes(current.value)?)?
+                }
+                _ => {}
+            }
+        }
+        Ok(Self {
+            swapped: swapped.unwrap_or(false),
+            current_present: current_present.unwrap_or(false),
+            current_value: current_value.unwrap_or(&[]),
+        })
+    }
+}
+
 pub fn encode_evaluate_success<'a>(
     output: &'a mut [u8],
     action: PolicyAction,

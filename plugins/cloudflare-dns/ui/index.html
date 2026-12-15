@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Cloudflare 域名 Token 映射</title>
+  <title>多 DNS 凭证中心 · Multi-DNS</title>
   <script src="ui-kit.js"></script>
   <link rel="stylesheet" href="ui-kit.css">
   <link rel="stylesheet" href="style.css">
@@ -12,9 +12,9 @@
   <main class="ui-page ui-page--wide">
     <header class="ui-page-head">
       <div class="ui-page-head__copy">
-        <p class="ui-eyebrow">Cloudflare DNS</p>
-        <h1 class="ui-title">域名 Token 映射</h1>
-        <p class="ui-lede">按域名后缀绑定一家 DNS 服务商，查询时取最长匹配。凭证只在提交时发送，保存后不会回显。</p>
+        <p class="ui-eyebrow">多 DNS 凭证中心 · Multi-DNS</p>
+        <h1 class="ui-title">域名凭证映射</h1>
+        <p class="ui-lede">按域名后缀绑定 DNS 服务商（Cloudflare、国内与海外主流 DNS、通用 Webhook），查询时取最长匹配。凭证只在提交时写入 Vault，保存后不会回显。</p>
       </div>
       <div class="ui-page-actions">
         <button type="button" class="ui-btn" id="mapping-add" data-open-create hidden>新增映射</button>
@@ -47,7 +47,7 @@
 
     <section class="ui-denied" id="mapping-denied" role="alert" hidden>
       <h2 class="ui-empty__title">无权访问</h2>
-      <p class="ui-denied__desc">无权访问 Cloudflare 域名 Token 映射，请求已被明确拒绝。</p>
+      <p class="ui-denied__desc">无权访问多 DNS 凭证映射，请求已被明确拒绝。</p>
     </section>
 
     <div id="mapping-workspace" hidden>
@@ -135,6 +135,11 @@
               <option value="dnspod-cn">DNSPod .cn</option>
               <option value="dnspod-com">DNSPod .com</option>
               <option value="tencent-dns">腾讯云 DNS</option>
+              <option value="route53">AWS Route 53</option>
+              <option value="digitalocean">DigitalOcean DNS</option>
+              <option value="hetzner">Hetzner DNS</option>
+              <option value="porkbun">Porkbun DNS</option>
+              <option value="webhook">通用 Webhook (HTTPS)</option>
             </select>
           </label>
           <label class="ui-field" data-credential="access_key_id" hidden>
@@ -144,6 +149,14 @@
           <label class="ui-field" data-credential="access_key_secret" hidden>
             <span class="ui-label">AccessKey Secret</span>
             <input class="ui-input" name="access_key_secret" type="password" autocomplete="new-password">
+          </label>
+          <label class="ui-field" data-credential="secret_access_key" hidden>
+            <span class="ui-label">Secret Access Key</span>
+            <input class="ui-input" name="secret_access_key" type="password" autocomplete="new-password">
+          </label>
+          <label class="ui-field" data-credential="hosted_zone_id" data-optional="true" hidden>
+            <span class="ui-label">Hosted Zone ID（可选）</span>
+            <input class="ui-input" name="hosted_zone_id" autocomplete="off" spellcheck="false" placeholder="留空按域名自动查找">
           </label>
           <label class="ui-field" data-credential="token_id" hidden>
             <span class="ui-label">Token ID</span>
@@ -156,6 +169,22 @@
           <label class="ui-field" data-credential="secret_key" hidden>
             <span class="ui-label">SecretKey</span>
             <input class="ui-input" name="secret_key" type="password" autocomplete="new-password">
+          </label>
+          <label class="ui-field" data-credential="api_key" hidden>
+            <span class="ui-label">API Key</span>
+            <input class="ui-input" name="api_key" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="ui-field" data-credential="secret_api_key" hidden>
+            <span class="ui-label">Secret API Key</span>
+            <input class="ui-input" name="secret_api_key" type="password" autocomplete="new-password">
+          </label>
+          <label class="ui-field ui-field--full" data-credential="webhook_url" hidden>
+            <span class="ui-label">Webhook HTTPS URL</span>
+            <input class="ui-input" name="webhook_url" type="url" autocomplete="off" spellcheck="false" placeholder="https://dns-hook.example.com/records">
+          </label>
+          <label class="ui-field ui-field--full" data-credential="webhook_secret" data-optional="true" hidden>
+            <span class="ui-label">Webhook Secret（可选）</span>
+            <input class="ui-input" name="webhook_secret" type="password" autocomplete="new-password" placeholder="用于 Bearer 与 HMAC-SHA256 签名">
           </label>
           <label class="ui-field ui-field--full" data-credential="token">
             <span class="ui-label">Cloudflare DNS Token</span>

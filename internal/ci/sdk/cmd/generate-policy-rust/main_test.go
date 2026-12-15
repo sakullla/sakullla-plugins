@@ -16,7 +16,13 @@ func TestGeneratedOptionalPolicyImportsCoverCanonicalDescriptor(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(generated)
-	for _, symbol := range []string{pluginsdk.PolicyHostReadTrustedSource, pluginsdk.PolicyHostDatasetQuery, pluginsdk.PolicyHostDatasetResolve} {
+	for _, symbol := range []string{
+		pluginsdk.PolicyHostReadTrustedSource,
+		pluginsdk.PolicyHostDatasetQuery,
+		pluginsdk.PolicyHostDatasetResolve,
+		pluginsdk.PolicyHostMonotonicNow,
+		pluginsdk.PolicyHostStateCAS,
+	} {
 		if strings.Count(text, `"`+symbol+`"`) != 1 || strings.Count(text, "fn "+symbol+"(") != 1 {
 			t.Fatalf("optional Host import %q is not generated as one constant and one extern", symbol)
 		}
@@ -26,16 +32,20 @@ func TestGeneratedOptionalPolicyImportsCoverCanonicalDescriptor(t *testing.T) {
 		message string
 		fields  map[string]string
 	}{
-		"read_trusted_source_request": {"ReadTrustedSourceRequest", map[string]string{}},
-		"trusted_source":              {"TrustedSource", map[string]string{"INSTANCE_ID": "instance_id", "GENERATION": "generation", "ENTRY_ID": "entry_id", "PEER_ADDRESS": "peer_address", "SOURCE_ADDRESS": "source_address", "AUTHORITY": "authority"}},
-		"trusted_source_response":     {"TrustedSourceResponse", map[string]string{"SOURCE": "source", "ERROR": "error"}},
-		"dataset_reference":           {"DatasetReference", map[string]string{"HANDLE": "handle", "INSTANCE_ID": "instance_id", "GENERATION": "generation", "SOURCE_ID": "source_id", "VERSION_DIGEST": "version_digest"}},
-		"dataset_resolve_request":     {"DatasetResolveRequest", map[string]string{"SOURCE_ID": "source_id", "MAX_DURATION_MICROS": "max_duration_micros", "MAX_RESPONSE_BYTES": "max_response_bytes"}},
-		"dataset_resolve_response":    {"DatasetResolveResponse", map[string]string{"REFERENCE": "reference", "ERROR": "error"}},
-		"dataset_classification":      {"DatasetClassification", map[string]string{"NAME": "name", "KIND": "kind"}},
-		"dataset_query_request":       {"DatasetQueryRequest", map[string]string{"REFERENCE": "reference", "CLASSIFICATIONS": "classifications", "MAX_DURATION_MICROS": "max_duration_micros", "MAX_RESPONSE_BYTES": "max_response_bytes"}},
-		"dataset_match":               {"DatasetMatch", map[string]string{"INDEX": "index", "MATCHED": "matched", "COVERAGE": "coverage"}},
-		"dataset_query_response":      {"DatasetQueryResponse", map[string]string{"REFERENCE": "reference", "STATUS": "status", "MATCHES": "matches"}},
+		"read_trusted_source_request":     {"ReadTrustedSourceRequest", map[string]string{}},
+		"trusted_source":                  {"TrustedSource", map[string]string{"INSTANCE_ID": "instance_id", "GENERATION": "generation", "ENTRY_ID": "entry_id", "PEER_ADDRESS": "peer_address", "SOURCE_ADDRESS": "source_address", "AUTHORITY": "authority"}},
+		"trusted_source_response":         {"TrustedSourceResponse", map[string]string{"SOURCE": "source", "ERROR": "error"}},
+		"dataset_reference":               {"DatasetReference", map[string]string{"HANDLE": "handle", "INSTANCE_ID": "instance_id", "GENERATION": "generation", "SOURCE_ID": "source_id", "VERSION_DIGEST": "version_digest"}},
+		"dataset_resolve_request":         {"DatasetResolveRequest", map[string]string{"SOURCE_ID": "source_id", "MAX_DURATION_MICROS": "max_duration_micros", "MAX_RESPONSE_BYTES": "max_response_bytes"}},
+		"dataset_resolve_response":        {"DatasetResolveResponse", map[string]string{"REFERENCE": "reference", "ERROR": "error"}},
+		"dataset_classification":          {"DatasetClassification", map[string]string{"NAME": "name", "KIND": "kind"}},
+		"dataset_query_request":           {"DatasetQueryRequest", map[string]string{"REFERENCE": "reference", "CLASSIFICATIONS": "classifications", "MAX_DURATION_MICROS": "max_duration_micros", "MAX_RESPONSE_BYTES": "max_response_bytes"}},
+		"dataset_match":                   {"DatasetMatch", map[string]string{"INDEX": "index", "MATCHED": "matched", "COVERAGE": "coverage"}},
+		"dataset_query_response":          {"DatasetQueryResponse", map[string]string{"REFERENCE": "reference", "STATUS": "status", "MATCHES": "matches"}},
+		"monotonic_now_request":           {"MonotonicNowRequest", map[string]string{}},
+		"monotonic_now_response":          {"MonotonicNowResponse", map[string]string{"NANOSECONDS": "nanoseconds"}},
+		"state_compare_and_swap_request":  {"StateCompareAndSwapRequest", map[string]string{"KEY": "key", "EXPECTED_PRESENT": "expected_present", "EXPECTED_VALUE": "expected_value", "NEW_VALUE": "new_value", "TTL_MS": "ttl_ms"}},
+		"state_compare_and_swap_response": {"StateCompareAndSwapResponse", map[string]string{"SWAPPED": "swapped", "CURRENT_PRESENT": "current_present", "CURRENT_VALUE": "current_value"}},
 	}
 	for module, projection := range modules {
 		message, err := protoschema.Message(protoreflect.FullName("nre.plugin.policy.v1." + projection.message))

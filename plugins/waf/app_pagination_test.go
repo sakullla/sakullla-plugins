@@ -66,3 +66,27 @@ func TestManagementEventsPageOnlyExistingSourceRecords(t *testing.T) {
 		t.Fatal("unavailable source must not be projected as a healthy empty history")
 	}
 }
+
+func TestManagementEventsFilterByPathAndTimeRange(t *testing.T) {
+	t.Parallel()
+	catalog := newMemoryCatalog()
+	catalog.events = []SecurityEvent{
+		{Site: "app.example.com", Path: "/api/v1/login", RuleID: "managed-sqli-union", Disposition: ModeDeny, Reason: "rule_matched", CreatedAt: "2026-10-17T08:00:00Z"},
+		{Site: "app.example.com", Path: "/admin/export", RuleID: "managed-xss-script", Disposition: ModeObserve, Reason: "rule_matched", CreatedAt: "2026-10-17T10:00:00Z"},
+		{Site: "app.example.com", Path: "/api/v1/items", RuleID: "managed-sqli-union", Disposition: ModeDeny, Reason: "rule_matched", CreatedAt: "2026-10-17T12:00:00Z"},
+	}
+	controller := newUIController(t, uiControllerOptions{catalog: catalog, events: catalog})
+
+	rec := httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/state?agent_id=agent-1&page_size=10&event_path=/api/v1/&event_since=2026-10-17T09:00:00Z&event_until=2026-10-17T13:00:00Z", ""))
+	payload := decodeWAFState(t, rec.Body.Bytes())
+	if rec.Code != http.StatusOK || len(payload.Events) != 1 || payload.Events[0].Path != "/api/v1/items" || payload.Events[0].CreatedAt != "2026-10-17T12:00:00Z" {
+		t.Fatalf("filtered events = %+v (status %d)", payload.Events, rec.Code)
+	}
+
+	bad := httptest.NewRecorder()
+	controller.ServeHTTP(bad, uiRequest(http.MethodGet, "/api/state?agent_id=agent-1&page_size=10&event_since=not-a-timestamp", ""))
+	if bad.Code != http.StatusBadRequest {
+		t.Fatalf("invalid event_since status = %d, want 400", bad.Code)
+	}
+}

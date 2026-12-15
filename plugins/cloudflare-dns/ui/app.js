@@ -6,6 +6,11 @@ const providerNames = {
   "dnspod-cn": "DNSPod .cn",
   "dnspod-com": "DNSPod .com",
   "tencent-dns": "腾讯云 DNS",
+  route53: "AWS Route 53",
+  digitalocean: "DigitalOcean DNS",
+  hetzner: "Hetzner DNS",
+  porkbun: "Porkbun DNS",
+  webhook: "通用 Webhook (HTTPS)",
 };
 
 const credentialFields = {
@@ -14,24 +19,46 @@ const credentialFields = {
   "dnspod-cn": ["token_id", "token"],
   "dnspod-com": ["token_id", "token"],
   "tencent-dns": ["secret_id", "secret_key"],
+  route53: ["access_key_id", "secret_access_key", "hosted_zone_id"],
+  digitalocean: ["token"],
+  hetzner: ["token"],
+  porkbun: ["api_key", "secret_api_key"],
+  webhook: ["webhook_url", "webhook_secret"],
 };
+
+const optionalFields = new Set(["hosted_zone_id", "webhook_secret"]);
 
 const credentialLabels = {
   access_key_id: "AccessKey ID",
   access_key_secret: "AccessKey Secret",
+  secret_access_key: "Secret Access Key",
+  hosted_zone_id: "Hosted Zone ID（可选）",
   token_id: "Token ID",
   token: "Token",
   secret_id: "SecretId",
   secret_key: "SecretKey",
+  api_key: "API Key",
+  secret_api_key: "Secret API Key",
+  webhook_url: "Webhook HTTPS URL",
+  webhook_secret: "Webhook Secret（可选）",
 };
 
 const tokenLabels = {
   cloudflare: "Cloudflare DNS Token",
   "dnspod-cn": "Token",
   "dnspod-com": "Token",
+  digitalocean: "DigitalOcean API Token",
+  hetzner: "Hetzner DNS API Token",
 };
 
-const textFields = new Set(["access_key_id", "token_id", "secret_id"]);
+const textFields = new Set([
+  "access_key_id",
+  "hosted_zone_id",
+  "token_id",
+  "secret_id",
+  "api_key",
+  "webhook_url",
+]);
 
 const MAX_SECRET_BYTES = 4096;
 
@@ -263,7 +290,7 @@ const serverFieldError = (form, error, credentialNames) => {
   for (const name of credentialNames || []) {
     const input = form.elements.namedItem(name);
     if (!input) continue;
-    if (!String(input.value || "")) return { name, message: `请填写${credentialLabels[name] || "凭证"}。` };
+    if (!optionalFields.has(name) && !String(input.value || "")) return { name, message: `请填写${credentialLabels[name] || "凭证"}。` };
     if (credentialBytes(input.value) > MAX_SECRET_BYTES) return { name, message: `${credentialLabels[name] || "凭证"}过长，请确认后重试。` };
   }
   return null;
@@ -308,10 +335,11 @@ const syncCredentialFields = (form) => {
   form.querySelectorAll("[data-credential]").forEach((field) => {
     const name = field.getAttribute("data-credential");
     const enabled = active.has(name);
+    const optional = optionalFields.has(name) || field.getAttribute("data-optional") === "true";
     field.hidden = !enabled;
     field.querySelectorAll("input").forEach((input) => {
       input.disabled = !enabled;
-      input.required = enabled;
+      input.required = enabled && !optional;
     });
     if (name === "token") {
       const label = field.querySelector(".ui-label");
@@ -329,10 +357,10 @@ const credentialField = (name, provider) => {
   const input = document.createElement("input");
   input.className = "ui-input";
   input.name = name;
-  input.type = textFields.has(name) ? "text" : "password";
+  input.type = name === "webhook_url" ? "url" : textFields.has(name) ? "text" : "password";
   input.autocomplete = textFields.has(name) ? "off" : "new-password";
   input.spellcheck = false;
-  input.required = true;
+  input.required = !optionalFields.has(name);
   field.append(label, input);
   return field;
 };

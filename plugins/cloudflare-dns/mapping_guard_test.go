@@ -36,12 +36,15 @@ func TestReserveMappingRejectsUnliveAndNil(t *testing.T) {
 
 func TestDomesticProviderGuard(t *testing.T) {
 	t.Parallel()
-	if isDomesticProvider("") || isDomesticProvider(ProviderCloudflare) || isDomesticProvider("route53") {
-		t.Fatal("non-domestic provider was accepted")
+	if isDomesticProvider("") || isDomesticProvider(ProviderCloudflare) || isDomesticProvider("unknown-dns") {
+		t.Fatal("non-plugin-managed provider was accepted")
 	}
-	for _, provider := range []string{ProviderAliyun, ProviderDNSPodCN, ProviderDNSPodCOM, ProviderTencentDNS} {
+	for _, provider := range []string{
+		ProviderAliyun, ProviderDNSPodCN, ProviderDNSPodCOM, ProviderTencentDNS,
+		ProviderRoute53, ProviderDigitalOcean, ProviderHetzner, ProviderPorkbun, ProviderWebhook,
+	} {
 		if !isDomesticProvider(provider) {
-			t.Fatalf("%s was not domestic", provider)
+			t.Fatalf("%s was not accepted as plugin-managed provider", provider)
 		}
 	}
 }
