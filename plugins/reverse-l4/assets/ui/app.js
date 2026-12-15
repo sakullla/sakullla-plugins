@@ -1,3 +1,92 @@
+const i18n = window.NREUI && window.NREUI.i18n;
+const isEn = () => Boolean(i18n && typeof i18n.isEn === "function" && i18n.isEn());
+const pick = (zh, en) => (isEn() ? en : zh);
+if (i18n && typeof i18n.register === "function") {
+  i18n.register({
+    page_title: ["四层反向穿透", "L4 Reverse Tunnel"],
+    eyebrow: ["网络 / 四层反向穿透", "Network / L4 Reverse Tunnel"],
+    hero_title: ["反向穿透映射", "Reverse Tunnel Mappings"],
+    hero_lede: [
+      "公网客户端连接入口节点的公开端口，出口节点主动建立反向通道，再访问它能到达的内网服务。回程沿同一条链路返回。",
+      "Public clients connect to a listen port on the entry node; the exit node dials a reverse channel and reaches the private service. Return traffic follows the same path."
+    ],
+    create_mapping: ["新建映射", "New Mapping"],
+    help_summary: ["入口、反向通道和出口是怎么走通的？", "How do entry, reverse channel, and exit connect?"],
+    route_guide_title: ["流量关系说明", "Traffic flow guide"],
+    guide_1_title: ["公网客户端连接入口", "Clients connect to entry"],
+    guide_1_desc: ["连的是入口节点上的监听端口，不是出口，也不是面板", "Connects to the listen port on the entry node—not the exit or panel"],
+    guide_2_title: ["反向通道送到出口", "Reverse channel to exit"],
+    guide_2_desc: ["出口主动建链。无中继则直连入口；有中继则按添加顺序从入口走到出口", "Exit initiates the tunnel—direct to entry, or through relay hops in listed order"],
+    guide_3_title: ["出口连接内网服务", "Exit reaches internal service"],
+    guide_3_desc: ["由出口节点访问这个地址；不是入口去连", "Dialed from the exit node, not the entry node"],
+    guide_flow_label: ["转发顺序：", "Forwarding order: "],
+    guide_flow_desc: ["客户端 → 入口 → 第 1 跳中继 → 第 2 跳中继 → … → 出口 → 内网服务。不添加中继时，入口与出口直连。", "Client → Entry → Hop 1 → Hop 2 → ... → Exit → Private service. Without relays, entry connects directly to exit."],
+    guide_relay_label: ["中继顺序：", "Relay order: "],
+    guide_relay_desc: ["从上到下就是实际转发顺序：入口 → 第 1 跳 → 第 2 跳 → … → 出口。选项末尾的数字是监听器 ID，不是跳号。", "Top-to-bottom matches actual forwarding order: Entry → Hop 1 → Hop 2 → ... → Exit. Trailing numbers are listener IDs, not hop numbers."],
+    guide_addr_label: ["地址归属：", "Address scope: "],
+    loading: ["正在加载映射…", "Loading mappings..."],
+    unavailable_title: ["暂时无法管理反向穿透映射", "Reverse tunnel management unavailable"],
+    unavailable_desc: ["页面已打开，但还不能读取映射列表。刷新页面，或确认宿主反向通道已就绪。", "The page loaded, but mappings could not be fetched. Refresh or verify the host reverse channel is ready."],
+    denied_title: ["无权管理反向穿透映射", "Access denied"],
+    denied_desc: ["当前操作人没有读取或改动反向穿透映射的权限。请联系管理员授予对应权限。", "Your account does not have permission to view or modify reverse tunnel mappings."],
+    mappings_heading: ["映射", "Mappings"],
+    mappings_desc: ["每条映射把入口端口经反向通道接到出口侧的内网服务。", "Each mapping routes a public entry port over a reverse channel to a private service on the exit side."],
+    engine_status: ["通道状态由宿主反向通道实时投影。", "Channel states are projected live from the host reverse channel."],
+    empty_title: ["还没有映射", "No mappings yet"],
+    empty_desc: ["新建第一条映射，把入口端口经反向通道接到出口侧的内网服务。", "Create your first mapping to route a public entry port to a private service via reverse tunnel."],
+    form_desc_create: ["按公网入口、反向通道、出口内网服务三步填写。", "Complete the 3 steps: Public Entry, Reverse Channel, and Private Service."],
+    close: ["关闭", "Close"],
+    wizard_steps_aria: ["新建映射步骤", "Mapping wizard steps"],
+    step_1_title: ["公网入口", "Public Entry"],
+    step_1_short: ["客户端连接的入口端口", "Public listen port for clients"],
+    step_2_title: ["反向通道", "Reverse Channel"],
+    step_2_short: ["出口主动建链，可选中继", "Exit dials tunnel, optional relays"],
+    step_3_title: ["出口内网服务", "Exit Private Service"],
+    step_3_short: ["由出口访问的内网地址", "Target address reached by exit"],
+    step_1_hint: ["客户端连接这里；监听端口属于入口节点", "Clients connect here; the listen port belongs to the entry node"],
+    field_name: ["名称", "Name"],
+    optional: ["可选", "Optional"],
+    field_name_ph: ["内网 Web", "Internal Web"],
+    field_protocol: ["协议", "Protocol"],
+    entry_agent: ["入口节点", "Entry Node"],
+    loading_agents: ["正在加载节点…", "Loading nodes..."],
+    listen_host: ["监听地址", "Listen Host"],
+    listen_port: ["公开监听端口", "Public Listen Port"],
+    listen_host_hint: ["默认 0.0.0.0，监听所有 IPv4 网卡；可填写指定本机地址，或 :: 监听 IPv6。", "Default 0.0.0.0 listens on all IPv4 interfaces; specify a local IP or :: for IPv6."],
+    step_2_hint: ["出口节点主动建链；有中继时按下方列表从入口侧依次走到出口侧", "Exit initiates the tunnel; relays are traversed top-to-bottom from entry to exit"],
+    exit_agent: ["出口节点", "Exit Node"],
+    relay_chain: ["中继链路（可选）", "Relay Chain (Optional)"],
+    add_hop: ["添加一跳", "Add Hop"],
+    relay_help: ["从上到下就是实际转发顺序：入口 → 第 1 跳 → 第 2 跳 → … → 出口。不添加则出口直连入口。", "Top-to-bottom matches actual forwarding order: Entry → Hop 1 → Hop 2 → ... → Exit. Leave empty for direct connection."],
+    step_3_heading: ["出口侧内网服务", "Private Service on Exit Side"],
+    step_3_hint: ["由出口节点访问这个地址；127.0.0.1 表示出口节点本机", "Dialed by the exit node; 127.0.0.1 refers to the exit node itself"],
+    backend_host: ["内网服务地址", "Backend Host"],
+    backend_port: ["内网服务端口", "Backend Port"],
+    backend_help: ["出口与入口节点不能相同。回程沿同一条链路原路返回。", "Entry and exit nodes must be different. Return traffic follows the same path."],
+    cancel: ["取消", "Cancel"],
+    back: ["上一步", "Back"],
+    next: ["下一步", "Next"],
+    create: ["创建", "Create"],
+    confirm_action: ["确认操作", "Confirm Action"],
+    delete_mapping: ["删除映射", "Delete Mapping"],
+    confirm_delete: ["确认删除", "Confirm Delete"]
+  });
+}
+
+const syncAddrNote = () => {
+  const note = document.querySelector("[data-i18n-addr-note]");
+  if (!note) return;
+  const strong = document.createElement("strong");
+  strong.textContent = pick("地址归属：", "Address scope: ");
+  const code = document.createElement("code");
+  code.textContent = "127.0.0.1";
+  const tail = document.createTextNode(pick(
+    " 表示出口节点自身，不是入口节点，也不是管理面板所在机器。",
+    " refers to the exit node itself—not the entry node or the control plane."
+  ));
+  note.replaceChildren(strong, code, tail);
+};
+
 const statusNode = document.querySelector("#map-status");
 const toastStack = document.querySelector("#map-toasts");
 const loadingNode = document.querySelector("#map-loading");
@@ -62,6 +151,7 @@ let catalogRequest = null;
 let openFormRequest = null;
 let agentsCache = [];
 let listenersCache = [];
+let mappingsCache = [];
 let pendingConfirm = null;
 let canWrite = true;
 let formBaseline = null;
@@ -100,7 +190,7 @@ const pushToast = (message, isError) => {
     const close = document.createElement("button");
     close.type = "button";
     close.className = "ui-btn ui-btn--icon ui-btn--ghost ui-btn--sm";
-    close.setAttribute("aria-label", "关闭提示");
+    close.setAttribute("aria-label", pick("关闭提示", "Dismiss notification"));
     close.textContent = "×";
     close.addEventListener("click", () => toast.remove());
     toast.append(close);
@@ -161,24 +251,24 @@ const requestJSON = async (path, options = {}) => {
     });
   } catch (cause) {
     console.error("[reverse-l4] request failed", path, cause);
-    throw Object.assign(new Error("网络连接失败"), { network: true, status: 0, cause });
+    throw Object.assign(new Error(pick("网络连接失败", "Network connection failed")), { network: true, status: 0, cause });
   }
   const payload = await response.json().catch(() => ({}));
   if (response.status === 401 || response.status === 403) {
     throw Object.assign(
-      new Error((payload && (payload.error || payload.message)) || "无权管理反向穿透映射。"),
+      new Error((payload && (payload.error || payload.message)) || pick("无权管理反向穿透映射。", "Permission denied for reverse tunnel mappings.")),
       { denied: true, unauthorized: response.status === 401, status: response.status },
     );
   }
   if (!response.ok) {
     console.error("[reverse-l4] request rejected", path, response.status, payload);
     throw Object.assign(
-      new Error((payload && (payload.error || payload.message)) || "请求失败"),
+      new Error((payload && (payload.error || payload.message)) || pick("请求失败", "Request failed")),
       { status: response.status, unavailable: response.status >= 500 },
     );
   }
   if (!payload || typeof payload !== "object") {
-    throw Object.assign(new Error("响应不是有效的 JSON。"), { status: response.status });
+    throw Object.assign(new Error(pick("响应不是有效的 JSON。", "Response is not valid JSON.")), { status: response.status });
   }
   return payload;
 };
@@ -196,16 +286,16 @@ const pluginJSON = (path, options = {}) => {
 const chineseText = (value) => /[\u4e00-\u9fff]/.test(String(value || ""));
 
 const invalidMappingCopy = (raw) => {
-  if (/entry and exit agents must differ/i.test(raw)) return "入口与出口节点不能相同。请重新选择出口节点。";
-  if (/listen port/i.test(raw)) return "监听端口无效。请填写 1–65535 之间的整数。";
-  if (/backend port/i.test(raw)) return "内网服务端口无效。请填写 1–65535 之间的整数。";
-  if (/backend host/i.test(raw)) return "内网服务地址格式不正确。请填写主机名或 IP，不要包含协议、路径或空格。";
-  if (/listen host/i.test(raw)) return "监听地址格式不正确。请填写本机地址，或保留默认的 0.0.0.0。";
-  if (/protocol/i.test(raw)) return "协议只支持 TCP 或 UDP。请重新选择协议。";
-  if (/relay chain hop/i.test(raw)) return "中继链路中有无效监听器。请重新选择每一跳。";
-  if (/relay chain exceeds/i.test(raw)) return "中继跳数超过上限。请减少中继后再试。";
-  if (/name/i.test(raw)) return "名称不符合要求。请精简到 128 个字符以内。";
-  if (/\bid\b/i.test(raw)) return "映射 ID 无效。请刷新列表后重试。";
+  if (/entry and exit agents must differ/i.test(raw)) return pick("入口与出口节点不能相同。请重新选择出口节点。", "Entry and exit nodes must be different. Please select another exit node.");
+  if (/listen port/i.test(raw)) return pick("监听端口无效。请填写 1–65535 之间的整数。", "Invalid listen port. Enter an integer between 1 and 65535.");
+  if (/backend port/i.test(raw)) return pick("内网服务端口无效。请填写 1–65535 之间的整数。", "Invalid backend port. Enter an integer between 1 and 65535.");
+  if (/backend host/i.test(raw)) return pick("内网服务地址格式不正确。请填写主机名或 IP，不要包含协议、路径或空格。", "Invalid backend host. Enter a hostname or IP without scheme, path, or spaces.");
+  if (/listen host/i.test(raw)) return pick("监听地址格式不正确。请填写本机地址，或保留默认的 0.0.0.0。", "Invalid listen host. Enter a local IP or keep the default 0.0.0.0.");
+  if (/protocol/i.test(raw)) return pick("协议只支持 TCP 或 UDP。请重新选择协议。", "Only TCP or UDP protocols are supported.");
+  if (/relay chain hop/i.test(raw)) return pick("中继链路中有无效监听器。请重新选择每一跳。", "Relay chain contains an invalid listener. Please reselect each hop.");
+  if (/relay chain exceeds/i.test(raw)) return pick("中继跳数超过上限。请减少中继后再试。", "Relay chain exceeds the maximum hop limit.");
+  if (/name/i.test(raw)) return pick("名称不符合要求。请精简到 128 个字符以内。", "Invalid name. Keep it within 128 characters.");
+  if (/\bid\b/i.test(raw)) return pick("映射 ID 无效。请刷新列表后重试。", "Invalid mapping ID. Refresh the list and try again.");
   return "";
 };
 
@@ -214,8 +304,8 @@ const errorCopy = (error) => {
   const raw = String((error && error.message) || "");
   if (error && error.denied) {
     return error.unauthorized || status === 401
-      ? "登录状态已失效。请重新登录宿主，然后刷新页面重试。"
-      : "当前账号没有反向穿透映射的管理权限。请联系管理员授予权限后刷新页面。";
+      ? pick("登录状态已失效。请重新登录宿主，然后刷新页面重试。", "Session expired. Please sign in to the host panel again and refresh.")
+      : pick("当前账号没有反向穿透映射的管理权限。请联系管理员授予权限后刷新页面。", "Your account lacks permission to manage reverse tunnel mappings.");
   }
   // Only a rejected fetch or an explicitly network-tagged failure is a network
   // problem. A plain Error without a status is a local data-shape failure and
@@ -224,63 +314,62 @@ const errorCopy = (error) => {
     (error && (error.network === true || error.name === "TypeError")) ||
     /Failed to fetch|NetworkError|Load failed|network error/i.test(raw)
   ) {
-    return "网络连接失败。请检查网络或宿主连接，然后重试。";
+    return pick("网络连接失败。请检查网络或宿主连接，然后重试。", "Network connection failed. Check connectivity to the host and try again.");
   }
   if (status >= 500) {
     if (/state store is unavailable/i.test(raw)) {
-      return "映射状态存储暂时不可用。请稍后重试；若持续失败，请联系管理员。";
+      return pick("映射状态存储暂时不可用。请稍后重试；若持续失败，请联系管理员。", "Mapping state store is temporarily unavailable. Please try again later.");
     }
     if (/host runtime|channel session|l4 rule|reverse channel/i.test(raw)) {
-      return "宿主反向通道暂时不可用。请稍后重试，或确认宿主反向通道已就绪。";
+      return pick("宿主反向通道暂时不可用。请稍后重试，或确认宿主反向通道已就绪。", "Host reverse channel is temporarily unavailable. Verify it is ready and retry.");
     }
-    return chineseText(raw)
-      ? `${raw}请稍后重试；若持续失败，请联系管理员。`
-      : "服务暂时不可用。请稍后重试；若持续失败，请联系管理员。";
+    return isEn()
+      ? (raw && !chineseText(raw) ? `${raw}. Please try again later.` : "Service temporarily unavailable. Please try again later.")
+      : (chineseText(raw) ? `${raw}请稍后重试；若持续失败，请联系管理员。` : "服务暂时不可用。请稍后重试；若持续失败，请联系管理员。");
   }
   if (status === 400) {
-    return invalidMappingCopy(raw) || (chineseText(raw)
-      ? raw
-      : "映射配置不完整或格式不正确。请检查入口、出口、端口和内网服务地址后重试。");
+    return invalidMappingCopy(raw) || (isEn()
+      ? (raw && !chineseText(raw) ? raw : "Incomplete or invalid mapping configuration. Check entry, exit, ports, and backend host.")
+      : (chineseText(raw) ? raw : "映射配置不完整或格式不正确。请检查入口、出口、端口和内网服务地址后重试。"));
   }
-  if (status === 404) return "该映射不存在或已被删除。请刷新列表后重试。";
-  if (status === 409) return "已存在相同 ID 的映射。请刷新列表后重试。";
+  if (status === 404) return pick("该映射不存在或已被删除。请刷新列表后重试。", "Mapping not found or already deleted. Refresh and retry.");
+  if (status === 409) return pick("已存在相同 ID 的映射。请刷新列表后重试。", "A mapping with this ID already exists. Refresh and retry.");
   if (!status && chineseText(raw)) {
-    // Data-shape failures carry their own Chinese reason; keep it and add a
-    // generic retry hint instead of the network copy above.
-    return `${raw}请刷新页面后重试；若持续失败，请联系管理员。`;
+    return pick(`${raw}请刷新页面后重试；若持续失败，请联系管理员。`, "Data format error. Refresh the page and try again.");
   }
-  return chineseText(raw) ? raw : "请求未完成。请刷新页面后重试；若持续失败，请联系管理员。";
+  return isEn()
+    ? (raw && !chineseText(raw) ? raw : "Request did not complete. Refresh and try again.")
+    : (chineseText(raw) ? raw : "请求未完成。请刷新页面后重试；若持续失败，请联系管理员。");
 };
 
 // channelErrorCopy maps the bounded host reverse-channel diagnostics onto
-// Chinese reasons with a next step. Unknown English text falls back to a
-// generic explanation; the raw value stays in the card's title/data attribute.
+// localized reasons with a next step. The raw value stays in the card's title/data attribute.
 const channelErrorCopy = (raw) => {
   const text = String(raw || "").trim();
   if (!text) return "";
   if (/^timeout:/i.test(text) || /deadline exceeded/i.test(text)) {
-    return "查询反向通道状态超时。请稍后重试；若持续失败，请确认宿主反向通道可用。";
+    return pick("查询反向通道状态超时。请稍后重试；若持续失败，请确认宿主反向通道可用。", "Timed out querying reverse channel status. Please retry.");
   }
   if (/^cancel:/i.test(text) || /context canceled/i.test(text)) {
-    return "查询反向通道状态被中断。请稍后重试。";
+    return pick("查询反向通道状态被中断。请稍后重试。", "Reverse channel status query was interrupted. Please retry.");
   }
   if (/^host-error:/i.test(text) || /host runtime|channel status is unavailable/i.test(text)) {
-    return "宿主暂时无法返回反向通道状态。请确认宿主反向通道已就绪后重试。";
+    return pick("宿主暂时无法返回反向通道状态。请确认宿主反向通道已就绪后重试。", "Host cannot return reverse channel status right now. Verify it is ready and retry.");
   }
   if (/reverse channel is not established|reverse channel.*not established/i.test(text)) {
-    return "反向通道尚未建立。请确认入口和出口节点在线，然后重新启用映射。";
+    return pick("反向通道尚未建立。请确认入口和出口节点在线，然后重新启用映射。", "Reverse channel is not established. Confirm entry and exit nodes are online, then re-enable the mapping.");
   }
   if (/reverse channel session is gone|no session|session is gone/i.test(text)) {
-    return "反向通道会话已失效。请确认节点在线后重新启用映射。";
+    return pick("反向通道会话已失效。请确认节点在线后重新启用映射。", "Reverse channel session expired. Confirm nodes are online and re-enable the mapping.");
   }
   if (/dial refused|connection refused/i.test(text)) {
-    return "出口节点无法连接入口监听。请确认入口地址可达、监听端口未被防火墙拦截。";
+    return pick("出口节点无法连接入口监听。请确认入口地址可达、监听端口未被防火墙拦截。", "Exit node cannot reach the entry listener. Check reachability and firewall rules.");
   }
   if (/offline|unreachable/i.test(text)) {
-    return "出口节点目前不可达。请确认节点已启动并联网后重试。";
+    return pick("出口节点目前不可达。请确认节点已启动并联网后重试。", "Exit node is currently unreachable. Confirm the node is running and connected.");
   }
-  if (chineseText(text)) return text;
-  return "反向通道状态异常。请确认出口节点在线后重试；若持续失败，请联系管理员。";
+  if (chineseText(text) && !isEn()) return text;
+  return pick("反向通道状态异常。请确认出口节点在线后重试；若持续失败，请联系管理员。", "Reverse channel error. Confirm the exit node is online and retry.");
 };
 
 const parseAgentTime = (value) => {
@@ -294,10 +383,10 @@ const timeAgo = (value) => {
   const ts = parseAgentTime(value);
   if (!ts) return "";
   const delta = Date.now() - ts;
-  if (delta < 60 * 1000) return "刚刚";
-  if (delta < 60 * 60 * 1000) return `${Math.floor(delta / 60000)} 分钟前`;
-  if (delta < 24 * 60 * 60 * 1000) return `${Math.floor(delta / 3600000)} 小时前`;
-  return `${Math.floor(delta / 86400000)} 天前`;
+  if (delta < 60 * 1000) return pick("刚刚", "just now");
+  if (delta < 60 * 60 * 1000) return pick(`${Math.floor(delta / 60000)} 分钟前`, `${Math.floor(delta / 60000)}m ago`);
+  if (delta < 24 * 60 * 60 * 1000) return pick(`${Math.floor(delta / 3600000)} 小时前`, `${Math.floor(delta / 3600000)}h ago`);
+  return pick(`${Math.floor(delta / 86400000)} 天前`, `${Math.floor(delta / 86400000)}d ago`);
 };
 
 const getAgentStatus = (agent) => {
@@ -312,8 +401,12 @@ const getAgentStatus = (agent) => {
 const isAgentOnline = (agent) => getAgentStatus(agent) === "online";
 
 const STATUS_LABELS = { online: "在线", offline: "离线", failed: "连接失败", pending: "等待连接" };
+const STATUS_LABELS_EN = { online: "Online", offline: "Offline", failed: "Failed", pending: "Pending" };
 
-const statusLabel = (agent) => STATUS_LABELS[getAgentStatus(agent)] || "离线";
+const statusLabel = (agent) => {
+  const status = getAgentStatus(agent);
+  return isEn() ? (STATUS_LABELS_EN[status] || "Offline") : (STATUS_LABELS[status] || "离线");
+};
 
 const listenerID = (listener) => {
   const raw = listener && (listener.id ?? listener.listener_id);
@@ -329,7 +422,7 @@ const agentDisplayName = (agent) => {
 const agentIdentity = (id) => {
   const normalizedID = String(id || "").trim();
   const agent = agentsCache.find((candidate) => String(candidate && candidate.id || "") === normalizedID);
-  const displayName = agentDisplayName(agent) || normalizedID || "未知节点";
+  const displayName = agentDisplayName(agent) || normalizedID || pick("未知节点", "Unknown Node");
   return { displayName, id: normalizedID, resolved: Boolean(agent && displayName !== normalizedID) };
 };
 
@@ -343,7 +436,7 @@ const agentSearchText = (agent) => [
 
 const agentLabel = (agent) => {
   const label = agent.name && agent.name !== agent.id ? `${agent.name} · ${agent.id}` : (agent.name || agent.id);
-  return isAgentOnline(agent) ? label : `${label}（离线）`;
+  return isAgentOnline(agent) ? label : pick(`${label}（离线）`, `${label} (Offline)`);
 };
 
 const agentPickers = [];
@@ -357,11 +450,12 @@ const closeAllPickers = (except) => {
 
 const closeAllAgentPickers = (except) => closeAllPickers(except);
 
-const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
+const mountAgentSearchSelect = (root, hiddenInput, placeholderFn) => {
+  const getPlaceholder = () => (typeof placeholderFn === "function" ? placeholderFn() : placeholderFn);
   const picker = {
     root,
     hiddenInput,
-    placeholder,
+    placeholder: getPlaceholder(),
     open: false,
     disabled: false,
     statusFilter: "",
@@ -402,23 +496,24 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
   const searchInput = document.createElement("input");
   searchInput.type = "search";
   searchInput.className = "agent-search-select__search-input";
-  searchInput.placeholder = "搜索节点...";
-  searchInput.setAttribute("aria-label", "搜索节点");
+  searchInput.placeholder = pick("搜索节点...", "Search nodes...");
+  searchInput.setAttribute("aria-label", pick("搜索节点", "Search nodes"));
   searchInput.autocomplete = "off";
   searchShell.append(searchInput);
   searchWrap.append(searchShell);
 
   const filters = document.createElement("div");
   filters.className = "agent-search-select__filters";
-  const filterButtons = [
-    { value: "", text: "全部" },
-    { value: "online", text: "在线" },
-    { value: "offline", text: "离线" },
-  ].map((opt) => {
+  const filterSpecs = [
+    { value: "", zh: "全部", en: "All" },
+    { value: "online", zh: "在线", en: "Online" },
+    { value: "offline", zh: "离线", en: "Offline" },
+  ];
+  const filterButtons = filterSpecs.map((opt) => {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "agent-search-select__chip";
-    button.textContent = opt.text;
+    button.textContent = pick(opt.zh, opt.en);
     button.dataset.status = opt.value;
     button.addEventListener("click", () => {
       picker.statusFilter = opt.value;
@@ -433,15 +528,18 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
 
   const sortBar = document.createElement("div");
   sortBar.className = "agent-search-select__sort";
-  sortBar.append(document.createTextNode("排序:"));
-  const sortButtons = [
-    { value: "last_seen", text: "最近活跃" },
-    { value: "name", text: "名称" },
-  ].map((opt) => {
+  const sortLabel = document.createElement("span");
+  sortLabel.textContent = pick("排序:", "Sort:");
+  sortBar.append(sortLabel);
+  const sortSpecs = [
+    { value: "last_seen", zh: "最近活跃", en: "Last Seen" },
+    { value: "name", zh: "名称", en: "Name" },
+  ];
+  const sortButtons = sortSpecs.map((opt) => {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "agent-search-select__chip";
-    button.textContent = opt.text;
+    button.textContent = pick(opt.zh, opt.en);
     button.dataset.sort = opt.value;
     button.addEventListener("click", () => {
       picker.sortBy = opt.value;
@@ -457,6 +555,13 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
   const selectedAgent = () => agentsCache.find((agent) => agent && agent.id === picker.selected) || null;
 
   const syncTrigger = () => {
+    const currentPh = getPlaceholder();
+    picker.placeholder = currentPh;
+    searchInput.placeholder = pick("搜索节点...", "Search nodes...");
+    searchInput.setAttribute("aria-label", pick("搜索节点", "Search nodes"));
+    sortLabel.textContent = pick("排序:", "Sort:");
+    filterButtons.forEach((button, index) => { button.textContent = pick(filterSpecs[index].zh, filterSpecs[index].en); });
+    sortButtons.forEach((button, index) => { button.textContent = pick(sortSpecs[index].zh, sortSpecs[index].en); });
     hiddenInput.value = picker.selected;
     const agent = selectedAgent();
     statusDot.setAttribute("aria-hidden", "true");
@@ -466,18 +571,18 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
       statusDot.hidden = false;
       statusDot.className = `agent-search-select__status agent-search-select__status--${getAgentStatus(agent)}`;
       trigger.title = agentLabel(agent);
-      trigger.setAttribute("aria-label", `${placeholder}：${agentLabel(agent)}`);
+      trigger.setAttribute("aria-label", `${currentPh}${pick("：", ": ")}${agentLabel(agent)}`);
     } else if (picker.selected) {
       label.textContent = picker.selected;
       label.dataset.empty = "false";
       statusDot.hidden = true;
       trigger.title = picker.selected;
-      trigger.setAttribute("aria-label", `${placeholder}：${picker.selected}`);
+      trigger.setAttribute("aria-label", `${currentPh}${pick("：", ": ")}${picker.selected}`);
     } else {
-      label.textContent = placeholder;
+      label.textContent = currentPh;
       label.dataset.empty = "true";
       statusDot.hidden = true;
-      trigger.title = placeholder;
+      trigger.title = currentPh;
       trigger.removeAttribute("aria-label");
     }
   };
@@ -493,7 +598,7 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
     }
     result.sort((left, right) => {
       if (picker.sortBy === "name") {
-        return String(agentDisplayName(left)).localeCompare(String(agentDisplayName(right)), "zh");
+        return String(agentDisplayName(left)).localeCompare(String(agentDisplayName(right)), isEn() ? "en" : "zh");
       }
       return parseAgentTime(right.last_seen_at) - parseAgentTime(left.last_seen_at);
     });
@@ -512,7 +617,7 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
     if (!items.length) {
       const empty = document.createElement("div");
       empty.className = "agent-search-select__empty";
-      empty.textContent = agentsCache.length ? "没有匹配的节点" : "暂无可用节点";
+      empty.textContent = agentsCache.length ? pick("没有匹配的节点", "No matching nodes") : pick("暂无可用节点", "No nodes available");
       list.append(empty);
       return;
     }
@@ -534,9 +639,9 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
       meta.textContent = [statusLabel(agent), lastSeen].filter(Boolean).join(" · ");
       option.setAttribute(
         "aria-label",
-        [agentDisplayName(agent), statusLabel(agent), lastSeen ? `最近活跃 ${lastSeen}` : ""]
+        [agentDisplayName(agent), statusLabel(agent), lastSeen ? pick(`最近活跃 ${lastSeen}`, `Last seen ${lastSeen}`) : ""]
           .filter(Boolean)
-          .join("，"),
+          .join(pick("，", ", ")),
       );
       option.append(dot, name, meta);
       option.addEventListener("click", () => {
@@ -611,8 +716,8 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
   return picker;
 };
 
-const entryPicker = mountAgentSearchSelect(entryPickerRoot, entryInput, "选择入口节点");
-const exitPicker = mountAgentSearchSelect(exitPickerRoot, exitInput, "选择出口节点");
+const entryPicker = mountAgentSearchSelect(entryPickerRoot, entryInput, () => pick("选择入口节点", "Select entry node"));
+const exitPicker = mountAgentSearchSelect(exitPickerRoot, exitInput, () => pick("选择出口节点", "Select exit node"));
 if (entryPicker.root) agentPickers.push(entryPicker);
 if (exitPicker.root) agentPickers.push(exitPicker);
 
@@ -623,8 +728,8 @@ const fillAgentPickers = (entryID, exitID) => {
 const listenerLabel = (listener, id) => {
   const name = String((listener && listener.name) || "").trim();
   const agent = String((listener && (listener.agent_name || listener.agent_id || listener.agent)) || "").trim();
-  const disabled = listener && listener.enabled === false ? "（停用）" : "";
-  let label = `监听器 ${id}`;
+  const disabled = listener && listener.enabled === false ? pick("（停用）", " (Disabled)") : "";
+  let label = pick(`监听器 ${id}`, `Listener ${id}`);
   if (name && agent && name !== String(id) && agent !== name) label = `${name} · ${agent} · ${id}`;
   else if (name && name !== String(id)) label = `${name} · ${id}`;
   else if (agent && agent !== String(id)) label = `${agent} · ${id}`;
@@ -638,7 +743,7 @@ const listenerIdentity = (id) => {
   const agent = String((listener && (listener.agent_name || listener.agent_id || listener.agent)) || "").trim();
   const displayName = name && name !== String(normalizedID)
     ? name
-    : (agent && agent !== String(normalizedID) ? agent : `监听器 ${normalizedID}`);
+    : (agent && agent !== String(normalizedID) ? agent : pick(`监听器 ${normalizedID}`, `Listener ${normalizedID}`));
   const owner = name && agent && agent !== name ? agent : "";
   return { displayName, id: normalizedID, owner };
 };
@@ -667,11 +772,12 @@ const uniqueListeners = () => {
   return result;
 };
 
-const mountListenerSearchSelect = (root, hiddenInput, placeholder) => {
+const mountListenerSearchSelect = (root, hiddenInput, placeholderFn) => {
+  const getPlaceholder = () => (typeof placeholderFn === "function" ? placeholderFn() : placeholderFn);
   const picker = {
     root,
     hiddenInput,
-    placeholder,
+    placeholder: getPlaceholder(),
     open: false,
     disabled: false,
     enabledFilter: "",
@@ -712,23 +818,24 @@ const mountListenerSearchSelect = (root, hiddenInput, placeholder) => {
   const searchInput = document.createElement("input");
   searchInput.type = "search";
   searchInput.className = "agent-search-select__search-input";
-  searchInput.placeholder = "搜索中继...";
-  searchInput.setAttribute("aria-label", "搜索中继");
+  searchInput.placeholder = pick("搜索中继...", "Search relays...");
+  searchInput.setAttribute("aria-label", pick("搜索中继", "Search relays"));
   searchInput.autocomplete = "off";
   searchShell.append(searchInput);
   searchWrap.append(searchShell);
 
   const filters = document.createElement("div");
   filters.className = "agent-search-select__filters";
-  const filterButtons = [
-    { value: "", text: "全部" },
-    { value: "enabled", text: "启用" },
-    { value: "disabled", text: "停用" },
-  ].map((opt) => {
+  const filterSpecs = [
+    { value: "", zh: "全部", en: "All" },
+    { value: "enabled", zh: "启用", en: "Enabled" },
+    { value: "disabled", zh: "停用", en: "Disabled" },
+  ];
+  const filterButtons = filterSpecs.map((opt) => {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "agent-search-select__chip";
-    button.textContent = opt.text;
+    button.textContent = pick(opt.zh, opt.en);
     button.dataset.enabled = opt.value;
     button.addEventListener("click", () => {
       picker.enabledFilter = opt.value;
@@ -743,15 +850,18 @@ const mountListenerSearchSelect = (root, hiddenInput, placeholder) => {
 
   const sortBar = document.createElement("div");
   sortBar.className = "agent-search-select__sort";
-  sortBar.append(document.createTextNode("排序:"));
-  const sortButtons = [
-    { value: "name", text: "名称" },
-    { value: "agent", text: "节点" },
-  ].map((opt) => {
+  const sortLabel = document.createElement("span");
+  sortLabel.textContent = pick("排序:", "Sort:");
+  sortBar.append(sortLabel);
+  const sortSpecs = [
+    { value: "name", zh: "名称", en: "Name" },
+    { value: "agent", zh: "节点", en: "Node" },
+  ];
+  const sortButtons = sortSpecs.map((opt) => {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "agent-search-select__chip";
-    button.textContent = opt.text;
+    button.textContent = pick(opt.zh, opt.en);
     button.dataset.sort = opt.value;
     button.addEventListener("click", () => {
       picker.sortBy = opt.value;
@@ -767,23 +877,30 @@ const mountListenerSearchSelect = (root, hiddenInput, placeholder) => {
   const selectedListener = () => uniqueListeners().find((listener) => listenerID(listener) === picker.selected) || null;
 
   const syncTrigger = () => {
+    const currentPh = getPlaceholder();
+    picker.placeholder = currentPh;
+    searchInput.placeholder = pick("搜索中继...", "Search relays...");
+    searchInput.setAttribute("aria-label", pick("搜索中继", "Search relays"));
+    sortLabel.textContent = pick("排序:", "Sort:");
+    filterButtons.forEach((button, index) => { button.textContent = pick(filterSpecs[index].zh, filterSpecs[index].en); });
+    sortButtons.forEach((button, index) => { button.textContent = pick(sortSpecs[index].zh, sortSpecs[index].en); });
     hiddenInput.value = picker.selected > 0 ? String(picker.selected) : "";
     const listener = selectedListener();
     statusDot.setAttribute("aria-hidden", "true");
     if (listener) {
       const id = listenerID(listener);
-      label.textContent = `${listenerLabel(listener, id)} · ${isListenerEnabled(listener) ? "启用" : "停用"}`;
+      label.textContent = `${listenerLabel(listener, id)} · ${isListenerEnabled(listener) ? pick("启用", "Enabled") : pick("停用", "Disabled")}`;
       label.dataset.empty = "false";
       statusDot.hidden = false;
       statusDot.className = `agent-search-select__status agent-search-select__status--${isListenerEnabled(listener) ? "online" : "offline"}`;
       trigger.title = label.textContent;
     } else if (picker.selected > 0) {
-      label.textContent = `监听器 ${picker.selected}`;
+      label.textContent = pick(`监听器 ${picker.selected}`, `Listener ${picker.selected}`);
       label.dataset.empty = "false";
       statusDot.hidden = true;
-      trigger.title = `监听器 ${picker.selected}`;
+      trigger.title = label.textContent;
     } else {
-      label.textContent = uniqueListeners().length ? placeholder : "暂无中继监听器";
+      label.textContent = uniqueListeners().length ? currentPh : pick("暂无中继监听器", "No relay listeners available");
       label.dataset.empty = "true";
       statusDot.hidden = true;
       trigger.title = label.textContent;
@@ -800,9 +917,9 @@ const mountListenerSearchSelect = (root, hiddenInput, placeholder) => {
       if (picker.sortBy === "agent") {
         const leftAgent = String(left.agent_name || left.agent_id || left.agent || "");
         const rightAgent = String(right.agent_name || right.agent_id || right.agent || "");
-        return leftAgent.localeCompare(rightAgent, "zh") || listenerID(left) - listenerID(right);
+        return leftAgent.localeCompare(rightAgent, isEn() ? "en" : "zh") || listenerID(left) - listenerID(right);
       }
-      return listenerLabel(left, listenerID(left)).localeCompare(listenerLabel(right, listenerID(right)), "zh");
+      return listenerLabel(left, listenerID(left)).localeCompare(listenerLabel(right, listenerID(right)), isEn() ? "en" : "zh");
     });
     return result;
   };
@@ -819,7 +936,7 @@ const mountListenerSearchSelect = (root, hiddenInput, placeholder) => {
     if (!items.length) {
       const empty = document.createElement("div");
       empty.className = "agent-search-select__empty";
-      empty.textContent = uniqueListeners().length ? "没有匹配的中继" : "暂无中继监听器";
+      empty.textContent = uniqueListeners().length ? pick("没有匹配的中继", "No matching relays") : pick("暂无中继监听器", "No relay listeners available");
       list.append(empty);
       return;
     }
@@ -839,11 +956,15 @@ const mountListenerSearchSelect = (root, hiddenInput, placeholder) => {
       name.className = "agent-search-select__option-name";
       name.textContent = String(listener.name || "").trim() && String(listener.name) !== String(id)
         ? listener.name
-        : `监听器 ${id}`;
+        : pick(`监听器 ${id}`, `Listener ${id}`);
       const meta = document.createElement("span");
       meta.className = "agent-search-select__option-meta";
       const agent = String(listener.agent_name || listener.agent_id || listener.agent || "").trim();
-      meta.textContent = [agent ? `节点 ${agent}` : "", `监听器 ID ${id}`, isListenerEnabled(listener) ? "启用" : "停用"].filter(Boolean).join(" · ");
+      meta.textContent = [
+        agent ? pick(`节点 ${agent}`, `Node ${agent}`) : "",
+        pick(`监听器 ID ${id}`, `Listener ID ${id}`),
+        isListenerEnabled(listener) ? pick("启用", "Enabled") : pick("停用", "Disabled"),
+      ].filter(Boolean).join(" · ");
       copy.append(name, meta);
       option.append(dot, copy);
       option.addEventListener("click", () => {
@@ -920,9 +1041,9 @@ const mountListenerSearchSelect = (root, hiddenInput, placeholder) => {
 };
 
 const hopSideHint = (index, total) => {
-  if (total === 1) return "（入口之后、出口之前）";
-  if (index === 0) return "（入口之后）";
-  if (index === total - 1) return "（出口之前）";
+  if (total === 1) return pick("（入口之后、出口之前）", " (after entry, before exit)");
+  if (index === 0) return pick("（入口之后）", " (after entry)");
+  if (index === total - 1) return pick("（出口之前）", " (before exit)");
   return "";
 };
 
@@ -937,9 +1058,11 @@ const relabelRelayHops = () => {
       row.insertBefore(badge, row.firstChild);
     }
     const n = index + 1;
-    badge.textContent = `第 ${n} 跳${hopSideHint(index, rows.length)}`;
+    badge.textContent = pick(`第 ${n} 跳${hopSideHint(index, rows.length)}`, `Hop ${n}${hopSideHint(index, rows.length)}`);
     const trigger = row.querySelector(".agent-search-select__trigger");
-    if (trigger) trigger.setAttribute("aria-label", `中继第 ${n} 跳`);
+    if (trigger) trigger.setAttribute("aria-label", pick(`中继第 ${n} 跳`, `Relay hop ${n}`));
+    const remove = row.querySelector(".map-relay-remove");
+    if (remove) remove.textContent = pick("移除", "Remove");
   });
 };
 
@@ -1041,10 +1164,10 @@ const addRelayHop = (selected) => {
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "ui-btn ui-btn--ghost ui-btn--sm map-relay-remove";
-  remove.textContent = "移除";
+  remove.textContent = pick("移除", "Remove");
   row.append(hidden, pickerRoot, remove);
   relayHops.append(row);
-  const picker = mountListenerSearchSelect(pickerRoot, hidden, "选择中继监听器");
+  const picker = mountListenerSearchSelect(pickerRoot, hidden, () => pick("选择中继监听器", "Select relay listener"));
   listenerPickers.push(picker);
   picker.refresh(selected || "");
   picker.setDisabled(busy || !catalogReady);
@@ -1080,7 +1203,7 @@ const relaySelection = () => {
   for (const input of relayHops.querySelectorAll("input[data-relay-hop]")) {
     const hop = Number(input.value);
     if (!Number.isInteger(hop) || hop <= 0) {
-      return { hops: [], error: "请为每一跳选择中继监听器，或移除空跳。" };
+      return { hops: [], error: pick("请为每一跳选择中继监听器，或移除空跳。", "Select a relay listener for every hop or remove empty hops.") };
     }
     hops.push(hop);
   }
@@ -1093,10 +1216,10 @@ const fetchCatalogs = async () => {
     panelJSON("/panel-api/relay-listeners"),
   ]);
   if (!Array.isArray(agentsPayload.agents)) {
-    throw new Error("节点目录缺少 agents 集合。");
+    throw new Error(pick("节点目录缺少 agents 集合。", "Node catalog is missing the agents array."));
   }
   if (!Array.isArray(listenersPayload.listeners)) {
-    throw new Error("中继目录缺少 listeners 集合。");
+    throw new Error(pick("中继目录缺少 listeners 集合。", "Relay catalog is missing the listeners array."));
   }
   const nextAgents = agentsPayload.agents.filter((agent) => agent && agent.is_local !== true && agent.mode !== "local");
   const nextListeners = listenersPayload.listeners.filter((listener) => listenerID(listener) > 0);
@@ -1124,34 +1247,40 @@ const portNumber = (node) => {
 const checkStep = (step) => {
   if (step === 1) {
     if (!entryInput || !entryInput.value) {
-      markFieldError(entryInput, "请选择入口节点。");
-      return "请选择入口节点。";
+      const msg = pick("请选择入口节点。", "Please select an entry node.");
+      markFieldError(entryInput, msg);
+      return msg;
     }
     if (!portNumber(fieldNodes.listenPort)) {
-      markFieldError(fieldNodes.listenPort, "监听端口需为 1–65535 的整数。");
-      return "监听端口需为 1–65535 的整数。";
+      const msg = pick("监听端口需为 1–65535 的整数。", "Listen port must be an integer between 1 and 65535.");
+      markFieldError(fieldNodes.listenPort, msg);
+      return msg;
     }
     return "";
   }
   if (step === 2) {
     if (!exitInput || !exitInput.value) {
-      markFieldError(exitInput, "请选择出口节点。");
-      return "请选择出口节点。";
+      const msg = pick("请选择出口节点。", "Please select an exit node.");
+      markFieldError(exitInput, msg);
+      return msg;
     }
     if (entryInput && entryInput.value === exitInput.value) {
-      markFieldError(exitInput, "入口与出口节点不能相同。");
-      return "入口与出口节点不能相同。";
+      const msg = pick("入口与出口节点不能相同。", "Entry and exit nodes must be different.");
+      markFieldError(exitInput, msg);
+      return msg;
     }
     return relaySelection().error;
   }
   if (step === 3) {
     if (!String((fieldNodes.backendHost && fieldNodes.backendHost.value) || "").trim()) {
-      markFieldError(fieldNodes.backendHost, "请填写内网服务地址。");
-      return "请填写内网服务地址。";
+      const msg = pick("请填写内网服务地址。", "Please enter the backend host.");
+      markFieldError(fieldNodes.backendHost, msg);
+      return msg;
     }
     if (!portNumber(fieldNodes.backendPort)) {
-      markFieldError(fieldNodes.backendPort, "内网服务端口需为 1–65535 的整数。");
-      return "内网服务端口需为 1–65535 的整数。";
+      const msg = pick("内网服务端口需为 1–65535 的整数。", "Backend port must be an integer between 1 and 65535.");
+      markFieldError(fieldNodes.backendPort, msg);
+      return msg;
     }
     return "";
   }
@@ -1184,7 +1313,7 @@ const applyStep = (step, options = {}) => {
   if (wizardNext) wizardNext.hidden = wizardStep === totalSteps;
   if (formSubmit) {
     formSubmit.hidden = wizardStep !== totalSteps;
-    formSubmit.textContent = editingID ? "保存" : "创建";
+    formSubmit.textContent = editingID ? pick("保存", "Save") : pick("创建", "Create");
   }
   if (options.clear !== false) {
     showWizardError("");
@@ -1207,8 +1336,8 @@ const resetWizard = () => {
     mappingIDDisplay.hidden = true;
     mappingIDDisplay.textContent = "";
   }
-  if (formTitle) formTitle.textContent = "新建映射";
-  if (formDesc) formDesc.textContent = "按公网入口、反向通道、出口内网服务三步填写。";
+  if (formTitle) formTitle.textContent = pick("新建映射", "New Mapping");
+  if (formDesc) formDesc.textContent = pick("按公网入口、反向通道、出口内网服务三步填写。", "Complete the 3 steps: Public Entry, Reverse Channel, and Private Service.");
   formBaseline = null;
   showCatalogLoading(false);
   applyStep(1, { clear: true });
@@ -1218,18 +1347,18 @@ const resetWizard = () => {
 const openForm = async (mapping, trigger) => {
   if (busy || mappingDialog.open) return;
   if (!canWrite) {
-    showStatus("当前账号没有写权限，无法新建或编辑映射。", true);
+    showStatus(pick("当前账号没有写权限，无法新建或编辑映射。", "Your account has read-only access and cannot create or edit mappings."), true);
     return;
   }
   formTrigger = trigger || document.activeElement || null;
   const request = Symbol();
   openFormRequest = request;
   editingID = mapping ? String(mapping.id || "") : "";
-  if (formTitle) formTitle.textContent = editingID ? "编辑映射" : "新建映射";
+  if (formTitle) formTitle.textContent = editingID ? pick("编辑映射", "Edit Mapping") : pick("新建映射", "New Mapping");
   if (formDesc) {
     formDesc.textContent = editingID
-      ? "保存后按新配置重建通道。"
-      : "按公网入口、反向通道、出口内网服务三步填写。";
+      ? pick("保存后按新配置重建通道。", "The tunnel will be rebuilt with the updated settings after saving.")
+      : pick("按公网入口、反向通道、出口内网服务三步填写。", "Complete the 3 steps: Public Entry, Reverse Channel, and Private Service.");
   }
   if (formNode) formNode.reset();
   clearFieldErrors();
@@ -1240,7 +1369,7 @@ const openForm = async (mapping, trigger) => {
   renderRelayHops(mapping?.relay_chain);
   if (mappingIDDisplay) {
     mappingIDDisplay.hidden = !editingID;
-    mappingIDDisplay.textContent = editingID ? `映射 ID ${editingID}（创建后不可更改）` : "";
+    mappingIDDisplay.textContent = editingID ? pick(`映射 ID ${editingID}（创建后不可更改）`, `Mapping ID ${editingID} (immutable after creation)`) : "";
   }
   if (editingID) {
     if (fieldNodes.name) fieldNodes.name.value = mapping.name || "";
@@ -1265,13 +1394,13 @@ const openForm = async (mapping, trigger) => {
       listenerPickers.forEach((picker) => picker.refresh());
     }
     if (!editingID && agentsCache.length === 0) {
-      showCatalogError("暂无可用节点，无法创建映射。");
+      showCatalogError(pick("暂无可用节点，无法创建映射。", "No nodes available; cannot create a mapping."));
     }
   } catch (error) {
     if (openFormRequest !== request || !mappingDialog.open) return;
     if (error && error.denied) setWriteAllowed(false);
     catalogReady = false;
-    showCatalogError(`${errorCopy(error)} 关闭后重新打开可重试。`);
+    showCatalogError(`${errorCopy(error)} ${pick("关闭后重新打开可重试。", "Close and reopen the dialog to retry.")}`);
   } finally {
     if (openFormRequest === request) {
       showCatalogLoading(false);
@@ -1302,9 +1431,9 @@ const requestFormClose = async () => {
   if (busy) return;
   if (isFormDirty()) {
     const discard = await askConfirm({
-      title: "改动尚未保存",
-      desc: "表单里还有未保存的入口、通道或出口内容。丢弃后这些输入会被清空，映射不会改变。",
-      label: "丢弃修改",
+      title: pick("改动尚未保存", "Unsaved changes"),
+      desc: pick("表单里还有未保存的入口、通道或出口内容。丢弃后这些输入会被清空，映射不会改变。", "You have unsaved changes in this form. Discarding will clear them without changing the mapping."),
+      label: pick("丢弃修改", "Discard changes"),
     });
     if (!discard) return;
   }
@@ -1353,9 +1482,9 @@ const badge = (text, tone) => {
 };
 
 const channelBadge = (mapping) => {
-  if (mapping.channel_state === "online") return badge("通道在线", "success");
-  if (mapping.channel_state === "offline") return badge("通道离线", "danger");
-  return badge("通道未知", "warning");
+  if (mapping.channel_state === "online") return badge(pick("通道在线", "Channel Online"), "success");
+  if (mapping.channel_state === "offline") return badge(pick("通道离线", "Channel Offline"), "danger");
+  return badge(pick("通道未知", "Channel Unknown"), "warning");
 };
 
 const actionButton = (text, toneClass, handler) => {
@@ -1395,29 +1524,31 @@ const relayRoute = (relayChain) => {
   stage.className = "map-route-stage map-route-channel";
   const label = document.createElement("span");
   label.className = "map-route-label";
-  label.textContent = "反向通道";
+  label.textContent = pick("反向通道", "Reverse Channel");
   const title = document.createElement("strong");
   const hops = Array.isArray(relayChain) ? relayChain : [];
-  title.textContent = hops.length ? `经 ${hops.length} 个中继` : "出口直连入口";
+  title.textContent = hops.length
+    ? pick(`经 ${hops.length} 个中继`, `Via ${hops.length} relay${hops.length === 1 ? "" : "s"}`)
+    : pick("出口直连入口", "Direct exit-to-entry");
   const meta = document.createElement("small");
   meta.textContent = hops.length
-    ? "转发：入口 → 下列各跳 → 出口；出口主动建链"
-    : "出口主动连入口，中间不经中继";
+    ? pick("转发：入口 → 下列各跳 → 出口；出口主动建链", "Path: Entry → listed hops → Exit; exit dials tunnel")
+    : pick("出口主动连入口，中间不经中继", "Exit dials entry directly without relays");
   stage.append(label, title, meta);
   if (hops.length) {
     const list = document.createElement("ol");
     list.className = "map-route-relays";
-    list.setAttribute("aria-label", "中继转发顺序，入口之后到出口之前");
+    list.setAttribute("aria-label", pick("中继转发顺序，入口之后到出口之前", "Relay forwarding order from entry to exit"));
     hops.forEach((hop, index) => {
       const identity = listenerIdentity(hop);
       const item = document.createElement("li");
       const name = document.createElement("span");
-      name.textContent = `第 ${index + 1} 跳 · ${identity.displayName}`;
+      name.textContent = pick(`第 ${index + 1} 跳 · ${identity.displayName}`, `Hop ${index + 1} · ${identity.displayName}`);
       const detail = document.createElement("small");
       const side = hopSideHint(index, hops.length);
       detail.textContent = identity.owner
-        ? `${identity.owner} · 监听器 ID ${identity.id}${side}`
-        : `监听器 ID ${identity.id}${side}`;
+        ? pick(`${identity.owner} · 监听器 ID ${identity.id}${side}`, `${identity.owner} · Listener ID ${identity.id}${side}`)
+        : pick(`监听器 ID ${identity.id}${side}`, `Listener ID ${identity.id}${side}`);
       item.append(name, detail);
       list.append(item);
     });
@@ -1442,7 +1573,7 @@ const renderMapping = (mapping) => {
   const badges = document.createElement("div");
   badges.className = "map-badges";
   badges.append(channelBadge(mapping));
-  badges.append(badge(mapping.enabled ? "已启用" : "已停用", mapping.enabled ? "success" : ""));
+  badges.append(badge(mapping.enabled ? pick("已启用", "Enabled") : pick("已停用", "Disabled"), mapping.enabled ? "success" : ""));
   const protocol = badge(String(mapping.protocol || "").toUpperCase());
   protocol.classList.add("map-protocol");
   badges.append(protocol);
@@ -1451,8 +1582,6 @@ const renderMapping = (mapping) => {
     const error = document.createElement("p");
     error.className = "map-error";
     error.textContent = channelErrorCopy(mapping.last_error);
-    // Keep the bounded host diagnostic reachable for support without showing
-    // raw English as the primary copy.
     error.title = mapping.last_error;
     error.dataset.technical = mapping.last_error;
     identity.append(error);
@@ -1460,28 +1589,33 @@ const renderMapping = (mapping) => {
 
   const actions = document.createElement("div");
   actions.className = "map-actions";
-  const editButton = actionButton("编辑", "ui-btn--ghost", () => openForm(mapping, editButton));
+  const editButton = actionButton(pick("编辑", "Edit"), "ui-btn--ghost", () => openForm(mapping, editButton));
   const toggleButton = actionButton(
-    mapping.enabled ? "停用" : "启用",
+    mapping.enabled ? pick("停用", "Disable") : pick("启用", "Enable"),
     mapping.enabled ? "ui-btn--danger-soft" : "ui-btn--ghost",
     async () => {
       if (busy || !canWrite) return;
       const disabling = mapping.enabled;
       if (disabling) {
         const confirmed = await askConfirm({
-          title: "停用映射",
-          desc: `将停用“${mappingTitle(mapping)}”：入口 L4 规则立即停止转发，反向通道会被拆除；可随时用“启用”恢复。`,
-          label: "确认停用",
+          title: pick("停用映射", "Disable Mapping"),
+          desc: pick(
+            `将停用“${mappingTitle(mapping)}”：入口 L4 规则立即停止转发，反向通道会被拆除；可随时用“启用”恢复。`,
+            `Disable "${mappingTitle(mapping)}"? Entry L4 forwarding stops immediately and the reverse tunnel will be torn down; you can re-enable it anytime.`
+          ),
+          label: pick("确认停用", "Confirm Disable"),
         });
         if (!confirmed) {
-          showStatus("已取消，映射保持启用。", false);
+          showStatus(pick("已取消，映射保持启用。", "Cancelled. Mapping remains enabled."), false);
           return;
         }
       }
-      setBusy(true, { button: toggleButton, label: disabling ? "停用中…" : "启用中…" });
+      setBusy(true, { button: toggleButton, label: disabling ? pick("停用中…", "Disabling...") : pick("启用中…", "Enabling...") });
       try {
         await postAction(mapping, disabling ? "disable" : "enable");
-        showStatus(disabling ? "已停用映射，规则停止转发并拆除通道。" : "已启用映射，通道重建完成。", false);
+        showStatus(disabling
+          ? pick("已停用映射，规则停止转发并拆除通道。", "Mapping disabled; forwarding stopped and tunnel torn down.")
+          : pick("已启用映射，通道重建完成。", "Mapping enabled; tunnel rebuilt."), false);
       } catch (error) {
         handleWriteError(error);
       } finally {
@@ -1489,21 +1623,24 @@ const renderMapping = (mapping) => {
       }
     },
   );
-  const deleteButton = actionButton("删除", "ui-btn--danger-soft", async () => {
+  const deleteButton = actionButton(pick("删除", "Delete"), "ui-btn--danger-soft", async () => {
     if (busy || !canWrite) return;
     const confirmed = await askConfirm({
-      title: "删除映射",
-      desc: `将删除“${mappingTitle(mapping)}”。入口 L4 规则与反向通道会一并释放，删除后无法恢复。`,
-      label: "确认删除",
+      title: pick("删除映射", "Delete Mapping"),
+      desc: pick(
+        `将删除“${mappingTitle(mapping)}”。入口 L4 规则与反向通道会一并释放，删除后无法恢复。`,
+        `Delete "${mappingTitle(mapping)}"? Its entry L4 rule and reverse tunnel will be removed permanently.`
+      ),
+      label: pick("确认删除", "Confirm Delete"),
     });
     if (!confirmed) {
-      showStatus("已取消，映射未更改。", false);
+      showStatus(pick("已取消，映射未更改。", "Cancelled. Mapping unchanged."), false);
       return;
     }
-    setBusy(true, { button: deleteButton, label: "删除中…" });
+    setBusy(true, { button: deleteButton, label: pick("删除中…", "Deleting...") });
     try {
       await postAction(mapping, "delete", { confirm: mapping.id });
-      showStatus("已删除映射。", false);
+      showStatus(pick("已删除映射。", "Mapping deleted."), false);
     } catch (error) {
       handleWriteError(error);
     } finally {
@@ -1513,7 +1650,7 @@ const renderMapping = (mapping) => {
   if (!canWrite) {
     [editButton, toggleButton, deleteButton].forEach((button) => {
       button.disabled = true;
-      button.title = "当前账号没有写权限";
+      button.title = pick("当前账号没有写权限", "Read-only access");
     });
   }
   actions.append(editButton, toggleButton, deleteButton);
@@ -1524,28 +1661,31 @@ const renderMapping = (mapping) => {
   const exit = agentIdentity(mapping.exit_agent_id);
   const routeHeading = document.createElement("p");
   routeHeading.className = "map-route-heading";
-  routeHeading.textContent = "流量路径";
+  routeHeading.textContent = pick("流量路径", "Traffic Path");
   const route = document.createElement("div");
   route.className = "map-route";
   const listenHost = mapping.listen_host || "0.0.0.0";
   const listenAddress = listenHost.includes(":") ? `[${listenHost}]:${mapping.listen_port}` : `${listenHost}:${mapping.listen_port}`;
-  const entryMeta = `${String(mapping.protocol || "").toUpperCase()} ${listenAddress} · 客户端连接此处`;
-  const backendMeta = `${mapping.backend_host}:${mapping.backend_port} · 由出口节点访问`;
+  const entryMeta = pick(`${String(mapping.protocol || "").toUpperCase()} ${listenAddress} · 客户端连接此处`, `${String(mapping.protocol || "").toUpperCase()} ${listenAddress} · Clients connect here`);
+  const backendMeta = pick(`${mapping.backend_host}:${mapping.backend_port} · 由出口节点访问`, `${mapping.backend_host}:${mapping.backend_port} · Dialed by exit node`);
   route.append(
-    routeStage("公网入口", entry.displayName, entryMeta),
+    routeStage(pick("公网入口", "Public Entry"), entry.displayName, entryMeta),
     routeConnector(),
     relayRoute(mapping.relay_chain),
     routeConnector(),
-    routeStage("出口与内网服务", exit.displayName, backendMeta),
+    routeStage(pick("出口与内网服务", "Exit & Private Service"), exit.displayName, backendMeta),
   );
   const technical = document.createElement("details");
   technical.className = "map-technical";
   const technicalSummary = document.createElement("summary");
   technicalSummary.className = "ui-help-text";
-  technicalSummary.textContent = "技术标识";
+  technicalSummary.textContent = pick("技术标识", "Technical IDs");
   const technicalIDs = document.createElement("p");
   technicalIDs.className = "ui-mono";
-  technicalIDs.textContent = `入口节点 ID ${entry.id} · 出口节点 ID ${exit.id} · 映射 ID ${mapping.id}`;
+  technicalIDs.textContent = pick(
+    `入口节点 ID ${entry.id} · 出口节点 ID ${exit.id} · 映射 ID ${mapping.id}`,
+    `Entry ID ${entry.id} · Exit ID ${exit.id} · Mapping ID ${mapping.id}`
+  );
   technical.append(technicalSummary, technicalIDs);
   card.append(routeHeading, route, technical);
   return card;
@@ -1553,11 +1693,12 @@ const renderMapping = (mapping) => {
 
 const renderMappings = (mappings) => {
   const list = Array.isArray(mappings) ? mappings : [];
+  mappingsCache = list;
   if (listNode) listNode.replaceChildren(...list.map(renderMapping));
   if (emptyNode) emptyNode.hidden = list.length > 0;
   if (countNode) {
     countNode.hidden = list.length === 0;
-    countNode.textContent = `${list.length} 条映射`;
+    countNode.textContent = pick(`${list.length} 条映射`, `${list.length} mapping${list.length === 1 ? "" : "s"}`);
   }
 };
 
@@ -1568,13 +1709,13 @@ const setWriteAllowed = (allowed) => {
     node.hidden = !canWrite;
     node.disabled = !canWrite;
     if (canWrite) node.removeAttribute("title");
-    else node.title = "当前账号没有写权限";
+    else node.title = pick("当前账号没有写权限", "Read-only access");
   });
   if (listNode) {
     listNode.querySelectorAll("[data-write-action]").forEach((node) => {
       node.disabled = !canWrite;
       if (canWrite) node.removeAttribute("title");
-      else node.title = "当前账号没有写权限";
+      else node.title = pick("当前账号没有写权限", "Read-only access");
     });
   }
 };
@@ -1627,9 +1768,9 @@ const askConfirm = ({ title, desc, label }) => new Promise((resolve) => {
     return;
   }
   if (pendingConfirm) settleConfirm(false);
-  if (confirmTitle) confirmTitle.textContent = title || "确认操作";
+  if (confirmTitle) confirmTitle.textContent = title || pick("确认操作", "Confirm Action");
   if (confirmDesc) confirmDesc.textContent = desc || "";
-  if (confirmAccept) confirmAccept.textContent = label || "确认";
+  if (confirmAccept) confirmAccept.textContent = label || pick("确认", "Confirm");
   pendingConfirm = { resolve, done: false };
   confirmDialog.showModal();
 });
@@ -1693,14 +1834,14 @@ if (formNode) {
     showWizardError("");
     if (!catalogReady) {
       showWizardError(
-        (catalogErrorNode && catalogErrorNode.textContent) || "节点或中继目录不可用，无法保存映射。",
+        (catalogErrorNode && catalogErrorNode.textContent) || pick("节点或中继目录不可用，无法保存映射。", "Node or relay catalog is unavailable; cannot save mapping."),
       );
       return;
     }
     if (!checkAllSteps()) return;
     const mapping = formMapping();
     const updating = Boolean(editingID);
-    setBusy(true, { button: formSubmit, label: updating ? "保存中…" : "创建中…" });
+    setBusy(true, { button: formSubmit, label: updating ? pick("保存中…", "Saving...") : pick("创建中…", "Creating...") });
     try {
       if (updating) {
         await postAction({ id: editingID }, "update", mapping);
@@ -1711,7 +1852,7 @@ if (formNode) {
       }
       formBaseline = null;
       closeForm();
-      showStatus(updating ? "已保存映射。" : "已创建映射。", false);
+      showStatus(updating ? pick("已保存映射。", "Mapping saved.") : pick("已创建映射。", "Mapping created."), false);
     } catch (error) {
       if (error && error.denied) setWriteAllowed(false);
       showWizardError(errorCopy(error));
@@ -1740,7 +1881,7 @@ window.addEventListener("beforeunload", (event) => {
       setWriteAllowed(false);
       if (deniedNode) deniedNode.hidden = false;
       const deniedDesc = deniedNode && deniedNode.querySelector(".ui-denied__desc");
-      if (deniedDesc) deniedDesc.textContent = `${errorCopy(error)} 新建和编辑入口已隐藏。`;
+      if (deniedDesc) deniedDesc.textContent = `${errorCopy(error)} ${pick("新建和编辑入口已隐藏。", "Create and edit controls are hidden.")}`;
     } else if (unavailableNode) {
       unavailableNode.hidden = false;
       const desc = document.querySelector("#map-unavailable-desc");
@@ -1748,3 +1889,16 @@ window.addEventListener("beforeunload", (event) => {
     }
   }
 })();
+
+syncAddrNote();
+if (i18n && typeof i18n.onChange === "function") {
+  i18n.onChange(() => {
+    syncAddrNote();
+    entryPicker.refresh();
+    exitPicker.refresh();
+    listenerPickers.forEach((picker) => picker.refresh());
+    relabelRelayHops();
+    renderMappings(mappingsCache);
+    if (formSubmit) formSubmit.textContent = editingID ? pick("保存", "Save") : pick("创建", "Create");
+  });
+}

@@ -15,9 +15,25 @@
     "neko-dark": "neko-dark"
   };
   var STORAGE_KEY = "theme";
+  var LOCALE_STORAGE_KEY = "nre_locale";
+  var SUPPORTED_LOCALES = ["zh-CN", "en-US"];
   var root = document.documentElement;
   var media = null;
   var listenersBound = false;
+  var currentLocale = "zh-CN";
+  var localeMessages = { "zh-CN": {}, "en-US": {} };
+  var localeListeners = [];
+  var phraseExact = {};
+  var phrasePatterns = [];
+  var hasPhrases = false;
+  var phraseObserver = null;
+  var isTranslatingDom = false;
+  var originalDocTitle = null;
+  var originalTextMap = typeof WeakMap === "function" ? new WeakMap() : null;
+  var originalAttrMap = typeof WeakMap === "function" ? new WeakMap() : null;
+  var CJK_RE = /[\u4e00-\u9fff]/;
+  var PHRASE_ATTRS = ["placeholder", "title", "aria-label", "data-label-show", "data-label-hide"];
+  var SKIP_TEXT_TAGS = { SCRIPT: true, STYLE: true, NOSCRIPT: true, CODE: true, PRE: true, TEXTAREA: true, SVG: true };
 
   function isHostTheme(value) {
     return HOST_THEMES.indexOf(value) !== -1;
@@ -77,6 +93,512 @@
     return root.getAttribute("data-theme-key") || "";
   }
 
+  function standaloneLocaleKey() {
+    var explicit = root.getAttribute("data-locale-key");
+    if (explicit) return explicit;
+    var themeKey = standaloneKey();
+    if (!themeKey) return "";
+    if (/\.theme$/.test(themeKey)) return themeKey.replace(/\.theme$/, ".locale");
+    return themeKey + ".locale";
+  }
+
+  function normalizeLocale(raw) {
+    var value = String(raw || "").trim().toLowerCase().replace(/_/g, "-");
+    if (!value) return "";
+    if (value === "en" || value.indexOf("en-") === 0) return "en-US";
+    if (value === "zh" || value.indexOf("zh-") === 0) return "zh-CN";
+    return "";
+  }
+
+  function browserLanguage() {
+    try {
+      if (global.navigator) {
+        if (global.navigator.languages && global.navigator.languages.length) {
+          return String(global.navigator.languages[0] || "");
+        }
+        return String(global.navigator.language || "");
+      }
+    } catch (_error) {
+      /* Ignore navigator access errors. */
+    }
+    return "";
+  }
+
+  function resolveLocale(options) {
+    options = options || {};
+    var currentMode = options.mode || mode();
+    var primary = normalizeLocale(options.raw);
+    if (primary) return { locale: primary, source: "storage" };
+    if (currentMode === "standalone") {
+      var fallback = normalizeLocale(options.fallbackRaw);
+      if (fallback) return { locale: fallback, source: "shared-storage" };
+      var lang = typeof options.browserLang === "string" ? options.browserLang : browserLanguage();
+      var detected = normalizeLocale(lang);
+      return { locale: detected || "zh-CN", source: detected ? "browser" : "default" };
+    }
+    return { locale: "zh-CN", source: "default" };
+  }
+
+  function currentRawLocale() {
+    return mode() === "host" ? safeGet(LOCALE_STORAGE_KEY) : safeGet(standaloneLocaleKey());
+  }
+
+  function isEn() {
+    return currentLocale === "en-US";
+  }
+
+  function pickText(zh, en) {
+    return currentLocale === "en-US" ? (en !== undefined ? en : zh) : zh;
+  }
+
+  function formatParams(template, params) {
+    var text = String(template == null ? "" : template);
+    if (!params || typeof params !== "object") return text;
+    return text.replace(/\{([a-zA-Z0-9_.-]+)\}/g, function (match, name) {
+      if (Object.prototype.hasOwnProperty.call(params, name) && params[name] !== undefined && params[name] !== null) {
+        return String(params[name]);
+      }
+      return match;
+    });
+  }
+
+  function lookupMessage(key) {
+    if (!key) return null;
+    var active = localeMessages[currentLocale];
+    if (active && Object.prototype.hasOwnProperty.call(active, key)) return active[key];
+    var fallback = localeMessages["zh-CN"];
+    if (fallback && Object.prototype.hasOwnProperty.call(fallback, key)) return fallback[key];
+    return null;
+  }
+
+  function translate(key, paramsOrFallback, maybeParams) {
+    var found = lookupMessage(key);
+    var params = null;
+    var fallbackText = key;
+    if (typeof paramsOrFallback === "string") {
+      fallbackText = paramsOrFallback;
+      params = maybeParams && typeof maybeParams === "object" ? maybeParams : null;
+    } else if (paramsOrFallback && typeof paramsOrFallback === "object") {
+      params = paramsOrFallback;
+    }
+    var template = found !== null ? found : fallbackText;
+    return formatParams(template, params);
+  }
+
+  function syncLocaleToggles() {
+    var nodes = document.querySelectorAll("[data-ui-locale-toggle]");
+    var english = isEn();
+    for (var i = 0; i < nodes.length; i += 1) {
+      var node = nodes[i];
+      node.setAttribute("aria-pressed", english ? "true" : "false");
+      var label = english ? "切换为简体中文" : "Switch to English";
+      node.setAttribute("aria-label", label);
+      node.setAttribute("title", label);
+      if (node.getAttribute("data-ui-locale-label") !== "custom") {
+        node.textContent = english ? "中文" : "EN";
+      }
+    }
+  }
+
+  function shouldSkipTextNode(node) {
+    if (!node || !node.parentElement) return true;
+    var el = node.parentElement;
+    if (el.hasAttribute("data-i18n")) return true;
+    while (el && el !== root) {
+      if (SKIP_TEXT_TAGS[el.tagName] || el.hasAttribute("data-i18n-ignore")) return true;
+      el = el.parentElement;
+    }
+    return false;
+  }
+
+  function translatePhrase(raw) {
+    if (!hasPhrases || typeof raw !== "string" || !raw) return raw;
+    if (!CJK_RE.test(raw) && !Object.prototype.hasOwnProperty.call(phraseExact, raw.trim())) return raw;
+    var leadMatch = raw.match(/^\s*/);
+    var trailMatch = raw.match(/\s*$/);
+    var leading = leadMatch ? leadMatch[0] : "";
+    var trailing = trailMatch ? trailMatch[0] : "";
+    var core = raw.slice(leading.length, raw.length - trailing.length);
+    if (!core) return raw;
+    if (Object.prototype.hasOwnProperty.call(phraseExact, core)) {
+      return leading + phraseExact[core] + trailing;
+    }
+    var collapsed = core.replace(/\s+/g, " ");
+    if (collapsed !== core && Object.prototype.hasOwnProperty.call(phraseExact, collapsed)) {
+      return leading + phraseExact[collapsed] + trailing;
+    }
+    var next = collapsed;
+    for (var i = 0; i < phrasePatterns.length; i += 1) {
+      var rule = phrasePatterns[i];
+      next = next.replace(rule[0], rule[1]);
+    }
+    if (next !== collapsed) {
+      return leading + next + trailing;
+    }
+    return raw;
+  }
+
+  function applyPhraseToTextNode(node) {
+    if (shouldSkipTextNode(node)) return;
+    var current = node.nodeValue;
+    if (!current || !current.trim()) return;
+    var source = current;
+    if (originalTextMap && originalTextMap.has(node)) {
+      var saved = originalTextMap.get(node);
+      if (CJK_RE.test(current)) {
+        originalTextMap.set(node, current);
+        source = current;
+      } else {
+        source = saved;
+      }
+    } else if (CJK_RE.test(current) && originalTextMap) {
+      originalTextMap.set(node, current);
+    }
+    var translated = translatePhrase(source);
+    if (translated !== current) {
+      node.nodeValue = translated;
+    }
+  }
+
+  function applyPhraseToElementAttrs(el) {
+    if (!el || !el.getAttribute || el.hasAttribute("data-i18n-ignore")) return;
+    if (el.tagName === "SCRIPT" || el.tagName === "STYLE") return;
+    var saved = originalAttrMap ? originalAttrMap.get(el) : null;
+    for (var i = 0; i < PHRASE_ATTRS.length; i += 1) {
+      var attr = PHRASE_ATTRS[i];
+      if (!el.hasAttribute(attr)) continue;
+      if (attr === "placeholder" && el.hasAttribute("data-i18n-placeholder")) continue;
+      if (attr === "title" && el.hasAttribute("data-i18n-title")) continue;
+      if (attr === "aria-label" && el.hasAttribute("data-i18n-aria-label")) continue;
+      var current = el.getAttribute(attr);
+      if (!current) continue;
+      var source = current;
+      if (saved && Object.prototype.hasOwnProperty.call(saved, attr)) {
+        if (CJK_RE.test(current)) {
+          saved[attr] = current;
+          source = current;
+        } else {
+          source = saved[attr];
+        }
+      } else if (CJK_RE.test(current) && originalAttrMap) {
+        if (!saved) {
+          saved = {};
+          originalAttrMap.set(el, saved);
+        }
+        saved[attr] = current;
+      }
+      var translated = translatePhrase(source);
+      if (translated !== current) {
+        el.setAttribute(attr, translated);
+      }
+    }
+  }
+
+  function applyPhraseTree(scope) {
+    if (!hasPhrases || !isEn()) return;
+    var target = scope && scope.nodeType ? scope : (document.body || root);
+    if (!target) return;
+    isTranslatingDom = true;
+    try {
+      if (target === document || target === document.body || target === root) {
+        var titleEl = document.querySelector("title");
+        if (titleEl && !titleEl.hasAttribute("data-i18n")) {
+          if (originalDocTitle === null && CJK_RE.test(document.title)) {
+            originalDocTitle = document.title;
+          }
+          var nextTitle = translatePhrase(originalDocTitle !== null ? originalDocTitle : document.title);
+          if (nextTitle !== document.title) document.title = nextTitle;
+        }
+      }
+      if (target.nodeType === 3) {
+        applyPhraseToTextNode(target);
+        return;
+      }
+      if (target.nodeType === 1) {
+        applyPhraseToElementAttrs(target);
+      }
+      if (document.createTreeWalker) {
+        var walker = document.createTreeWalker(target, 4, null);
+        var textNode = walker.nextNode();
+        while (textNode) {
+          applyPhraseToTextNode(textNode);
+          textNode = walker.nextNode();
+        }
+      }
+      if (target.querySelectorAll) {
+        var all = target.querySelectorAll("*");
+        for (var i = 0; i < all.length; i += 1) {
+          applyPhraseToElementAttrs(all[i]);
+        }
+      }
+    } finally {
+      isTranslatingDom = false;
+    }
+  }
+
+  function restorePhraseTree() {
+    if (!hasPhrases) return;
+    isTranslatingDom = true;
+    try {
+      if (originalDocTitle !== null && !document.querySelector("title[data-i18n]")) {
+        document.title = originalDocTitle;
+      }
+      var target = document.body || root;
+      if (!target) return;
+      if (originalTextMap && document.createTreeWalker) {
+        var walker = document.createTreeWalker(target, 4, null);
+        var textNode = walker.nextNode();
+        while (textNode) {
+          if (originalTextMap.has(textNode)) {
+            textNode.nodeValue = originalTextMap.get(textNode);
+          }
+          textNode = walker.nextNode();
+        }
+      }
+      if (originalAttrMap && target.querySelectorAll) {
+        var all = target.querySelectorAll("*");
+        for (var i = 0; i < all.length; i += 1) {
+          var el = all[i];
+          var saved = originalAttrMap.get(el);
+          if (!saved) continue;
+          for (var attr in saved) {
+            if (Object.prototype.hasOwnProperty.call(saved, attr) && el.hasAttribute(attr)) {
+              el.setAttribute(attr, saved[attr]);
+            }
+          }
+        }
+      }
+    } finally {
+      isTranslatingDom = false;
+    }
+  }
+
+  function syncPhraseObserver() {
+    if (phraseObserver) {
+      phraseObserver.disconnect();
+      phraseObserver = null;
+    }
+    if (!hasPhrases || !isEn() || typeof global.MutationObserver !== "function" || !document.body) return;
+    phraseObserver = new global.MutationObserver(function (mutations) {
+      if (isTranslatingDom || !isEn()) return;
+      for (var i = 0; i < mutations.length; i += 1) {
+        var m = mutations[i];
+        if (m.type === "characterData") {
+          applyPhraseTree(m.target);
+        } else if (m.type === "attributes" && m.target && m.target.nodeType === 1) {
+          isTranslatingDom = true;
+          try { applyPhraseToElementAttrs(m.target); } finally { isTranslatingDom = false; }
+        } else if (m.type === "childList" && m.addedNodes) {
+          for (var j = 0; j < m.addedNodes.length; j += 1) {
+            applyPhraseTree(m.addedNodes[j]);
+          }
+        }
+      }
+    });
+    phraseObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: PHRASE_ATTRS
+    });
+  }
+
+  function registerPhrases(spec) {
+    if (!spec || typeof spec !== "object") return;
+    var exact = spec.exact || (spec.patterns ? null : spec);
+    if (exact && typeof exact === "object") {
+      for (var key in exact) {
+        if (Object.prototype.hasOwnProperty.call(exact, key)) {
+          phraseExact[key] = exact[key];
+          hasPhrases = true;
+        }
+      }
+    }
+    if (Array.isArray(spec.patterns)) {
+      for (var i = 0; i < spec.patterns.length; i += 1) {
+        var rule = spec.patterns[i];
+        if (Array.isArray(rule) && rule.length >= 2) {
+          phrasePatterns.push([rule[0], rule[1]]);
+          hasPhrases = true;
+        }
+      }
+    }
+    if (document && document.body && isEn()) {
+      applyPhraseTree(document.body);
+      syncPhraseObserver();
+    }
+  }
+
+  function applyTranslations(scope) {
+    var container = scope || document;
+    if (root) {
+      root.setAttribute("lang", currentLocale);
+      root.setAttribute("data-locale", currentLocale);
+    }
+    if (!container || !container.querySelectorAll) return;
+    var titleEl = container === document ? document.querySelector("title[data-i18n]") : null;
+    if (titleEl) {
+      var titleVal = lookupMessage(titleEl.getAttribute("data-i18n"));
+      if (titleVal !== null) document.title = titleVal;
+    }
+    var textNodes = container.querySelectorAll("[data-i18n]");
+    for (var i = 0; i < textNodes.length; i += 1) {
+      var el = textNodes[i];
+      if (el.tagName === "TITLE") continue;
+      var val = lookupMessage(el.getAttribute("data-i18n"));
+      if (val !== null) el.textContent = val;
+    }
+    var attrMap = [
+      ["data-i18n-placeholder", "placeholder"],
+      ["data-i18n-title", "title"],
+      ["data-i18n-aria-label", "aria-label"],
+      ["data-i18n-show-label", "data-label-show"],
+      ["data-i18n-hide-label", "data-label-hide"]
+    ];
+    for (var a = 0; a < attrMap.length; a += 1) {
+      var dataAttr = attrMap[a][0];
+      var targetAttr = attrMap[a][1];
+      var nodes = container.querySelectorAll("[" + dataAttr + "]");
+      for (var j = 0; j < nodes.length; j += 1) {
+        var node = nodes[j];
+        var attrVal = lookupMessage(node.getAttribute(dataAttr));
+        if (attrVal !== null) node.setAttribute(targetAttr, attrVal);
+      }
+    }
+    var valueNodes = container.querySelectorAll("[data-i18n-value]");
+    for (var k = 0; k < valueNodes.length; k += 1) {
+      var vNode = valueNodes[k];
+      var vVal = lookupMessage(vNode.getAttribute("data-i18n-value"));
+      if (vVal !== null) vNode.value = vVal;
+    }
+    if (hasPhrases) {
+      if (isEn()) {
+        applyPhraseTree(container === document ? document.body : container);
+        syncPhraseObserver();
+      } else {
+        syncPhraseObserver();
+        if (container === document) restorePhraseTree();
+      }
+    }
+    syncLocaleToggles();
+    syncToggles(root ? root.getAttribute("data-theme-family") || "light" : "light");
+  }
+
+  function notifyLocaleListeners() {
+    for (var i = 0; i < localeListeners.length; i += 1) {
+      try {
+        localeListeners[i](currentLocale);
+      } catch (_error) {
+        /* Listener errors must not break locale updates. */
+      }
+    }
+  }
+
+  function applyLocale(locale, silent) {
+    var normalized = normalizeLocale(locale) || "zh-CN";
+    var changed = normalized !== currentLocale;
+    currentLocale = normalized;
+    if (root) {
+      root.setAttribute("lang", currentLocale);
+      root.setAttribute("data-locale", currentLocale);
+    }
+    if (document && document.body) {
+      applyTranslations(document);
+    }
+    if (changed && !silent) {
+      notifyLocaleListeners();
+    }
+    return currentLocale;
+  }
+
+  function applyLocaleFromStorage() {
+    var currentMode = mode();
+    var resolved = resolveLocale({
+      mode: currentMode,
+      raw: currentRawLocale(),
+      fallbackRaw: currentMode === "standalone" ? safeGet(LOCALE_STORAGE_KEY) : null,
+      browserLang: browserLanguage()
+    });
+    var changed = resolved.locale !== currentLocale;
+    currentLocale = resolved.locale;
+    if (root) {
+      root.setAttribute("lang", currentLocale);
+      root.setAttribute("data-locale", currentLocale);
+    }
+    if (document && document.body) {
+      applyTranslations(document);
+    }
+    if (changed) {
+      notifyLocaleListeners();
+    }
+    return resolved;
+  }
+
+  function setLocale(locale, options) {
+    options = options || {};
+    var normalized = normalizeLocale(locale);
+    if (!normalized) return false;
+    var currentMode = mode();
+    if (currentMode === "host") {
+      if (options.persist !== false && options.allowHost) {
+        safeSet(LOCALE_STORAGE_KEY, normalized);
+      }
+    } else if (options.persist !== false) {
+      var key = standaloneLocaleKey();
+      if (key) safeSet(key, normalized);
+    }
+    applyLocale(normalized, Boolean(options.silent));
+    return true;
+  }
+
+  function toggleLocale() {
+    var next = currentLocale === "en-US" ? "zh-CN" : "en-US";
+    return setLocale(next);
+  }
+
+  function registerMessages(bundle) {
+    if (!bundle || typeof bundle !== "object") return;
+    if (bundle["zh-CN"] || bundle["en-US"]) {
+      var zhMap = bundle["zh-CN"] || {};
+      var enMap = bundle["en-US"] || {};
+      for (var zk in zhMap) {
+        if (Object.prototype.hasOwnProperty.call(zhMap, zk)) localeMessages["zh-CN"][zk] = zhMap[zk];
+      }
+      for (var ek in enMap) {
+        if (Object.prototype.hasOwnProperty.call(enMap, ek)) localeMessages["en-US"][ek] = enMap[ek];
+      }
+    } else {
+      for (var key in bundle) {
+        if (!Object.prototype.hasOwnProperty.call(bundle, key)) continue;
+        var entry = bundle[key];
+        if (Array.isArray(entry) && entry.length >= 2) {
+          localeMessages["zh-CN"][key] = entry[0];
+          localeMessages["en-US"][key] = entry[1];
+        } else if (entry && typeof entry === "object") {
+          if (entry["zh-CN"] !== undefined) localeMessages["zh-CN"][key] = entry["zh-CN"];
+          if (entry["en-US"] !== undefined) localeMessages["en-US"][key] = entry["en-US"];
+        }
+      }
+    }
+    if (document && document.body) {
+      applyTranslations(document);
+    }
+  }
+
+  function onLocaleChange(listener) {
+    if (typeof listener !== "function") return function () {};
+    localeListeners.push(listener);
+    return function () {
+      var index = localeListeners.indexOf(listener);
+      if (index !== -1) localeListeners.splice(index, 1);
+    };
+  }
+
+  function getLocale() {
+    return currentLocale;
+  }
+
   function resolveTheme(options) {
     options = options || {};
     var host = options.mode === "host";
@@ -127,7 +649,9 @@
       var node = nodes[i];
       node.setAttribute("aria-pressed", family === "dark" ? "true" : "false");
       if (!node.getAttribute("aria-label") && !node.getAttribute("title")) {
-        node.setAttribute("aria-label", family === "dark" ? "切换到浅色主题" : "切换到深色主题");
+        node.setAttribute("aria-label", family === "dark"
+          ? pickText("切换到浅色主题", "Switch to light theme")
+          : pickText("切换到深色主题", "Switch to dark theme"));
       }
     }
   }
@@ -138,8 +662,11 @@
 
     global.addEventListener("storage", function (event) {
       var key = mode() === "host" ? STORAGE_KEY : standaloneKey();
-      if (!key) return;
-      if (event.key === key || event.key === null) applyFromStorage();
+      if (key && (event.key === key || event.key === null)) applyFromStorage();
+      var localeKey = mode() === "host" ? LOCALE_STORAGE_KEY : standaloneLocaleKey();
+      if (event.key === LOCALE_STORAGE_KEY || (localeKey && event.key === localeKey) || event.key === null) {
+        applyLocaleFromStorage();
+      }
     });
 
     try {
@@ -156,6 +683,12 @@
     }
 
     document.addEventListener("click", function (event) {
+      var localeToggle = event.target.closest ? event.target.closest("[data-ui-locale-toggle]") : null;
+      if (localeToggle) {
+        event.preventDefault();
+        toggleLocale();
+        return;
+      }
       var toggle = event.target.closest ? event.target.closest("[data-ui-theme-toggle]") : null;
       if (toggle) {
         event.preventDefault();
@@ -183,8 +716,8 @@
     var showing = input.type === "password";
     input.type = showing ? "text" : "password";
     toggle.setAttribute("aria-pressed", showing ? "true" : "false");
-    var showLabel = toggle.getAttribute("data-label-show") || "显示密码";
-    var hideLabel = toggle.getAttribute("data-label-hide") || "隐藏密码";
+    var showLabel = toggle.getAttribute("data-label-show") || pickText("显示密码", "Show password");
+    var hideLabel = toggle.getAttribute("data-label-hide") || pickText("隐藏密码", "Hide password");
     if (toggle.hasAttribute("aria-label") || toggle.hasAttribute("data-label-show") || toggle.hasAttribute("data-label-hide")) {
       toggle.setAttribute("aria-label", showing ? hideLabel : showLabel);
     }
@@ -366,22 +899,24 @@
 
   function confirmAction(options) {
     options = options || {};
-    if (!document.body || !global.HTMLDialogElement) return Promise.resolve(global.confirm(options.message || "确认执行？"));
+    if (!document.body || !global.HTMLDialogElement) return Promise.resolve(global.confirm(options.message || pickText("确认执行？", "Confirm action?")));
     return new Promise(function (resolve) {
       var dialog = document.createElement("dialog");
       dialog.className = "ui-dialog";
       dialog.setAttribute("data-ui-dialog", "");
-      var title = options.title || "确认操作";
+      var title = options.title || pickText("确认操作", "Confirm");
       var message = options.message || "";
-      var confirmLabel = options.confirmLabel || "确认";
+      var confirmLabel = options.confirmLabel || pickText("确认", "Confirm");
+      var cancelLabel = options.cancelLabel || pickText("取消", "Cancel");
       var danger = options.tone === "danger";
       dialog.innerHTML =
         '<div class="ui-dialog__head"><div><h2 class="ui-dialog__title"></h2>' +
         '<p class="ui-dialog__desc"></p></div></div>' +
-        '<div class="ui-dialog__footer"><button type="button" class="ui-btn ui-btn--secondary" data-ui-cancel>取消</button>' +
+        '<div class="ui-dialog__footer"><button type="button" class="ui-btn ui-btn--secondary" data-ui-cancel></button>' +
         '<button type="button" class="ui-btn ' + (danger ? "ui-btn--danger" : "") + '" data-ui-confirm></button></div>';
       dialog.querySelector(".ui-dialog__title").textContent = title;
       dialog.querySelector(".ui-dialog__desc").textContent = message;
+      dialog.querySelector("[data-ui-cancel]").textContent = cancelLabel;
       dialog.querySelector("[data-ui-confirm]").textContent = confirmLabel;
       document.body.appendChild(dialog);
       function finish(value) {
@@ -405,9 +940,29 @@
   function init() {
     bindThemeListeners();
     applyFromStorage();
+    applyLocaleFromStorage();
     initDialogs();
     initTabs(document);
   }
+
+  var i18nApi = {
+    STORAGE_KEY: LOCALE_STORAGE_KEY,
+    SUPPORTED: SUPPORTED_LOCALES.slice(),
+    normalize: normalizeLocale,
+    resolveLocale: resolveLocale,
+    getLocale: getLocale,
+    setLocale: setLocale,
+    toggleLocale: toggleLocale,
+    applyFromStorage: applyLocaleFromStorage,
+    register: registerMessages,
+    registerPhrases: registerPhrases,
+    translatePhrase: translatePhrase,
+    t: translate,
+    pick: pickText,
+    isEn: isEn,
+    apply: applyTranslations,
+    onChange: onLocaleChange
+  };
 
   global.NREUI = {
     HOST_THEMES: HOST_THEMES.slice(),
@@ -417,6 +972,7 @@
     applyFromStorage: applyFromStorage,
     setTheme: setTheme,
     toggleTheme: toggleTheme,
+    i18n: i18nApi,
     openDialog: openDialog,
     closeDialog: closeDialog,
     initDialogs: initDialogs,
@@ -431,6 +987,7 @@
 
   /* Apply immediately, before stylesheets paint. */
   applyFromStorage();
+  applyLocaleFromStorage();
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", init, { once: true });

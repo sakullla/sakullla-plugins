@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>DNS over HTTPS 配置</title>
+  <title data-i18n="page_title">DNS over HTTPS 配置</title>
   <script src="ui-kit.js"></script>
   <link rel="stylesheet" href="ui-kit.css">
   <link rel="stylesheet" href="style.css">
@@ -13,47 +13,50 @@
     <header class="ui-page-head">
       <div class="ui-page-head__copy">
         <p class="ui-eyebrow">DNS over HTTPS</p>
-        <h1 class="ui-title">把当前入口复制到安全 DNS</h1>
-        <p class="ui-lede">这是 DNS over HTTPS（DoH），不是 DNS over TLS。下面的地址由当前页面路径生成，从子路径打开时会自动带上子路径；复制后整段粘贴到浏览器或系统的加密 DNS 设置里。</p>
+        <h1 class="ui-title" data-i18n="hero_title">把当前入口复制到安全 DNS</h1>
+        <p class="ui-lede" data-i18n="hero_lede">这是 DNS over HTTPS（DoH），不是 DNS over TLS。下面的地址由当前页面路径生成，从子路径打开时会自动带上子路径；复制后整段粘贴到浏览器或系统的加密 DNS 设置里。</p>
+      </div>
+      <div class="ui-page-actions">
+        <button type="button" class="ui-btn ui-btn--secondary ui-btn--sm" data-ui-locale-toggle>EN</button>
       </div>
     </header>
 
     <section class="ui-card ui-card--raised doh-endpoint" aria-labelledby="doh-endpoint-title">
       <div class="ui-card__head">
         <div>
-          <h2 class="ui-card__title" id="doh-endpoint-title">DoH 端点地址</h2>
-          <p class="ui-card__desc">RFC 8484 端点，跟随当前页面路径生成。</p>
+          <h2 class="ui-card__title" id="doh-endpoint-title" data-i18n="endpoint_title">DoH 端点地址</h2>
+          <p class="ui-card__desc" data-i18n="endpoint_desc">RFC 8484 端点，跟随当前页面路径生成。</p>
         </div>
-        <span class="ui-badge ui-badge--info">当前入口</span>
+        <span class="ui-badge ui-badge--info" data-i18n="current_entry">当前入口</span>
       </div>
       <div class="doh-endpoint__row">
         <p class="doh-endpoint__value"><code id="doh-url">/dns-query</code></p>
         <button type="button" id="copy-doh-url" class="ui-btn ui-btn--lg doh-copy">
           <svg class="ui-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path fill="currentColor" d="M7 2a2 2 0 0 0-2 2v1H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-1h1a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H7Zm0 2h8v7h-1V6a2 2 0 0 0-2-2H7V4Zm-3 3h8v9H4V7Z"/></svg>
-          复制地址
+          <span data-i18n="copy_url">复制地址</span>
         </button>
       </div>
       <p id="copy-status" class="doh-status" role="status" aria-live="polite" hidden></p>
-      <p class="doh-endpoint__hint">填完整的 <code>https://</code> 地址，不要只填主机名；复制失败时点一下地址可全选，再手动复制。</p>
+      <p class="doh-endpoint__hint"><span data-i18n="hint_prefix">填完整的 </span><code>https://</code><span data-i18n="hint_suffix"> 地址，不要只填主机名；复制失败时点一下地址可全选，再手动复制。</span></p>
     </section>
 
     <details class="ui-help doh-help">
-      <summary>配置步骤：Chrome / Edge 与 Windows 11</summary>
+      <summary data-i18n="help_summary">配置步骤：Chrome / Edge 与 Windows 11</summary>
       <div class="ui-help__body" id="doh-help-body">
-        <p>把上面的整段地址粘贴到对应设置。系统级加密 DNS 生效后，浏览器里不必重复配置；只配浏览器则只影响该浏览器。</p>
+        <p data-i18n="help_intro">把上面的整段地址粘贴到对应设置。系统级加密 DNS 生效后，浏览器里不必重复配置；只配浏览器则只影响该浏览器。</p>
         <ol class="doh-steps">
           <li class="doh-step">
             <span class="doh-step__index" aria-hidden="true">1</span>
             <div>
               <h3 class="doh-step__title">Chrome / Edge</h3>
-              <p>Chrome：⋮ → 设置 → 隐私和安全 → 安全 → 使用安全 DNS → 自定义，粘贴整段地址。Edge：「隐私、搜索和服务」→ 安全 → 使用安全 DNS → 自定义，其余相同。</p>
+              <p data-i18n="step_browser">Chrome：⋮ → 设置 → 隐私和安全 → 安全 → 使用安全 DNS → 自定义，粘贴整段地址。Edge：「隐私、搜索和服务」→ 安全 → 使用安全 DNS → 自定义，其余相同。</p>
             </div>
           </li>
           <li class="doh-step">
             <span class="doh-step__index" aria-hidden="true">2</span>
             <div>
               <h3 class="doh-step__title">Windows 11</h3>
-              <p>设置 → 网络和 Internet → 当前网络（以太网或 WLAN）→ DNS 服务器分配 → 编辑 → IPv4 手动，打开加密 DNS，模板选「手动」并粘贴整段地址后保存。</p>
+              <p data-i18n="step_win11">设置 → 网络和 Internet → 当前网络（以太网或 WLAN）→ DNS 服务器分配 → 编辑 → IPv4 手动，打开加密 DNS，模板选「手动」并粘贴整段地址后保存。</p>
             </div>
           </li>
         </ol>

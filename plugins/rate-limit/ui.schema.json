@@ -1,39 +1,39 @@
 {
   "schema_version": 1,
-  "title": "速率限制设置",
-  "description": "本节点对 HTTP 和四层新建连接使用有界 GCRA 计数器放行",
+  "title": "速率限制设置 / Rate Limit Settings",
+  "description": "本节点对 HTTP 和四层新建连接使用有界 GCRA 计数器放行 / Bounded per-node GCRA rate limiter for HTTP requests and new L4 connections",
   "components": [
     {
       "type": "section",
       "id": "general",
-      "label": "本节点放行",
+      "label": "本节点放行 / Per-Node Limits",
       "children": [
-        {"type": "toggle", "id": "enabled", "label": "启用", "binding": "/enabled", "required": true},
-        {"type": "number", "id": "max_keys", "label": "本节点最大键数", "binding": "/max_keys", "required": true, "minimum": 1, "maximum": 65536},
-        {"type": "number", "id": "http_source_interval", "label": "HTTP 来源间隔（纳秒）", "binding": "/http/source/emission_interval_ns", "required": true, "minimum": 1, "maximum": 3600000000000},
-        {"type": "number", "id": "http_source_burst", "label": "HTTP 来源突发", "binding": "/http/source/burst", "required": true, "minimum": 1, "maximum": 1000000},
-        {"type": "toggle", "id": "http_global_enabled", "label": "HTTP 规则全局桶", "binding": "/http/global/enabled", "required": true},
-        {"type": "number", "id": "l4_source_interval", "label": "四层新建连接间隔（纳秒）", "binding": "/l4/source/emission_interval_ns", "required": true, "minimum": 1, "maximum": 3600000000000},
-        {"type": "number", "id": "l4_source_burst", "label": "四层新建连接突发", "binding": "/l4/source/burst", "required": true, "minimum": 1, "maximum": 1000000}
+        {"type": "toggle", "id": "enabled", "label": "启用 / Enabled", "binding": "/enabled", "required": true},
+        {"type": "number", "id": "max_keys", "label": "本节点最大键数 / Max Keys Per Node", "binding": "/max_keys", "required": true, "minimum": 1, "maximum": 65536},
+        {"type": "number", "id": "http_source_interval", "label": "HTTP 来源间隔（纳秒） / HTTP Source Interval (ns)", "binding": "/http/source/emission_interval_ns", "required": true, "minimum": 1, "maximum": 3600000000000},
+        {"type": "number", "id": "http_source_burst", "label": "HTTP 来源突发 / HTTP Source Burst", "binding": "/http/source/burst", "required": true, "minimum": 1, "maximum": 1000000},
+        {"type": "toggle", "id": "http_global_enabled", "label": "HTTP 规则全局桶 / HTTP Rule Global Bucket", "binding": "/http/global/enabled", "required": true},
+        {"type": "number", "id": "l4_source_interval", "label": "四层新建连接间隔（纳秒） / L4 New Connection Interval (ns)", "binding": "/l4/source/emission_interval_ns", "required": true, "minimum": 1, "maximum": 3600000000000},
+        {"type": "number", "id": "l4_source_burst", "label": "四层新建连接突发 / L4 New Connection Burst", "binding": "/l4/source/burst", "required": true, "minimum": 1, "maximum": 1000000}
       ]
     },
     {
       "type": "notice",
       "id": "local_scope",
-      "label": "只在本机计数",
-      "description": "每台机器各自计数，不会在多台机器之间共享，也不是按用户或流量的配额。",
+      "label": "只在本机计数 / Local Node Only",
+      "description": "每台机器各自计数，不会在多台机器之间共享，也不是按用户或流量的配额。 / Counts are tracked locally per node and are not shared across nodes or billed as user/bandwidth quotas.",
       "tone": "info"
     },
     {
       "type": "notice",
       "id": "capability_gate",
-      "label": "当前环境可能无法启用",
-      "description": "宿主尚未提供计时和状态能力时，安装会被阻止。",
-      "tone": "warning"
+      "label": "宿主能力要求 / Host Capability Requirements",
+      "description": "需要宿主提供单调时钟与原子状态能力（nre:policy/v1）。 / Requires host monotonic clock and atomic state capabilities (nre:policy/v1).",
+      "tone": "info"
     }
   ],
   "actions": [
-    {"type": "submit", "id": "save", "label": "保存"},
-    {"type": "reset", "id": "reset", "label": "重置", "confirm": "重置速率限制设置和本地计数器？"}
+    {"type": "submit", "id": "save", "label": "保存 / Save"},
+    {"type": "reset", "id": "reset", "label": "重置 / Reset", "confirm": "重置速率限制设置和本地计数器？ / Reset rate-limit settings and local counters?"}
   ]
 }

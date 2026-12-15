@@ -1,5 +1,130 @@
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
+const i18n = window.NREUI && window.NREUI.i18n;
+const isEn = () => Boolean(i18n && typeof i18n.isEn === "function" && i18n.isEn());
+const pick = (zh, en) => (isEn() ? en : zh);
+if (i18n && typeof i18n.register === "function") {
+  i18n.register({
+    page_title: ["资源加速", "Resource Accelerator"],
+    hero_lede: [
+      "把 GitHub、Hugging Face、Docker 镜像与 npm registry，全部走你自己的域名。",
+      "Route GitHub, Hugging Face, Docker registries, and npm through your own domain."
+    ],
+    tab_usage: ["用法", "Usage"],
+    tab_mirrors: ["镜像", "Mirrors"],
+    theme_toggle: ["切换深浅色", "Toggle light/dark theme"],
+    endpoint_aria: ["加速入口", "Accelerator endpoint"],
+    endpoint_label: ["当前域名即加速入口", "Current domain is your accelerator endpoint"],
+    supported_services: ["支持的服务", "Supported services"],
+    copy_endpoint: ["复制入口", "Copy endpoint"],
+    paste_heading: ["粘贴链接、命令或镜像名", "Paste a link, command, or image reference"],
+    paste_desc: [
+      "支持直接粘贴 GitHub、Hugging Face、npm 链接，完整命令或镜像引用。",
+      "Paste GitHub, Hugging Face, or npm URLs, full commands, or container image references."
+    ],
+    shortcut_focus: ["聚焦", "Focus"],
+    convert_input_label: ["原始链接或镜像名", "Original URL or image reference"],
+    convert_placeholder: [
+      "github.com/owner/repo、docker pull nginx:latest 或 HF 链接",
+      "github.com/owner/repo, docker pull nginx:latest, or HF URL"
+    ],
+    paste_clipboard: ["从剪贴板粘贴", "Paste from clipboard"],
+    clear_input: ["清空输入", "Clear input"],
+    clear_esc: ["清空（Esc）", "Clear (Esc)"],
+    samples_aria: ["示例", "Examples"],
+    try_label: ["试试", "Try"],
+    sample_release: ["发行包", "Release"],
+    sample_repo: ["克隆仓库", "Clone Repo"],
+    sample_script: ["安装脚本", "Install Script"],
+    sample_docker: ["Docker 镜像", "Docker Image"],
+    recent_aria: ["最近转换", "Recent conversions"],
+    convert_support: [
+      "自动识别 git clone、curl、wget、docker pull 命令；支持 GitHub（含 raw、Gist、发行包）、Hugging Face、npm 与 Docker Hub / ghcr.io / gcr.io / quay.io / registry.k8s.io 镜像。",
+      "Auto-detects git clone, curl, wget, and docker pull commands; supports GitHub (raw, Gist, releases), Hugging Face, npm, and Docker Hub / ghcr.io / gcr.io / quay.io / registry.k8s.io."
+    ],
+    output_heading: ["加速结果", "Accelerated Output"],
+    output_desc: ["实时生成当前域名前缀后的完整地址或命令。", "Generates the prefixed URL or command in real time."],
+    copy: ["复制", "Copy"],
+    idle_title: ["粘贴任意链接或镜像名，立刻生成加速命令", "Paste any link or image name to generate an accelerated command"],
+    idle_image_ref: ["镜像引用", "Image ref"],
+    offline_pack: ["离线包", "Offline Pack"],
+    output_format: ["输出格式", "Output format"],
+    open: ["打开", "Open"],
+    add_offline: ["加入离线包", "Add to pack"],
+    quick_ref_title: ["常用速查", "Quick Reference"],
+    quick_ref_desc: ["所有命令已自动带上当前域名，点右上角即可一键复制。", "All commands include your current domain—click the top-right button to copy."],
+    docker_desc: ["拉取镜像与配置全局镜像源", "Pull images and configure a global registry mirror"],
+    os_aria: ["操作系统", "Operating system"],
+    docker_pull_label: ["直接拉取镜像", "Pull image directly"],
+    docker_mirror_label: ["镜像源配置", "Mirror config"],
+    docker_other_registries: ["ghcr.io、gcr.io、quay.io、registry.k8s.io 在前缀后保留原域名，如 ", "Keep the original host after the prefix for ghcr.io, gcr.io, quay.io, and registry.k8s.io, e.g. "],
+    period: ["。", "."],
+    github_desc: ["发行包下载、脚本改写与仓库克隆", "Releases, script rewriting, and git clone"],
+    github_file_label: ["下载发行包或文件", "Download release or file"],
+    github_script_label: ["运行安装脚本", "Run install script"],
+    github_clone_label: ["克隆仓库", "Clone repository"],
+    github_note: [
+      "下载 .sh 与 .ps1 脚本时，内含的 GitHub 与 Hugging Face 直链会自动改写为当前域名。",
+      "Direct GitHub and Hugging Face URLs inside .sh and .ps1 scripts are automatically rewritten to this domain."
+    ],
+    hf_desc: ["模型权重、数据集与 Git LFS", "Model weights, datasets, and Git LFS"],
+    shell_aria: ["命令行环境", "Shell environment"],
+    hf_endpoint_label: ["hf / huggingface-cli 走加速", "Use mirror with hf / huggingface-cli"],
+    hf_download_label: ["下载模型文件", "Download model file"],
+    hf_clone_label: ["克隆模型仓库（Git LFS）", "Clone model repo (Git LFS)"],
+    hf_note: [
+      "设置 HF_ENDPOINT 后，hf download、huggingface-cli 与 transformers 的请求都会走当前域名。",
+      "After setting HF_ENDPOINT, hf download, huggingface-cli, and transformers requests route through this domain."
+    ],
+    npm_desc: ["JavaScript 包管理器 registry", "JavaScript package manager registry"],
+    pm_aria: ["包管理器", "Package manager"],
+    npm_registry_label: ["设置全局 registry", "Set global registry"],
+    npm_once_label: ["单次临时加速安装", "One-off accelerated install"],
+    npm_reset_label: ["恢复默认官方源", "Restore official registry"],
+    npm_note: [
+      "实时流式代理 registry.npmjs.org 的包元数据与压缩包；也可在项目 .npmrc 中写入同一地址。",
+      "Streams package metadata and tarballs from registry.npmjs.org; you can also put this URL in project .npmrc."
+    ],
+    mirrors_title: ["镜像工作台", "Mirror Workbench"],
+    mirrors_desc: [
+      "搜索 Docker Hub 并点选标签，或直接填写镜像引用，生成可用 docker load 导入的离线包。",
+      "Search Docker Hub and pick tags, or enter image refs directly to build an offline tar archive for docker load."
+    ],
+    max_images_badge: ["最多 16 个镜像", "Up to 16 images"],
+    search_heading: ["搜索", "Search"],
+    search_desc: ["按名称查找 Docker Hub 仓库。", "Find Docker Hub repositories by name."],
+    image_name: ["镜像名称", "Image name"],
+    search_placeholder: ["搜索 Docker Hub，如 nginx", "Search Docker Hub, e.g. nginx"],
+    no_search_title: ["还没有搜索结果", "No search results yet"],
+    no_search_desc: ["输入镜像名后搜索，或直接点选常用官方仓库。", "Enter an image name to search, or pick a popular official repo."],
+    load_more: ["加载更多", "Load more"],
+    tags_heading: ["标签", "Tags"],
+    tags_desc: ["点选标签加入离线包。", "Click tags to add them to the offline pack."],
+    image_label: ["镜像", "Image"],
+    tag_image_placeholder: ["如 alpine 或 bitnami/redis", "e.g. alpine or bitnami/redis"],
+    view_tags: ["查看标签", "List tags"],
+    filter_tags_label: ["筛选标签", "Filter tags"],
+    filter_tags_placeholder: ["筛选已加载的标签", "Filter loaded tags"],
+    filter_arch_aria: ["按架构筛选", "Filter by architecture"],
+    all: ["全部", "All"],
+    no_tags_title: ["还没有标签", "No tags loaded"],
+    no_tags_desc: ["选择一个搜索结果，或直接输入镜像名查看标签。", "Select a search result or enter an image name to view tags."],
+    load_more_tags: ["加载更多标签", "Load more tags"],
+    offline_desc: ["生成可导入的 images.tar。", "Build a portable images.tar archive."],
+    images_label: ["镜像引用，每行一个", "Image references, one per line"],
+    generate_short: ["生成", "Build"],
+    platform_label: ["架构", "Platform"],
+    platform_default: ["默认 linux/amd64", "Default linux/amd64"],
+    keep_compressed: ["保留压缩层", "Keep compressed layers"],
+    platform_help: [
+      "所选架构不存在时使用多架构索引中的第一个可用平台。关闭压缩层会输出未压缩的层，兼容性更好但体积更大。",
+      "Falls back to the first available platform in a multi-arch manifest if the selected one is missing. Disabling compression improves compatibility at the cost of larger size."
+    ],
+    pack_submit: ["生成离线包", "Build offline pack"],
+    clear: ["清空", "Clear"],
+    cli_help_summary: ["在服务器上用命令行下载", "Download from server CLI"]
+  });
+}
 const store = {
   get(key) {
     try {
@@ -88,7 +213,7 @@ const flashCopied = (button, ok) => {
     button.dataset.copyLabel = label.textContent;
   }
   window.clearTimeout(Number(button.dataset.copyTimer || 0));
-  label.textContent = ok ? "已复制" : "复制失败";
+  label.textContent = ok ? pick("已复制", "Copied") : pick("复制失败", "Copy failed");
   button.dataset.state = ok ? "copied" : "failed";
   button.dataset.copyTimer = String(window.setTimeout(() => {
     label.textContent = button.dataset.copyLabel;
@@ -102,7 +227,7 @@ const copyButton = (value) => {
   button.removeAttribute("data-copy");
   delete button.dataset.state;
   delete button.dataset.copyLabel;
-  button.querySelector("span").textContent = "复制";
+  button.querySelector("span").textContent = pick("复制", "Copy");
   button.addEventListener("click", () => copyFrom(button, value));
   return button;
 };
@@ -130,28 +255,30 @@ const create = (tag, className, text) => {
 const friendlyError = (message, status) => {
   const raw = String(message || "").toLowerCase();
   const table = [
-    ["search query is required", "请输入要搜索的镜像名称。"],
-    ["valid docker hub image is required", "请输入有效的 Docker Hub 镜像名，例如 nginx 或 bitnami/redis（不含标签）。"],
-    ["catalog upstream failed", "暂时无法连接 Docker Hub，请稍后重试。"],
-    ["catalog request failed", "暂时无法连接 Docker Hub，请稍后重试。"],
-    ["requires 1-", "离线包需要 1 到 16 个镜像引用。"],
-    ["too many prepared downloads", "待下载的离线包过多，请几分钟后再试。"],
-    ["download token not found", "下载链接已失效，请重新生成。"],
-    ["unable to resolve image manifest", "有镜像无法解析，请检查名称、标签与架构。"],
-    ["unsupported registry", "包含暂不支持的镜像仓库。"],
-    ["platform", "架构格式无效。"],
+    ["search query is required", pick("请输入要搜索的镜像名称。", "Please enter an image name to search.")],
+    ["valid docker hub image is required", pick("请输入有效的 Docker Hub 镜像名，例如 nginx 或 bitnami/redis（不含标签）。", "Please enter a valid Docker Hub image name, e.g. nginx or bitnami/redis (without tag).")],
+    ["catalog upstream failed", pick("暂时无法连接 Docker Hub，请稍后重试。", "Unable to reach Docker Hub right now. Please try again.")],
+    ["catalog request failed", pick("暂时无法连接 Docker Hub，请稍后重试。", "Unable to reach Docker Hub right now. Please try again.")],
+    ["requires 1-", pick("离线包需要 1 到 16 个镜像引用。", "Offline pack requires 1 to 16 image references.")],
+    ["too many prepared downloads", pick("待下载的离线包过多，请几分钟后再试。", "Too many pending offline packs. Please try again in a few minutes.")],
+    ["download token not found", pick("下载链接已失效，请重新生成。", "Download link expired. Please generate it again.")],
+    ["unable to resolve image manifest", pick("有镜像无法解析，请检查名称、标签与架构。", "One or more image manifests could not be resolved. Check name, tag, and platform.")],
+    ["unsupported registry", pick("包含暂不支持的镜像仓库。", "Contains an unsupported container registry.")],
+    ["platform", pick("架构格式无效。", "Invalid platform format.")],
   ];
   const hit = table.find(([needle]) => raw.includes(needle));
   if (hit) {
     return hit[1];
   }
   if (status === 429) {
-    return "请求过于频繁，请稍后再试。";
+    return pick("请求过于频繁，请稍后再试。", "Too many requests. Please try again later.");
   }
   if (status >= 500) {
-    return "服务暂时不可用，请稍后重试。";
+    return pick("服务暂时不可用，请稍后重试。", "Service temporarily unavailable. Please try again.");
   }
-  return message ? `请求失败：${message}` : `请求失败（HTTP ${status}）。`;
+  return message
+    ? pick(`请求失败：${message}`, `Request failed: ${message}`)
+    : pick(`请求失败（HTTP ${status}）。`, `Request failed (HTTP ${status}).`);
 };
 
 const api = async (url, options = {}) => {
@@ -162,7 +289,7 @@ const api = async (url, options = {}) => {
     if (error && error.name === "AbortError") {
       throw error;
     }
-    throw new Error("网络连接失败，请检查网络后重试。");
+    throw new Error(pick("网络连接失败，请检查网络后重试。", "Network connection failed. Check your connection and try again."));
   }
   let payload = null;
   if (options.method !== "HEAD") {
@@ -330,18 +457,39 @@ $$("[data-copy]").forEach((button) => {
 });
 
 /* Docker OS switch */
+let currentDaemonOs = "linux";
 const daemonTargets = {
-  linux: { path: "/etc/docker/daemon.json", apply: ["保存后执行 ", { code: "sudo systemctl restart docker" }, " 生效。"] },
-  windows: { path: "%USERPROFILE%\\.docker\\daemon.json", apply: ["Docker Desktop 用户可在 Settings → Docker Engine 中合并这段配置，点击 Apply & restart。"] },
-  macos: { path: "~/.docker/daemon.json", apply: ["Docker Desktop 用户可在 Settings → Docker Engine 中合并这段配置，点击 Apply & restart。"] },
+  linux: {
+    path: "/etc/docker/daemon.json",
+    apply: () => [
+      pick("保存后执行 ", "After saving, run "),
+      { code: "sudo systemctl restart docker" },
+      pick(" 生效。", " to apply."),
+    ],
+  },
+  windows: {
+    path: "%USERPROFILE%\\.docker\\daemon.json",
+    apply: () => [pick(
+      "Docker Desktop 用户可在 Settings → Docker Engine 中合并这段配置，点击 Apply & restart。",
+      "In Docker Desktop, merge this JSON under Settings → Docker Engine and click Apply & restart."
+    )],
+  },
+  macos: {
+    path: "~/.docker/daemon.json",
+    apply: () => [pick(
+      "Docker Desktop 用户可在 Settings → Docker Engine 中合并这段配置，点击 Apply & restart。",
+      "In Docker Desktop, merge this JSON under Settings → Docker Engine and click Apply & restart."
+    )],
+  },
 };
 
 const showDaemonTarget = (os) => {
-  const target = daemonTargets[os] || daemonTargets.linux;
-  $$("[data-os]").forEach((button) => button.setAttribute("aria-pressed", button.dataset.os === os ? "true" : "false"));
+  currentDaemonOs = daemonTargets[os] ? os : "linux";
+  const target = daemonTargets[currentDaemonOs];
+  $$("[data-os]").forEach((button) => button.setAttribute("aria-pressed", button.dataset.os === currentDaemonOs ? "true" : "false"));
   $("#daemon-path").textContent = target.path;
-  const parts = target.apply.map((part) => (typeof part === "string" ? document.createTextNode(part) : create("code", "", part.code)));
-  parts.push(document.createTextNode(" 镜像源只作用于 Docker Hub，其它仓库请用上面的域名前缀。"));
+  const parts = target.apply().map((part) => (typeof part === "string" ? document.createTextNode(part) : create("code", "", part.code)));
+  parts.push(document.createTextNode(pick(" 镜像源只作用于 Docker Hub，其它仓库请用上面的域名前缀。", " Registry mirrors apply to Docker Hub only; use the domain prefix above for other registries.")));
   $("#daemon-apply").replaceChildren(...parts);
 };
 
@@ -452,13 +600,13 @@ const extractCommandTarget = (raw) => {
   const pull = value.match(/^(?:sudo\s+)?(?:docker|podman|nerdctl)\s+(?:image\s+)?pull\s+(.+)$/i);
   if (pull) {
     const tokens = pull[1].trim().split(/\s+/).filter((token) => !token.startsWith("-"));
-    return { value: stripWrappingQuotes(tokens[tokens.length - 1] || ""), preferredFormat: "pull", extracted: "已从拉取命令提取镜像引用。" };
+    return { value: stripWrappingQuotes(tokens[tokens.length - 1] || ""), preferredFormat: "pull", extracted: pick("已从拉取命令提取镜像引用。", "Extracted image reference from pull command.") };
   }
   const clone = value.match(/^(?:git)\s+clone\s+(.+)$/i);
   if (clone) {
     const tokens = clone[1].trim().split(/\s+/);
     const candidate = tokens.find((token) => !token.startsWith("-") && /[/.]/.test(token)) || "";
-    return { value: stripWrappingQuotes(candidate), preferredFormat: "clone", extracted: "已从 git clone 命令提取仓库地址。" };
+    return { value: stripWrappingQuotes(candidate), preferredFormat: "clone", extracted: pick("已从 git clone 命令提取仓库地址。", "Extracted repository URL from git clone command.") };
   }
   const download = value.match(/^(?:sudo\s+)?(curl|wget)\s+(.+)$/i);
   if (download) {
@@ -473,7 +621,7 @@ const extractCommandTarget = (raw) => {
     return {
       value: stripWrappingQuotes(candidate),
       preferredFormat: piped ? "script" : tool,
-      extracted: `已从 ${tool} 命令提取目标地址。`,
+      extracted: pick(`已从 ${tool} 命令提取目标地址。`, `Extracted target URL from ${tool} command.`),
     };
   }
   const npmCmd = value.match(/^(npm|pnpm|yarn)\s+(?:i|install|add)\s+(.+)$/i);
@@ -492,11 +640,11 @@ const analyzeSource = (raw) => {
     const { pm, pkgs } = command.npmCommand;
     return {
       kind: "npm",
-      label: "npm 包",
+      label: pick("npm 包", "npm Package"),
       pkg: pkgs,
       pm,
       url: `${origin}/npm/`,
-      notes: ["单次安装已指向当前 npm 加速源。"],
+      notes: [pick("单次安装已指向当前 npm 加速源。", "One-off install points to this npm mirror.")],
     };
   }
   let value = command.value || "";
@@ -522,11 +670,11 @@ const analyzeSource = (raw) => {
         : cleanSegments[1];
       return {
         kind: "npm",
-        label: "npm 包",
+        label: pick("npm 包", "npm Package"),
         pkg,
         pm: "npm",
         url: `${origin}/npm/${pkg}`,
-        notes: ["已识别 npmjs 包页面，生成当前加速源的安装命令。"],
+        notes: [pick("已识别 npmjs 包页面，生成当前加速源的安装命令。", "Detected npmjs package page; generated install command for this mirror.")],
       };
     }
   }
@@ -534,11 +682,11 @@ const analyzeSource = (raw) => {
   const looksLikeImage = imagePattern.test(target.toLowerCase());
   if (registryHosts.includes(name) || (!hadScheme && !name.includes(".") && !name.includes(":") && looksLikeImage)) {
     if (!looksLikeImage || (registryHosts.includes(name) && !path)) {
-      return { kind: "invalid", message: "镜像引用格式不正确，例如 nginx:latest 或 ghcr.io/owner/app:1.0。" };
+      return { kind: "invalid", message: pick("镜像引用格式不正确，例如 nginx:latest 或 ghcr.io/owner/app:1.0。", "Invalid image reference format, e.g. nginx:latest or ghcr.io/owner/app:1.0.") };
     }
     return {
       kind: "image",
-      label: registryHosts.includes(name) ? `${name} 镜像` : "Docker Hub 镜像",
+      label: registryHosts.includes(name) ? pick(`${name} 镜像`, `${name} Image`) : pick("Docker Hub 镜像", "Docker Hub Image"),
       ref: target,
       notes,
       preferredFormat: command.preferredFormat,
@@ -546,16 +694,16 @@ const analyzeSource = (raw) => {
   }
   if (!supportedHosts.includes(name)) {
     if (/\s/.test(target) || !/[.:]/.test(name)) {
-      return { kind: "invalid", message: "无法识别输入。请粘贴 GitHub、Hugging Face、npm 链接，或 nginx:latest 这样的镜像名。" };
+      return { kind: "invalid", message: pick("无法识别输入。请粘贴 GitHub、Hugging Face、npm 链接，或 nginx:latest 这样的镜像名。", "Unrecognized input. Paste a GitHub, Hugging Face, or npm URL, or an image name like nginx:latest.") };
     }
     if (!hadScheme && looksLikeImage && /:[^/]+$/.test(target)) {
-      return { kind: "invalid", message: `暂不支持 ${name} 镜像仓库，可用：${registryHosts.join("、")}。` };
+      return { kind: "invalid", message: pick(`暂不支持 ${name} 镜像仓库，可用：${registryHosts.join("、")}。`, `Registry ${name} is not supported. Supported: ${registryHosts.join(", ")}.`) };
     }
-    return { kind: "invalid", message: `暂不支持 ${name || "该地址"}。可加速 GitHub（含 raw、Gist、发行包）、Hugging Face 与 npm 的地址。` };
+    return { kind: "invalid", message: pick(`暂不支持 ${name || "该地址"}。可加速 GitHub（含 raw、Gist、发行包）、Hugging Face 与 npm 的地址。`, `Host ${name || "entered"} is not supported. Supports GitHub (raw, Gist, releases), Hugging Face, and npm.`) };
   }
 
   let kind = "file";
-  let label = name === "huggingface.co" ? "Hugging Face" : name === "registry.npmjs.org" ? "npm 资源" : "GitHub 文件";
+  let label = name === "huggingface.co" ? "Hugging Face" : name === "registry.npmjs.org" ? pick("npm 资源", "npm Resource") : pick("GitHub 文件", "GitHub File");
   const pathOnly = path.split(/[?#]/)[0];
   const segments = pathOnly.split("/").filter(Boolean);
   let hfRepo = "";
@@ -564,20 +712,20 @@ const analyzeSource = (raw) => {
   if (name === "github.com" && segments.length >= 4 && segments[2] === "blob") {
     name = "raw.githubusercontent.com";
     path = `/${[segments[0], segments[1], ...segments.slice(3)].join("/")}${path.slice(pathOnly.length)}`;
-    notes.push("网页地址已转换为 raw 文件地址。");
+    notes.push(pick("网页地址已转换为 raw 文件地址。", "Converted blob URL to raw file URL."));
   } else if (name === "github.com" && (segments.length === 2 || (segments.length >= 3 && segments[2] === "tree"))) {
     kind = "repo";
-    label = "GitHub 仓库";
+    label = pick("GitHub 仓库", "GitHub Repo");
     path = `/${segments[0]}/${segments[1].replace(/\.git$/i, "")}.git`;
   } else if (name === "huggingface.co" && segments.includes("blob")) {
     path = path.replace("/blob/", "/resolve/");
-    notes.push("网页地址已转换为 resolve 下载地址。");
+    notes.push(pick("网页地址已转换为 resolve 下载地址。", "Converted blob URL to resolve download URL."));
   } else if (
     name === "huggingface.co"
     && (segments.length === 2 || (segments.length === 3 && (segments[0] === "datasets" || segments[0] === "spaces")))
   ) {
     kind = "hf-repo";
-    label = segments[0] === "datasets" ? "Hugging Face 数据集" : "Hugging Face 模型";
+    label = segments[0] === "datasets" ? pick("Hugging Face 数据集", "Hugging Face Dataset") : pick("Hugging Face 模型", "Hugging Face Model");
     const isDataset = segments[0] === "datasets";
     hfRepo = isDataset ? `${segments[1]}/${segments[2].replace(/\.git$/i, "")}` : `${segments[0]}/${segments[1].replace(/\.git$/i, "")}`;
     path = `/${segments.slice(0, isDataset ? 3 : 2).join("/").replace(/\.git$/i, "")}.git`;
@@ -587,8 +735,8 @@ const analyzeSource = (raw) => {
   if (kind === "file" && name !== "registry.npmjs.org" && /\.(sh|ps1)$/i.test(finalPathOnly)) {
     scriptExt = finalPathOnly.slice(finalPathOnly.lastIndexOf(".")).toLowerCase();
     kind = "script";
-    label = name === "huggingface.co" ? "Hugging Face 脚本" : "GitHub 脚本";
-    notes.push("检测到安装脚本，服务端下载时会自动改写其中的 GitHub / Hugging Face 直链。");
+    label = name === "huggingface.co" ? pick("Hugging Face 脚本", "Hugging Face Script") : pick("GitHub 脚本", "GitHub Script");
+    notes.push(pick("检测到安装脚本，服务端下载时会自动改写其中的 GitHub / Hugging Face 直链。", "Install script detected; direct GitHub / Hugging Face links inside will be rewritten automatically."));
   }
 
   return {
@@ -603,14 +751,14 @@ const analyzeSource = (raw) => {
   };
 };
 
-const formatsFor = {
-  file: [["link", "链接"], ["curl", "curl"], ["wget", "wget"]],
-  script: [["script", "运行脚本"], ["link", "链接"], ["curl", "curl"], ["wget", "wget"]],
-  repo: [["clone", "git clone"], ["link", "链接"]],
-  "hf-repo": [["hf", "hf download"], ["clone", "git clone"], ["link", "链接"]],
-  image: [["pull", "拉取命令"], ["ref", "镜像地址"], ["retag", "拉取并还原标签"]],
-  npm: [["install", "单次安装"], ["registry", "设为全局源"]],
-};
+const getFormatsFor = (kind) => ({
+  file: [["link", pick("链接", "URL")], ["curl", "curl"], ["wget", "wget"]],
+  script: [["script", pick("运行脚本", "Run Script")], ["link", pick("链接", "URL")], ["curl", "curl"], ["wget", "wget"]],
+  repo: [["clone", "git clone"], ["link", pick("链接", "URL")]],
+  "hf-repo": [["hf", "hf download"], ["clone", "git clone"], ["link", pick("链接", "URL")]],
+  image: [["pull", pick("拉取命令", "Pull Command")], ["ref", pick("镜像地址", "Image Ref")], ["retag", pick("拉取并还原标签", "Pull & Retag")]],
+  npm: [["install", pick("单次安装", "One-off Install")], ["registry", pick("设为全局源", "Global Registry")]],
+}[kind] || []);
 const chosenFormat = { file: "link", script: "script", repo: "clone", "hf-repo": "hf", image: "pull", npm: "install" };
 
 const quote = (value) => (/[\s&;|<>()$`'"!*?]/.test(value) ? `"${value.replace(/(["\\$`])/g, "\\$1")}"` : value);
@@ -697,7 +845,7 @@ const renderRecent = () => {
     convertRecent.replaceChildren();
     return;
   }
-  const nodes = [create("span", "sample-label", "最近")];
+  const nodes = [create("span", "sample-label", pick("最近", "Recent"))];
   recentItems.forEach((value) => {
     const chip = create("button", "sample-chip recent-chip", shortLabel(value));
     chip.type = "button";
@@ -710,7 +858,7 @@ const renderRecent = () => {
     });
     nodes.push(chip);
   });
-  const clearBtn = create("button", "recent-clear", "清除");
+  const clearBtn = create("button", "recent-clear", pick("清除", "Clear"));
   clearBtn.type = "button";
   clearBtn.addEventListener("click", () => {
     recentItems = [];
@@ -733,7 +881,7 @@ const rememberRecent = (raw) => {
 };
 
 const renderFormats = (result) => {
-  const options = formatsFor[result.kind] || [];
+  const options = getFormatsFor(result.kind);
   convertFormats.replaceChildren(...options.map(([value, label]) => {
     const button = create("button", "", label);
     button.type = "button";
@@ -777,7 +925,7 @@ const updateConversion = (respectPreferred = true) => {
     convertResult.textContent = "";
     return;
   }
-  const available = formatsFor[currentConversion.kind] || [];
+  const available = getFormatsFor(currentConversion.kind);
   if (respectPreferred && currentConversion.preferredFormat && available.some(([key]) => key === currentConversion.preferredFormat)) {
     chosenFormat[currentConversion.kind] = currentConversion.preferredFormat;
   }
@@ -841,7 +989,7 @@ if (convertPaste) {
     try {
       const text = await navigator.clipboard.readText();
       if (!text.trim()) {
-        toast("剪贴板是空的");
+        toast(pick("剪贴板是空的", "Clipboard is empty"));
         return;
       }
       convertInput.value = text.trim();
@@ -849,7 +997,7 @@ if (convertPaste) {
       updateConversion(true);
       convertInput.focus();
     } catch (_error) {
-      toast("浏览器拒绝了剪贴板读取，请手动粘贴");
+      toast(pick("浏览器拒绝了剪贴板读取，请手动粘贴", "Browser denied clipboard read; please paste manually"));
     }
   });
 }
@@ -925,7 +1073,7 @@ const renderPackList = () => {
   }
   const lines = imageLines();
   if (!lines.length) {
-    packList.replaceChildren(create("p", "pack-list__hint", "还没有加入镜像：点选标签页里的标签，或在上方直接填写镜像引用。"));
+    packList.replaceChildren(create("p", "pack-list__hint", pick("还没有加入镜像：点选标签页里的标签，或在上方直接填写镜像引用。", "No images added yet: select tags on the left or enter image references above.")));
     return;
   }
   packList.replaceChildren(...lines.map((line) => {
@@ -933,8 +1081,8 @@ const renderPackList = () => {
     const row = create("div", isBroken ? "pack-item pack-item--broken" : "pack-item");
     const remove = create("button", "pack-item__remove");
     remove.type = "button";
-    remove.setAttribute("aria-label", `移出 ${line}`);
-    remove.title = `移出 ${line}`;
+    remove.setAttribute("aria-label", pick(`移出 ${line}`, `Remove ${line}`));
+    remove.title = pick(`移出 ${line}`, `Remove ${line}`);
     remove.innerHTML = '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
     remove.addEventListener("click", () => {
       brokenRefs.delete(line);
@@ -1015,8 +1163,8 @@ packClear.addEventListener("click", () => {
   brokenRefs.clear();
   writeImageLines([]);
   download.replaceChildren();
-  toast("离线包已清空", {
-    action: "撤销",
+  toast(pick("离线包已清空", "Offline pack cleared"), {
+    action: pick("撤销", "Undo"),
     onAction: () => {
       imageArea.value = previous;
       renderQueue();
@@ -1030,10 +1178,13 @@ convertAdd.addEventListener("click", () => {
   }
   const added = addToPack(currentConversion.ref);
   if (added === "full") {
-    toast(`离线包最多 ${maxImages} 个镜像`, { action: "查看", onAction: revealPack });
+    toast(pick(`离线包最多 ${maxImages} 个镜像`, `Offline pack supports up to ${maxImages} images`), { action: pick("查看", "View"), onAction: revealPack });
     return;
   }
-  toast(added ? `已加入离线包，共 ${imageLines().length} 个` : "离线包里已经有这个镜像", { action: "查看", onAction: revealPack });
+  toast(added
+    ? pick(`已加入离线包，共 ${imageLines().length} 个`, `Added to offline pack (${imageLines().length} total)`)
+    : pick("离线包里已经有这个镜像", "Image is already in the offline pack"),
+  { action: pick("查看", "View"), onAction: revealPack });
 });
 
 /* ---------- Search ---------- */
@@ -1048,6 +1199,12 @@ const searchState = { query: "", page: 1, controller: null, selected: "" };
 
 const compactNumber = (value) => {
   const number = Number(value) || 0;
+  if (isEn()) {
+    if (number >= 1e9) return `${(number / 1e9).toFixed(1).replace(/\.0$/, "")}B`;
+    if (number >= 1e6) return `${(number / 1e6).toFixed(1).replace(/\.0$/, "")}M`;
+    if (number >= 1e3) return `${(number / 1e3).toFixed(1).replace(/\.0$/, "")}K`;
+    return String(number);
+  }
   if (number >= 1e8) {
     return `${(number / 1e8).toFixed(number >= 1e9 ? 0 : 1).replace(/\.0$/, "")} 亿`;
   }
@@ -1069,11 +1226,11 @@ const renderResultCard = (entry) => {
   const title = create("span", "result-title");
   title.append(create("strong", "", name));
   if (entry.is_official) {
-    title.append(create("span", "ui-badge ui-badge--info ui-badge--plain", "官方"));
+    title.append(create("span", "ui-badge ui-badge--info ui-badge--plain", pick("官方", "Official")));
   }
-  const detail = create("span", "result-desc", entry.short_description || "暂无简介");
+  const detail = create("span", "result-desc", entry.short_description || pick("暂无简介", "No description"));
   const meta = create("span", "result-meta");
-  meta.append(create("span", "", `★ ${compactNumber(entry.star_count)}`), create("span", "", `${compactNumber(entry.pull_count)} 次拉取`));
+  meta.append(create("span", "", `★ ${compactNumber(entry.star_count)}`), create("span", "", pick(`${compactNumber(entry.pull_count)} 次拉取`, `${compactNumber(entry.pull_count)} pulls`)));
   card.append(title, detail, meta);
   card.addEventListener("click", () => {
     searchState.selected = name;
@@ -1101,18 +1258,18 @@ const runSearch = async (append) => {
   searchState.controller = controller;
   searchState.query = query;
   searchState.page = append ? searchState.page + 1 : 1;
-  setBusy(append ? resultsMore : searchButton, true, append ? "正在加载…" : "搜索中");
+  setBusy(append ? resultsMore : searchButton, true, append ? pick("正在加载…", "Loading...") : pick("搜索中", "Searching..."));
   if (!append) {
     resultsMore.hidden = true;
     resultsMeta.textContent = "";
     results.setAttribute("aria-busy", "true");
-    renderLoading(results, "正在搜索 Docker Hub…");
+    renderLoading(results, pick("正在搜索 Docker Hub…", "Searching Docker Hub..."));
   }
   try {
     const payload = await api(`/api/search?q=${encodeURIComponent(query)}&page=${searchState.page}&page_size=10`, { signal: controller.signal });
     const entries = Array.isArray(payload.results) ? payload.results : [];
     if (!append && entries.length === 0) {
-      renderEmpty(results, "没有找到匹配的镜像", `没有与「${query}」匹配的仓库，换一个关键字再试。`);
+      renderEmpty(results, pick("没有找到匹配的镜像", "No matching images"), pick(`没有与「${query}」匹配的仓库，换一个关键字再试。`, `No repositories matched "${query}". Try another keyword.`));
       return;
     }
     const cards = entries.map(renderResultCard);
@@ -1121,7 +1278,7 @@ const runSearch = async (append) => {
     } else {
       results.replaceChildren(...cards);
     }
-    resultsMeta.textContent = payload.count ? `${compactNumber(payload.count)} 个结果` : "";
+    resultsMeta.textContent = payload.count ? pick(`${compactNumber(payload.count)} 个结果`, `${compactNumber(payload.count)} results`) : "";
     resultsMore.hidden = !payload.next;
   } catch (error) {
     if (error.name === "AbortError") {
@@ -1131,8 +1288,8 @@ const runSearch = async (append) => {
       searchState.page -= 1;
       toast(error.message);
     } else {
-      renderError(results, "搜索失败", error.message, [
-        { label: "重试", onClick: () => runSearch(false) },
+      renderError(results, pick("搜索失败", "Search failed"), error.message, [
+        { label: pick("重试", "Retry"), onClick: () => runSearch(false) },
       ]);
     }
   } finally {
@@ -1188,7 +1345,7 @@ const tagArches = (entry) => Array.from(new Set(
 const tagTooltip = (entry) => {
   const parts = [];
   if (entry.last_updated) {
-    parts.push(`更新于 ${entry.last_updated.slice(0, 10)}`);
+    parts.push(pick(`更新于 ${entry.last_updated.slice(0, 10)}`, `Updated ${entry.last_updated.slice(0, 10)}`));
   }
   if (entry.full_size) {
     parts.push(formatSize(entry.full_size));
@@ -1217,18 +1374,18 @@ const renderTags = () => {
   });
   if (visible.length === 0) {
     const desc = term || arch
-      ? "当前筛选条件下没有匹配的已加载标签。"
-      : "该镜像没有可显示的标签。";
+      ? pick("当前筛选条件下没有匹配的已加载标签。", "No loaded tags match the current filter.")
+      : pick("该镜像没有可显示的标签。", "No tags available for this image.");
     const actions = term || arch
       ? [{
-        label: "清除筛选",
+        label: pick("清除筛选", "Clear filter"),
         onClick: () => {
           tagFilter.value = "";
           setTagArch("");
         },
       }]
       : [];
-    renderEmpty(tagBoard, term || arch ? "没有匹配的标签" : "没有可显示的标签", desc, actions);
+    renderEmpty(tagBoard, term || arch ? pick("没有匹配的标签", "No matching tags") : pick("没有可显示的标签", "No tags available"), desc, actions);
     return;
   }
   tagBoard.replaceChildren(...visible.map((entry) => {
@@ -1250,18 +1407,18 @@ const renderTags = () => {
       if (lines.includes(reference)) {
         brokenRefs.delete(reference);
         writeImageLines(lines.filter((item) => item !== reference));
-        toast(`已移出 ${reference}`);
+        toast(pick(`已移出 ${reference}`, `Removed ${reference}`));
         return;
       }
       if (lines.length >= maxImages) {
-        toast(`离线包最多 ${maxImages} 个镜像`);
+        toast(pick(`离线包最多 ${maxImages} 个镜像`, `Offline pack supports up to ${maxImages} images`));
         return;
       }
       writeImageLines([...lines, reference]);
       if (packIsVisible()) {
-        toast(`已加入 ${reference}`);
+        toast(pick(`已加入 ${reference}`, `Added ${reference}`));
       } else {
-        toast(`已加入离线包，共 ${imageLines().length} 个`, { action: "查看", onAction: revealPack });
+        toast(pick(`已加入离线包，共 ${imageLines().length} 个`, `Added to offline pack (${imageLines().length} total)`), { action: pick("查看", "View"), onAction: revealPack });
       }
     });
     return chip;
@@ -1296,7 +1453,7 @@ const loadTags = async (append) => {
   const controller = new AbortController();
   tagState.controller = controller;
   tagState.page = append ? tagState.page + 1 : 1;
-  setBusy(append ? tagsMore : tagButton, true, append ? "正在加载…" : "加载中");
+  setBusy(append ? tagsMore : tagButton, true, append ? pick("正在加载…", "Loading...") : pick("加载中", "Loading"));
   if (!append) {
     tagState.image = image;
     tagState.items = [];
@@ -1309,14 +1466,14 @@ const loadTags = async (append) => {
     tagsMore.hidden = true;
     tagMeta.textContent = "";
     tagBoard.setAttribute("aria-busy", "true");
-    renderLoading(tagBoard, "正在加载标签…", 6, "chip");
+    renderLoading(tagBoard, pick("正在加载标签…", "Loading tags..."), 6, "chip");
   }
   try {
     const payload = await api(`/api/tags?image=${encodeURIComponent(image)}&page=${tagState.page}&page_size=100`, { signal: controller.signal });
     const entries = Array.isArray(payload.results) ? payload.results : [];
     tagState.items = append ? tagState.items.concat(entries) : entries;
     tagState.count = Number(payload.count) || tagState.items.length;
-    tagMeta.textContent = tagState.items.length ? `${image} · ${tagState.count} 个标签` : image;
+    tagMeta.textContent = tagState.items.length ? pick(`${image} · ${tagState.count} 个标签`, `${image} · ${tagState.count} tags`) : image;
     tagTools.hidden = tagState.items.length === 0;
     tagsMore.hidden = !payload.next;
     renderTags();
@@ -1328,8 +1485,8 @@ const loadTags = async (append) => {
       tagState.page -= 1;
       toast(error.message);
     } else {
-      renderError(tagBoard, "标签加载失败", error.message, [
-        { label: "重试", onClick: () => loadTags(false) },
+      renderError(tagBoard, pick("标签加载失败", "Failed to load tags"), error.message, [
+        { label: pick("重试", "Retry"), onClick: () => loadTags(false) },
       ]);
     }
   } finally {
@@ -1372,38 +1529,44 @@ const showPackError = (message) => {
 
 const validatePack = (lines) => {
   if (lines.length === 0) {
-    return "请至少填写一个镜像引用，或在标签列表中点选。";
+    return pick("请至少填写一个镜像引用，或在标签列表中点选。", "Enter at least one image reference, or select from the tag list.");
   }
   if (lines.length > maxImages) {
-    return `一次最多打包 ${maxImages} 个镜像，当前 ${lines.length} 个。`;
+    return pick(`一次最多打包 ${maxImages} 个镜像，当前 ${lines.length} 个。`, `Up to ${maxImages} images per pack (currently ${lines.length}).`);
   }
   const duplicates = lines.filter((line, index) => lines.indexOf(line) !== index);
   if (duplicates.length) {
-    return `重复的镜像引用：${Array.from(new Set(duplicates)).join("、")}`;
+    return pick(`重复的镜像引用：${Array.from(new Set(duplicates)).join("、")}`, `Duplicate image references: ${Array.from(new Set(duplicates)).join(", ")}`);
   }
   const invalid = invalidImages(lines);
   if (invalid.length) {
-    return `无法识别的镜像引用：${invalid.slice(0, 3).join("、")}${invalid.length > 3 ? " 等" : ""}`;
+    return pick(
+      `无法识别的镜像引用：${invalid.slice(0, 3).join("、")}${invalid.length > 3 ? " 等" : ""}`,
+      `Unrecognized image references: ${invalid.slice(0, 3).join(", ")}${invalid.length > 3 ? ", etc." : ""}`
+    );
   }
   return "";
 };
 
-const summaryText = (lines, platform, compressed) => `${lines.length} 个镜像 · ${platform || "linux/amd64"} · ${compressed ? "压缩层" : "未压缩层"}`;
+const summaryText = (lines, platform, compressed) => pick(
+  `${lines.length} 个镜像 · ${platform || "linux/amd64"} · ${compressed ? "压缩层" : "未压缩层"}`,
+  `${lines.length} image${lines.length === 1 ? "" : "s"} · ${platform || "linux/amd64"} · ${compressed ? "compressed layers" : "uncompressed layers"}`
+);
 
 const renderReady = (payload, lines, platform, compressed) => {
   const card = create("div", "ui-card ui-card--flat download-ready");
   const head = create("div", "ui-card__head download-head");
   const text = create("div");
-  text.append(create("p", "ui-card__title", "离线包已就绪"), create("p", "ui-card__desc", summaryText(lines, platform, compressed)));
-  const badge = create("span", "ui-badge ui-badge--success", "可下载");
+  text.append(create("p", "ui-card__title", pick("离线包已就绪", "Offline pack ready")), create("p", "ui-card__desc", summaryText(lines, platform, compressed)));
+  const badge = create("span", "ui-badge ui-badge--success", pick("可下载", "Ready"));
   head.append(text, badge);
 
   const actions = create("div", "download-actions");
   const link = create("a", "ui-btn download-link");
   link.href = payload.download_url;
   link.setAttribute("download", "images.tar");
-  link.innerHTML = '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 18.5h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg><span>下载 images.tar</span>';
-  const regen = create("button", "ui-btn ui-btn--secondary", "重新生成");
+  link.innerHTML = `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 18.5h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg><span>${pick("下载 images.tar", "Download images.tar")}</span>`;
+  const regen = create("button", "ui-btn ui-btn--secondary", pick("重新生成", "Regenerate"));
   regen.type = "button";
   regen.hidden = true;
   regen.addEventListener("click", () => offlineForm.requestSubmit());
@@ -1412,19 +1575,19 @@ const renderReady = (payload, lines, platform, compressed) => {
   const expiry = create("p", "ui-help-text download-expiry");
   const loadCommand = create("div", "snippet");
   const chrome = create("div", "snippet-chrome");
-  chrome.append(create("p", "snippet-label", "下载后导入 Docker"), copyButton("docker load -i images.tar"));
+  chrome.append(create("p", "snippet-label", pick("下载后导入 Docker", "Import into Docker after download")), copyButton("docker load -i images.tar"));
   loadCommand.append(chrome, create("pre", "snippet-body", "docker load -i images.tar"));
   card.append(head, actions, expiry, loadCommand);
   download.replaceChildren(card);
 
   const deadline = Date.parse(payload.expires_at) || Date.now() + 5 * 60 * 1000;
-  const expire = (message, labelText) => {
+  const expire = (message, labelText, isExpired) => {
     window.clearInterval(countdown);
     link.removeAttribute("href");
     link.setAttribute("aria-disabled", "true");
-    link.querySelector("span").textContent = labelText || "链接已使用";
+    link.querySelector("span").textContent = labelText || pick("链接已使用", "Link used");
     badge.className = "ui-badge ui-badge--plain";
-    badge.textContent = labelText === "链接已过期" ? "已过期" : "已开始下载";
+    badge.textContent = isExpired ? pick("已过期", "Expired") : pick("已开始下载", "Downloading");
     card.dataset.state = "used";
     regen.hidden = false;
     expiry.textContent = message;
@@ -1432,16 +1595,17 @@ const renderReady = (payload, lines, platform, compressed) => {
   const tick = () => {
     const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
     if (left === 0) {
-      expire("链接已过期，点击右侧重新生成。", "链接已过期");
+      expire(pick("链接已过期，点击右侧重新生成。", "Link expired. Click Regenerate to create a new one."), pick("链接已过期", "Link expired"), true);
       return;
     }
-    expiry.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} 后失效 · 链接只能下载一次`;
+    const timeText = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+    expiry.textContent = pick(`${timeText} 后失效 · 链接只能下载一次`, `Expires in ${timeText} · Single-use download link`);
   };
   window.clearInterval(countdown);
   tick();
   countdown = window.setInterval(tick, 1000);
   link.addEventListener("click", () => {
-    window.setTimeout(() => expire("下载已开始。如需再次下载，可重新生成离线包。", "链接已使用"), 0);
+    window.setTimeout(() => expire(pick("下载已开始。如需再次下载，可重新生成离线包。", "Download started. Regenerate to download again."), pick("链接已使用", "Link used"), false), 0);
   });
 };
 
@@ -1483,8 +1647,8 @@ offlineForm.addEventListener("submit", async (event) => {
   window.clearInterval(countdown);
   const platform = platformSelect.value;
   const compressedLayers = compressedToggle.checked;
-  setBusy(packSubmit, true, "正在生成…");
-  renderLoading(download, `正在解析 ${lines.length} 个镜像的清单…`);
+  setBusy(packSubmit, true, pick("正在生成…", "Building..."));
+  renderLoading(download, pick(`正在解析 ${lines.length} 个镜像的清单…`, `Resolving manifests for ${lines.length} image(s)...`));
   let detectedBroken = [];
   try {
     const payload = await api("/api/offline/prepare", {
@@ -1502,7 +1666,10 @@ offlineForm.addEventListener("submit", async (event) => {
       const broken = await findBrokenImages(lines, platform);
       if (broken.length) {
         detectedBroken = broken;
-        throw new Error(`以下镜像无法解析，请检查名称、标签或架构：${broken.join("、")}`);
+        throw new Error(pick(
+          `以下镜像无法解析，请检查名称、标签或架构：${broken.join("、")}`,
+          `Unable to resolve image(s); check name, tag, or platform: ${broken.join(", ")}`
+        ));
       }
       throw error;
     }
@@ -1513,22 +1680,59 @@ offlineForm.addEventListener("submit", async (event) => {
       brokenRefs = new Set(detectedBroken);
       renderPackList();
       actions.push({
-        label: `移出 ${detectedBroken.length} 个异常镜像`,
+        label: pick(`移出 ${detectedBroken.length} 个异常镜像`, `Remove ${detectedBroken.length} failed image(s)`),
         primary: true,
         onClick: () => {
           const remaining = imageLines().filter((item) => !brokenRefs.has(item));
           brokenRefs.clear();
           writeImageLines(remaining);
           download.replaceChildren();
-          toast(remaining.length ? `已移出异常镜像，剩余 ${remaining.length} 个` : "已移出异常镜像");
+          toast(remaining.length
+            ? pick(`已移出异常镜像，剩余 ${remaining.length} 个`, `Removed failed image(s), ${remaining.length} remaining`)
+            : pick("已移出异常镜像", "Removed failed image(s)"));
         },
       });
     }
-    actions.push({ label: "重试", onClick: () => offlineForm.requestSubmit() });
-    renderError(download, "离线包生成失败", error.message, actions);
+    actions.push({ label: pick("重试", "Retry"), onClick: () => offlineForm.requestSubmit() });
+    renderError(download, pick("离线包生成失败", "Offline pack build failed"), error.message, actions);
   } finally {
     setBusy(packSubmit, false);
   }
 });
+
+const bindImplicitI18nNodes = () => {
+  const map = [
+    ["#search-heading", "search_heading"],
+    ["#tags-heading", "tags_heading"],
+    ["#offline-heading", "offline_pack"],
+    [".accel-cli-help > summary", "cli_help_summary"],
+  ];
+  map.forEach(([sel, key]) => {
+    const node = $(sel);
+    if (node) node.setAttribute("data-i18n", key);
+  });
+  if (i18n && typeof i18n.apply === "function") i18n.apply(document);
+};
+
+bindImplicitI18nNodes();
+
+if (i18n && typeof i18n.onChange === "function") {
+  i18n.onChange(() => {
+    $$("[data-copy], #copy-host, #convert-copy").forEach((button) => {
+      delete button.dataset.copyLabel;
+    });
+    $$("button[data-idle-label]").forEach((button) => {
+      delete button.dataset.idleLabel;
+    });
+    showDaemonTarget(currentDaemonOs);
+    renderRecent();
+    updateConversion(false);
+    renderPackList();
+    if (tagState.items.length) {
+      tagMeta.textContent = pick(`${tagState.image} · ${tagState.count} 个标签`, `${tagState.image} · ${tagState.count} tags`);
+      renderTags();
+    }
+  });
+}
 
 renderQueue();

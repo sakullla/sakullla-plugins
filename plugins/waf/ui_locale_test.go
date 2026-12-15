@@ -54,13 +54,15 @@ func TestOfficialConfigUICopyIsChineseAndBindingsStayStable(t *testing.T) {
 	cases := []struct {
 		rel                string
 		title              string
+		titleEn            string
 		bindings           map[string][]string
 		absent             []string
 		nanosecondBindings []string
 	}{
 		{
-			rel:   filepath.Join("rate-limit", "ui.schema.json"),
-			title: "速率限制设置",
+			rel:     filepath.Join("rate-limit", "ui.schema.json"),
+			title:   "速率限制设置",
+			titleEn: "Rate Limit",
 			bindings: map[string][]string{
 				"/enabled":                          nil,
 				"/max_keys":                         nil,
@@ -77,14 +79,14 @@ func TestOfficialConfigUICopyIsChineseAndBindingsStayStable(t *testing.T) {
 		},
 	}
 
-	englishLabel := regexp.MustCompile(`\b(Save|Reset|Allow|Deny|Enabled|Policy|Enforcement|Settings|Handle)\b`)
+	rawHandleLeak := regexp.MustCompile(`\bHandle\b`)
 	for _, test := range cases {
 		data, err := os.ReadFile(filepath.Join(pluginsDir, test.rel))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if englishLabel.Match(data) {
-			t.Fatalf("%s still contains English user-facing copy", test.rel)
+		if rawHandleLeak.Match(data) {
+			t.Fatalf("%s still exposes host Handle copy", test.rel)
 		}
 		if strings.Contains(string(data), "mmdb_handle") {
 			t.Fatalf("%s still contains mmdb_handle", test.rel)
@@ -96,8 +98,9 @@ func TestOfficialConfigUICopyIsChineseAndBindingsStayStable(t *testing.T) {
 		if err := json.Unmarshal(data, &document); err != nil {
 			t.Fatalf("%s: %v", test.rel, err)
 		}
-		if document["title"] != test.title {
-			t.Fatalf("%s title = %v, want %s", test.rel, document["title"], test.title)
+		title, _ := document["title"].(string)
+		if !strings.Contains(title, test.title) || !strings.Contains(title, test.titleEn) {
+			t.Fatalf("%s title = %v, want bilingual copy containing %q and %q", test.rel, document["title"], test.title, test.titleEn)
 		}
 		seen, labels, fields := collectBindings(document)
 		for binding, values := range test.bindings {

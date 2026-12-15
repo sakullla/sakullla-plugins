@@ -2,7 +2,7 @@ schema_version: 1
 id: rate-limit
 version: 0.1.1
 name: 速率限制
-description: 限制本节点 HTTP 来源、规则和新建四层连接的速率
+description: 限制本节点 HTTP 来源、规则和新建四层连接的速率 / Rate-limit per-node HTTP sources, rules, and new L4 connections
 compatibility:
   host: "*"
   agent: "*"

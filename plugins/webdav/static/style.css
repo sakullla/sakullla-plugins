@@ -33,6 +33,10 @@ body:has(#login-view:not([hidden])) .ui-page {
   letter-spacing: 0.08em;
 }
 
+.login-locale-toggle {
+  margin-left: auto;
+}
+
 .login-stage .ui-title {
   font-size: var(--ui-text-2xl);
 }

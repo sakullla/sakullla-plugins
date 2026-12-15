@@ -74,7 +74,7 @@ export async function settle(page) {
 
 // Opens one preview/page, installs the requested theme before navigation, runs
 // the plugin's own scene, and returns a driver. Callers must close the result.
-export async function openScene(browser, plugin, sceneName, { theme = "light" } = {}) {
+export async function openScene(browser, plugin, sceneName, { theme = "light", locale = "zh-CN" } = {}) {
   const scene = plugin.scenes.find((item) => item.name === sceneName);
   if (!scene) throw new Error(`插件 ${plugin.id} 没有场景 ${sceneName}`);
   const preview = await plugin.startPreview({ root: repoRoot });
@@ -89,8 +89,11 @@ export async function openScene(browser, plugin, sceneName, { theme = "light" } 
     try { await preview.close(); } catch { /* the preview may already be stopped */ }
   };
   try {
+    const localeBootstrap = locale
+      ? `(() => { try { localStorage.setItem("nre_locale", ${JSON.stringify(locale)}); } catch (_) {} })();`
+      : "";
     bootstrapId = (await page.send("Page.addScriptToEvaluateOnNewDocument", {
-      source: themeBootstrapScript(plugin.themeKey, theme, { clear: true }),
+      source: themeBootstrapScript(plugin.themeKey, theme, { clear: true }) + localeBootstrap,
     })).identifier;
     await page.send("Emulation.setDeviceMetricsOverride", {
       width: 1440,

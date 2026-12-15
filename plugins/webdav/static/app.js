@@ -2,6 +2,63 @@
    主题（跟随系统浅色/深色）与对话框/按钮/输入框外观由 ui-kit 提供；
    本文件只负责业务请求、列表渲染和操作反馈。 */
 
+const i18n = window.NREUI && window.NREUI.i18n;
+const isEn = () => Boolean(i18n && typeof i18n.isEn === "function" && i18n.isEn());
+const pick = (zh, en) => (isEn() ? en : zh);
+if (i18n && typeof i18n.register === "function") {
+  i18n.register({
+    page_title: ["文件共享", "File Share"],
+    brand_name: ["文件共享", "File Share"],
+    login_title: ["打开你的个人目录", "Open your personal folder"],
+    login_lede: [
+      "用户名可自定，不必注册；每个名字隔离一份目录，口令是部署时的共享口令。",
+      "Pick any username—no registration needed. Each name gets an isolated folder; use the deployment share password."
+    ],
+    username: ["用户名", "Username"],
+    username_placeholder: ["自己起一个名字", "Choose any name"],
+    password: ["共享口令", "Share Password"],
+    login_submit: ["进入目录", "Open Folder"],
+    manager_title: ["浏览与上传文件", "Browse & Upload Files"],
+    manager_lede: [
+      "当前目录的路径、文件和操作都在下面；上传与新建目录作用于当前目录，挂载说明收在页尾。",
+      "Current folder path, files, and actions are shown below. Uploads and new folders apply to the current directory; WebDAV mount info is at the bottom."
+    ],
+    current_user: ["当前用户", "Current User"],
+    logout: ["退出", "Sign Out"],
+    workspace_aria: ["文件目录", "File directory"],
+    crumbs_aria: ["当前路径", "Current path"],
+    upload: ["上传", "Upload"],
+    mkdir: ["新建目录", "New Folder"],
+    retry: ["重试", "Retry"],
+    listing_aria: ["目录内容", "Directory contents"],
+    table_caption: ["当前目录的文件和子目录", "Files and folders in the current directory"],
+    col_name: ["名称", "Name"],
+    col_type: ["类型", "Type"],
+    col_size: ["大小", "Size"],
+    col_actions: ["操作", "Actions"],
+    empty_title: ["这个目录还是空的", "This folder is empty"],
+    empty_desc: ["先上传一个文件，或在这里新建子目录，再继续整理。", "Upload a file or create a subfolder here to get started."],
+    empty_upload: ["上传文件", "Upload File"],
+    mount_label: ["挂载地址", "Mount URL"],
+    mount_desc_1: [
+      "用任意 WebDAV 客户端挂载上面的地址即可读写同一份目录。HTTP Basic 的用户名会选择独立目录，口令为共享口令；同一口令作 Bearer 时进入共享根。",
+      "Mount the URL above with any WebDAV client to read and write the same folder. HTTP Basic username selects an isolated folder with the share password; using the same password as Bearer opens the shared root."
+    ],
+    mount_desc_2: [
+      "系统文件管理器或 rclone 里选择 WebDAV，填入地址、用户名与共享口令即可；修改文件后重新进入目录查看最新内容。",
+      "In your OS file manager or rclone, choose WebDAV and enter the URL, username, and share password; reopen the folder after changes to refresh."
+    ],
+    mkdir_desc: ["在当前目录下创建一个子目录。", "Create a subfolder inside the current directory."],
+    mkdir_name: ["目录名称", "Folder Name"],
+    cancel: ["取消", "Cancel"],
+    confirm: ["确定", "Confirm"],
+    rename: ["重命名", "Rename"],
+    rename_desc: ["只改当前目录下的这一项名称，内容不变。", "Only renames this item in the current directory; contents stay unchanged."],
+    rename_name: ["新名称", "New Name"],
+    save: ["保存", "Save"]
+  });
+}
+
 const credentialUsernameKey = "webdav.username";
 const credentialPasswordKey = "webdav.password";
 
@@ -49,6 +106,7 @@ const listingRegion = document.querySelector("#listing-region");
 const listingLoading = document.querySelector("#listing-loading");
 
 let currentPath = "/";
+let lastEntries = [];
 let renameTarget = null;
 let listBusy = false;
 
@@ -279,18 +337,40 @@ const apiErrorMessages = {
   "request is invalid": "请求无效，请刷新页面后重试。",
 };
 
+const apiErrorMessagesEn = {
+  unauthorized: "Incorrect share password. Please try again.",
+  "path is not found": "Path not found. It may have been moved or deleted.",
+  "path is not a directory": "This path is not a folder. Go back and try again.",
+  "directory cannot be listed": "Unable to list directory right now. Please try again.",
+  "path is a directory": "This is a folder and cannot be downloaded as a file.",
+  "upload is invalid": "Invalid upload payload. Select a file and try again.",
+  "upload name is invalid": "Invalid file name. Rename it and try again.",
+  "path is invalid": "Invalid path. Check the name and try again.",
+  "directory cannot be created": "Failed to create folder. An item with the same name may already exist.",
+  "rename is invalid": "Invalid rename request. Check the name and try again.",
+  "rename failed": "Rename did not complete. Please try again.",
+  "delete failed": "Delete did not complete. Please try again.",
+  "file cannot be written": "Failed to write file. Check disk space and try again.",
+  "path is outside the share root": "Path is outside the shared root. Return to root and try again.",
+  "request is invalid": "Invalid request. Refresh the page and try again.",
+};
+
 const failureMessage = (error) => {
   if (!error) {
-    return "操作没有完成，请稍后重试。";
+    return pick("操作没有完成，请稍后重试。", "Action did not complete. Please try again.");
   }
   if (error.kind === "network") {
+    if (isEn()) return "Network unavailable. Check your connection and try again.";
     return "网络不可用，请检查连接后重试。";
   }
   if (error.status === 401) {
-    return apiErrorMessages.unauthorized;
+    return isEn() ? apiErrorMessagesEn.unauthorized : apiErrorMessages.unauthorized;
   }
   if (error.status === 403) {
-    return "没有权限执行这个操作，请重新输入共享口令。";
+    return pick("没有权限执行这个操作，请重新输入共享口令。", "Permission denied. Please re-enter the share password.");
+  }
+  if (isEn()) {
+    return apiErrorMessagesEn[error.code] || "Action did not complete. Please try again.";
   }
   return apiErrorMessages[error.code] || "操作没有完成，请稍后重试。";
 };
@@ -357,7 +437,7 @@ const joinPath = (dir, name) => {
 };
 
 
-const pathLabel = (dir) => (dir && dir !== "/" ? dir : "共享根");
+const pathLabel = (dir) => (dir && dir !== "/" ? dir : pick("共享根", "Shared Root"));
 
 const sendJSON = async (path, body) => {
   const response = await apiFetch(path, {
@@ -382,12 +462,17 @@ const loadList = async (dir) => {
   currentPath = target;
   renderCrumbs(target);
   setListBusy(true);
-  showStatus("正在加载 " + pathLabel(target) + "…", "");
+  if (isEn()) {
+    showStatus("Loading " + pathLabel(target) + "...", "");
+  } else {
+    showStatus("正在加载 " + pathLabel(target) + "…", "");
+  }
   try {
     const payload = await requestJSON("/api/list?path=" + encodeURIComponent(target), {
       headers: withAuthHeaders(),
     });
     const entries = payload.entries || [];
+    lastEntries = entries;
     currentPath = payload.path || target;
     renderCrumbs(currentPath);
     renderListing(entries);
@@ -454,7 +539,7 @@ const renderCrumbs = (dir) => {
     });
     crumbs.append(button);
   };
-  add("共享根", "/", parts.length === 0);
+  add(pick("共享根", "Shared Root"), "/", parts.length === 0);
   let prefix = "";
   parts.forEach((part, index) => {
     prefix += "/" + part;
@@ -491,19 +576,35 @@ const setRenameError = (message) => {
 
 const deleteConfirmation = (entry) => {
   if (entry.dir) {
-    return {
+    const zh = {
       title: "删除目录",
       message: "“" + entry.name + "” 及其中的全部内容一并删除且不可恢复？",
       confirmLabel: "删除目录",
       tone: "danger",
     };
+    return isEn()
+      ? {
+          title: "Delete folder",
+          message: 'Delete "' + entry.name + '" and all of its contents permanently?',
+          confirmLabel: "Delete folder",
+          tone: "danger",
+        }
+      : zh;
   }
-  return {
+  const zh = {
     title: "删除文件",
     message: "“" + entry.name + "”？删除后不可恢复。",
     confirmLabel: "删除文件",
     tone: "danger",
   };
+  return isEn()
+    ? {
+        title: "Delete file",
+        message: 'Delete "' + entry.name + '" permanently?',
+        confirmLabel: "Delete file",
+        tone: "danger",
+      }
+    : zh;
 };
 
 const renderListing = (entries) => {
@@ -521,7 +622,7 @@ const renderListing = (entries) => {
     actionCell.className = "row-actions ui-table__actions";
     const typePill = document.createElement("span");
     typePill.className = "ui-badge ui-badge--plain";
-    typePill.textContent = entry.dir ? "目录" : "文件";
+    typePill.textContent = entry.dir ? pick("目录", "Folder") : pick("文件", "File");
     typeCell.append(typePill);
     if (entry.dir) {
       sizeCell.textContent = "—";
@@ -531,7 +632,7 @@ const renderListing = (entries) => {
       sizeCell.textContent = sizeText;
       if (sizeExact) {
         sizeCell.title = sizeExact + " bytes";
-        sizeCell.setAttribute("aria-label", sizeText + "，精确大小 " + sizeExact + " 字节");
+        sizeCell.setAttribute("aria-label", isEn() ? sizeText + ", exact size " + sizeExact + " bytes" : sizeText + "，精确大小 " + sizeExact + " 字节");
       }
     }
     const open = document.createElement("button");
@@ -565,29 +666,29 @@ const renderListing = (entries) => {
     const rename = document.createElement("button");
     rename.type = "button";
     rename.className = "ui-btn ui-btn--ghost ui-btn--sm";
-    rename.textContent = "重命名";
+    rename.textContent = pick("重命名", "Rename");
     rename.addEventListener("click", () => openRename(entry));
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "ui-btn ui-btn--danger-soft ui-btn--sm";
-    remove.textContent = "删除";
+    remove.textContent = pick("删除", "Delete");
     remove.addEventListener("click", async () => {
       const confirmed = await confirmAction(deleteConfirmation(entry));
       if (!confirmed) {
-        showStatus("已取消删除，内容未变。", "");
+        showStatus(pick("已取消删除，内容未变。", "Delete cancelled. Nothing changed."), "");
         return;
       }
-      const kindLabel = entry.dir ? "目录" : "文件";
+      const kindLabel = entry.dir ? pick("目录", "folder") : pick("文件", "file");
       let deleted = false;
       setBusy(remove, true);
-      showStatus("正在删除" + kindLabel + " " + entry.name + "…", "");
+      showStatus(isEn() ? "Deleting " + kindLabel + " " + entry.name + "..." : "正在删除" + kindLabel + " " + entry.name + "…", "");
       try {
         await sendJSON("/api/delete", { path: joinPath(currentPath, entry.name) });
         deleted = true;
         await loadList(currentPath);
-        showStatus("已删除" + kindLabel + " " + entry.name + "。", "success");
+        showStatus(isEn() ? "Deleted " + kindLabel + " " + entry.name + "." : "已删除" + kindLabel + " " + entry.name + "。", "success");
       } catch (error) {
-        handleFailure(error, deleted ? "刷新目录失败" : "删除失败");
+        handleFailure(error, deleted ? pick("刷新目录失败", "Refresh failed") : pick("删除失败", "Delete failed"));
       } finally {
         setBusy(remove, false);
       }
@@ -603,7 +704,7 @@ const uploadFile = async (file) => {
     return;
   }
   setBusy(uploadButton, true);
-  showStatus("正在上传 " + file.name + "…", "");
+  showStatus(isEn() ? "Uploading " + file.name + "..." : "正在上传 " + file.name + "…", "");
   let uploaded = false;
   try {
     const body = new FormData();
@@ -615,9 +716,9 @@ const uploadFile = async (file) => {
     }
     uploaded = true;
     await loadList(currentPath);
-    showStatus("已上传 " + file.name + "。", "success");
+    showStatus(isEn() ? "Uploaded " + file.name + "." : "已上传 " + file.name + "。", "success");
   } catch (error) {
-    handleFailure(error, uploaded ? "刷新目录失败" : "上传失败");
+    handleFailure(error, uploaded ? pick("刷新目录失败", "Refresh failed") : pick("上传失败", "Upload failed"));
   } finally {
     setBusy(uploadButton, false);
   }
@@ -671,7 +772,7 @@ if (mkdirDialog && mkdirForm && mkdirName) {
     }
     const name = mkdirName.value.trim();
     if (!name) {
-      setMkdirError("请填写目录名称。");
+      setMkdirError(pick("请填写目录名称。", "Please enter a folder name."));
       mkdirName.focus();
       return;
     }
@@ -682,9 +783,9 @@ if (mkdirDialog && mkdirForm && mkdirName) {
       created = true;
       closeDialog(mkdirDialog);
       await loadList(currentPath);
-      showStatus("已新建目录。", "success");
+      showStatus(pick("已新建目录。", "Folder created."), "success");
     } catch (error) {
-      const failure = handleFailure(error, created ? "刷新目录失败" : "新建目录失败");
+      const failure = handleFailure(error, created ? pick("刷新目录失败", "Refresh failed") : pick("新建目录失败", "Failed to create folder"));
       if (!failure.unauthorized && !created) {
         setMkdirError(failure.message);
       }
@@ -709,7 +810,7 @@ if (renameDialog && renameForm && renameName) {
     }
     const next = renameName.value.trim();
     if (!next) {
-      setRenameError("请填写新名称。");
+      setRenameError(pick("请填写新名称。", "Please enter a new name."));
       renameName.focus();
       return;
     }
@@ -727,9 +828,9 @@ if (renameDialog && renameForm && renameName) {
       renamed = true;
       closeDialog(renameDialog);
       await loadList(currentPath);
-      showStatus("已重命名。", "success");
+      showStatus(pick("已重命名。", "Renamed."), "success");
     } catch (error) {
-      const failure = handleFailure(error, renamed ? "刷新目录失败" : "重命名失败");
+      const failure = handleFailure(error, renamed ? pick("刷新目录失败", "Refresh failed") : pick("重命名失败", "Rename failed"));
       if (!failure.unauthorized && !renamed) {
         setRenameError(failure.message);
       }
@@ -753,7 +854,7 @@ if (loginForm && loginUsername && loginPassword) {
     const username = loginUsername.value.trim();
     const password = loginPassword.value;
     if (!username || !password) {
-      setLoginError("请填写用户名和共享口令。");
+      setLoginError(pick("请填写用户名和共享口令。", "Please enter username and share password."));
       return;
     }
     try {
@@ -766,6 +867,7 @@ if (loginForm && loginUsername && loginPassword) {
       showManager(username);
       showStatus("", "");
       const entries = payload.entries || [];
+      lastEntries = entries;
       currentPath = payload.path || "/";
       renderCrumbs(currentPath);
       renderListing(entries);
@@ -815,5 +917,14 @@ const restoreSession = () => {
     handleFailure(error);
   });
 };
+
+if (i18n && typeof i18n.onChange === "function") {
+  i18n.onChange(() => {
+    if (managerView && !managerView.hidden) {
+      renderCrumbs(currentPath);
+      renderListing(lastEntries);
+    }
+  });
+}
 
 restoreSession();

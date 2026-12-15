@@ -88,7 +88,7 @@ func TestDesignSystemDeclaresHostThemesAndModes(t *testing.T) {
 			t.Fatalf("ui-kit.css is missing token %q", token)
 		}
 	}
-	for _, mode := range []string{"host", "standalone", "data-theme-family", "applyFromStorage", "resolveTheme"} {
+	for _, mode := range []string{"host", "standalone", "data-theme-family", "applyFromStorage", "resolveTheme", "nre_locale", "resolveLocale", "toggleLocale", "registerPhrases"} {
 		if !strings.Contains(string(js), mode) {
 			t.Fatalf("ui-kit.js is missing %q", mode)
 		}
