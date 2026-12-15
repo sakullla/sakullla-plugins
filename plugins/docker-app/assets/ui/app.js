@@ -320,14 +320,25 @@ let diskCleanupState = { agentID: "", preview: null, loading: false, running: fa
 let workspaceSeq = 0;
 let workspaceAbortController = null;
 let runtimeStatusAbortController = null;
+let runtimeStatusInFlightPath = "";
 let imageRefreshAbortController = null;
 const runtimeStatusInFlight = new Map();
 const isAbortError = (error) => Boolean(error && (error.name === "AbortError" || error.code === 20));
+const abortRuntimeStatusInFlight = () => {
+  if (runtimeStatusInFlightPath) {
+    runtimeStatusInFlight.delete(runtimeStatusInFlightPath);
+    runtimeStatusInFlightPath = "";
+  }
+  runtimeStatusInFlight.clear();
+  if (runtimeStatusAbortController) {
+    runtimeStatusAbortController.abort();
+    runtimeStatusAbortController = null;
+  }
+};
 const resetWorkspaceControllers = () => {
   if (workspaceAbortController) workspaceAbortController.abort();
-  if (runtimeStatusAbortController) runtimeStatusAbortController.abort();
+  abortRuntimeStatusInFlight();
   if (imageRefreshAbortController) imageRefreshAbortController.abort();
-  runtimeStatusAbortController = null;
   imageRefreshAbortController = null;
   workspaceAbortController = new AbortController();
   return workspaceAbortController.signal;
@@ -9830,19 +9841,37 @@ const hydrateAppsRuntime = async ({ seq, snapshot, apps }) => {
   const path = agentKey === ALL_NODES_ID
     ? "api/apps/runtime-status"
     : `api/apps/runtime-status?agent_id=${encodeURIComponent(agentKey)}`;
-  if (runtimeStatusAbortController) runtimeStatusAbortController.abort();
-  const controller = new AbortController();
-  runtimeStatusAbortController = controller;
-  let pending = runtimeStatusInFlight.get(path);
-  if (!pending) {
-    pending = panelJSON(path, { signal: controller.signal })
+  let entry = runtimeStatusInFlight.get(path);
+  if (entry && entry.controller.signal.aborted) {
+    runtimeStatusInFlight.delete(path);
+    entry = null;
+  }
+  if (!entry) {
+    if (runtimeStatusAbortController) {
+      if (runtimeStatusInFlightPath) {
+        runtimeStatusInFlight.delete(runtimeStatusInFlightPath);
+      }
+      runtimeStatusAbortController.abort();
+      runtimeStatusAbortController = null;
+      runtimeStatusInFlightPath = "";
+    }
+    const controller = new AbortController();
+    const nextEntry = { controller, promise: null };
+    nextEntry.promise = panelJSON(path, { signal: controller.signal })
       .finally(() => {
-        if (runtimeStatusInFlight.get(path) === pending) runtimeStatusInFlight.delete(path);
+        if (runtimeStatusInFlight.get(path) === nextEntry) runtimeStatusInFlight.delete(path);
+        if (runtimeStatusAbortController === controller) {
+          runtimeStatusAbortController = null;
+          runtimeStatusInFlightPath = "";
+        }
       });
-    runtimeStatusInFlight.set(path, pending);
+    runtimeStatusAbortController = controller;
+    runtimeStatusInFlightPath = path;
+    runtimeStatusInFlight.set(path, nextEntry);
+    entry = nextEntry;
   }
   try {
-    const payload = await pending;
+    const payload = await entry.promise;
     if (seq !== workspaceSeq || !contextCurrent(snapshot)) return;
     const updates = Array.isArray(payload && payload.runtime) ? payload.runtime : [];
     if (!updates.length) return;
@@ -9851,8 +9880,6 @@ const hydrateAppsRuntime = async ({ seq, snapshot, apps }) => {
     renderApps(merged);
   } catch (error) {
     if (isAbortError(error) || seq !== workspaceSeq || !contextCurrent(snapshot)) return;
-  } finally {
-    if (runtimeStatusAbortController === controller) runtimeStatusAbortController = null;
   }
 };
 

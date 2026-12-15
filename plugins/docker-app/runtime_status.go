@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -58,6 +59,7 @@ type ServiceRuntimeStatus struct {
 // managed Compose application.
 type AppRuntimeObservation struct {
 	Services []ServiceRuntimeStatus `json:"services"`
+	Error    string                 `json:"error,omitempty"`
 }
 
 // AppRuntimeBatchObservation captures point-in-time live container snapshots
@@ -423,54 +425,149 @@ func (controller *Controller) observeComposeRuntimeStatusBatchFallback(ctx conte
 	probeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	type serviceTask struct {
+		appID   string
+		dir     string
+		svcIdx  int
+		service string
+	}
+	type appState struct {
+		services []ServiceRuntimeStatus
+		failed   bool
+		missing  bool
+	}
+
 	apps := make(map[string]AppRuntimeObservation, len(items))
+	states := make(map[string]*appState, len(items))
+	var tasks []serviceTask
+
+	for _, item := range items {
+		if len(item.Services) == 0 {
+			apps[item.AppID] = AppRuntimeObservation{Services: []ServiceRuntimeStatus{}}
+			continue
+		}
+		dir, err := AppWorkDir(root, item.AppID)
+		if err != nil {
+			apps[item.AppID] = AppRuntimeObservation{Error: composeCallFailure("runtime-status-batch", nil, err).Error()}
+			continue
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			apps[item.AppID] = AppRuntimeObservation{Error: composeCallFailure("runtime-status-batch", nil, err).Error()}
+			continue
+		}
+		st := &appState{services: make([]ServiceRuntimeStatus, len(item.Services))}
+		for i, service := range item.Services {
+			st.services[i] = ServiceRuntimeStatus{Service: service, State: RuntimeStateMissing}
+			tasks = append(tasks, serviceTask{
+				appID:   item.AppID,
+				dir:     dir,
+				svcIdx:  i,
+				service: service,
+			})
+		}
+		states[item.AppID] = st
+	}
+
 	var (
-		mu       sync.Mutex
-		wg       sync.WaitGroup
-		sem      = make(chan struct{}, runtimeStatusConcurrency)
-		firstErr error
+		mu          sync.Mutex
+		wg          sync.WaitGroup
+		sem         = make(chan struct{}, runtimeStatusConcurrency)
+		batchErr    error
 	)
-	recordErr := func(err error) {
+	recordBatchErr := func(err error) {
 		mu.Lock()
-		if firstErr == nil {
-			firstErr = err
+		if batchErr == nil {
+			batchErr = err
 			cancel()
 		}
 		mu.Unlock()
 	}
 
-	for _, item := range items {
-		if len(item.Services) == 0 {
-			mu.Lock()
-			apps[item.AppID] = AppRuntimeObservation{Services: []ServiceRuntimeStatus{}}
-			mu.Unlock()
-			continue
-		}
+	for _, task := range tasks {
 		select {
 		case sem <- struct{}{}:
 		case <-probeCtx.Done():
-			recordErr(composeCallFailure("runtime-status-batch", nil, probeCtx.Err()))
+			recordBatchErr(composeCallFailure("runtime-status-batch", nil, probeCtx.Err()))
 			continue
 		}
 		wg.Add(1)
-		go func(target composeRuntimeBatchItem) {
+		go func(t serviceTask) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			obs, err := controller.observeComposeRuntimeStatusForServices(probeCtx, root, target.AppID, target.Services, "runtime-status-batch")
-			if err != nil {
-				recordErr(err)
+			output, runErr := controller.runCommand(probeCtx, t.dir, "docker", "compose", "ps", "--all", "--format=json", t.service)
+			if runErr != nil {
+				if probeCtx.Err() != nil || dockerDaemonWideFailure(output, runErr) {
+					recordBatchErr(composeCallFailure("runtime-status-batch", output, runErr))
+					return
+				}
+				mu.Lock()
+				st := states[t.appID]
+				if composeWorkspaceUninitialized(output, runErr) {
+					st.missing = true
+					st.services[t.svcIdx] = ServiceRuntimeStatus{Service: t.service, State: RuntimeStateMissing}
+				} else {
+					st.failed = true
+				}
+				mu.Unlock()
 				return
 			}
+			rows, decodeErr := decodeComposeContainerStatuses(output)
+			if decodeErr != nil {
+				mu.Lock()
+				states[t.appID].failed = true
+				mu.Unlock()
+				return
+			}
+			status := aggregateServiceRuntimeStatus(t.service, rows)
 			mu.Lock()
-			apps[target.AppID] = obs
+			states[t.appID].services[t.svcIdx] = status
 			mu.Unlock()
-		}(item)
+		}(task)
 	}
 	wg.Wait()
-	if firstErr != nil {
-		return nil, firstErr
+	if batchErr != nil {
+		return nil, batchErr
+	}
+
+	for _, item := range items {
+		st, ok := states[item.AppID]
+		if !ok {
+			continue
+		}
+		if st.failed {
+			apps[item.AppID] = AppRuntimeObservation{
+				Error: composeCallFailure("runtime-status-batch", nil, nil).Error(),
+			}
+			continue
+		}
+		apps[item.AppID] = AppRuntimeObservation{Services: st.services}
 	}
 	return json.Marshal(AppRuntimeBatchObservation{Apps: apps})
+}
+
+func dockerDaemonWideFailure(output []byte, err error) bool {
+	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(string(output)))
+	if err != nil {
+		lower += "\n" + strings.ToLower(err.Error())
+	}
+	return diskCleanupDockerUnavailable(lower)
+}
+
+func composeWorkspaceUninitialized(output []byte, err error) bool {
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(string(output)))
+	if err != nil {
+		lower += "\n" + strings.ToLower(err.Error())
+	}
+	return strings.Contains(lower, "workspace is not initialized") ||
+		strings.Contains(lower, "no configuration file provided") ||
+		strings.Contains(lower, "no such file or directory") ||
+		strings.Contains(lower, "does not exist")
 }
 
 func dockerPSCommandDisallowed(output []byte, err error) bool {
@@ -891,8 +988,9 @@ func (controller *Controller) executeAgentAppsRuntimeBatch(ctx context.Context, 
 
 		batchObs, err := batchObserver.ObserveAppsRuntimeBatch(ctx, agentKey, apps)
 		if err != nil {
+			probeErr := classifyRuntimeProbeError(ctx, err)
 			for _, app := range apps {
-				results[app.ID] = controller.recordRuntimeProbeFailure(app.ID, epochs[app.ID], err)
+				results[app.ID] = controller.recordRuntimeProbeFailure(app.ID, epochs[app.ID], probeErr)
 			}
 			return results
 		}
@@ -901,6 +999,10 @@ func (controller *Controller) executeAgentAppsRuntimeBatch(ctx context.Context, 
 			obs, found := batchObs[app.ID]
 			if !found {
 				obs = AppRuntimeObservation{Services: []ServiceRuntimeStatus{}}
+			}
+			if strings.TrimSpace(obs.Error) != "" {
+				results[app.ID] = controller.recordRuntimeProbeFailure(app.ID, epochs[app.ID], errors.New(obs.Error))
+				continue
 			}
 			cloned := cloneAppRuntimeObservation(obs)
 			controller.storeRuntimeObservation(app.ID, epochs[app.ID], cloned, observedAt)
@@ -1119,7 +1221,7 @@ func (controller *Controller) observeAppRuntime(ctx context.Context, app App, fo
 
 	obs, err := controller.uiRuntimeObserver.ObserveAppRuntime(ctx, app)
 	if err != nil {
-		return controller.recordRuntimeProbeFailure(app.ID, epoch, err)
+		return controller.recordRuntimeProbeFailure(app.ID, epoch, classifyRuntimeProbeError(ctx, err))
 	}
 
 	observedAt := controller.runtimeClock()
@@ -1131,6 +1233,19 @@ func (controller *Controller) observeAppRuntime(ctx context.Context, app App, fo
 		OK:          true,
 		Observation: cloneAppRuntimeObservation(cloned),
 	}
+}
+
+func classifyRuntimeProbeError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrAgentOffline) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	return err
 }
 
 func publicRuntimeProbeError(err error) string {

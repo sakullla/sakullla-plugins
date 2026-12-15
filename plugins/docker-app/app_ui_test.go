@@ -7710,3 +7710,40 @@ func TestPendingImageObservationQueueSettlesAllAppsWithoutHanging(t *testing.T) 
 		t.Fatalf("expected app-6 failed listing to settle to failed state, got %+v", byID["app-6"].ServiceImages)
 	}
 }
+
+func TestDrainNextPendingImageObservationSkipsAlreadyCachedApps(t *testing.T) {
+	observer := &uiTestObserver{
+		tagsByImage: map[string][]string{
+			"nginx:1.27.0":  {"1.27.0", "1.27.1"},
+			"redis:7.2.0":   {"7.2.0", "7.2.1"},
+		},
+	}
+	config := `{"apps":[` +
+		`{"id":"app-cached","agent_id":"agent-1","generation":"generation-1","compose":"services:\n  web:\n    image: nginx:1.27.0\n"},` +
+		`{"id":"app-queued","agent_id":"agent-1","generation":"generation-1","compose":"services:\n  cache:\n    image: redis:7.2.0\n"}` +
+		`]}`
+	controller := newUIControllerWithOptions(t, uiControllerOptions{
+		observer: observer,
+		config:   config,
+	})
+	controller.mu.Lock()
+	controller.imageCache["app-cached"] = cachedImageObservation{
+		Image:       "nginx:1.27.0",
+		TagsByImage: map[string][]string{"nginx:1.27.0": {"1.27.0", "1.27.1"}},
+		ObservedAt:  time.Now(),
+	}
+	controller.enqueuePendingImageObservationLocked("app-cached")
+	controller.enqueuePendingImageObservationLocked("app-queued")
+	controller.mu.Unlock()
+
+	controller.drainNextPendingImageObservation()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if tags, _, ok := controller.cachedImageTags("app-queued", "redis:7.2.0"); ok && len(tags) == 2 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("drainNextPendingImageObservation exited after skipping already-cached app without launching app-queued")
+}

@@ -2811,20 +2811,21 @@ func (controller *Controller) drainNextPendingImageObservation() {
 		if !found {
 			continue
 		}
-		controller.scheduleImageObservation(app)
-		return
+		if controller.scheduleImageObservation(app) {
+			return
+		}
 	}
 }
 
-func (controller *Controller) scheduleImageObservation(app App) {
+func (controller *Controller) scheduleImageObservation(app App) bool {
 	if controller.uiImageObserver == nil || app.ID == "" || app.Image == "" {
-		return
+		return false
 	}
 	controller.mu.Lock()
 	cached, cachedOK := controller.imageCache[app.ID]
 	if controller.imageRefresh[app.ID] || cachedOK && cached.Image == app.Image && !imageObservationNeedsRetry(cached) {
 		controller.mu.Unlock()
-		return
+		return false
 	}
 	delete(controller.imagePending, app.ID)
 	controller.imageRefresh[app.ID] = true
@@ -2835,11 +2836,13 @@ func (controller *Controller) scheduleImageObservation(app App) {
 	select {
 	case controller.imageSlots <- struct{}{}:
 		go controller.observeImageInBackground(app, token, epoch)
+		return true
 	default:
 		controller.mu.Lock()
 		controller.clearImageRefreshIfCurrentLocked(app.ID, token, epoch)
 		controller.enqueuePendingImageObservationLocked(app.ID)
 		controller.mu.Unlock()
+		return true
 	}
 }
 

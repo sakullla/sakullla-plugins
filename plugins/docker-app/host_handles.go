@@ -305,10 +305,28 @@ func (runtime *hostCapabilityRuntime) ObserveAppsRuntimeBatch(ctx context.Contex
 		"apps":     items,
 	}, &result)
 	if err != nil {
+		classified := classifyRuntimeProbeError(ctx, err)
+		if errors.Is(classified, ErrAgentOffline) || errors.Is(classified, context.DeadlineExceeded) || ctx.Err() != nil {
+			return nil, classified
+		}
 		if strings.Contains(strings.ToLower(err.Error()), "is unknown") {
 			return runtime.observeAppsRuntimePerAppFallback(ctx, itemApps, observations)
 		}
-		return nil, err
+		// Control-plane host RPC scrubs plugin.call errors; probe one canary app
+		// to detect an older agent lacking runtime-status-batch without spamming
+		// N RPCs if the daemon or node is genuinely unavailable.
+		canaryObs, canaryErr := runtime.ObserveAppRuntime(ctx, itemApps[0])
+		if canaryErr != nil {
+			if errors.Is(canaryErr, context.DeadlineExceeded) || ctx.Err() != nil {
+				return nil, classifyRuntimeProbeError(ctx, canaryErr)
+			}
+			return nil, classified
+		}
+		observations[itemApps[0].ID] = canaryObs
+		if len(itemApps) == 1 {
+			return observations, nil
+		}
+		return runtime.observeAppsRuntimePerAppFallback(ctx, itemApps[1:], observations)
 	}
 	for _, app := range itemApps {
 		if obs, ok := result.Apps[app.ID]; ok {
@@ -321,12 +339,26 @@ func (runtime *hostCapabilityRuntime) ObserveAppsRuntimeBatch(ctx context.Contex
 }
 
 func (runtime *hostCapabilityRuntime) observeAppsRuntimePerAppFallback(ctx context.Context, apps []App, base map[string]AppRuntimeObservation) (map[string]AppRuntimeObservation, error) {
+	succeeded := len(base)
+	var firstErr error
 	for _, app := range apps {
 		obs, err := runtime.ObserveAppRuntime(ctx, app)
 		if err != nil {
-			return nil, err
+			classified := classifyRuntimeProbeError(ctx, err)
+			if errors.Is(classified, ErrAgentOffline) || errors.Is(classified, context.DeadlineExceeded) || ctx.Err() != nil {
+				return nil, classified
+			}
+			if firstErr == nil {
+				firstErr = classified
+			}
+			base[app.ID] = AppRuntimeObservation{Error: publicRuntimeProbeError(classified)}
+			continue
 		}
+		succeeded++
 		base[app.ID] = obs
+	}
+	if succeeded == 0 && firstErr != nil {
+		return nil, firstErr
 	}
 	return base, nil
 }
@@ -1158,6 +1190,9 @@ func callHostBackupPlugin(ctx context.Context, client hostRuntimeCaller, name st
 		if staged := closedBackupPluginCallError(name, err); staged != nil {
 			return staged
 		}
+		if errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+			return safeTimeoutError{class: ErrTypedHandlesUnavailable}
+		}
 		return safeFailure(ErrTypedHandlesUnavailable, err)
 	}
 	if localDockerEngineTarget(raw) {
@@ -1229,6 +1264,18 @@ func bindHostCapabilityClient(config ControllerConfig, factory func() (hostRunti
 	return config
 }
 
+type safeTimeoutError struct {
+	class error
+}
+
+func (err safeTimeoutError) Error() string {
+	return err.class.Error() + ": " + context.DeadlineExceeded.Error()
+}
+
+func (err safeTimeoutError) Unwrap() []error {
+	return []error{err.class, context.DeadlineExceeded}
+}
+
 func callHost(ctx context.Context, client hostRuntimeCaller, operation string, payload any, result any) error {
 	return callHostWithOperation(ctx, client, operation, "", payload, result)
 }
@@ -1243,6 +1290,9 @@ func callHostWithOperation(ctx context.Context, client hostRuntimeCaller, operat
 	}
 	var raw json.RawMessage
 	if err := client.Call(ctx, pluginsdk.HostRuntimeCall{Operation: operation, OperationID: strings.TrimSpace(operationID), Payload: encoded}, &raw); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+			return safeTimeoutError{class: ErrTypedHandlesUnavailable}
+		}
 		return safeFailure(ErrTypedHandlesUnavailable, err)
 	}
 	if localDockerEngineTarget(raw) {

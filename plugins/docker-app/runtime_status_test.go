@@ -995,3 +995,120 @@ func TestTransientRuntimeProbeTimeoutPreservesRunningState(t *testing.T) {
 		t.Fatalf("confirmed offline node faked running: %+v", viewOffline)
 	}
 }
+
+func TestObserveComposeRuntimeStatusBatchFallbackIsolatesPerAppFailuresAndBoundsConcurrency(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	var (
+		inFlight  atomic.Int32
+		maxFlight atomic.Int32
+	)
+	runner := CommandRunnerFunc(func(_ context.Context, dir string, name string, args ...string) ([]byte, error) {
+		if name == "docker" && len(args) > 0 && args[0] == "ps" {
+			return []byte("Docker command is not allowed\n"), errors.New("exit status 1")
+		}
+		if name == "docker" && len(args) == 5 && args[0] == "compose" && args[1] == "ps" && args[2] == "--all" && args[3] == "--format=json" {
+			cur := inFlight.Add(1)
+			for {
+				prev := maxFlight.Load()
+				if cur <= prev || maxFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			time.Sleep(25 * time.Millisecond)
+			inFlight.Add(-1)
+
+			svc := args[4]
+			switch {
+			case strings.HasSuffix(dir, "/uninit-b"):
+				return []byte("Docker compose workspace is not initialized\n"), errors.New("exit status 1")
+			case strings.HasSuffix(dir, "/broken-c"):
+				return []byte("services.web must be a mapping\n"), errors.New("exit status 1")
+			default:
+				return []byte(`{"Service":"` + svc + `","State":"running","Health":"healthy","Status":"Up 2m (healthy)"}`), nil
+			}
+		}
+		return nil, errors.New("unexpected command")
+	})
+
+	controller := newCallController(t, root, runner, nil)
+	payload, err := json.Marshal(map[string]any{
+		"action": "runtime-status-batch",
+		"apps": []map[string]any{
+			{"app_id": "healthy-a", "services": []string{"web", "worker"}},
+			{"app_id": "uninit-b", "services": []string{"web", "db"}},
+			{"app_id": "broken-c", "services": []string{"web", "api"}},
+			{"app_id": "healthy-d", "services": []string{"web", "cache"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, payload)
+	if err != nil {
+		t.Fatalf("per-app errors poisoned batch fallback: %v", err)
+	}
+	if peak := maxFlight.Load(); peak > runtimeStatusConcurrency {
+		t.Fatalf("nested semaphores exceeded shared bound: peak=%d want <= %d", peak, runtimeStatusConcurrency)
+	}
+
+	var batch AppRuntimeBatchObservation
+	if err := json.Unmarshal(raw, &batch); err != nil {
+		t.Fatal(err)
+	}
+	for _, healthyID := range []string{"healthy-a", "healthy-d"} {
+		obs := batch.Apps[healthyID]
+		if obs.Error != "" || len(obs.Services) != 2 || obs.Services[0].State != RuntimeStateRunning || obs.Services[1].State != RuntimeStateRunning {
+			t.Fatalf("healthy app %s was poisoned: %+v", healthyID, obs)
+		}
+	}
+	uninit := batch.Apps["uninit-b"]
+	if uninit.Error != "" || len(uninit.Services) != 2 || uninit.Services[0].State != RuntimeStateMissing || uninit.Services[1].State != RuntimeStateMissing {
+		t.Fatalf("uninitialized workspace expected RuntimeStateMissing, got %+v", uninit)
+	}
+	broken := batch.Apps["broken-c"]
+	if broken.Error == "" {
+		t.Fatalf("broken app expected isolated per-app error, got %+v", broken)
+	}
+
+	// Verify control-plane batch execution isolates broken-c while keeping healthy siblings OK.
+	uiController := newUIControllerWithOptions(t, uiControllerOptions{
+		runtimeObserver: &perAppBatchMockObserver{batch: batch.Apps},
+	})
+	apps := []App{
+		{ID: "healthy-a", AgentID: "agent-1", Compose: "services:\n  web:\n    image: nginx:1.27\n  worker:\n    image: nginx:1.27\n"},
+		{ID: "uninit-b", AgentID: "agent-1", Compose: "services:\n  web:\n    image: nginx:1.27\n  db:\n    image: postgres:16\n"},
+		{ID: "broken-c", AgentID: "agent-1", Compose: "services:\n  web:\n    image: nginx:1.27\n  api:\n    image: nginx:1.27\n"},
+		{ID: "healthy-d", AgentID: "agent-1", Compose: "services:\n  web:\n    image: nginx:1.27\n  cache:\n    image: redis:7\n"},
+	}
+	res := uiController.executeAgentAppsRuntimeBatch(context.Background(), "agent-1", apps, true)
+	if !res["healthy-a"].OK || !res["healthy-d"].OK || !res["uninit-b"].OK {
+		t.Fatalf("healthy/uninit apps should remain OK: %+v", res)
+	}
+	if res["broken-c"].OK || res["broken-c"].Error == "" {
+		t.Fatalf("broken-c should carry isolated failure: %+v", res["broken-c"])
+	}
+
+	// Verify daemon-wide failure still fails the whole batch cleanly.
+	daemonDownController := newCallController(t, t.TempDir(), CommandRunnerFunc(func(_ context.Context, _ string, _ string, args ...string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "ps" {
+			return []byte("Docker command is not allowed\n"), errors.New("exit status 1")
+		}
+		return []byte("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n"), errors.New("exit status 1")
+	}), nil)
+	if _, err := daemonDownController.Call(context.Background(), "generation-1", pluginCallComposeName, payload); err == nil {
+		t.Fatal("expected daemon-wide failure to fail batch")
+	}
+}
+
+type perAppBatchMockObserver struct {
+	batch map[string]AppRuntimeObservation
+}
+
+func (*perAppBatchMockObserver) ObserveAppRuntime(context.Context, App) (AppRuntimeObservation, error) {
+	return AppRuntimeObservation{}, errors.New("unexpected single call")
+}
+
+func (m *perAppBatchMockObserver) ObserveAppsRuntimeBatch(context.Context, string, []App) (map[string]AppRuntimeObservation, error) {
+	return m.batch, nil
+}

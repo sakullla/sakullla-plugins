@@ -1629,3 +1629,68 @@ func TestHostCapabilityRuntimeObserveAppsRuntimeBatchSendsSingleRPCAndFallsBack(
 		t.Fatalf("actions=%v got=%+v", actions, got)
 	}
 }
+
+func TestHostCapabilityRuntimeBatchFallbackIsolatesPerAppErrorAndPreservesDeadlineExceeded(t *testing.T) {
+	t.Parallel()
+	apps := []App{
+		{ID: "app-1", AgentID: "agent-1", Compose: "services:\n  web:\n    image: nginx:1.27\n"},
+		{ID: "app-2", AgentID: "agent-1", Compose: "services:\n  broken:\n    image: nginx:1.27\n"},
+		{ID: "app-3", AgentID: "agent-1", Compose: "services:\n  db:\n    image: postgres:16\n"},
+	}
+
+	// 1. Scrubbed host error on runtime-status-batch triggers canary + per-app fallback,
+	//    and a failure in app-2 does NOT poison healthy sibling apps app-1 and app-3.
+	scrubbedClient := hostCallFunc(func(_ context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+		var envelope struct {
+			Payload json.RawMessage `json:"payload"`
+		}
+		if err := json.Unmarshal(call.Payload, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		var body composeCallRequest
+		if err := json.Unmarshal(envelope.Payload, &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Action == "runtime-status-batch" {
+			return errors.New("UNAVAILABLE: host resource operation failed")
+		}
+		if body.AppID == "app-2" {
+			return errors.New("compose runtime-status failed")
+		}
+		return copyHostResult(AppRuntimeObservation{
+			Services: []ServiceRuntimeStatus{{Service: body.Services[0], State: RuntimeStateRunning}},
+		}, target)
+	})
+	runtime := newHostCapabilityRuntime(scrubbedClient)
+	got, err := runtime.ObserveAppsRuntimeBatch(context.Background(), "agent-1", apps)
+	if err != nil {
+		t.Fatalf("per-app failure poisoned fallback batch: %v", err)
+	}
+	if got["app-1"].Error != "" || got["app-1"].Services[0].State != RuntimeStateRunning {
+		t.Fatalf("app-1 expected healthy, got %+v", got["app-1"])
+	}
+	if got["app-3"].Error != "" || got["app-3"].Services[0].State != RuntimeStateRunning {
+		t.Fatalf("app-3 expected healthy, got %+v", got["app-3"])
+	}
+	if got["app-2"].Error == "" {
+		t.Fatalf("app-2 expected isolated per-app error, got %+v", got["app-2"])
+	}
+
+	// 2. Timeout inside host client.Call preserves context.DeadlineExceeded before safeFailure
+	//    so publicRuntimeProbeError surfaces accurate timeout messaging.
+	timeoutClient := hostCallFunc(func(_ context.Context, _ pluginsdk.HostRuntimeCall, _ any) error {
+		return context.DeadlineExceeded
+	})
+	timeoutRuntime := newHostCapabilityRuntime(timeoutClient)
+	if _, err := timeoutRuntime.ObserveAppsRuntimeBatch(context.Background(), "agent-1", apps); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrTypedHandlesUnavailable) {
+		t.Fatalf("expected wrapped DeadlineExceeded + ErrTypedHandlesUnavailable, got %v", err)
+	} else if msg := publicRuntimeProbeError(err); !strings.Contains(msg, "超时") {
+		t.Fatalf("expected timeout probe message, got %q", msg)
+	}
+	if _, err := timeoutRuntime.ObserveAppRuntime(context.Background(), apps[0]); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ObserveAppRuntime lost DeadlineExceeded: %v", err)
+	}
+	if err := callHostWithOperation(context.Background(), timeoutClient, "state.get", "", map[string]any{"key": "apps"}, nil); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrTypedHandlesUnavailable) {
+		t.Fatalf("callHostWithOperation lost DeadlineExceeded: %v", err)
+	}
+}

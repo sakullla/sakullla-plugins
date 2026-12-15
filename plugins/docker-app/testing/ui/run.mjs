@@ -1115,6 +1115,20 @@ try {
       await page.waitVisible('[data-id="rt-swr"]');
       await eventually(() => requests.filter((r) => r.path === "/api/apps/runtime-status").length > rtBefore, "SWR list hydrates via /api/apps/runtime-status");
       await eventually(() => page.evaluate(`document.querySelector('[data-id="rt-swr"] .app-port-count')?.textContent?.includes('1/1 运行中')`), "runtime-status patches card summary");
+
+      // Regression: aborting an in-flight /api/apps/runtime-status during a workspace re-render
+      // for the same node must synchronously clear runtimeStatusInFlight so the newer render
+      // issues a fresh request instead of reusing the just-aborted promise.
+      const rtGate = hold("/api/apps/runtime-status?agent_id=node-a");
+      const rtCountBeforeRace = requests.filter((r) => r.path === "/api/apps/runtime-status").length;
+      await navigate("?agent_id=node-a");
+      await page.waitVisible('[data-id="rt-swr"]');
+      await eventually(() => rtGate.seen, "first runtime-status request is in flight");
+      // Trigger a second workspace render for the exact same node while the first request is still held.
+      await page.selectAgent("node-a");
+      await eventually(() => requests.filter((r) => r.path === "/api/apps/runtime-status").length >= rtCountBeforeRace + 2, "second render issues a fresh runtime-status request instead of reusing aborted promise");
+      rtGate.release();
+      await eventually(() => page.evaluate(`document.querySelector('[data-id="rt-swr"] .app-port-count')?.textContent?.includes('1/1 运行中')`), "second render hydrates card summary after release");
     } finally {
       runtimeStatusPayload = null;
       apps = original;
