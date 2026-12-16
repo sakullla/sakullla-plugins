@@ -850,8 +850,14 @@ let runtimeStatusAbortController = null;
 let runtimeStatusInFlightPath = "";
 let imageRefreshAbortController = null;
 const runtimeStatusInFlight = new Map();
+let runtimeRetryTimer = null;
+let lastRenderedAgentID = "";
 const isAbortError = (error) => Boolean(error && (error.name === "AbortError" || error.code === 20));
 const abortRuntimeStatusInFlight = () => {
+  if (runtimeRetryTimer) {
+    clearTimeout(runtimeRetryTimer);
+    runtimeRetryTimer = null;
+  }
   if (runtimeStatusInFlightPath) {
     runtimeStatusInFlight.delete(runtimeStatusInFlightPath);
     runtimeStatusInFlightPath = "";
@@ -922,7 +928,7 @@ let composeFilledFor = "";
 let composeDraftOwner = "";
 let syncSelectionActions = () => {};
 const engineCache = new Map();
-const ENGINE_CACHE_MS = 15000;
+const ENGINE_CACHE_MS = 120000;
 const ENGINE_PROBE_CONCURRENCY = 3;
 const LOG_REFRESH_MS = 4000;
 const OFFICIAL_INSTALL_SCRIPT = "curl -fsSL https://get.docker.com | sh";
@@ -10361,13 +10367,16 @@ const mergeRuntimePatchIntoApp = (app, patch) => {
   };
 };
 
-const hydrateAppsRuntime = async ({ seq, snapshot, apps }) => {
+const hydrateAppsRuntime = async ({ seq, snapshot, apps, forceRefresh = false, retryAttempt = 0 }) => {
   const list = Array.isArray(apps) ? apps : [];
-  if (!list.some((app) => app && app.runtime_checking)) return;
+  if (!forceRefresh && !list.some((app) => app && app.runtime_checking)) return;
   const agentKey = snapshot.agent || ALL_NODES_ID;
-  const path = agentKey === ALL_NODES_ID
+  const basePath = agentKey === ALL_NODES_ID
     ? "api/apps/runtime-status"
     : `api/apps/runtime-status?agent_id=${encodeURIComponent(agentKey)}`;
+  const path = forceRefresh
+    ? `${basePath}${basePath.includes("?") ? "&" : "?"}refresh=1`
+    : basePath;
   let entry = runtimeStatusInFlight.get(path);
   if (entry && entry.controller.signal.aborted) {
     runtimeStatusInFlight.delete(path);
@@ -10405,6 +10414,18 @@ const hydrateAppsRuntime = async ({ seq, snapshot, apps }) => {
     const byID = new Map(updates.map((item) => [item.id, item]));
     const merged = lastApps.map((app) => (byID.has(app.id) ? mergeRuntimePatchIntoApp(app, byID.get(app.id)) : app));
     renderApps(merged);
+    // Calm background self-heal when ultra-high latency / packet loss caused a
+    // transient unavailable probe on an online node.
+    const hasTransientUnavailable = updates.some((item) => item && item.runtime_probe === "unavailable" && !String(item.runtime_error || "").includes("离线"));
+    if (hasTransientUnavailable && retryAttempt < 2 && document.visibilityState !== "hidden") {
+      if (runtimeRetryTimer) clearTimeout(runtimeRetryTimer);
+      const delay = retryAttempt === 0 ? 4000 : 8000;
+      runtimeRetryTimer = setTimeout(() => {
+        runtimeRetryTimer = null;
+        if (seq !== workspaceSeq || !contextCurrent(snapshot) || busy) return;
+        void hydrateAppsRuntime({ seq, snapshot, apps: lastApps, forceRefresh: true, retryAttempt: retryAttempt + 1 });
+      }, delay);
+    }
   } catch (error) {
     if (isAbortError(error) || seq !== workspaceSeq || !contextCurrent(snapshot)) return;
   }
@@ -10475,40 +10496,67 @@ const renderWorkspace = async () => {
   const keepSection = view === "detail" ? detailSection : (pendingRestore ? pendingRestore.section : "overview");
   const agent = selectedAgent();
   agentOnline = isFleetMode() ? agentsCache.some(isAgentOnline) : isAgentOnline(agent);
-  engineReady = false;
-  lastEngine = null;
+  const preserveSameNode = Boolean(selectedAgentID && selectedAgentID === lastRenderedAgentID && lastApps.length > 0 && agentOnline);
+  const cachedReady = !isFleetMode() && selectedAgentID ? cachedEngine(selectedAgentID) : null;
+  if (!preserveSameNode || !cachedReady?.ready) {
+    engineReady = false;
+    lastEngine = null;
+  }
   deniedNode.hidden = true;
   unavailableNode.hidden = true;
   if (backupCenterView) backupCenterView.hidden = true;
   if (backupCenterToggle) backupCenterToggle.setAttribute("aria-pressed", "false");
   if (view === "backup-center") view = "list";
-  workspaceNode.hidden = true;
-  emptyNode.hidden = true;
   closeCreate();
   const navigation = navigationSnapshot();
   showStatus("", false);
-  renderApps([]);
+  if (!preserveSameNode) {
+    workspaceNode.hidden = true;
+    emptyNode.hidden = true;
+    renderApps([]);
+  }
   if (!selectedAgentID) {
+    lastRenderedAgentID = "";
     leaveDetail({ force: true });
     renderEngineBadge(null);
     showContext(agentsCache.length ? "empty" : "undeployed");
     return;
   }
   if (isFleetMode()) {
+    lastRenderedAgentID = selectedAgentID;
     return await renderFleetWorkspace({ seq, snapshot, navigation, keepDetailID, keepDetailApp, keepSection, composeRevision, forceRefresh, signal });
   }
   if (!agentOnline) {
+    lastRenderedAgentID = "";
+    workspaceNode.hidden = true;
+    renderApps([]);
     leaveDetail({ force: true });
     renderEngineBadge(null);
     showContext("offline");
     return;
   }
   showContext("");
+  const appsPath = forceRefresh
+    ? `api/apps?agent_id=${encodeURIComponent(snapshot.agent)}&refresh=1`
+    : `api/apps?agent_id=${encodeURIComponent(snapshot.agent)}`;
+  // When this node's engine is already known ready, fire app list in parallel
+  // with loadEngine() to eliminate a sequential WAN waterfall without probing
+  // /api/apps for unverified, denied, or missing-Docker nodes.
+  const knownReadyEngine = cachedEngine(snapshot.agent)?.ready === true;
+  const appsPromise = knownReadyEngine
+    ? panelJSON(appsPath, { signal }).then(
+      (value) => ({ ok: true, value }),
+      (error) => ({ ok: false, error }),
+    )
+    : null;
   let engine = null;
   try {
     engine = await loadEngine();
   } catch (error) {
     if (isAbortError(error) || seq !== workspaceSeq) return;
+    lastRenderedAgentID = "";
+    workspaceNode.hidden = true;
+    renderApps([]);
     leaveDetail({ force: true });
     renderEngineBadge(null);
     showContext(error.denied ? "denied" : "detection-failed");
@@ -10520,6 +10568,9 @@ const renderWorkspace = async () => {
   engineReady = engine?.ready === true;
   renderEngineBadge(engine);
   if (!engineReady) {
+    lastRenderedAgentID = "";
+    workspaceNode.hidden = true;
+    renderApps([]);
     leaveDetail({ force: true });
     renderGuide(engine);
     showContext(executionFaceUnavailable(engine) ? "execution-unavailable" : engine?.state === "missing" ? "unready" : "detection-failed");
@@ -10528,15 +10579,24 @@ const renderWorkspace = async () => {
   showContext("");
   workspaceNode.hidden = false;
   let payload;
-  try {
-    payload = forceRefresh
-      ? await panelJSON(`api/apps?agent_id=${encodeURIComponent(snapshot.agent)}&refresh=1`, { signal })
-      : await panelJSON(`api/apps?agent_id=${encodeURIComponent(snapshot.agent)}`, { signal });
-  } catch (error) {
-    if (isAbortError(error) || seq !== workspaceSeq || !navigationCurrent(navigation)) return;
-    throw error;
+  if (appsPromise) {
+    const appsOutcome = await appsPromise;
+    if (!appsOutcome.ok) {
+      const error = appsOutcome.error;
+      if (isAbortError(error) || seq !== workspaceSeq || !navigationCurrent(navigation)) return;
+      throw error;
+    }
+    payload = appsOutcome.value;
+  } else {
+    try {
+      payload = await panelJSON(appsPath, { signal });
+    } catch (error) {
+      if (isAbortError(error) || seq !== workspaceSeq || !navigationCurrent(navigation)) return;
+      throw error;
+    }
   }
   if (seq !== workspaceSeq || !contextCurrent(snapshot)) return;
+  lastRenderedAgentID = snapshot.agent;
   // Collection data belongs to the node; restoring a detail page also belongs to
   // the exact navigation and detail object that initiated this refresh.
   renderApps(payload.apps);
@@ -10566,11 +10626,13 @@ const renderWorkspace = async () => {
 };
 
 const loadAgents = async () => {
-  const payload = await panelJSON("/panel-api/agents");
+  const [payload, plugin] = await Promise.all([
+    panelJSON("/panel-api/agents"),
+    panelJSON("/panel-api/plugins/docker-app"),
+  ]);
   const remotes = Array.isArray(payload.agents)
     ? payload.agents.filter((agent) => agent && agent.is_local !== true && agent.mode !== "local")
     : [];
-  const plugin = await panelJSON("/panel-api/plugins/docker-app");
   const deployed = new Set();
   const instances = Array.isArray(plugin.instances) ? plugin.instances : [];
   instances.forEach((instance) => {

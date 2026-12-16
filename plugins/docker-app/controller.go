@@ -92,6 +92,11 @@ type ControllerConfig struct {
 	BackupSecrets                                              ScopedSecretSource
 	UIBackup                                                   BackupRuntime
 	UIDeploy                                                   DeploySupervisor
+	EngineCacheTTL                                             time.Duration
+	RuntimeWarmupInterval                                      time.Duration
+	RuntimeWarmupInitialDelay                                  time.Duration
+	AgentDockerPSCacheTTL                                      time.Duration
+	AgentEngineVersionCacheTTL                                 time.Duration
 }
 
 type Controller struct {
@@ -130,10 +135,22 @@ type Controller struct {
 	backupSettings BackupSettings
 	configDocument     []byte
 	appRuntime         map[string]bool
-	runtimeCache       map[string]cachedAppRuntime
-	runtimeCacheEpoch  map[string]uint64
-	runtimeInFlight    map[string]*runtimeBatchFlight
-	runtimeNow         func() time.Time
+	runtimeCache              map[string]cachedAppRuntime
+	runtimeCacheEpoch         map[string]uint64
+	runtimeInFlight           map[string]*runtimeBatchFlight
+	runtimeNow                func() time.Time
+	engineCacheTTL            time.Duration
+	engineCache               map[string]cachedEngineReport
+	engineInFlight            map[string]*engineProbeFlight
+	runtimeWarmupInterval     time.Duration
+	runtimeWarmupInitialDelay time.Duration
+	runtimeWarmupCancel       context.CancelFunc
+	agentDockerPSCacheTTL     time.Duration
+	agentDockerPSCache        agentCommandCacheEntry
+	agentEngineCacheTTL       time.Duration
+	agentEngineVersionCache   agentCommandCacheEntry
+	lastOffersPublished       bool
+	lastOffersDigest          [32]byte
 	imageCache         map[string]cachedImageObservation
 	imageRefresh       map[string]bool
 	imagePending       map[string]bool
@@ -222,8 +239,15 @@ func NewController(config ControllerConfig) (*Controller, error) {
 		commandRunner:     config.CommandRunner, callImages: config.CallImages, uiAppState: config.UIAppState,
 		backupSecrets: config.BackupSecrets, uiBackup: config.UIBackup, uiDeploy: config.UIDeploy,
 		appRuntime: map[string]bool{}, runtimeCache: map[string]cachedAppRuntime{}, runtimeCacheEpoch: map[string]uint64{},
-		runtimeInFlight: map[string]*runtimeBatchFlight{},
-		imageCache: map[string]cachedImageObservation{}, imageRefresh: map[string]bool{}, imagePending: map[string]bool{},
+		runtimeInFlight:           map[string]*runtimeBatchFlight{},
+		engineCacheTTL:            config.EngineCacheTTL,
+		engineCache:               map[string]cachedEngineReport{},
+		engineInFlight:            map[string]*engineProbeFlight{},
+		runtimeWarmupInterval:     config.RuntimeWarmupInterval,
+		runtimeWarmupInitialDelay: config.RuntimeWarmupInitialDelay,
+		agentDockerPSCacheTTL:     config.AgentDockerPSCacheTTL,
+		agentEngineCacheTTL:       config.AgentEngineVersionCacheTTL,
+		imageCache:                map[string]cachedImageObservation{}, imageRefresh: map[string]bool{}, imagePending: map[string]bool{},
 		imageTagInFlight: map[string]*imageTagFlight{},
 		imageObserveToken: map[string]uint64{}, imageDeleteEpoch: map[string]uint64{},
 		imageSlots: make(chan struct{}, 2),
@@ -261,18 +285,7 @@ func (controller *Controller) ResourceGroupRef() string {
 }
 
 func (controller *Controller) observeAgent(ctx context.Context, agentID string) (AgentEngineReport, error) {
-	if !validAgentID(agentID) {
-		return AgentEngineReport{}, errors.New("agent id is invalid")
-	}
-	if controller.uiEngineSource == nil {
-		return AgentEngineReport{AgentID: agentID}, nil
-	}
-	report, err := controller.uiEngineSource.Report(ctx, agentID)
-	if err != nil {
-		return AgentEngineReport{}, err
-	}
-	report.AgentID = agentID
-	return normalizeAgentEngineReport(report), nil
+	return controller.observeAgentWithOptions(ctx, agentID, false)
 }
 
 func (controller *Controller) prepare(ctx context.Context, generation *rpcplugin.Generation, config []byte) error {
@@ -323,6 +336,7 @@ func (controller *Controller) prepare(ctx context.Context, generation *rpcplugin
 		epoch.live.Store(false)
 		controller.mu.Lock()
 		if controller.epoch == epoch {
+			controller.stopRuntimeWarmupLocked()
 			controller.apps = nil
 			controller.registryMirror = ""
 			controller.resourceGroupRef = ""
@@ -389,11 +403,20 @@ func (controller *Controller) activate(ctx context.Context, generation *rpcplugi
 			prepared.Abort()
 			return err
 		}
-		return transaction.Use(ctx, func(ctx context.Context, prepared PreparedAdmission) error { return prepared.Commit(ctx) })
+		if err := transaction.Use(ctx, func(ctx context.Context, prepared PreparedAdmission) error { return prepared.Commit(ctx) }); err != nil {
+			return err
+		}
+		controller.mu.Lock()
+		if controller.epoch == epoch && epoch.live.Load() {
+			controller.startRuntimeWarmupLocked(epoch)
+		}
+		controller.mu.Unlock()
+		return nil
 	})
 }
 func (controller *Controller) stop(context.Context, *rpcplugin.Generation) error {
 	controller.mu.Lock()
+	controller.stopRuntimeWarmupLocked()
 	controller.apps = nil
 	controller.registryMirror = ""
 	controller.resourceGroupRef = ""
@@ -402,12 +425,22 @@ func (controller *Controller) stop(context.Context, *rpcplugin.Generation) error
 	controller.runtimeCache = map[string]cachedAppRuntime{}
 	controller.runtimeCacheEpoch = map[string]uint64{}
 	controller.runtimeInFlight = map[string]*runtimeBatchFlight{}
+	controller.engineCache = map[string]cachedEngineReport{}
+	controller.engineInFlight = map[string]*engineProbeFlight{}
+	controller.lastOffersPublished = false
+	controller.lastOffersDigest = [32]byte{}
 	controller.imagePending = map[string]bool{}
 	controller.imagePendingOrder = nil
 	controller.imageTagInFlight = map[string]*imageTagFlight{}
 	controller.commit = nil
 	controller.epoch = nil
 	controller.mu.Unlock()
+	controller.invalidateAgentDockerPSCache()
+	controller.agentEngineVersionCache.mu.Lock()
+	controller.agentEngineVersionCache.hasValue = false
+	controller.agentEngineVersionCache.output = nil
+	controller.agentEngineVersionCache.cachedAt = time.Time{}
+	controller.agentEngineVersionCache.mu.Unlock()
 	controller.mirrorMu.Lock()
 	controller.mirrorCache = nil
 	controller.mirrorCacheAt = time.Time{}

@@ -146,7 +146,25 @@ func (controller *Controller) callEngineReport(ctx context.Context, payload []by
 		return nil, err
 	}
 	report := AgentEngineReport{AgentID: agentID, Online: true}
-	version, err := controller.dockerServerVersion(ctx)
+	var (
+		version string
+	)
+	if controller.agentEngineCacheTTL > 0 {
+		raw, verErr := controller.runCachedAgentCommand(ctx, &controller.agentEngineVersionCache, controller.agentEngineCacheTTL, func(cmdCtx context.Context) ([]byte, error) {
+			v, e := controller.dockerServerVersion(cmdCtx)
+			if e != nil {
+				return nil, e
+			}
+			return []byte(v), nil
+		})
+		if verErr != nil {
+			err = verErr
+		} else {
+			version = string(raw)
+		}
+	} else {
+		version, err = controller.dockerServerVersion(ctx)
+	}
 	if err != nil {
 		if dockerExecutableMissing(err) {
 			return marshalEngineReport(report)
@@ -182,6 +200,10 @@ func (controller *Controller) callCompose(ctx context.Context, payload []byte) (
 	root := controller.callWorkDirRoot(request.WorkDir)
 	if action == "runtime-status-batch" {
 		return controller.observeComposeRuntimeStatusBatch(ctx, root, request)
+	}
+	switch action {
+	case "apply", "drain", "start", "stop", "restart", "remove", "deploy-start":
+		controller.invalidateAgentDockerPSCache()
 	}
 	if !validID(request.AppID) {
 		return nil, errors.New("compose app id is invalid")

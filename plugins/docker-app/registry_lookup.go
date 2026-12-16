@@ -21,7 +21,7 @@ const (
 	registryMirrorInfoTimeout  = 5 * time.Second
 	registryMirrorCacheTTL     = 10 * time.Minute
 	registryMirrorFailCacheTTL = 2 * time.Minute
-	registryLookupTimeout      = 20 * time.Second
+	registryLookupTimeout      = 25 * time.Second
 )
 
 type mirrorLookupFlight struct {
@@ -158,6 +158,32 @@ func (status registryHTTPStatus) Error() string {
 }
 
 func fetchRegistryDocumentWithToken(ctx context.Context, endpoint *url.URL, accept, token string) ([]byte, http.Header, error) {
+	data, headers, err := fetchRegistryDocumentOnce(ctx, endpoint, accept, token)
+	if err == nil || !shouldRetryRegistryLookup(ctx, err) {
+		return data, headers, err
+	}
+	timer := time.NewTimer(500 * time.Millisecond)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return nil, headers, err
+	case <-timer.C:
+	}
+	return fetchRegistryDocumentOnce(ctx, endpoint, accept, token)
+}
+
+func shouldRetryRegistryLookup(ctx context.Context, err error) bool {
+	if err == nil || !hasRemainingRetryBudget(ctx, 4*time.Second) {
+		return false
+	}
+	var status registryHTTPStatus
+	if errors.As(err, &status) {
+		return status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
+	}
+	return true
+}
+
+func fetchRegistryDocumentOnce(ctx context.Context, endpoint *url.URL, accept, token string) ([]byte, http.Header, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return nil, nil, err

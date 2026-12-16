@@ -299,34 +299,52 @@ func (runtime *hostCapabilityRuntime) ObserveAppsRuntimeBatch(ctx context.Contex
 		return observations, nil
 	}
 	var result AppRuntimeBatchObservation
-	err := runtime.compose(ctx, map[string]any{
+	batchPayload := map[string]any{
 		"action":   "runtime-status-batch",
 		"agent_id": agentID,
 		"apps":     items,
-	}, &result)
+	}
+	err := runtime.compose(ctx, batchPayload, &result)
 	if err != nil {
 		classified := classifyRuntimeProbeError(ctx, err)
-		if errors.Is(classified, ErrAgentOffline) || errors.Is(classified, context.DeadlineExceeded) || ctx.Err() != nil {
-			return nil, classified
-		}
-		if strings.Contains(strings.ToLower(err.Error()), "is unknown") {
-			return runtime.observeAppsRuntimePerAppFallback(ctx, itemApps, observations)
-		}
-		// Control-plane host RPC scrubs plugin.call errors; probe one canary app
-		// to detect an older agent lacking runtime-status-batch without spamming
-		// N RPCs if the daemon or node is genuinely unavailable.
-		canaryObs, canaryErr := runtime.ObserveAppRuntime(ctx, itemApps[0])
-		if canaryErr != nil {
-			if errors.Is(canaryErr, context.DeadlineExceeded) || ctx.Err() != nil {
-				return nil, classifyRuntimeProbeError(ctx, canaryErr)
+		// Under high-latency packet loss or a brief task-stream reconnect, retry
+		// the lightweight single-RPC batch probe once before falling back or failing.
+		if !errors.Is(classified, ErrAgentOffline) &&
+			!strings.Contains(strings.ToLower(err.Error()), "is unknown") &&
+			hasRemainingRetryBudget(ctx, 6*time.Second) {
+			retryTimer := time.NewTimer(600 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				retryTimer.Stop()
+			case <-retryTimer.C:
+				result = AppRuntimeBatchObservation{}
+				err = runtime.compose(ctx, batchPayload, &result)
+				classified = classifyRuntimeProbeError(ctx, err)
 			}
-			return nil, classified
 		}
-		observations[itemApps[0].ID] = canaryObs
-		if len(itemApps) == 1 {
-			return observations, nil
+		if err != nil {
+			if errors.Is(classified, ErrAgentOffline) || errors.Is(classified, context.DeadlineExceeded) || ctx.Err() != nil {
+				return nil, classified
+			}
+			if strings.Contains(strings.ToLower(err.Error()), "is unknown") {
+				return runtime.observeAppsRuntimePerAppFallback(ctx, itemApps, observations)
+			}
+			// Control-plane host RPC scrubs plugin.call errors; probe one canary app
+			// to detect an older agent lacking runtime-status-batch without spamming
+			// N RPCs if the daemon or node is genuinely unavailable.
+			canaryObs, canaryErr := runtime.ObserveAppRuntime(ctx, itemApps[0])
+			if canaryErr != nil {
+				if errors.Is(canaryErr, context.DeadlineExceeded) || ctx.Err() != nil {
+					return nil, classifyRuntimeProbeError(ctx, canaryErr)
+				}
+				return nil, classified
+			}
+			observations[itemApps[0].ID] = canaryObs
+			if len(itemApps) == 1 {
+				return observations, nil
+			}
+			return runtime.observeAppsRuntimePerAppFallback(ctx, itemApps[1:], observations)
 		}
-		return runtime.observeAppsRuntimePerAppFallback(ctx, itemApps[1:], observations)
 	}
 	for _, app := range itemApps {
 		if obs, ok := result.Apps[app.ID]; ok {
@@ -1261,6 +1279,18 @@ func bindHostCapabilityClient(config ControllerConfig, factory func() (hostRunti
 		config.UIDeploymentState = newPersistedDeploymentStore(runtime)
 	}
 	config.UIBackup = runtime
+	if config.EngineCacheTTL == 0 && !agentExecutionFace() {
+		config.EngineCacheTTL = defaultProductionEngineCacheTTL
+	}
+	if config.RuntimeWarmupInterval == 0 && !agentExecutionFace() {
+		config.RuntimeWarmupInterval = defaultRuntimeWarmupInterval
+	}
+	if config.AgentDockerPSCacheTTL == 0 && agentExecutionFace() {
+		config.AgentDockerPSCacheTTL = defaultAgentDockerPSCacheTTL
+	}
+	if config.AgentEngineVersionCacheTTL == 0 && agentExecutionFace() {
+		config.AgentEngineVersionCacheTTL = defaultAgentEngineVersionCacheTTL
+	}
 	return config
 }
 

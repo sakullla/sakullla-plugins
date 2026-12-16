@@ -36,10 +36,10 @@ const (
 	RuntimeProbeUnavailable = "unavailable"
 
 	runtimeStatusConcurrency  = 4
-	runtimeObservationTTL     = 60 * time.Second
-	runtimeFailureCacheTTL    = 15 * time.Second
-	runtimeListProbeTimeout   = 10 * time.Second
-	runtimeDetailProbeTimeout = 12 * time.Second
+	runtimeObservationTTL     = 90 * time.Second
+	runtimeFailureCacheTTL    = 20 * time.Second
+	runtimeListProbeTimeout   = 25 * time.Second
+	runtimeDetailProbeTimeout = 25 * time.Second
 	maxRuntimeStatusTextBytes = 256
 )
 
@@ -318,7 +318,9 @@ func (controller *Controller) observeComposeRuntimeStatusBatch(ctx context.Conte
 		return json.Marshal(AppRuntimeBatchObservation{Apps: map[string]AppRuntimeObservation{}})
 	}
 
-	output, err := controller.runCommand(ctx, "", "docker", "ps", "--all", "--format", "{{json .}}")
+	output, err := controller.runCachedAgentCommand(ctx, &controller.agentDockerPSCache, controller.agentDockerPSCacheTTL, func(cmdCtx context.Context) ([]byte, error) {
+		return controller.runCommand(cmdCtx, "", "docker", "ps", "--all", "--format", "{{json .}}")
+	})
 	if err != nil {
 		if ctx.Err() == nil && dockerPSCommandDisallowed(output, err) {
 			return controller.observeComposeRuntimeStatusBatchFallback(ctx, root, items)

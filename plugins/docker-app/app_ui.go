@@ -431,7 +431,8 @@ func (controller *Controller) serveEngine(writer http.ResponseWriter, request *h
 		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "agent_id is required"})
 		return
 	}
-	report, err := controller.observeAgent(request.Context(), agentID)
+	forceRefresh := strings.TrimSpace(request.URL.Query().Get("refresh")) == "1"
+	report, err := controller.observeAgentWithOptions(request.Context(), agentID, forceRefresh)
 	if err != nil {
 		// A failed probe says nothing about connectivity or Docker installation.
 		controller.writeEngineView(writer, engineAPIView{AgentID: agentID, State: "detection-failed"})
@@ -2175,7 +2176,21 @@ func (controller *Controller) publishHTTPBackendOffers(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	_ = controller.uiHTTPBackendOffer.ReplaceHTTPBackendOffers(ctx, offers)
+	digest, ok := digestHTTPBackendOffers(offers)
+	if ok {
+		controller.mu.Lock()
+		unchanged := controller.lastOffersPublished && controller.lastOffersDigest == digest
+		controller.mu.Unlock()
+		if unchanged {
+			return
+		}
+	}
+	if err := controller.uiHTTPBackendOffer.ReplaceHTTPBackendOffers(ctx, offers); err == nil && ok {
+		controller.mu.Lock()
+		controller.lastOffersPublished = true
+		controller.lastOffersDigest = digest
+		controller.mu.Unlock()
+	}
 }
 
 func (controller *Controller) appViewFor(ctx context.Context, app App, listed []HostHTTPRule, refreshTags, refreshDigests bool) appView {
