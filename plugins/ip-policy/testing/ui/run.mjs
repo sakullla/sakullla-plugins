@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile, mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { access, readFile, mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { resolve, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -307,9 +307,24 @@ const until = async (fn, label, ms = 12000) => {
   throw new Error("Timed out: " + label);
 };
 try {
-  const executable =
-    process.env.NRE_UI_BROWSER ||
-    "C:/Program Files/Google/Chrome/Application/chrome.exe";
+  const candidates = [
+    process.env.NRE_UI_BROWSER,
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/google-chrome",
+    "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  ].filter(Boolean);
+  let executable = candidates[candidates.length - 1];
+  for (const candidate of candidates) {
+    try {
+      await access(candidate);
+      executable = candidate;
+      break;
+    } catch {
+      /* Try next browser candidate. */
+    }
+  }
   browser = spawn(
     executable,
     [
@@ -321,7 +336,11 @@ try {
       "--user-data-dir=" + temp,
       "about:blank",
     ],
-    { windowsHide: true, stdio: "ignore" },
+    {
+      windowsHide: true,
+      stdio: "ignore",
+      env: { ...process.env, LANG: "zh_CN.UTF-8", LC_ALL: "zh_CN.UTF-8" },
+    },
   );
   let port;
   await until(async () => {
@@ -336,7 +355,7 @@ try {
   }, "browser startup");
   const page = await (
     await fetch(
-      "http://127.0.0.1:" + port + "/json/new?" + encodeURIComponent(url),
+      "http://127.0.0.1:" + port + "/json/new?about:blank",
       { method: "PUT" },
     )
   ).json();
@@ -415,6 +434,12 @@ try {
   };
   await send("Runtime.enable");
   await send("Page.enable");
+  const currentUA = await evaluate("navigator.userAgent");
+  await send("Emulation.setUserAgentOverride", {
+    userAgent: currentUA,
+    acceptLanguage: "zh-CN,zh;q=0.9",
+  });
+  await send("Page.navigate", { url });
   await until(async () => await visible("#workspace"), "workspace");
   await check(
     "host themes follow localStorage and dark details use data-theme-family",

@@ -236,7 +236,8 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "检查入口 →": "Review Entries →",
       "检查模式 →": "Review Mode →",
       "检查范围 →": "Review Scope →",
-      "调查原因 →": "Investigate →"
+      "调查原因 →": "Investigate →",
+      "查看事件 →": "View Events →"
     },
     patterns: [
       [/^(\d+) 分钟前$/, "$1m ago"],

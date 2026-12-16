@@ -329,7 +329,11 @@ try {
     `--user-data-dir=${profile}`,
     "about:blank",
   ];
-  browser = spawn(executable, browserArgs, { stdio: "ignore", windowsHide: true });
+  browser = spawn(executable, browserArgs, {
+    stdio: "ignore",
+    windowsHide: true,
+    env: { ...process.env, LANG: "zh_CN.UTF-8", LC_ALL: "zh_CN.UTF-8" },
+  });
   browser.on("error", (error) => { evidence.browser_error = error.message; });
   let port;
   await eventually(async () => { try { port = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]; return !!port; } catch { return false; } }, "browser debugging port");
@@ -339,6 +343,11 @@ try {
   page = new Page(socket);
   await page.send("Runtime.enable"); await page.send("Page.enable");
   await page.send("Network.enable"); await page.send("Network.setCacheDisabled", { cacheDisabled: true });
+  const currentUA = await page.evaluate("navigator.userAgent");
+  await page.send("Emulation.setUserAgentOverride", {
+    userAgent: currentUA,
+    acceptLanguage: "zh-CN,zh;q=0.9",
+  });
   await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   const test = async (name, run) => { await run(); evidence.results.push({ name, status: "passed" }); console.log(`PASS ${name}`); };
   const navigate = async (query = "") => {

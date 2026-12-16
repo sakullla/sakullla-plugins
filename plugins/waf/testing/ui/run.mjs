@@ -399,13 +399,18 @@ try {
     [
       "--headless=new",
       "--lang=zh-CN",
+      ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []),
       "--no-first-run",
       "--no-default-browser-check",
       "--remote-debugging-port=0",
       "--user-data-dir=" + profile,
       "about:blank",
     ],
-    { stdio: "ignore", windowsHide: true },
+    {
+      stdio: "ignore",
+      windowsHide: true,
+      env: { ...process.env, LANG: "zh_CN.UTF-8", LC_ALL: "zh_CN.UTF-8" },
+    },
   );
   let port;
   await eventually(async () => {
@@ -431,6 +436,11 @@ try {
   page = new Page(socket);
   await page.send("Runtime.enable");
   await page.send("Page.enable");
+  const currentUA = await page.evaluate("navigator.userAgent");
+  await page.send("Emulation.setUserAgentOverride", {
+    userAgent: currentUA,
+    acceptLanguage: "zh-CN,zh;q=0.9",
+  });
   await page.send("Emulation.setDeviceMetricsOverride", {
     width: 1440,
     height: 1100,
@@ -559,7 +569,7 @@ try {
     await page.evaluate(
       "document.querySelector('#exclusion-form [name=path_prefix]').value",
     ),
-    "",
+    "/api/content/0",
   );
   await fill("#exclusion-form [name=path_prefix]", "api/content");
   await page.click("#exclusion-form [type=submit]");
