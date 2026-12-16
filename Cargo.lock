@@ -8,21 +8,21 @@ version = "0.1.0"
 
 [[package]]
 name = "sakullla-ip-policy"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "nre-policy-guest",
 ]
 
 [[package]]
 name = "sakullla-rate-limit"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "nre-policy-guest",
 ]
 
 [[package]]
 name = "sakullla-waf"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "nre-policy-guest",
 ]
