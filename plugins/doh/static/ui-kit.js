@@ -132,11 +132,10 @@
     if (currentMode === "standalone") {
       var fallback = normalizeLocale(options.fallbackRaw);
       if (fallback) return { locale: fallback, source: "shared-storage" };
-      var lang = typeof options.browserLang === "string" ? options.browserLang : browserLanguage();
-      var detected = normalizeLocale(lang);
-      return { locale: detected || "zh-CN", source: detected ? "browser" : "default" };
     }
-    return { locale: "zh-CN", source: "default" };
+    var lang = typeof options.browserLang === "string" ? options.browserLang : browserLanguage();
+    var detected = normalizeLocale(lang);
+    return { locale: detected || "zh-CN", source: detected ? "browser" : "default" };
   }
 
   function currentRawLocale() {
@@ -205,7 +204,8 @@
     var el = node.parentElement;
     if (el.hasAttribute("data-i18n")) return true;
     while (el && el !== root) {
-      if (SKIP_TEXT_TAGS[el.tagName] || el.hasAttribute("data-i18n-ignore")) return true;
+      if (el.hasAttribute("data-i18n-ignore")) return true;
+      if (SKIP_TEXT_TAGS[el.tagName] && !el.hasAttribute("data-i18n-allow")) return true;
       el = el.parentElement;
     }
     return false;
@@ -648,7 +648,9 @@
     for (var i = 0; i < nodes.length; i += 1) {
       var node = nodes[i];
       node.setAttribute("aria-pressed", family === "dark" ? "true" : "false");
-      if (!node.getAttribute("aria-label") && !node.getAttribute("title")) {
+      var isAuto = node.getAttribute("data-ui-auto-aria-label") === "true";
+      if (isAuto || (!node.getAttribute("aria-label") && !node.getAttribute("title"))) {
+        node.setAttribute("data-ui-auto-aria-label", "true");
         node.setAttribute("aria-label", family === "dark"
           ? pickText("切换到浅色主题", "Switch to light theme")
           : pickText("切换到深色主题", "Switch to dark theme"));

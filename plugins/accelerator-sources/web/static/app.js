@@ -48,6 +48,7 @@ if (i18n && typeof i18n.register === "function") {
     idle_title: ["粘贴任意链接或镜像名，立刻生成加速命令", "Paste any link or image name to generate an accelerated command"],
     idle_image_ref: ["镜像引用", "Image ref"],
     offline_pack: ["离线包", "Offline Pack"],
+    convert_kind_default: ["GitHub 文件", "GitHub File"],
     output_format: ["输出格式", "Output format"],
     open: ["打开", "Open"],
     add_offline: ["加入离线包", "Add to pack"],

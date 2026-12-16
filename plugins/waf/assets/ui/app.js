@@ -232,7 +232,11 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "确认切换": "Confirm Switch",
       "已更新当前节点的入口模式。": "Updated entry protection modes for this node.",
       "规则已添加。": "Rule added.",
-      "观察中": "Observing"
+      "观察中": "Observing",
+      "检查入口 →": "Review Entries →",
+      "检查模式 →": "Review Mode →",
+      "检查范围 →": "Review Scope →",
+      "调查原因 →": "Investigate →"
     },
     patterns: [
       [/^(\d+) 分钟前$/, "$1m ago"],

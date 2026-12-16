@@ -398,6 +398,7 @@ try {
     await findBrowser(),
     [
       "--headless=new",
+      "--lang=zh-CN",
       "--no-first-run",
       "--no-default-browser-check",
       "--remote-debugging-port=0",

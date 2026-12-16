@@ -61,7 +61,7 @@ export function resolveTheme(requested, mode) {
 // Runs before page scripts. Capture clears stale storage first; the probe writes
 // only the requested key so a page cannot rely on an injected data-theme.
 export function themeBootstrapScript(key, theme, { clear = false } = {}) {
-  return `(() => { try { ${clear ? "localStorage.clear(); " : ""}localStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(theme)}); } catch (_) {} })();`;
+  return `(() => { try { ${clear ? 'localStorage.clear(); localStorage.setItem("nre_locale", "zh-CN"); ' : ""}localStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(theme)}); } catch (_) {} })();`;
 }
 
 export const themeStateExpression = `(() => {

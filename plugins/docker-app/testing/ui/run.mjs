@@ -320,6 +320,7 @@ try {
   profile = await mkdtemp(join(tmpdir(), "nre-ui-browser-"));
   const browserArgs = [
     "--headless=new",
+    "--lang=zh-CN",
     ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []),
     "--no-first-run",
     "--no-default-browser-check",

@@ -316,23 +316,28 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "正在读取最近记录…": "Loading recent events...",
       "诊断记录暂时不可用，请稍后重试。": "Diagnostic events temporarily unavailable. Please retry.",
       "仅显示现有接口返回的最近记录，下面的翻页只对本次结果分组；不代表完整历史。记录保存和清理由控制面板统一管理。": "Shows recent records returned by the host API only; pagination slices this batch and is not full history.",
-      "读取未完成，不能据此判断是否发生拦截。": "Load incomplete; cannot confirm whether requests were blocked."
+      "读取未完成，不能据此判断是否发生拦截。": "Load incomplete; cannot confirm whether requests were blocked.",
+      "继承全局观察模式。": "Inheriting global Observe mode.",
+      "继承全局拦截模式。": "Inheriting global Block mode."
     },
     patterns: [
       [/^(\d+) 条$/, "$1 rules"],
       [/^第 (\d+) 页$/, "Page $1"],
       [/^版本 (.+)$/, "Version $1"],
       [/^此入口单独使用(观察|拦截)模式。$/, (_, m) => `This entry uses ${m === "观察" ? "Observe" : "Block"} mode independently.`],
-      [/^以下设置仅作用于 (.+)$/, "Settings below apply only to $1"],
+      [/^以下设置仅作用于 (.+?)。?$/, "Settings below apply only to $1."],
       [/^已选择 (\d+) 个省份( · 尚未保存| · 已保存)?$/, (_, n, tail) => `${n} province(s) selected${tail === " · 尚未保存" ? " · Unsaved" : tail === " · 已保存" ? " · Saved" : ""}`],
       [/^多选结果：(.+)$/, "Selected: $1"],
       [/^将删除“(.+)”这条入口专属规则。删除后立即对该入口生效，且无法撤销，实际访问结果可能改变。$/, 'Delete entry rule "$1"? Takes effect immediately and cannot be undone.'],
       [/^(\d+) 个分类 · (\d+) 个大陆省份$/, "$1 categories · $2 mainland provinces"],
-      [/^已选 (\d+) 个分类。使用数据后，可在全局或入口规则中选择这些分类；省份分类同时用于省份白名单。已有配置分类会保留。$/, "$1 categories selected. Once bound, they can be used in global/entry rules and province allowlists."],
+      [/^已选择? (\d+) 个分类。使用数据后，可在全局或入口规则中选择这些分类；省份分类同时用于省份白名单。已有配置分类会保留。$/, "$1 categories selected. Once bound, they can be used in global or entry rules and province allowlists. Existing bound categories are preserved."],
+      [/^最近记录 · 第 (\d+) \/ (\d+) 页 · (\d+) 条$/, "Recent events · Page $1 / $2 · $3 items"],
       [/^最近记录 · 第 (\d+) 页 · (.+)$/, "Recent events · Page $1 · $2"],
       [/^当前插件尚无可用节点。$/, "No available nodes for this plugin yet. "],
       [/ · 索引 /, " · Index "],
       [/ · 当前版本$/, " · Current"],
+      [/IPv4 (完整|部分|无覆盖|未知)/g, (_, s) => `IPv4 ${s === "完整" ? "Complete" : s === "部分" ? "Partial" : s === "无覆盖" ? "No Coverage" : "Unknown"}`],
+      [/IPv6 (完整|部分|无覆盖|未知)/g, (_, s) => `IPv6 ${s === "完整" ? "Complete" : s === "部分" ? "Partial" : s === "无覆盖" ? "No Coverage" : "Unknown"}`],
       [/^上次获取未完成：(.+)。请检查下载地址和格式后重试。$/, "Last fetch failed: $1. Check URL/format and retry."]
     ]
   });

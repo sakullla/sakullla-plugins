@@ -91,7 +91,7 @@ export async function openScene(browser, plugin, sceneName, { theme = "light", l
   try {
     const localeBootstrap = locale
       ? `(() => { try { localStorage.setItem("nre_locale", ${JSON.stringify(locale)}); } catch (_) {} })();`
-      : "";
+      : '(() => { try { localStorage.removeItem("nre_locale"); } catch (_) {} })();';
     bootstrapId = (await page.send("Page.addScriptToEvaluateOnNewDocument", {
       source: themeBootstrapScript(plugin.themeKey, theme, { clear: true }) + localeBootstrap,
     })).identifier;

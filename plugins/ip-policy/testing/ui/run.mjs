@@ -314,6 +314,7 @@ try {
     executable,
     [
       "--headless=new",
+      "--lang=zh-CN",
       "--no-sandbox",
       "--disable-gpu",
       "--remote-debugging-port=0",
