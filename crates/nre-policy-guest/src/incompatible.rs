@@ -5,8 +5,9 @@
 #[macro_export]
 macro_rules! export_incompatible_policy_guest {
     ($message:expr, $metric:expr) => {
-        const INPUT_BYTES: usize = 128 << 10;
-        const OUTPUT_BYTES: usize = 4 << 10;
+        const INPUT_BYTES: usize = $crate::MAX_INIT_FRAME_BYTES;
+        const EVALUATE_INPUT_BYTES: usize = $crate::MAX_INPUT_FRAME_BYTES;
+        const OUTPUT_BYTES: usize = $crate::MAX_OUTPUT_FRAME_BYTES;
 
         struct SharedBuffer<const N: usize>(core::cell::UnsafeCell<[u8; N]>);
 
@@ -62,7 +63,7 @@ macro_rules! export_incompatible_policy_guest {
             let Ok(frame) = input_frame(pointer, length) else {
                 return $crate::AbiStatus::InvalidArgument as u32;
             };
-            let Ok(request) = $crate::InitRequest::decode(frame, $crate::WireLimits::POLICY_INPUT)
+            let Ok(request) = $crate::InitRequest::decode(frame, $crate::WireLimits::POLICY_INIT)
             else {
                 return $crate::AbiStatus::InvalidArgument as u32;
             };
@@ -78,7 +79,8 @@ macro_rules! export_incompatible_policy_guest {
                 retain_canonical_imports(length);
                 return 0;
             }
-            if input_frame(pointer, length).is_err()
+            if length as usize > EVALUATE_INPUT_BYTES
+                || input_frame(pointer, length).is_err()
                 || OUTPUT_ACTIVE
                     .compare_exchange(
                         false,

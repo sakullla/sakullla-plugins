@@ -73,7 +73,7 @@
     },
     {
       "name": "github.com/sakullla/nginx-reverse-emby/plugin-sdk",
-      "version": "v0.15.0",
+      "version": "v0.16.0",
       "license": "GPL-3.0-only"
     },
     {

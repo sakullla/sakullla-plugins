@@ -3,6 +3,7 @@ use nre_policy_guest::{
     DatasetClassificationKind, DatasetMatch, DatasetMatchCoverage, DatasetQueryRequest,
     DatasetQueryResponse, DatasetQueryStatus, DatasetReference, DatasetResolveRequest,
     EvaluateRequest, FrameWriter, HostClient, HostImport, HostLimits, HostTransport, InitRequest,
+    MAX_INIT_FRAME_BYTES, MAX_INPUT_FRAME_BYTES, MAX_MEMORY_BYTES, MAX_OUTPUT_FRAME_BYTES,
     NormalizedHttpResponse, POLICY_ABI_V1, PolicyAction, PolicyResourceBudget, ReasonCode,
     RuntimeErrorCode, SecurityEventAction, SecurityEventCode, SecurityEventReason,
     StateCompareAndSwapRequest, TrustedSourceAuthority, WireCursor, WireLimits,
@@ -16,8 +17,14 @@ fn generated_contract_identity_and_values_match_canonical_sdk() {
     assert_eq!(ABI_MAJOR_VERSION, 1);
     assert_eq!(
         CANONICAL_DESCRIPTOR_SET_SHA256,
-        "2b55df735a5d9b66ed0a7d0e2230f75b6c8594db98e07d5b1f49df1c7de11f00"
+        "a061bbbb691d0b9f378194afd06a6e5666a875a1a4056d765a8c041a78a4543f"
     );
+    assert_eq!(MAX_MEMORY_BYTES, 32 << 20);
+    assert_eq!(MAX_INPUT_FRAME_BYTES, 128 << 10);
+    assert_eq!(MAX_INIT_FRAME_BYTES, 1 << 20);
+    assert_eq!(MAX_OUTPUT_FRAME_BYTES, 4 << 10);
+    assert_eq!(WireLimits::POLICY_INIT.max_frame_bytes, 1 << 20);
+    assert_eq!(WireLimits::POLICY_INPUT.max_frame_bytes, 128 << 10);
     assert_eq!(AbiStatus::ResourceExhausted as u32, 3);
     assert_eq!(RuntimeErrorCode::IncompatibleAbi as u32, 6);
     assert_eq!(PolicyAction::Observe as u32, 3);
@@ -104,19 +111,119 @@ fn request_views_borrow_the_frame_without_allocation() {
 
 #[test]
 fn normalized_http_snapshot_decodes_fixed_fields_without_allocation() {
-    let frame = [
+    let legacy_frame = [
         0x0a, 0x05, b'/', b's', b'a', b'f', b'e', 0x12, 0x03, b'q', b'=', b'1', 0x1a, 0x02, b'x',
         b':', 0x22, 0x07, b'1', b'.', b'2', b'.', b'3', b'.', b'4', 0x28, 0x01, 0x30, 0x01, 0x38,
         0x11,
     ];
-    let snapshot = NormalizedHttpResponse::decode(&frame, WireLimits::new(frame.len(), 8)).unwrap();
-    assert_eq!(snapshot.path, b"/safe");
-    assert_eq!(snapshot.query, b"q=1");
-    assert_eq!(snapshot.headers, b"x:");
-    assert_eq!(snapshot.trusted_source, b"1.2.3.4");
+    let legacy =
+        NormalizedHttpResponse::decode(&legacy_frame, WireLimits::new(legacy_frame.len(), 8))
+            .unwrap();
+    assert_eq!(legacy.path, b"/safe");
+    assert_eq!(legacy.query, b"q=1");
+    assert_eq!(legacy.headers, b"x:");
+    assert_eq!(legacy.trusted_source, b"1.2.3.4");
+    assert!(legacy.trusted_source_authenticated);
+    assert!(legacy.body_window_complete);
+    assert_eq!(legacy.body_window_length, 17);
+    assert_eq!(legacy.method, b"");
+
+    let mut frame_with_method = [0_u8; 128];
+    let mut writer = FrameWriter::new(&mut frame_with_method);
+    writer.write_bytes_field(1, b"/api/items").unwrap();
+    writer.write_bytes_field(2, b"page=2").unwrap();
+    writer.write_bytes_field(3, b"host:example.test\n").unwrap();
+    writer.write_bytes_field(4, b"198.51.100.7").unwrap();
+    writer.write_varint_field(5, 1).unwrap();
+    writer.write_varint_field(6, 0).unwrap();
+    writer.write_varint_field(7, 4096).unwrap();
+    writer.write_bytes_field(8, b"POST").unwrap();
+    let encoded = writer.finish();
+
+    let snapshot = NormalizedHttpResponse::decode(encoded, WireLimits::POLICY_INPUT).unwrap();
+    assert_eq!(snapshot.path, b"/api/items");
+    assert_eq!(snapshot.query, b"page=2");
+    assert_eq!(snapshot.headers, b"host:example.test\n");
+    assert_eq!(snapshot.trusted_source, b"198.51.100.7");
     assert!(snapshot.trusted_source_authenticated);
-    assert!(snapshot.body_window_complete);
-    assert_eq!(snapshot.body_window_length, 17);
+    assert!(!snapshot.body_window_complete);
+    assert_eq!(snapshot.body_window_length, 4096);
+    assert_eq!(snapshot.method, b"POST");
+
+    // Duplicate method field (field 8) must be rejected.
+    let duplicate_method = [
+        0x42, 0x03, b'G', b'E', b'T', 0x42, 0x04, b'P', b'O', b'S', b'T',
+    ];
+    assert_eq!(
+        NormalizedHttpResponse::decode(&duplicate_method, WireLimits::POLICY_INPUT)
+            .unwrap_err()
+            .reason,
+        ReasonCode::DuplicateField
+    );
+}
+
+#[test]
+fn large_init_request_uses_init_frame_budget_while_evaluate_stays_at_input_ceiling() {
+    // 200 KiB config exceeds 128 KiB EvaluateRequest ceiling but fits inside 1 MiB InitRequest ceiling.
+    let large_config = vec![b'a'; 200 << 10];
+    let mut init_buf = vec![0_u8; 256 << 10];
+    let mut writer = FrameWriter::new(&mut init_buf);
+    writer.write_bytes_field(1, &large_config).unwrap();
+    writer.write_string_field(2, "policy.read").unwrap();
+    writer.write_string_field(2, "policy.atomic-state").unwrap();
+    writer.write_string_field(3, "gen-1000-rules").unwrap();
+    let frame = writer.finish();
+    assert!(frame.len() > MAX_INPUT_FRAME_BYTES);
+    assert!(frame.len() <= MAX_INIT_FRAME_BYTES);
+
+    let decoded = InitRequest::decode(frame, WireLimits::POLICY_INIT).unwrap();
+    assert_eq!(decoded.config.len(), large_config.len());
+    assert_eq!(decoded.generation, "gen-1000-rules");
+    assert!(decoded.granted_scopes.contains("policy.read").unwrap());
+    assert!(
+        decoded
+            .granted_scopes
+            .contains("policy.atomic-state")
+            .unwrap()
+    );
+
+    assert_eq!(
+        InitRequest::decode(frame, WireLimits::POLICY_INPUT)
+            .unwrap_err()
+            .reason,
+        ReasonCode::InputBudgetExceeded
+    );
+
+    // Exact 1 MiB InitRequest frame succeeds; 1 MiB + 1 byte is rejected.
+    let mut exact_buf = vec![0_u8; MAX_INIT_FRAME_BYTES];
+    // Tag (1 byte) + 3-byte varint length (for >= 16384 bytes) = 4 bytes header for field 1,
+    // plus field 3 ("g", 3 bytes) = 7 bytes total overhead.
+    let exact_config_len = MAX_INIT_FRAME_BYTES - 7;
+    let exact_config = vec![b'z'; exact_config_len];
+    let mut writer = FrameWriter::new(&mut exact_buf);
+    writer.write_bytes_field(1, &exact_config).unwrap();
+    writer.write_string_field(3, "g").unwrap();
+    let exact_frame = writer.finish();
+    assert_eq!(exact_frame.len(), MAX_INIT_FRAME_BYTES);
+    let exact = InitRequest::decode(exact_frame, WireLimits::POLICY_INIT).unwrap();
+    assert_eq!(exact.config.len(), exact_config_len);
+    assert_eq!(exact.generation, "g");
+
+    let oversized = vec![0_u8; MAX_INIT_FRAME_BYTES + 1];
+    assert_eq!(
+        InitRequest::decode(&oversized, WireLimits::POLICY_INIT)
+            .unwrap_err()
+            .reason,
+        ReasonCode::InputBudgetExceeded
+    );
+
+    let oversized_eval = vec![0_u8; MAX_INPUT_FRAME_BYTES + 1];
+    assert_eq!(
+        EvaluateRequest::decode(&oversized_eval, WireLimits::POLICY_INPUT)
+            .unwrap_err()
+            .reason,
+        ReasonCode::InputBudgetExceeded
+    );
 }
 
 #[test]
@@ -282,12 +389,32 @@ fn host_response_and_call_budgets_fail_closed() {
 fn resource_budget_uses_canonical_ceilings() {
     let valid = PolicyResourceBudget {
         timeout_milliseconds: 20,
-        memory_bytes: 16 << 20,
+        memory_bytes: 32 << 20,
         concurrency: 64,
         input_frame_bytes: 128 << 10,
         output_frame_bytes: 4 << 10,
     };
     assert_eq!(valid.validate().unwrap(), valid);
+    assert_eq!(
+        PolicyResourceBudget {
+            memory_bytes: (32 << 20) + 1,
+            ..valid
+        }
+        .validate()
+        .unwrap_err()
+        .reason,
+        ReasonCode::InvalidResourceBudget
+    );
+    assert_eq!(
+        PolicyResourceBudget {
+            input_frame_bytes: (128 << 10) + 1,
+            ..valid
+        }
+        .validate()
+        .unwrap_err()
+        .reason,
+        ReasonCode::InvalidResourceBudget
+    );
     assert_eq!(
         PolicyResourceBudget {
             timeout_milliseconds: 21,

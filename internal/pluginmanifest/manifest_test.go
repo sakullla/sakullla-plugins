@@ -137,6 +137,15 @@ func TestValidateAdmitsControlPlaneRPCWithNestedAgentWAF(t *testing.T) {
 			t.Fatalf("PolicyStage copied ui.route: %#v", projection.ExtensionPoints)
 		}
 	}
+
+	manifest.Runtime.Policy.ResourceBudget.MemoryBytes = pluginsdk.PolicyV1MaxMemoryBytes
+	if err := Validate(manifest, manifest.ID); err != nil {
+		t.Fatalf("32 MiB nested wasm policy budget must validate: %v", err)
+	}
+	manifest.Runtime.Policy.ResourceBudget.MemoryBytes = pluginsdk.PolicyV1MaxMemoryBytes + 1
+	if err := Validate(manifest, manifest.ID); err == nil || !strings.Contains(err.Error(), "memory_bytes") {
+		t.Fatalf("over-ceiling nested wasm policy memory budget error = %v", err)
+	}
 }
 
 func validRPCManifest(digest string, size int64) Manifest {

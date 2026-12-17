@@ -64,6 +64,10 @@ pub struct WireLimits {
 }
 
 impl WireLimits {
+    pub const POLICY_INIT: Self = Self {
+        max_frame_bytes: abi_generated::MAX_INIT_FRAME_BYTES,
+        max_fields: 256,
+    };
     pub const POLICY_INPUT: Self = Self {
         max_frame_bytes: abi_generated::MAX_INPUT_FRAME_BYTES,
         max_fields: 256,

@@ -32,6 +32,7 @@ func TestGeneratedOptionalPolicyImportsCoverCanonicalDescriptor(t *testing.T) {
 		message string
 		fields  map[string]string
 	}{
+		"normalized_http_response":        {"NormalizedHTTPResponse", map[string]string{"PATH": "path", "QUERY": "query", "HEADERS": "headers", "TRUSTED_SOURCE": "trusted_source", "TRUSTED_SOURCE_AUTHENTICATED": "trusted_source_authenticated", "BODY_WINDOW_COMPLETE": "body_window_complete", "BODY_WINDOW_LENGTH": "body_window_length", "METHOD": "method"}},
 		"read_trusted_source_request":     {"ReadTrustedSourceRequest", map[string]string{}},
 		"trusted_source":                  {"TrustedSource", map[string]string{"INSTANCE_ID": "instance_id", "GENERATION": "generation", "ENTRY_ID": "entry_id", "PEER_ADDRESS": "peer_address", "SOURCE_ADDRESS": "source_address", "AUTHORITY": "authority"}},
 		"trusted_source_response":         {"TrustedSourceResponse", map[string]string{"SOURCE": "source", "ERROR": "error"}},
@@ -66,6 +67,16 @@ func TestGeneratedOptionalPolicyImportsCoverCanonicalDescriptor(t *testing.T) {
 	for _, enumName := range []string{"TrustedSourceAuthority", "DatasetClassificationKind", "DatasetMatchCoverage", "DatasetQueryStatus"} {
 		if !strings.Contains(text, "pub enum "+enumName+" {") {
 			t.Fatalf("missing generated wire enum %s", enumName)
+		}
+	}
+
+	for _, constant := range []string{
+		fmt.Sprintf("pub const MAX_MEMORY_BYTES: u64 = %d;", pluginsdk.PolicyV1MaxMemoryBytes),
+		fmt.Sprintf("pub const MAX_INPUT_FRAME_BYTES: usize = %d;", pluginsdk.PolicyV1MaxInputFrameBytes),
+		fmt.Sprintf("pub const MAX_INIT_FRAME_BYTES: usize = %d;", pluginsdk.PolicyV1MaxInitFrameBytes),
+	} {
+		if !strings.Contains(text, constant) {
+			t.Fatalf("missing generated budget constant %q", constant)
 		}
 	}
 }

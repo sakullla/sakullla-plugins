@@ -175,6 +175,7 @@ pub struct NormalizedHttpResponse<'a> {
     pub trusted_source_authenticated: bool,
     pub body_window_complete: bool,
     pub body_window_length: u32,
+    pub method: &'a [u8],
 }
 
 impl<'a> NormalizedHttpResponse<'a> {
@@ -187,6 +188,7 @@ impl<'a> NormalizedHttpResponse<'a> {
         let mut trusted_source_authenticated = None;
         let mut body_window_complete = None;
         let mut body_window_length = None;
+        let mut method = None;
         while let Some(current) = cursor.next_field()? {
             match current.number {
                 field::normalized_http_response::PATH => {
@@ -212,6 +214,9 @@ impl<'a> NormalizedHttpResponse<'a> {
                     let length = u32::try_from(raw).map_err(|_| invalid_wire())?;
                     set_once(&mut body_window_length, length)?
                 }
+                field::normalized_http_response::METHOD => {
+                    set_once(&mut method, as_bytes(current.value)?)?
+                }
                 _ => {}
             }
         }
@@ -223,6 +228,7 @@ impl<'a> NormalizedHttpResponse<'a> {
             trusted_source_authenticated: trusted_source_authenticated.unwrap_or(false),
             body_window_complete: body_window_complete.unwrap_or(false),
             body_window_length: body_window_length.unwrap_or(0),
+            method: method.unwrap_or(&[]),
         })
     }
 }

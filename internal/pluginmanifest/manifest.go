@@ -322,8 +322,13 @@ func Validate(manifest Manifest, expectedID string) error {
 	if budget.TimeoutMS <= 0 || budget.MemoryBytes <= 0 || budget.Concurrency <= 0 || budget.InputBytes <= 0 || budget.OutputBytes <= 0 {
 		return errors.New("resource_budget requires positive timeout, memory, concurrency, input, and output limits")
 	}
-	if manifest.Runtime.Kind == RuntimeWASMPolicy && (budget.CPUMillis != 0 || budget.Restarts != 0) {
-		return errors.New("wasm-policy must not declare cpu_millis or restarts")
+	if manifest.Runtime.Kind == RuntimeWASMPolicy {
+		if budget.CPUMillis != 0 || budget.Restarts != 0 {
+			return errors.New("wasm-policy must not declare cpu_millis or restarts")
+		}
+		if err := policyResourceBudget(budget).Validate(); err != nil {
+			return err
+		}
 	}
 	if manifest.Runtime.Kind == RuntimeRPCService && (budget.CPUMillis <= 0 || budget.Restarts < 0) {
 		return errors.New("rpc-service requires cpu_millis and a non-negative restarts budget")
@@ -515,6 +520,9 @@ func validateOfficialPolicyFace(manifest Manifest) error {
 	if budget.TimeoutMS <= 0 || budget.MemoryBytes <= 0 || budget.Concurrency <= 0 || budget.InputBytes <= 0 || budget.OutputBytes <= 0 || budget.CPUMillis != 0 || budget.Restarts != 0 {
 		return errors.New("nested policy face requires a wasm resource budget without cpu_millis or restarts")
 	}
+	if err := policyResourceBudget(budget).Validate(); err != nil {
+		return fmt.Errorf("nested policy face resource_budget: %w", err)
+	}
 	failure := policy.FailurePolicy
 	if !oneOf(failure.OnError, "fail-open", "fail-closed", "degraded") || !oneOf(failure.OnBudget, "fail-open", "fail-closed") || failure.Restart != "never" || failure.CoreFallback != "preserve" {
 		return errors.New("nested policy face failure_policy is outside the v1 wasm allowlist")
@@ -530,6 +538,16 @@ func validateOfficialPolicyFace(manifest Manifest) error {
 		return errors.New("waf PolicyStage must keep http.request and omit ui.route")
 	}
 	return nil
+}
+
+func policyResourceBudget(budget ResourceBudget) pluginsdk.PolicyV1ResourceBudget {
+	return pluginsdk.PolicyV1ResourceBudget{
+		TimeoutMilliseconds: budget.TimeoutMS,
+		MemoryBytes:         budget.MemoryBytes,
+		Concurrency:         budget.Concurrency,
+		InputFrameBytes:     budget.InputBytes,
+		OutputFrameBytes:    budget.OutputBytes,
+	}
 }
 
 func isOfficialPolicyWASM(manifest Manifest, artifact Artifact) bool {

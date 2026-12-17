@@ -21,9 +21,11 @@ mod wire;
 pub use abi_generated::{
     ABI_MAJOR_VERSION, AbiStatus, CANONICAL_DESCRIPTOR_SET_SHA256, DatasetClassificationKind,
     DatasetMatchCoverage, DatasetQueryStatus, EXPORT_ALLOCATE, EXPORT_EVALUATE, EXPORT_FREE,
-    EXPORT_INIT, EXPORT_MEMORY, EXPORT_RESET, EXPORT_VERSION, POLICY_ABI_V1, PolicyAction,
-    PolicyDomainSource, RuntimeErrorCode, SecurityEventAction, SecurityEventCode,
-    SecurityEventReason, TrustedSourceAuthority,
+    EXPORT_INIT, EXPORT_MEMORY, EXPORT_RESET, EXPORT_VERSION, MAX_CONCURRENCY,
+    MAX_INIT_FRAME_BYTES, MAX_INPUT_FRAME_BYTES, MAX_MEMORY_BYTES, MAX_OUTPUT_FRAME_BYTES,
+    MAX_TIMEOUT_MILLISECONDS, MIN_INPUT_FRAME_BYTES, MIN_MEMORY_BYTES, MIN_OUTPUT_FRAME_BYTES,
+    POLICY_ABI_V1, PolicyAction, PolicyDomainSource, RuntimeErrorCode, SecurityEventAction,
+    SecurityEventCode, SecurityEventReason, TrustedSourceAuthority,
 };
 pub use budget::{BudgetDimension, PolicyResourceBudget, WireLimits};
 pub use dataset::{

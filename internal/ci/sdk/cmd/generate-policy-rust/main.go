@@ -173,7 +173,7 @@ func projectFields() (string, error) {
 		{"runtime_error", "nre.plugin.policy.v1.RuntimeError", [][2]string{{"CODE", "code"}, {"MESSAGE", "message"}, {"RETRYABLE", "retryable"}}},
 		{"read_field_request", "nre.plugin.policy.v1.ReadFieldRequest", [][2]string{{"NAME", "name"}}},
 		{"read_normalized_http_request", "nre.plugin.policy.v1.ReadNormalizedHTTPRequest", [][2]string{}},
-		{"normalized_http_response", "nre.plugin.policy.v1.NormalizedHTTPResponse", [][2]string{{"PATH", "path"}, {"QUERY", "query"}, {"HEADERS", "headers"}, {"TRUSTED_SOURCE", "trusted_source"}, {"TRUSTED_SOURCE_AUTHENTICATED", "trusted_source_authenticated"}, {"BODY_WINDOW_COMPLETE", "body_window_complete"}, {"BODY_WINDOW_LENGTH", "body_window_length"}}},
+		{"normalized_http_response", "nre.plugin.policy.v1.NormalizedHTTPResponse", [][2]string{{"PATH", "path"}, {"QUERY", "query"}, {"HEADERS", "headers"}, {"TRUSTED_SOURCE", "trusted_source"}, {"TRUSTED_SOURCE_AUTHENTICATED", "trusted_source_authenticated"}, {"BODY_WINDOW_COMPLETE", "body_window_complete"}, {"BODY_WINDOW_LENGTH", "body_window_length"}, {"METHOD", "method"}}},
 		{"read_body_window_request", "nre.plugin.policy.v1.ReadBodyWindowRequest", [][2]string{{"OFFSET", "offset"}, {"LENGTH", "length"}}},
 		{"state_get_request", "nre.plugin.policy.v1.StateGetRequest", [][2]string{{"KEY", "key"}}},
 		{"state_put_request", "nre.plugin.policy.v1.StatePutRequest", [][2]string{{"KEY", "key"}, {"VALUE", "value"}}},
@@ -320,6 +320,7 @@ pub const MAX_MEMORY_BYTES: u64 = ` + fmt.Sprint(pluginsdk.PolicyV1MaxMemoryByte
 pub const MAX_CONCURRENCY: u32 = ` + fmt.Sprint(pluginsdk.PolicyV1MaxConcurrency) + `;
 pub const MIN_INPUT_FRAME_BYTES: usize = ` + fmt.Sprint(pluginsdk.PolicyV1MinInputFrameBytes) + `;
 pub const MAX_INPUT_FRAME_BYTES: usize = ` + fmt.Sprint(pluginsdk.PolicyV1MaxInputFrameBytes) + `;
+pub const MAX_INIT_FRAME_BYTES: usize = ` + fmt.Sprint(pluginsdk.PolicyV1MaxInitFrameBytes) + `;
 pub const MIN_OUTPUT_FRAME_BYTES: usize = ` + fmt.Sprint(pluginsdk.PolicyV1MinOutputFrameBytes) + `;
 pub const MAX_OUTPUT_FRAME_BYTES: usize = ` + fmt.Sprint(pluginsdk.PolicyV1MaxOutputFrameBytes) + `;
 

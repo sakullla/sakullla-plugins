@@ -2,19 +2,19 @@
   "schema_version": 1,
   "repository": {
     "url": "https://github.com/sakullla/nginx-reverse-emby.git",
-    "commit": "94788d3c5f19562dea245dd05c1b1560faac5cb0",
-    "tag": "plugin-sdk/v0.15.0"
+    "commit": "824ca4ee11ba670b58ee04de74357890a1472614",
+    "tag": "plugin-sdk/v0.16.0"
   },
   "sdk": {
     "module_path": "github.com/sakullla/nginx-reverse-emby/plugin-sdk",
     "module_directory": "plugin-sdk",
     "package_path": "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go",
-    "contract_tree_oid": "6df5c1d06ee56ce522b8b7a4e9450e60f7f8fb16"
+    "contract_tree_oid": "18d2913f2d6a1f7460cb190370c1dbe5d09281f9"
   },
   "artifacts": {
-    "descriptor_set_sha256": "2b55df735a5d9b66ed0a7d0e2230f75b6c8594db98e07d5b1f49df1c7de11f00",
+    "descriptor_set_sha256": "a061bbbb691d0b9f378194afd06a6e5666a875a1a4056d765a8c041a78a4543f",
     "plugin_manifest_schema_sha256": "c5e24fa556c0d5b3b67d29001e4d8b3335c2ac83030f477055508a1cec88f8ff",
-    "policy_proto_sha256": "adcee178b2fd08e3bbf33f27b779844c37868949cd605d7f130e4a6663dcc415",
+    "policy_proto_sha256": "d55314f272b90b9b5a416613b93337ff2f859795c7b29d9e2466f02ec0bb883b",
     "rpc_proto_sha256": "051afc641346a99dd220338f2302cda0ec185052f1522dea1f56b19540548634",
     "canonical_guest_sha256": "fc89d8d018d749de23b6979774e917f71b22883dd302d931b3791e37f50ea7ec",
     "validator_tree_oid": "b14de00714865783fb274e3d6e381da1c74e3c38"
