@@ -11439,7 +11439,14 @@ let deployFailures = 0;
 let deployPollInFlight = false;
 let deployMinimized = false;
 let deployDockObserver = null;
+let deployDockToggleBound = false;
 const deployTerminalPhase = (phase) => phase === "succeeded" || phase === "failed" || phase === "cancelled";
+const releaseDeployBusy = (watch) => {
+  if (watch && watch.ownsBusy) {
+    watch.ownsBusy = false;
+    setBusy(false);
+  }
+};
 const deployElapsed = () => {
   const seconds = Math.max(0, Math.floor((Date.now() - deployStartedAt) / 1000));
   const minutes = Math.floor(seconds / 60);
@@ -11474,36 +11481,76 @@ const startDeployTick = () => {
     if (deployProgressMeta) deployProgressMeta.textContent = deployElapsed();
   }, 1000);
 };
+const clearStaleActivityDock = (dockRoot) => {
+  const dockList = dockRoot?.querySelector("#task-dock-list");
+  const dockClear = dockRoot?.querySelector("#task-dock-clear");
+  if (dockList && dockList.childElementCount > 0) dockList.replaceChildren();
+  if (dockClear) dockClear.hidden = true;
+};
+const syncDeployDockExpanded = (dockRoot, expanded) => {
+  const dockBody = dockRoot?.querySelector("#task-dock-body");
+  const dockToggle = dockRoot?.querySelector("#task-dock-toggle");
+  if (dockBody) dockBody.hidden = !expanded;
+  if (dockToggle) {
+    dockToggle.setAttribute("aria-expanded", String(Boolean(expanded)));
+    dockToggle.setAttribute("aria-label", expanded ? "收起任务浮层" : "展开任务浮层");
+  }
+};
 const ensureDeployDockObserver = (dockRoot) => {
-  if (deployDockObserver || !dockRoot || typeof MutationObserver !== "function") return;
+  if (!dockRoot) return;
+  if (!deployDockToggleBound) {
+    const dockToggle = dockRoot.querySelector("#task-dock-toggle");
+    if (dockToggle) {
+      deployDockToggleBound = true;
+      dockToggle.addEventListener("click", () => {
+        if (!deployMinimized || !deployWatch || deployTerminalPhase(deployWatch.phase)) return;
+        const dockBody = dockRoot.querySelector("#task-dock-body");
+        const dockList = dockRoot.querySelector("#task-dock-list");
+        if (!dockBody) return;
+        // When views-activity.js has live tasks in #task-dock-list, its click handler already updated dockBody.
+        if (!dockRoot.hidden && dockList && dockList.childElementCount > 0) return;
+        if (dockRoot.hidden) clearStaleActivityDock(dockRoot);
+        dockRoot.hidden = false;
+        syncDeployDockExpanded(dockRoot, dockBody.hidden);
+        const dockTitle = dockRoot.querySelector("#task-dock-title");
+        if (dockTitle) dockTitle.textContent = "后台任务 · 进行中 1";
+      });
+    }
+  }
+  if (deployDockObserver || typeof MutationObserver !== "function") return;
   deployDockObserver = new MutationObserver(() => {
     if (deployMinimized && deployWatch && !deployTerminalPhase(deployWatch.phase) && dockRoot.hidden) {
+      // views-activity.js only hides #task-dock when its dockTasks map is empty (returning before clearing DOM).
+      clearStaleActivityDock(dockRoot);
       dockRoot.hidden = false;
-      const dockList = dockRoot.querySelector("#task-dock-list");
       const dockTitle = dockRoot.querySelector("#task-dock-title");
-      if (dockTitle && (!dockList || dockList.childElementCount === 0)) {
+      if (dockTitle) {
         dockTitle.textContent = "后台任务 · 进行中 1";
       }
     }
   });
   deployDockObserver.observe(dockRoot, { attributes: true, attributeFilter: ["hidden"] });
 };
-const syncDeployDockItem = () => {
+const syncDeployDockItem = ({ expand = false } = {}) => {
   const dockRoot = document.querySelector("#task-dock");
   if (!dockRoot) return;
   const dockBody = dockRoot.querySelector("#task-dock-body");
   if (!dockBody) return;
   const active = Boolean(deployMinimized && deployWatch && !deployTerminalPhase(deployWatch.phase));
   let slot = dockBody.querySelector("#task-dock-deploy");
+  const wasActive = Boolean(slot && slot.childElementCount > 0);
   if (!active) {
     if (slot) slot.replaceChildren();
     const dockList = dockRoot.querySelector("#task-dock-list");
-    if (dockList && dockList.childElementCount === 0) {
+    if (!dockList || dockList.childElementCount === 0) {
       dockRoot.hidden = true;
     }
     return;
   }
   ensureDeployDockObserver(dockRoot);
+  if (dockRoot.hidden) {
+    clearStaleActivityDock(dockRoot);
+  }
   if (!slot) {
     slot = document.createElement("div");
     slot.id = "task-dock-deploy";
@@ -11556,6 +11603,9 @@ const syncDeployDockItem = () => {
   slot.append(item);
 
   dockRoot.hidden = false;
+  if (expand || !wasActive) {
+    syncDeployDockExpanded(dockRoot, true);
+  }
   const dockList = dockRoot.querySelector("#task-dock-list");
   const dockTitle = dockRoot.querySelector("#task-dock-title");
   if (dockTitle && (!dockList || dockList.childElementCount === 0)) {
@@ -11580,7 +11630,7 @@ const renderDeployProgress = (deploy) => {
   const nearEnd = !shell || shell.scrollHeight - shell.scrollTop - shell.clientHeight <= 48;
   deployProgressLog.textContent = deploy.logs || "还没有日志。镜像开始拉取后，进度会出现在这里。";
   if (nearEnd && shell) shell.scrollTop = shell.scrollHeight;
-  deployProgressHide.hidden = terminal;
+  deployProgressHide.hidden = terminal || !deployWatch?.accepted;
   deployProgressCancel.hidden = terminal || !deployWatch?.accepted;
   deployProgressClose.hidden = !terminal;
   if (terminal) stopDeployTick();
@@ -11607,30 +11657,47 @@ const showDeployDialog = () => {
   }
 };
 const hideDeployDialog = () => {
+  if (deployWatch && !deployWatch.accepted && !deployTerminalPhase(deployWatch.phase)) return;
   if (deployProgress?.open) deployProgress.close();
   if (!deployWatch || deployTerminalPhase(deployWatch.phase)) return;
   deployMinimized = true;
   if (statusNode) statusNode.dataset.deploy = "active";
   showStatus(`正在部署 ${deployWatch.id}，点击查看进度`, false, "running");
-  syncDeployDockItem();
-  setBusy(false);
+  syncDeployDockItem({ expand: true });
+  releaseDeployBusy(deployWatch);
 };
-const finishDeployWatch = async (deploy, updating) => {
+const finishDeployWatch = async (deploy, updating, watch = deployWatch) => {
+  if (watch && deployWatch !== watch) return;
+  const activeWatch = watch || deployWatch;
+  if (activeWatch?.finished) return;
+  if (activeWatch) {
+    activeWatch.finished = true;
+    activeWatch.phase = deploy.phase;
+  }
   stopDeployWatch();
-  if (deployWatch) deployWatch.phase = deploy.phase;
   renderDeployProgress(deploy);
-  const form = deployWatch?.form;
+  const form = activeWatch?.form;
   const draft = updating ? composeDraft : createDraft;
-  setBusy(false);
+  releaseDeployBusy(activeWatch);
+  const deployedID = activeWatch?.id || "";
+  const sameFormContext = updating
+    ? Boolean(
+        view === "detail" &&
+        deployedID &&
+        detailApp?.id === deployedID &&
+        (composeFilledFor === deployedID || composeDraftOwner === `${detailApp.agent_id}/${deployedID}`)
+      )
+    : Boolean(deployedID && createPanel && !createPanel.hidden && createForm?.elements?.id?.value?.trim() === deployedID);
   if (deploy.phase === "succeeded") {
-    const deployedID = deployWatch?.id || "";
-    const pendingIngress = !updating ? deployWatch?.pendingIngress : null;
+    const pendingIngress = !updating ? activeWatch?.pendingIngress : null;
     // The persisted configuration becomes the draft baseline before any fallible refresh.
-    draft.capture();
-    updateDraftIndicators();
-    if (updating) composeFilledFor = "";
-    else closeCreate();
-    showFormFeedback(form, "已保存。", "succeeded");
+    if (sameFormContext) {
+      draft.capture();
+      updateDraftIndicators();
+      if (updating) composeFilledFor = "";
+      else closeCreate();
+      showFormFeedback(form, "已保存。", "succeeded");
+    }
     showStatus(updating ? "已更新应用。" : "已部署应用。", false);
     let ingressOutcome = null;
     if (pendingIngress && deployedID && typeof applyOneStopIngressAfterDeploy === "function") {
@@ -11646,17 +11713,19 @@ const finishDeployWatch = async (deploy, updating) => {
       }
     } catch (refreshError) {
       showStatus(`${updating ? "应用已更新" : "应用已部署"}，但列表刷新失败：${refreshError.message}`, true, "partial");
-      showFormFeedback(form, "操作已完成，但页面刷新失败。请稍后刷新，无需重复提交。", "partial");
+      if (sameFormContext) {
+        showFormFeedback(form, "操作已完成，但页面刷新失败。请稍后刷新，无需重复提交。", "partial");
+      }
     }
     return;
   }
   if (deploy.phase === "cancelled") {
-    showFormFeedback(form, "已停止部署，输入已保留。", "cancelled");
+    if (sameFormContext) showFormFeedback(form, "已停止部署，输入已保留。", "cancelled");
     showStatus("已停止部署。", false, "cancelled");
     return;
   }
   const message = deploy.error || deploy.message || "部署失败";
-  showFormFeedback(form, message);
+  if (sameFormContext) showFormFeedback(form, message);
   showStatus(message, true);
 };
 const pollDeploy = async () => {
@@ -11668,17 +11737,17 @@ const pollDeploy = async () => {
   deployPollInFlight = true;
   try {
     const payload = await sendPluginJSON("api/deploy-jobs", { action: "status", id: watch.id, agent_id: watch.agent_id });
-    if (deployWatch !== watch) return;
+    if (deployWatch !== watch || deployTerminalPhase(watch.phase)) return;
     deployFailures = 0;
     const deploy = payload.deploy || {};
     watch.phase = deploy.phase;
     renderDeployProgress(deploy);
     if (deployTerminalPhase(deploy.phase)) {
-      await finishDeployWatch(deploy, watch.updating);
+      await finishDeployWatch(deploy, watch.updating, watch);
       return;
     }
   } catch (error) {
-    if (deployWatch !== watch) return;
+    if (deployWatch !== watch || deployTerminalPhase(watch.phase)) return;
     deployFailures += 1;
     if (deployProgressPhase) {
       deployProgressPhase.textContent = deployFailures >= 3
@@ -11687,7 +11756,7 @@ const pollDeploy = async () => {
     }
     if (deployFailures >= 3) {
       if (deployProgressClose) deployProgressClose.hidden = false;
-      setBusy(false);
+      releaseDeployBusy(watch);
     }
   } finally {
     deployPollInFlight = false;
@@ -11699,6 +11768,7 @@ const pollDeploy = async () => {
 if (deployProgress) {
   deployProgress.addEventListener("cancel", (event) => {
     event.preventDefault();
+    if (deployWatch && !deployWatch.accepted && !deployTerminalPhase(deployWatch.phase)) return;
     hideDeployDialog();
   });
   deployProgressHide?.addEventListener("click", hideDeployDialog);
@@ -11710,13 +11780,15 @@ if (deployProgress) {
     deployProgress.close();
   });
   deployProgressCancel?.addEventListener("click", async () => {
-    if (!deployWatch) return;
+    const watch = deployWatch;
+    if (!watch || deployTerminalPhase(watch.phase)) return;
     deployProgressCancel.disabled = true;
     try {
-      const payload = await sendPluginJSON("api/deploy-jobs", { action: "cancel", id: deployWatch.id, agent_id: deployWatch.agent_id });
-      await finishDeployWatch(payload.deploy || { phase: "cancelled", message: "已停止这次部署。" }, deployWatch.updating);
+      const payload = await sendPluginJSON("api/deploy-jobs", { action: "cancel", id: watch.id, agent_id: watch.agent_id });
+      if (deployWatch !== watch || deployTerminalPhase(watch.phase)) return;
+      await finishDeployWatch(payload.deploy || { phase: "cancelled", message: "已停止这次部署。" }, watch.updating, watch);
     } catch (error) {
-      if (deployProgressPhase) deployProgressPhase.textContent = error.message;
+      if (deployWatch === watch && deployProgressPhase) deployProgressPhase.textContent = error.message;
     } finally {
       deployProgressCancel.disabled = false;
     }
@@ -11759,7 +11831,14 @@ const submitCompose = async (form, updating) => {
     env: String(data.get("env") || ""),
     auto_update: data.get("auto_update") === "on",
   };
-  if (deployWatch && !deployTerminalPhase(deployWatch.phase) && nextApp.id === deployWatch.id && nextApp.agent_id === deployWatch.agent_id) {
+  if (deployWatch && !deployTerminalPhase(deployWatch.phase)) {
+    if (nextApp.id === deployWatch.id && nextApp.agent_id === deployWatch.agent_id) {
+      showDeployDialog();
+      return;
+    }
+    const activeMsg = `应用 ${deployWatch.id} 正在部署中，请等待当前部署完成或先停止后再部署其他应用。`;
+    showFormFeedback(form, activeMsg);
+    showStatus(activeMsg, true);
     showDeployDialog();
     return;
   }
@@ -11781,6 +11860,7 @@ const submitCompose = async (form, updating) => {
   }
   const scope = updating ? "compose" : "create";
   setBusy(true, false);
+  let submitOwnsBusy = true;
   showFormFeedback(form, updating ? "正在保存 Compose…" : "正在部署应用…", "running");
   let currentWatch = null;
   try {
@@ -11803,6 +11883,7 @@ const submitCompose = async (form, updating) => {
     }
     if (!targetAgentID || !targetReady) {
       showFormFeedback(form, "当前节点无法部署，请检查节点状态。");
+      submitOwnsBusy = false;
       setBusy(false);
       return;
     }
@@ -11818,11 +11899,13 @@ const submitCompose = async (form, updating) => {
     }
     if (updating && !(await confirmComposeDiff(detailApp, nextApp))) {
       showFormFeedback(form, "已取消，输入已保留。", "cancelled");
+      submitOwnsBusy = false;
       setBusy(false);
       return;
     }
     if (!(await confirmComposeRisk(previewed.preview, nextApp))) {
       showFormFeedback(form, "已取消，输入已保留。", "cancelled");
+      submitOwnsBusy = false;
       setBusy(false);
       return;
     }
@@ -11830,7 +11913,8 @@ const submitCompose = async (form, updating) => {
     if (previewed.preview?.digest) payload.confirm = previewed.preview.digest;
     const pendingIngress = !updating && typeof readOneStopIngressIntent === "function" ? readOneStopIngressIntent() : null;
     stopDeployWatch();
-    currentWatch = { ...payload, updating, form, phase: "preparing", pendingIngress };
+    currentWatch = { ...payload, updating, form, phase: "preparing", pendingIngress, ownsBusy: true };
+    submitOwnsBusy = false;
     deployWatch = currentWatch;
     deployStartedAt = Date.now();
     deployFailures = 0;
@@ -11838,30 +11922,38 @@ const submitCompose = async (form, updating) => {
     renderDeployProgress({ phase: "preparing", message: "正在连接节点…", logs: "等待部署日志…" });
     showDeployDialog();
     const started = await sendPluginJSON("api/deploy-jobs", payload);
+    if (deployWatch !== currentWatch) return;
     currentWatch.accepted = true;
     const deploy = started.deploy || { phase: "succeeded", message: "部署完成。", logs: started.error || "" };
     currentWatch.phase = deploy.phase;
     renderDeployProgress(deploy);
     if (deployTerminalPhase(deploy.phase)) {
-      await finishDeployWatch(deploy, updating);
+      await finishDeployWatch(deploy, updating, currentWatch);
       return;
     }
     scheduleDeployPoll(1500);
   } catch (error) {
+    if (currentWatch && deployWatch !== currentWatch) {
+      releaseDeployBusy(currentWatch);
+      return;
+    }
     if (error.yamlError || (Array.isArray(error.portConflicts) && error.portConflicts.length)) {
       renderPreflight(scope, { yamlError: error.yamlError || null, portConflicts: error.portConflicts || [] });
     }
     showFormFeedback(form, error.message);
     showStatus(error.message, true);
     if (currentWatch && deployWatch === currentWatch) {
-      stopDeployWatch();
       if (!deployTerminalPhase(currentWatch.phase)) currentWatch.phase = "failed";
+      stopDeployWatch();
       if (deployProgressPhase) deployProgressPhase.textContent = error.message;
       if (deployProgressHide) deployProgressHide.hidden = true;
       if (deployProgressCancel) deployProgressCancel.hidden = true;
       if (deployProgressClose) deployProgressClose.hidden = false;
+      releaseDeployBusy(currentWatch);
+    } else if (submitOwnsBusy) {
+      submitOwnsBusy = false;
+      setBusy(false);
     }
-    setBusy(false);
   }
 };
 [ [composeForm, true], [createForm, false] ].forEach(([form, updating]) => {

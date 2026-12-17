@@ -9447,11 +9447,57 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 	if hideDeployIdx < 0 {
 		t.Fatal("hideDeployDialog not found in app.js")
 	}
-	hideDeploySnippet := appJS[hideDeployIdx:min(len(appJS), hideDeployIdx+420)]
-	for _, want := range []string{"deployMinimized = true;", "syncDeployDockItem();", "setBusy(false);"} {
+	hideDeployEnd := strings.Index(appJS[hideDeployIdx:], "const finishDeployWatch = async")
+	if hideDeployEnd < 0 {
+		t.Fatal("finishDeployWatch marker not found after hideDeployDialog")
+	}
+	hideDeploySnippet := appJS[hideDeployIdx : hideDeployIdx+hideDeployEnd]
+	for _, want := range []string{"deployMinimized = true;", "syncDeployDockItem({ expand: true });", "releaseDeployBusy(deployWatch);"} {
 		if !strings.Contains(hideDeploySnippet, want) {
 			t.Fatalf("hideDeployDialog missing %q: %s", want, hideDeploySnippet)
 		}
+	}
+	if strings.Contains(hideDeploySnippet, "setBusy(false)") {
+		t.Fatalf("hideDeployDialog must release busy via releaseDeployBusy, not unconditional setBusy(false): %s", hideDeploySnippet)
+	}
+
+	// Regression checks for T7-A2: ownsBusy single-release guard, #task-dock coordination,
+	// single-watch lifecycle guards, and guarded finishDeployWatch form/draft updates.
+	releaseBusyIdx := strings.Index(appJS, "const releaseDeployBusy = (watch) => {")
+	if releaseBusyIdx < 0 {
+		t.Fatal("releaseDeployBusy helper not found in app.js")
+	}
+	releaseBusySnippet := appJS[releaseBusyIdx:min(len(appJS), releaseBusyIdx+180)]
+	for _, want := range []string{"watch && watch.ownsBusy", "watch.ownsBusy = false;", "setBusy(false);"} {
+		if !strings.Contains(releaseBusySnippet, want) {
+			t.Fatalf("releaseDeployBusy missing %q: %s", want, releaseBusySnippet)
+		}
+	}
+
+	finishDeployIdx := strings.Index(appJS, "const finishDeployWatch = async (deploy, updating, watch = deployWatch) => {")
+	if finishDeployIdx < 0 {
+		t.Fatal("finishDeployWatch not found in app.js")
+	}
+	finishDeployEnd := strings.Index(appJS[finishDeployIdx:], "const pollDeploy = async () => {")
+	if finishDeployEnd < 0 {
+		t.Fatal("pollDeploy marker not found after finishDeployWatch")
+	}
+	finishDeployBody := appJS[finishDeployIdx : finishDeployIdx+finishDeployEnd]
+	for _, want := range []string{
+		"if (watch && deployWatch !== watch) return;",
+		"releaseDeployBusy(activeWatch);",
+		"detailApp?.id === deployedID &&",
+		"composeFilledFor === deployedID || composeDraftOwner === `${detailApp.agent_id}/${deployedID}`",
+		"createPanel && !createPanel.hidden && createForm?.elements?.id?.value?.trim() === deployedID",
+		"if (sameFormContext) {\n      draft.capture();\n      updateDraftIndicators();",
+		"else closeCreate();",
+	} {
+		if !strings.Contains(finishDeployBody, want) {
+			t.Fatalf("finishDeployWatch missing T7-A2 guard %q", want)
+		}
+	}
+	if strings.Contains(finishDeployBody, "setBusy(false)") {
+		t.Fatal("finishDeployWatch must release busy via releaseDeployBusy(activeWatch), not unconditional setBusy(false)")
 	}
 
 	pollDeployIdx := strings.Index(appJS, "const pollDeploy = async () => {")
@@ -9463,14 +9509,64 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 		t.Fatal("pollDeploy end marker not found in app.js")
 	}
 	pollDeployBody := appJS[pollDeployIdx : pollDeployIdx+pollDeployEnd]
-	for _, want := range []string{"deployPollInFlight", "scheduleDeployPoll()", "deployProgressClose.hidden = false", "setBusy(false)"} {
+	for _, want := range []string{"deployPollInFlight", "scheduleDeployPoll()", "deployProgressClose.hidden = false", "releaseDeployBusy(watch);"} {
 		if !strings.Contains(pollDeployBody, want) {
 			t.Fatalf("pollDeploy missing weak-WAN resilience token %q", want)
 		}
 	}
-	if strings.Contains(pollDeployBody, "if (deployFailures >= 3) {\n      if (deployProgressClose) deployProgressClose.hidden = false;\n      setBusy(false);\n      return;") {
+	if strings.Contains(pollDeployBody, "setBusy(false)") {
+		t.Fatal("pollDeploy must release busy via releaseDeployBusy(watch) once, not unconditional setBusy(false)")
+	}
+	if strings.Contains(pollDeployBody, "if (deployFailures >= 3) {\n      if (deployProgressClose) deployProgressClose.hidden = false;\n      releaseDeployBusy(watch);\n      return;") {
 		t.Fatal("pollDeploy must not permanently abandon polling after 3 transient errors")
 	}
+
+	dockCoordIdx := strings.Index(appJS, "const clearStaleActivityDock = (dockRoot) => {")
+	if dockCoordIdx < 0 {
+		t.Fatal("clearStaleActivityDock helper not found in app.js")
+	}
+	dockCoordEnd := strings.Index(appJS[dockCoordIdx:], "const scheduleDeployPoll = ")
+	if dockCoordEnd < 0 {
+		t.Fatal("scheduleDeployPoll marker not found after deploy dock helpers")
+	}
+	dockCoordBody := appJS[dockCoordIdx : dockCoordIdx+dockCoordEnd]
+	for _, want := range []string{
+		`dockRoot?.querySelector("#task-dock-list")`,
+		`dockRoot?.querySelector("#task-dock-clear")`,
+		"dockList.replaceChildren()",
+		"dockClear.hidden = true",
+		"dockBody.hidden = !expanded",
+		`dockToggle.setAttribute("aria-expanded"`,
+		`dockRoot.querySelector("#task-dock-toggle")`,
+		"clearStaleActivityDock(dockRoot);",
+		"syncDeployDockExpanded(dockRoot, true);",
+	} {
+		if !strings.Contains(dockCoordBody, want) {
+			t.Fatalf("deploy #task-dock coordination missing %q", want)
+		}
+	}
+
+	submitIdx := strings.Index(appJS, "const submitCompose = async (form, updating) => {")
+	if submitIdx < 0 {
+		t.Fatal("submitCompose not found in app.js")
+	}
+	submitEnd := strings.Index(appJS[submitIdx:], "[ [composeForm, true], [createForm, false] ]")
+	if submitEnd < 0 {
+		t.Fatal("submitCompose end marker not found in app.js")
+	}
+	submitBody := appJS[submitIdx : submitIdx+submitEnd]
+	for _, want := range []string{
+		"if (deployWatch && !deployTerminalPhase(deployWatch.phase)) {",
+		"nextApp.id === deployWatch.id && nextApp.agent_id === deployWatch.agent_id",
+		"ownsBusy: true",
+		"if (deployWatch !== currentWatch) return;",
+		"releaseDeployBusy(currentWatch);",
+	} {
+		if !strings.Contains(submitBody, want) {
+			t.Fatalf("submitCompose missing T7-A2 guard %q", want)
+		}
+	}
+
 	for _, want := range []string{
 		"const deployPollDelayMs = (failures) => {",
 		"Math.min(10000, 1500 * Math.pow(2, Math.min(failures, 3)))",
@@ -9478,7 +9574,7 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 		"const stopDeployTick = () => {",
 		"clearInterval(deployTickTimer);",
 		"task-dock-deploy",
-		"nextApp.id === deployWatch.id && nextApp.agent_id === deployWatch.agent_id",
+		"deployProgressHide.hidden = terminal || !deployWatch?.accepted;",
 		`document.addEventListener("visibilitychange"`,
 	} {
 		if !strings.Contains(appJS, want) {
