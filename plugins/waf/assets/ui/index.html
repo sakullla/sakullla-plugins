@@ -9,11 +9,14 @@
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <main class="ui-page ui-page--wide">
-      <header class="ui-page-head">
+    <main id="waf-app" class="ui-page ui-page--wide" data-ready="false">
+      <header class="ui-page-head waf-command-header">
         <div class="ui-page-head__copy">
           <p class="ui-eyebrow">安全 / 请求防护</p>
-          <h1 class="ui-title">Web 防火墙</h1>
+          <div class="waf-title-row">
+            <h1 class="ui-title">Web 防火墙</h1>
+            <span id="header-posture" class="ui-badge ui-badge--plain" hidden></span>
+          </div>
           <p class="ui-lede">
             先看当前节点的防护缺口和三个关键指标，再处理需要关注的问题、检查检测能力与最近事件。
           </p>
@@ -119,7 +122,7 @@
 
       <section id="app-workspace" hidden>
         <div class="waf-tabbar">
-          <div class="ui-tabs" role="tablist" aria-label="防火墙工作区">
+          <div class="ui-tabs" role="tablist" aria-label="防火墙工作区" data-ui-tabs>
             <button
               id="tab-overview"
               class="ui-tab"
@@ -190,6 +193,15 @@
               <p class="ui-eyebrow">当前节点 · 基础请求防护</p>
               <h2 class="ui-section-title" id="protection-title">正在确认防护配置</h2>
               <p class="ui-section-desc" id="protection-copy"></p>
+              <div id="coverage-bar-wrap" class="waf-coverage" hidden>
+                <div
+                  id="coverage-bar"
+                  class="waf-coverage__bar"
+                  role="img"
+                  aria-label="入口防护覆盖分布"
+                ></div>
+                <div id="coverage-legend" class="waf-coverage__legend"></div>
+              </div>
             </div>
             <div class="waf-gap__actions">
               <button class="ui-btn" data-open-tab="scope" type="button">
@@ -202,7 +214,12 @@
           </section>
 
           <div class="ui-metric-grid waf-metrics">
-            <button class="ui-metric waf-metric" data-event-mode="deny" type="button">
+            <button
+              class="ui-metric waf-metric"
+              data-tone="danger"
+              data-event-mode="deny"
+              type="button"
+            >
               <span class="ui-metric__label waf-metric__label">
                 <span class="waf-status-icon" data-tone="danger" aria-hidden="true">!</span>
                 命中并拦截
@@ -210,7 +227,12 @@
               <strong class="ui-metric__value" id="stat-deny">—</strong>
               <span class="ui-metric__hint">请求已被 WAF 拒绝 · 查看事件</span>
             </button>
-            <button class="ui-metric waf-metric" data-event-mode="observe" type="button">
+            <button
+              class="ui-metric waf-metric"
+              data-tone="primary"
+              data-event-mode="observe"
+              type="button"
+            >
               <span class="ui-metric__label waf-metric__label">
                 <span class="waf-status-icon" data-tone="info" aria-hidden="true">◉</span>
                 仅检测命中
@@ -218,7 +240,12 @@
               <strong class="ui-metric__value" id="stat-observe">—</strong>
               <span class="ui-metric__hint">记录命中，仍然放行 · 查看事件</span>
             </button>
-            <button class="ui-metric waf-metric" data-event-mode="skip" type="button">
+            <button
+              class="ui-metric waf-metric"
+              data-tone="warning"
+              data-event-mode="skip"
+              type="button"
+            >
               <span class="ui-metric__label waf-metric__label">
                 <span class="waf-status-icon" data-tone="warning" aria-hidden="true">?</span>
                 检查未完成
@@ -377,7 +404,7 @@
                 </button>
               </div>
             </div>
-            <div class="ui-tabs waf-rule-tabs" role="tablist" aria-label="规则类型">
+            <div class="ui-tabs waf-rule-tabs" role="tablist" aria-label="规则类型" data-ui-tabs>
               <button
                 id="managed-tab"
                 class="ui-tab"
@@ -430,6 +457,15 @@
               class="waf-rule-panel"
               hidden
             >
+              <div id="custom-quota" class="waf-quota" data-level="normal">
+                <div class="waf-quota__head">
+                  <span class="waf-quota__label">自定义规则额度</span>
+                  <strong id="custom-quota-text" class="waf-quota__value">0 / 16</strong>
+                </div>
+                <div class="waf-quota__track" aria-hidden="true">
+                  <span id="custom-quota-fill" class="waf-quota__fill" style="width: 0%"></span>
+                </div>
+              </div>
               <p class="waf-note">
                 自定义规则作用于当前插件实例的所有节点。添加具体的请求特征，避免过宽匹配。
               </p>
@@ -445,6 +481,15 @@
               class="waf-rule-panel"
               hidden
             >
+              <div id="exclusion-quota" class="waf-quota" data-level="normal">
+                <div class="waf-quota__head">
+                  <span class="waf-quota__label">排除规则额度</span>
+                  <strong id="exclusion-quota-text" class="waf-quota__value">0 / 16</strong>
+                </div>
+                <div class="waf-quota__track" aria-hidden="true">
+                  <span id="exclusion-quota-fill" class="waf-quota__fill" style="width: 0%"></span>
+                </div>
+              </div>
               <p class="waf-note">
                 排除指定规则对某个路径前缀的检查，作用于当前插件实例的所有节点。请从已确认的误报创建排除。
               </p>
@@ -540,7 +585,7 @@
       </section>
     </main>
 
-    <dialog id="rule-dialog" class="ui-dialog" aria-labelledby="rule-dialog-title">
+    <dialog id="rule-dialog" class="ui-dialog" data-ui-dialog aria-labelledby="rule-dialog-title">
       <div class="ui-dialog__head">
         <div>
           <p class="ui-eyebrow">防护规则</p>
@@ -643,6 +688,7 @@
     <dialog
       id="event-dialog"
       class="ui-dialog ui-dialog--drawer"
+      data-ui-dialog
       aria-labelledby="event-dialog-title"
     >
       <div class="ui-dialog__head">
@@ -674,6 +720,7 @@
     <dialog
       id="confirm-dialog"
       class="ui-dialog"
+      data-ui-dialog
       aria-labelledby="confirm-title"
       aria-describedby="confirm-desc"
     >

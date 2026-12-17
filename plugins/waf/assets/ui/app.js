@@ -26,6 +26,11 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "正在确认防护配置": "Checking protection configuration",
       "检查防护范围": "Review Scope",
       "查看近期事件": "View Recent Events",
+      "有防护缺口": "Protection Gaps",
+      "观察模式为主": "Detect-Only Active",
+      "拦截已启用": "Blocking Active",
+      "无可用入口": "No Active Entries",
+      "入口防护覆盖分布": "Entry protection coverage distribution",
       "命中并拦截": "Matched & Blocked",
       "请求已被 WAF 拒绝 · 查看事件": "Requests blocked by WAF · View events",
       "仅检测命中": "Detect-Only Hits",
@@ -67,6 +72,8 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "内置检测": "Built-in Detection",
       "自定义规则": "Custom Rules",
       "排除规则": "Exclusions",
+      "自定义规则额度": "Custom Rule Quota",
+      "排除规则额度": "Exclusion Rule Quota",
       "基础特征检测：按字面量匹配，不支持完整 CRS、PCRE 或异常评分。命中后的处理方式由入口模式决定。": "Baseline signature matching uses literal checks (not full CRS, PCRE, or anomaly scoring). Entry mode controls whether hits block or observe.",
       "自定义规则作用于当前插件实例的所有节点。添加具体的请求特征，避免过宽匹配。": "Custom rules apply across all nodes in this plugin instance. Use specific literals to avoid overly broad matches.",
       "还没有自定义规则，内置检测仍然生效。": "No custom rules yet; built-in detection remains active.",
@@ -114,6 +121,7 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "查看事件发生时间、请求路径与命中规则，确认误报后可直接创建路径排除。": "Inspect timestamp, request path, and matched rule, and create a path exclusion for confirmed false positives.",
       "关闭": "Close",
       "关闭事件详情": "Close event details",
+      "查看事件详情": "View event details",
       "为此规则添加排除": "Exclude This Rule",
       "确认操作": "Confirm Action",
       "确认删除": "Confirm Delete",
@@ -128,6 +136,11 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "输入内置或自定义规则 ID": "Enter a built-in or custom rule ID",
       "网络连接失败": "Network connection failed",
       "无权管理 Web 防火墙。": "Permission denied to manage WAF.",
+      "暂时无法管理 Web 防火墙。": "WAF management is temporarily unavailable.",
+      "防护执行面暂时不可用。": "Protection runtime is temporarily unavailable.",
+      "超出自定义规则或排除项上限。": "Custom rule or exclusion limit reached.",
+      "自定义规则 ID 已存在。": "Custom rule ID already exists.",
+      "排除项无效。": "Invalid exclusion.",
       "请求失败": "Request failed",
       "刚刚": "just now",
       "搜索节点...": "Search nodes...",
@@ -167,6 +180,7 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "下一页": "Next",
       "没有符合条件的入口，请调整查询条件。": "No matching entries. Adjust your search filters.",
       "未命名入口": "Unnamed Entry",
+      "未配置": "Unconfigured",
       "入口防护模式": "Entry protection mode",
       "仅拒绝命中 WAF 规则的请求": "Block only requests matching WAF rules",
       "记录命中，不阻断请求": "Log matches without blocking traffic",
@@ -237,7 +251,9 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "检查模式 →": "Review Mode →",
       "检查范围 →": "Review Scope →",
       "调查原因 →": "Investigate →",
-      "查看事件 →": "View Events →"
+      "查看事件 →": "View Events →",
+      "该入口尚未挂上 Web 防火墙。": "WAF is not attached to this entry.",
+      "覆盖无效，已按失败关闭处理。": "Invalid overlay; enforced fail-closed.",
     },
     patterns: [
       [/^(\d+) 分钟前$/, "$1m ago"],
@@ -249,22 +265,61 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       [/^后端 · (.+)$/, "Backend · $1"],
       [/^查看 (.+) 详情$/, "View details for $1"],
       [/^(\d+) 项检测$/, "$1 checks"],
+      [/^拦截 (\d+)$/, "Block $1"],
+      [/^仅检测 (\d+)$/, "Detect-Only $1"],
+      [/^未挂载 (\d+)$/, "Unprotected $1"],
+      [/^已停用 (\d+)$/, "Disabled $1"],
+      [
+        /^共 (\d+) 个入口：(\d+) 个拦截、(\d+) 个仅检测、(\d+) 个未挂载、(\d+) 个已停用$/,
+        "$1 total entries: $2 blocking, $3 detect-only, $4 unprotected, $5 disabled",
+      ],
       [/^(\d+) 个入口需要处理防护缺口$/, "$1 entr(y/ies) have protection gaps"],
       [/^(\d+) 个入口存在防护缺口$/, "$1 entr(y/ies) unprotected"],
       [/^(\d+) 个入口已停用$/, "$1 entr(y/ies) disabled"],
       [/^(\d+) 个入口只检测、不拦截$/, "$1 entr(y/ies) in Detect Only mode"],
-      [/^(\d+) 个入口检测并拦截 · (\d+) 个入口仅检测 · (\d+) 个入口未挂载 · (\d+) 个入口已停用。模式以节点实际应用的配置为准。$/, "$1 blocking · $2 detect-only · $3 unprotected · $4 disabled. Modes reflect active node config."],
-      [/^(\d+) 项内置检测 · (\d+) 条自定义规则 · (\d+) 项排除$/, "$1 built-in checks · $2 custom rules · $3 exclusions"],
-      [/^(.+) 已切为(检测并拦截|仅检测)。$/, (_, name, mode) => `${name} switched to ${mode === "检测并拦截" ? "Detect & Block" : "Detect Only"}.`],
-      [/^将删除规则 (.+) 及其关联的排除项，删除后无法恢复，相关请求会重新接受该规则的检查。$/, "Delete rule $1 and its exclusions permanently? Requests will be inspected by this rule again."],
-      [/^将删除规则 (.+) 在路径 (.+) 下的排除，该路径会恢复检查。$/, "Delete exclusion for rule $1 on path $2? Inspection will resume for this path."],
-      [/^(.+) 部分入口可能已更新，请检查当前状态。$/, "$1 Some entries may have been updated; please check current status."],
-      [/^(.+)请稍后重试；若持续失败，请联系管理员。$/, "$1 Please try again later."],
-      [/^(.+)请重新加载；若问题持续，请联系管理员。$/, "$1 Please reload the page."]
-    ]
+      [
+        /^(\d+) 个入口检测并拦截 · (\d+) 个入口仅检测 · (\d+) 个入口未挂载 · (\d+) 个入口已停用。模式以节点实际应用的配置为准。$/,
+        "$1 blocking · $2 detect-only · $3 unprotected · $4 disabled. Modes reflect active node config.",
+      ],
+      [
+        /^(\d+) 项内置检测 · (\d+) 条自定义规则 · (\d+) 项排除$/,
+        "$1 built-in checks · $2 custom rules · $3 exclusions",
+      ],
+      [
+        /^(.+) 已切为(检测并拦截|仅检测)。$/,
+        (_, name, mode) =>
+          `${name} switched to ${mode === "检测并拦截" ? "Detect & Block" : "Detect Only"}.`,
+      ],
+      [
+        /^将删除规则 (.+) 及其关联的排除项，删除后无法恢复，相关请求会重新接受该规则的检查。$/,
+        "Delete rule $1 and its exclusions permanently? Requests will be inspected by this rule again.",
+      ],
+      [
+        /^将删除规则 (.+) 在路径 (.+) 下的排除，该路径会恢复检查。$/,
+        "Delete exclusion for rule $1 on path $2? Inspection will resume for this path.",
+      ],
+      [
+        /^(.+) 部分入口可能已更新，请检查当前状态。$/,
+        "$1 Some entries may have been updated; please check current status.",
+      ],
+      [
+        /^(.+)请稍后重试；若持续失败，请联系管理员。$/,
+        "$1 Please try again later.",
+      ],
+      [
+        /^(.+)请重新加载；若问题持续，请联系管理员。$/,
+        "$1 Please reload the page.",
+      ],
+    ],
   });
 }
 
+const MAX_CUSTOM_RULES = 16;
+const MAX_EXCLUSIONS = 16;
+const SEARCH_DEBOUNCE_MS = 150;
+
+const mainApp = document.querySelector("#waf-app");
+const headerPosture = document.querySelector("#header-posture");
 const loadingNode = document.querySelector("#app-loading");
 const unavailableNode = document.querySelector("#app-unavailable");
 const deniedNode = document.querySelector("#app-denied");
@@ -288,6 +343,38 @@ const globalObserve = document.querySelector("#global-observe");
 const globalDeny = document.querySelector("#global-deny");
 const exclusionForm = document.querySelector("#exclusion-form");
 const customForm = document.querySelector("#custom-form");
+
+const activeLocale = () =>
+  (window.NREUI &&
+    window.NREUI.i18n &&
+    typeof window.NREUI.i18n.getLocale === "function" &&
+    window.NREUI.i18n.getLocale()) ||
+  (document.documentElement &&
+    (document.documentElement.getAttribute("data-locale") ||
+      document.documentElement.getAttribute("lang"))) ||
+  "zh-CN";
+
+const openKitDialog = (dialog) => {
+  if (!dialog) return null;
+  if (window.NREUI && typeof window.NREUI.openDialog === "function") {
+    return window.NREUI.openDialog(dialog);
+  }
+  if (!dialog.open && typeof dialog.showModal === "function") {
+    dialog.showModal();
+  }
+  return dialog;
+};
+
+const closeKitDialog = (dialog) => {
+  if (!dialog) return;
+  if (window.NREUI && typeof window.NREUI.closeDialog === "function") {
+    window.NREUI.closeDialog(dialog);
+    return;
+  }
+  if (dialog.open && typeof dialog.close === "function") {
+    dialog.close();
+  }
+};
 
 const panelAuthHeaders = () => {
   const headers = { "Content-Type": "application/json" };
@@ -322,6 +409,9 @@ const panelJSON = async (path, options = {}) => {
       headers: { ...panelAuthHeaders(), ...(options.headers || {}) },
     });
   } catch (cause) {
+    if (cause && cause.name === "AbortError") {
+      throw cause;
+    }
     console.error("[waf] request failed", path, cause);
     throw Object.assign(new Error("网络连接失败"), {
       network: true,
@@ -355,6 +445,10 @@ const showContext = (kind) => {
   if (executionUnavailable)
     executionUnavailable.hidden = kind !== "unavailable";
   if (workspaceNode) workspaceNode.hidden = !!kind;
+  if (kind && headerPosture) {
+    headerPosture.hidden = true;
+    headerPosture.textContent = "";
+  }
 };
 
 const escapeText = (value) =>
@@ -570,11 +664,12 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
     if (query) {
       result = result.filter((agent) => agentSearchText(agent).includes(query));
     }
+    const locale = activeLocale();
     result.sort((left, right) => {
       if (picker.sortBy === "name") {
         return String(agentDisplayName(left)).localeCompare(
           String(agentDisplayName(right)),
-          "zh",
+          locale,
         );
       }
       return (
@@ -815,9 +910,17 @@ const setLoading = (busy, message) => {
   });
 };
 
+const isInformativeServerMessage = (message) => {
+  const trimmed = String(message || "").trim();
+  if (!trimmed || trimmed === "请求失败") return false;
+  if (/^(Failed to fetch|NetworkError|Load failed|network error)$/i.test(trimmed))
+    return false;
+  return true;
+};
+
 const failureCopy = (error) => {
   const status = Number(error && error.status) || 0;
-  const message = String((error && error.message) || "");
+  const message = String((error && error.message) || "").trim();
   if (error && error.denied) {
     return status === 401
       ? {
@@ -849,7 +952,7 @@ const failureCopy = (error) => {
     return {
       kind: "unavailable",
       title: "服务暂时不可用",
-      desc: /[\u4e00-\u9fff]/.test(message)
+      desc: isInformativeServerMessage(message)
         ? `${message}请稍后重试；若持续失败，请联系管理员。`
         : "宿主或防护服务暂时不可用。请稍后重试；若持续失败，请联系管理员。",
       label: "重新加载",
@@ -858,7 +961,7 @@ const failureCopy = (error) => {
   return {
     kind: "unavailable",
     title: "暂时无法加载 Web 防火墙",
-    desc: /[\u4e00-\u9fff]/.test(message)
+    desc: isInformativeServerMessage(message)
       ? `${message}请重新加载；若问题持续，请联系管理员。`
       : "页面没有拿到防护状态。请重新加载；若问题持续，请联系管理员。",
     label: "重新加载",
@@ -875,6 +978,11 @@ const showFailure = (error) => {
   setLoading(false);
   if (contextNode) contextNode.hidden = true;
   if (workspaceNode) workspaceNode.hidden = true;
+  if (headerPosture) {
+    headerPosture.hidden = true;
+    headerPosture.textContent = "";
+  }
+  if (mainApp) mainApp.dataset.ready = "true";
   if (copy.kind === "denied") {
     if (unavailableNode) unavailableNode.hidden = true;
     if (deniedNode) deniedNode.hidden = false;
@@ -898,21 +1006,25 @@ const targetLabel = (target) =>
   ] || target;
 const groups = [
   {
+    key: "path-traversal",
     name: "路径穿越",
     copy: "检查目录跳转、敏感文件与编码路径特征。",
     match: (id) => /managed-(path|query)/.test(id),
   },
   {
+    key: "sqli",
     name: "SQL 注入特征",
     copy: "检查查询参数和请求体中的常见注入特征。",
     match: (id) => id.includes("sqli"),
   },
   {
+    key: "xss",
     name: "脚本注入特征",
     copy: "检查脚本标签、事件属性等常见 XSS 特征。",
     match: (id) => id.includes("xss"),
   },
   {
+    key: "dangerous",
     name: "危险请求特征",
     copy: "检查命令、敏感协议与危险请求头特征。",
     match: () => true,
@@ -967,6 +1079,11 @@ const listState = {
 let activeTab = "overview";
 let activeRuleTab = "managed";
 let requestSequence = 0;
+let activeStateController = null;
+let managedRulesCache = null;
+let renderedManagedSignature = "";
+const expandedManagedGroups = new Set();
+const searchTimers = { entry: null, event: null };
 let latestState = null;
 let latestEvents = null;
 let eventFailure = null;
@@ -985,24 +1102,29 @@ const switchTab = (tab) => {
 };
 
 const bindTabs = (selector, values, current, change) => {
+  const kitHandlesKeys = Boolean(
+    window.NREUI && typeof window.NREUI.initTabs === "function",
+  );
   document.querySelectorAll(selector).forEach((button, index) => {
     button.addEventListener("click", () => change(values[index]));
-    button.addEventListener("keydown", (event) => {
-      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))
-        return;
-      event.preventDefault();
-      const next =
-        event.key === "Home"
-          ? 0
-          : event.key === "End"
-            ? values.length - 1
-            : (values.indexOf(current()) +
-                (event.key === "ArrowRight" ? 1 : -1) +
-                values.length) %
-              values.length;
-      change(values[next]);
-      document.querySelectorAll(selector)[next]?.focus();
-    });
+    if (!kitHandlesKeys) {
+      button.addEventListener("keydown", (event) => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))
+          return;
+        event.preventDefault();
+        const next =
+          event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? values.length - 1
+              : (values.indexOf(current()) +
+                  (event.key === "ArrowRight" ? 1 : -1) +
+                  values.length) %
+                values.length;
+        change(values[next]);
+        document.querySelectorAll(selector)[next]?.focus();
+      });
+    }
   });
 };
 bindTabs(
@@ -1031,6 +1153,7 @@ const renderPagination = (kind, info) => {
   actions.className = "actions";
   const label = document.createElement("span");
   label.textContent = `${info.page} / ${pages}`;
+  const scope = kind === "event" ? "events" : "entries";
   const button = (text, delta, disabled) => {
     const node = document.createElement("button");
     node.type = "button";
@@ -1039,7 +1162,7 @@ const renderPagination = (kind, info) => {
     node.disabled = disabled;
     node.addEventListener("click", () => {
       listState[kind].page += delta;
-      refreshWorkspace();
+      refreshWorkspace(scope);
     });
     return node;
   };
@@ -1054,13 +1177,17 @@ const renderPagination = (kind, info) => {
 };
 
 const showEvents = (mode = "", query = "", path = "", since = "") => {
+  if (searchTimers.event) {
+    clearTimeout(searchTimers.event);
+    searchTimers.event = null;
+  }
   listState.event = { page: 1, query, path, since, mode };
-  $("#event-query").value = query;
+  if ($("#event-query")) $("#event-query").value = query;
   if ($("#event-path")) $("#event-path").value = path;
   if ($("#event-since")) $("#event-since").value = since;
-  $("#event-mode").value = mode;
+  if ($("#event-mode")) $("#event-mode").value = mode;
   switchTab("events");
-  refreshWorkspace();
+  refreshWorkspace("events");
 };
 document
   .querySelectorAll("[data-event-mode]")
@@ -1083,7 +1210,7 @@ const changeEntryMode = async (entry, mode, controls, label) => {
         mode,
       }),
     });
-    await refreshWorkspace();
+    await refreshWorkspace("entries");
     showStatus(
       `${entry.frontend_url || entry.rule_ref} 已切为${label}。`,
       false,
@@ -1186,9 +1313,21 @@ const renderEntries = (entries = []) => {
 const formatEventTime = (value) => {
   if (!value) return "未记录";
   const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime())
-    ? String(value)
-    : parsed.toLocaleString("zh-CN");
+  if (Number.isNaN(parsed.getTime())) return String(value);
+  const locale = activeLocale();
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).format(parsed);
+  } catch {
+    return parsed.toLocaleString(locale);
+  }
 };
 
 const eventSinceTimestamp = (windowKey) => {
@@ -1205,8 +1344,7 @@ const exclusionPathPrefill = (rawPath) => {
   return clean.slice(0, 96);
 };
 
-const eventDetail = (event) => {
-  detailEvent = event;
+const renderEventDetailContent = (event) => {
   const fields = [
     ["处理结果", eventLabel(event)],
     ["发生时间", formatEventTime(event.created_at)],
@@ -1216,7 +1354,9 @@ const eventDetail = (event) => {
     ["检查说明", reasonLabel(event.reason)],
     ["来源指纹", event.digest || "未提供"],
   ];
-  $("#event-detail").innerHTML =
+  const container = $("#event-detail");
+  if (!container) return;
+  container.innerHTML =
     `<div class="waf-event-status">${eventBadge(event)}</div>` +
     `<dl class="waf-event-fields">${fields
       .map(
@@ -1240,7 +1380,12 @@ const eventDetail = (event) => {
       ? ""
       : "只有命中具体规则的记录才能创建排除";
   }
-  eventDialog?.showModal();
+};
+
+const eventDetail = (event) => {
+  detailEvent = event;
+  renderEventDetailContent(event);
+  openKitDialog(eventDialog);
 };
 
 const eventRow = (event) => {
@@ -1276,7 +1421,10 @@ const eventRow = (event) => {
   detailButton.type = "button";
   detailButton.className = "ui-btn ui-btn--ghost ui-btn--sm";
   detailButton.textContent = "详情";
-  detailButton.setAttribute("aria-label", `查看 ${event.site || "事件"} 详情`);
+  detailButton.setAttribute(
+    "aria-label",
+    event.site ? `查看 ${event.site} 详情` : "查看事件详情",
+  );
   detailButton.addEventListener("click", () => eventDetail(event));
   actionCell.append(detailButton);
 
@@ -1303,10 +1451,12 @@ const renderEvents = () => {
         ? "当前记录中没有符合条件的事件，请调整筛选条件。"
         : "宿主当前未返回相关记录，不能据此判断未发生攻击。");
   if (eventTableWrap) eventTableWrap.hidden = empty;
-  $("#event-count").textContent = eventFailure ? "—" : latestEvents?.total || 0;
+  if ($("#event-count"))
+    $("#event-count").textContent = eventFailure ? "—" : latestEvents?.total || 0;
   renderPagination("event", eventFailure ? null : latestEvents);
-  $("#event-retention").textContent =
-    "展示宿主策略事件存储返回的近期记录（含发生时间与请求路径），支持按时间、路径与结果筛选。";
+  if ($("#event-retention"))
+    $("#event-retention").textContent =
+      "展示宿主策略事件存储返回的近期记录（含发生时间与请求路径），支持按时间、路径与结果筛选。";
 };
 
 const ruleGroups = (rules = []) => {
@@ -1340,7 +1490,7 @@ bindTabs(
 );
 
 const closeRuleDialog = () => {
-  if (ruleDialog?.open) ruleDialog.close();
+  closeKitDialog(ruleDialog);
   [customForm, exclusionForm].forEach((form) => {
     if (!form) return;
     form.reset();
@@ -1394,14 +1544,14 @@ const openRuleDialog = (kind, event = null) => {
   }
   markFormClean(customForm);
   markFormClean(exclusionForm);
-  ruleDialog.showModal();
+  openKitDialog(ruleDialog);
 };
 $("#add-rule")?.addEventListener("click", () =>
   openRuleDialog(activeRuleTab === "exclusion" ? "exclusion" : "custom"),
 );
 $("#event-create-exclusion")?.addEventListener("click", () => {
   const event = detailEvent;
-  eventDialog?.close();
+  if (eventDialog?.open) eventDialog.close();
   switchTab("rules");
   switchRuleTab("exclusion");
   openRuleDialog("exclusion", event);
@@ -1413,7 +1563,7 @@ const settleConfirm = (value) => {
   const pending = pendingConfirm;
   pending.done = true;
   pendingConfirm = null;
-  if (confirmDialog?.open) confirmDialog.close();
+  closeKitDialog(confirmDialog);
   pending.resolve(value);
 };
 const askConfirm = ({ title, desc, label, danger = true }) =>
@@ -1429,7 +1579,7 @@ const askConfirm = ({ title, desc, label, danger = true }) =>
     accept.textContent = label;
     accept.className = danger ? "ui-btn ui-btn--danger" : "ui-btn";
     pendingConfirm = { resolve, done: false };
-    confirmDialog.showModal();
+    openKitDialog(confirmDialog);
   });
 $("#confirm-accept")?.addEventListener("click", () => settleConfirm(true));
 document
@@ -1437,9 +1587,22 @@ document
   .forEach((button) =>
     button.addEventListener("click", () => settleConfirm(false)),
   );
+confirmDialog?.addEventListener(
+  "click",
+  (event) => {
+    if (event.target !== confirmDialog) return;
+    event.stopImmediatePropagation();
+    settleConfirm(false);
+  },
+  true,
+);
 confirmDialog?.addEventListener("cancel", (event) => {
   event.preventDefault();
   settleConfirm(false);
+});
+confirmDialog?.addEventListener("close", () => {
+  if (confirmDialog.open) return;
+  if (pendingConfirm && !pendingConfirm.done) settleConfirm(false);
 });
 
 const activeRuleForm = () =>
@@ -1552,9 +1715,9 @@ const printableLiteral = (value, minimum, maximum) => {
 const serverFieldError = (form, error) => {
   if (!form || !error || error.status !== 400) return null;
   const message = String(error.message || "");
-  if (/上限/.test(message)) return null;
+  if (/上限|limit|exceeded/i.test(message)) return null;
   if (form === customForm) {
-    if (/已存在/.test(message))
+    if (/已存在|duplicate|exists/i.test(message))
       return {
         input: form.elements.id,
         message: "该规则 ID 已存在，请换一个唯一标识。",
@@ -1594,7 +1757,7 @@ const serverFieldError = (form, error) => {
         input: form.elements.path_prefix,
         message: "路径前缀需以 / 开头，例如 /api/health。",
       };
-    if (/排除项无效/.test(message))
+    if (/排除项无效|invalid exclusion/i.test(message))
       return {
         input: form.elements.rule_id,
         message: "找不到该规则 ID，请从内置检测或自定义规则中选择。",
@@ -1614,14 +1777,14 @@ const showSubmitError = (form, alert, error) => {
     return;
   }
   const copy = failureCopy(error);
-  const raw = String(error.message || "");
-  const status = Number(error.status) || 0;
-  const localized =
+  const raw = String((error && error.message) || "").trim();
+  const status = Number(error && error.status) || 0;
+  const useFallback =
     copy.kind === "denied" ||
-    error.network ||
+    Boolean(error && error.network) ||
     status >= 500 ||
-    !/[\u4e00-\u9fff]/.test(raw);
-  const message = localized ? copy.desc : raw;
+    !isInformativeServerMessage(raw);
+  const message = useFallback ? copy.desc : raw;
   if (alert) {
     alert.textContent = message;
     alert.hidden = false;
@@ -1651,7 +1814,7 @@ const deleteRecord = async (kind, rule, button) => {
       method: "DELETE",
       body: JSON.stringify({ ...rule, agent_id: selectedAgentID }),
     });
-    await refreshWorkspace();
+    await refreshWorkspace("rules");
     showStatus(
       kind === "custom"
         ? "已删除规则及其关联排除。"
@@ -1664,28 +1827,86 @@ const deleteRecord = async (kind, rule, button) => {
   }
 };
 
-const renderRules = () => {
-  const managed = latestState?.managed_rules || [];
-  $("#managed-count").textContent = managed.length;
-  $("#managed-list").innerHTML = ruleGroups(managed)
-    .map(
-      (group) =>
-        `<details class="managed-group"><summary><span><strong>${group.name}</strong><small>${group.copy}</small></span><span class="ui-badge ui-badge--plain">${group.rules.length} 项检测</span></summary><div class="managed-rows">${group.rules
-          .map(
-            (rule) =>
-              `<div><span><strong>${escapeText(rule.id)}</strong><small>${targetLabel(rule.target)}</small></span><code>${escapeText(rule.needle)}</code></div>`,
-          )
-          .join("")}</div></details>`,
+const managedListRoot = $("#managed-list");
+managedListRoot?.addEventListener(
+  "toggle",
+  (event) => {
+    const details = event.target;
+    if (
+      !details ||
+      details.tagName !== "DETAILS" ||
+      !details.dataset ||
+      !details.dataset.groupKey
     )
-    .join("");
-  ["custom", "exclusion"].forEach((kind) => {
+      return;
+    if (details.open) expandedManagedGroups.add(details.dataset.groupKey);
+    else expandedManagedGroups.delete(details.dataset.groupKey);
+  },
+  true,
+);
+
+const updateQuotaMeter = (kind, count, maxCount) => {
+  const quotaRoot = $("#" + kind + "-quota");
+  const quotaText = $("#" + kind + "-quota-text");
+  const quotaFill = $("#" + kind + "-quota-fill");
+  const pct = Math.min(100, Math.round((count / maxCount) * 100));
+  if (quotaText) quotaText.textContent = `${count} / ${maxCount}`;
+  if (quotaFill) quotaFill.style.width = `${pct}%`;
+  if (quotaRoot) {
+    quotaRoot.dataset.level =
+      count >= maxCount
+        ? "full"
+        : count >= Math.ceil(maxCount * 0.8)
+          ? "warn"
+          : "normal";
+  }
+};
+
+const renderRules = () => {
+  const managed = latestState?.managed_rules || managedRulesCache || [];
+  if ($("#managed-count")) $("#managed-count").textContent = managed.length;
+  const managedSignature = managed
+    .map((rule) => `${rule.id}|${rule.target}|${rule.needle}`)
+    .join("\n");
+  if (
+    managedListRoot &&
+    (managedSignature !== renderedManagedSignature ||
+      !managedListRoot.childElementCount)
+  ) {
+    managedListRoot
+      .querySelectorAll("details.managed-group[data-group-key]")
+      .forEach((node) => {
+        if (node.open) expandedManagedGroups.add(node.dataset.groupKey);
+        else expandedManagedGroups.delete(node.dataset.groupKey);
+      });
+    renderedManagedSignature = managedSignature;
+    managedListRoot.innerHTML = ruleGroups(managed)
+      .map(
+        (group) =>
+          `<details class="managed-group" data-group-key="${group.key}"${
+            expandedManagedGroups.has(group.key) ? " open" : ""
+          }><summary><span><strong>${group.name}</strong><small>${group.copy}</small></span><span class="ui-badge ui-badge--plain">${group.rules.length} 项检测</span></summary><div class="managed-rows">${group.rules
+            .map(
+              (rule) =>
+                `<div><span><strong>${escapeText(rule.id)}</strong><small>${targetLabel(rule.target)}</small></span><code>${escapeText(rule.needle)}</code></div>`,
+            )
+            .join("")}</div></details>`,
+      )
+      .join("");
+  }
+  [
+    ["custom", MAX_CUSTOM_RULES],
+    ["exclusion", MAX_EXCLUSIONS],
+  ].forEach(([kind, maxCount]) => {
     const rules =
       (kind === "custom"
         ? latestState?.custom_rules
         : latestState?.exclusions) || [];
-    $("#" + kind + "-count").textContent = rules.length;
-    $("#" + kind + "-empty").hidden = rules.length > 0;
+    if ($("#" + kind + "-count")) $("#" + kind + "-count").textContent = rules.length;
+    updateQuotaMeter(kind, rules.length, maxCount);
+    if ($("#" + kind + "-empty")) $("#" + kind + "-empty").hidden = rules.length > 0;
     const root = $("#" + kind + "-list");
+    if (!root) return;
     root.replaceChildren();
     rules.forEach((rule) => {
       const item = document.createElement("li");
@@ -1722,42 +1943,156 @@ const renderRules = () => {
   });
 };
 
+const renderCoverageBar = ({ total, blocking, observed, unprotected, disabled }) => {
+  const wrap = $("#coverage-bar-wrap");
+  const bar = $("#coverage-bar");
+  const legend = $("#coverage-legend");
+  if (!wrap || !bar || !legend) return;
+  const sum = total || blocking + observed + unprotected + disabled;
+  wrap.hidden = sum === 0;
+  if (!sum) {
+    bar.replaceChildren();
+    legend.replaceChildren();
+    return;
+  }
+  bar.setAttribute(
+    "aria-label",
+    `共 ${sum} 个入口：${blocking} 个拦截、${observed} 个仅检测、${unprotected} 个未挂载、${disabled} 个已停用`,
+  );
+  const segments = [
+    { tone: "deny", count: blocking, label: `拦截 ${blocking}` },
+    { tone: "observe", count: observed, label: `仅检测 ${observed}` },
+    { tone: "unprotected", count: unprotected, label: `未挂载 ${unprotected}` },
+    { tone: "disabled", count: disabled, label: `已停用 ${disabled}` },
+  ].filter((item) => item.count > 0);
+  bar.replaceChildren(
+    ...segments.map((item) => {
+      const seg = document.createElement("span");
+      seg.className = "waf-coverage__seg";
+      seg.dataset.tone = item.tone;
+      seg.style.flexGrow = String(item.count);
+      return seg;
+    }),
+  );
+  legend.replaceChildren(
+    ...segments.map((item) => {
+      const el = document.createElement("span");
+      el.className = "waf-coverage__item";
+      const dot = document.createElement("span");
+      dot.className = "waf-coverage__dot";
+      dot.dataset.tone = item.tone;
+      dot.setAttribute("aria-hidden", "true");
+      const text = document.createElement("span");
+      text.textContent = item.label;
+      el.append(dot, text);
+      return el;
+    }),
+  );
+};
+
+const updateHeaderPosture = ({ gap, observed, blocking }) => {
+  if (!headerPosture) return;
+  headerPosture.hidden = false;
+  if (gap) {
+    headerPosture.className = "ui-badge ui-badge--warning";
+    headerPosture.textContent = "有防护缺口";
+  } else if (observed) {
+    headerPosture.className = "ui-badge ui-badge--info";
+    headerPosture.textContent = "观察模式为主";
+  } else if (blocking) {
+    headerPosture.className = "ui-badge ui-badge--success";
+    headerPosture.textContent = "拦截已启用";
+  } else {
+    headerPosture.className = "ui-badge ui-badge--plain";
+    headerPosture.textContent = "无可用入口";
+  }
+};
+
+const buildRecentEventsTable = (events) => {
+  const wrap = document.createElement("div");
+  wrap.className = "ui-table-wrap waf-table-wrap";
+  const table = document.createElement("table");
+  table.className = "ui-table waf-events-table";
+  table.setAttribute("aria-label", "最近安全事件");
+  const head = document.createElement("thead");
+  const headerRow = document.createElement("tr");
+  [
+    { text: "时间" },
+    { text: "站点 / 路径" },
+    { text: "命中规则 / 原因" },
+    { text: "处理结果" },
+    { text: "操作", srOnly: true, actionCol: true },
+  ].forEach((col) => {
+    const th = document.createElement("th");
+    th.scope = "col";
+    if (col.actionCol) th.className = "waf-table-actions";
+    if (col.srOnly) {
+      const span = document.createElement("span");
+      span.className = "ui-sr-only";
+      span.textContent = col.text;
+      th.append(span);
+    } else {
+      th.textContent = col.text;
+    }
+    headerRow.append(th);
+  });
+  head.append(headerRow);
+  const body = document.createElement("tbody");
+  events.forEach((event) => body.append(eventRow(event)));
+  table.append(head, body);
+  wrap.append(table);
+  return wrap;
+};
+
 const renderOverview = () => {
   const coverage = latestState?.coverage || {};
+  const total = coverage.total || 0;
   const unprotected = coverage.unprotected || 0;
   const observed = coverage.observe || 0;
   const blocking = coverage.deny || 0;
   const disabled = coverage.disabled || 0;
   const gap = unprotected + disabled;
-  $("#protection-title").textContent = gap
-    ? `${gap} 个入口需要处理防护缺口`
-    : observed
-      ? "防护已启用，仍有入口处于仅检测"
-      : blocking
-        ? "当前节点已配置请求拦截"
-        : "当前节点还没有可用的防护入口";
+  if ($("#protection-title")) {
+    $("#protection-title").textContent = gap
+      ? `${gap} 个入口需要处理防护缺口`
+      : observed
+        ? "防护已启用，仍有入口处于仅检测"
+        : blocking
+          ? "当前节点已配置请求拦截"
+          : "当前节点还没有可用的防护入口";
+  }
   const banner = $("#protection-banner");
-  banner.dataset.state = gap
-    ? "warning"
-    : observed
-      ? "info"
-      : blocking
-        ? "ready"
-        : "empty";
-  $("#protection-copy").textContent =
-    `${blocking} 个入口检测并拦截 · ${observed} 个入口仅检测 · ` +
-    `${unprotected} 个入口未挂载 · ${disabled} 个入口已停用。模式以节点实际应用的配置为准。`;
+  if (banner) {
+    banner.dataset.state = gap
+      ? "warning"
+      : observed
+        ? "info"
+        : blocking
+          ? "ready"
+          : "empty";
+  }
+  if ($("#protection-copy")) {
+    $("#protection-copy").textContent =
+      `${blocking} 个入口检测并拦截 · ${observed} 个入口仅检测 · ` +
+      `${unprotected} 个入口未挂载 · ${disabled} 个入口已停用。模式以节点实际应用的配置为准。`;
+  }
+  renderCoverageBar({ total, blocking, observed, unprotected, disabled });
+  updateHeaderPosture({ gap, observed, blocking });
+
   const available = !eventFailure && latestState?.events_available === true;
   ["deny", "observe", "skip"].forEach((mode) => {
-    $("#stat-" + mode).textContent = available
-      ? (latestEvents?.summary?.[mode] ?? 0)
-      : "—";
+    const node = $("#stat-" + mode);
+    if (node) {
+      node.textContent = available ? (latestEvents?.summary?.[mode] ?? 0) : "—";
+    }
   });
   const status = $("#event-source-status");
-  status.dataset.state = eventFailure ? "warning" : "info";
-  status.textContent =
-    eventFailure ||
-    "统计仅基于宿主返回的近期记录，可能不完整；现有接口不提供采集健康状态。";
+  if (status) {
+    status.dataset.state = eventFailure ? "warning" : "info";
+    status.textContent =
+      eventFailure ||
+      "统计仅基于宿主返回的近期记录，可能不完整；现有接口不提供采集健康状态。";
+  }
   const attention = [];
   if (unprotected)
     attention.push({
@@ -1783,7 +2118,7 @@ const renderOverview = () => {
   if (!available)
     attention.push({
       title: "检测结果尚不能完整确认",
-      copy: status.textContent,
+      copy: status ? status.textContent : "",
       tab: "events",
       label: "查看事件",
     });
@@ -1795,59 +2130,67 @@ const renderOverview = () => {
       label: "调查原因",
     });
   const root = $("#attention-list");
-  root.replaceChildren();
-  if (!attention.length) {
-    const item = document.createElement("li");
-    item.className = "waf-attention__empty";
-    const mark = document.createElement("span");
-    mark.className = "waf-status-icon";
-    mark.dataset.tone = "success";
-    mark.setAttribute("aria-hidden", "true");
-    mark.textContent = "✓";
-    const copy = document.createElement("div");
-    const strong = document.createElement("strong");
-    strong.textContent = "当前没有待处理的配置问题";
-    const detail = document.createElement("p");
-    detail.textContent = "请持续查看安全事件，留意误报和检查失败。";
-    copy.append(strong, detail);
-    item.append(mark, copy);
-    root.append(item);
+  if (root) {
+    root.replaceChildren();
+    if (!attention.length) {
+      const item = document.createElement("li");
+      item.className = "waf-attention__empty";
+      const mark = document.createElement("span");
+      mark.className = "waf-status-icon";
+      mark.dataset.tone = "success";
+      mark.setAttribute("aria-hidden", "true");
+      mark.textContent = "✓";
+      const copy = document.createElement("div");
+      const strong = document.createElement("strong");
+      strong.textContent = "当前没有待处理的配置问题";
+      const detail = document.createElement("p");
+      detail.textContent = "请持续查看安全事件，留意误报和检查失败。";
+      copy.append(strong, detail);
+      item.append(mark, copy);
+      root.append(item);
+    }
+    attention.forEach((task) => {
+      const item = document.createElement("li");
+      item.className = "waf-attention__item";
+      const mark = document.createElement("span");
+      mark.className = "waf-status-icon";
+      mark.dataset.tone = "warning";
+      mark.setAttribute("aria-hidden", "true");
+      mark.textContent = "!";
+      const copy = document.createElement("div");
+      const strong = document.createElement("strong");
+      strong.textContent = task.title;
+      const detail = document.createElement("p");
+      detail.textContent = task.copy;
+      copy.append(strong, detail);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "ui-btn ui-btn--ghost ui-btn--sm";
+      button.textContent = `${task.label} →`;
+      button.addEventListener("click", () =>
+        task.mode ? showEvents(task.mode) : switchTab(task.tab),
+      );
+      item.append(mark, copy, button);
+      root.append(item);
+    });
   }
-  attention.forEach((task) => {
-    const item = document.createElement("li");
-    item.className = "waf-attention__item";
-    const mark = document.createElement("span");
-    mark.className = "waf-status-icon";
-    mark.dataset.tone = "warning";
-    mark.setAttribute("aria-hidden", "true");
-    mark.textContent = "!";
-    const copy = document.createElement("div");
-    const strong = document.createElement("strong");
-    strong.textContent = task.title;
-    const detail = document.createElement("p");
-    detail.textContent = task.copy;
-    copy.append(strong, detail);
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "ui-btn ui-btn--ghost ui-btn--sm";
-    button.textContent = `${task.label} →`;
-    button.addEventListener("click", () =>
-      task.mode ? showEvents(task.mode) : switchTab(task.tab),
-    );
-    item.append(mark, copy, button);
-    root.append(item);
-  });
-  $("#capability-list").innerHTML = ruleGroups(latestState?.managed_rules)
-    .map(
-      (group) =>
-        `<div class="waf-capability"><span class="waf-status-icon" data-tone="success" aria-hidden="true">✓</span><span class="waf-capability__copy"><strong>${group.name}</strong><small>${group.copy}</small></span><span class="ui-badge ui-badge--plain">${group.rules.length}</span></div>`,
-    )
-    .join("");
-  $("#policy-summary").textContent =
-    `${latestState?.managed_rules?.length || 0} 项内置检测 · ` +
-    `${latestState?.custom_rules?.length || 0} 条自定义规则 · ` +
-    `${latestState?.exclusions?.length || 0} 项排除`;
+  const managed = latestState?.managed_rules || managedRulesCache || [];
+  if ($("#capability-list")) {
+    $("#capability-list").innerHTML = ruleGroups(managed)
+      .map(
+        (group) =>
+          `<div class="waf-capability"><span class="waf-status-icon" data-tone="success" aria-hidden="true">✓</span><span class="waf-capability__copy"><strong>${group.name}</strong><small>${group.copy}</small></span><span class="ui-badge ui-badge--plain">${group.rules.length}</span></div>`,
+      )
+      .join("");
+  }
+  if ($("#policy-summary")) {
+    $("#policy-summary").textContent =
+      `${managed.length} 项内置检测 · ` +
+      `${latestState?.custom_rules?.length || 0} 条自定义规则 · ` +
+      `${latestState?.exclusions?.length || 0} 项排除`;
+  }
   const recent = $("#recent-events");
+  if (!recent) return;
   recent.replaceChildren();
   const events = (latestEvents?.recent || latestEvents?.events || []).slice(
     0,
@@ -1860,70 +2203,137 @@ const renderOverview = () => {
       eventFailure || "宿主当前没有返回相关记录，不能据此判断未发生攻击。";
     recent.append(empty);
   } else {
-    const wrap = document.createElement("div");
-    wrap.className = "ui-table-wrap";
-    const table = document.createElement("table");
-    table.className = "ui-table waf-events-table";
-    table.setAttribute("aria-label", "最近安全事件");
-    const body = document.createElement("tbody");
-    events.forEach((event) => body.append(eventRow(event)));
-    table.append(body);
-    wrap.append(table);
-    recent.append(wrap);
+    recent.append(buildRecentEventsTable(events));
   }
 };
 
-const renderWorkspace = async () => {
+const renderWorkspace = async (requestedScope = "all") => {
   const sequence = ++requestSequence;
+  if (activeStateController) {
+    activeStateController.abort();
+    activeStateController = null;
+  }
   setLoading(true, "正在加载防护状态…");
   hideFailure();
   showStatus("", false);
   if (!selectedAgentID) {
     setLoading(false);
     showContext("node-empty");
+    if (mainApp) mainApp.dataset.ready = "true";
     return;
   }
+
+  const scope = latestState ? requestedScope : "all";
+  const includeEntries = scope === "all" || scope === "entries";
+  const includeEvents = scope === "all" || scope === "events";
+  const includeManaged = !managedRulesCache;
+
   const query = new URLSearchParams({
     agent_id: selectedAgentID,
-    page_size: "10",
-    entry_page: listState.entry.page,
-    entry_query: listState.entry.query,
-    entry_mode: listState.entry.mode,
   });
-  query.set("event_page", listState.event.page);
-  query.set("event_query", listState.event.query);
-  if (listState.event.path) query.set("event_path", listState.event.path);
-  const sinceISO = eventSinceTimestamp(listState.event.since);
-  if (sinceISO) query.set("event_since", sinceISO);
-  query.set("event_mode", listState.event.mode);
+  if (includeEntries || includeEvents) {
+    query.set("page_size", "10");
+  }
+  if (includeEntries) {
+    query.set("entry_page", listState.entry.page);
+    query.set("entry_query", listState.entry.query);
+    query.set("entry_mode", listState.entry.mode);
+  } else {
+    query.set("include_entries", "false");
+  }
+  if (includeEvents) {
+    query.set("event_page", listState.event.page);
+    query.set("event_query", listState.event.query);
+    if (listState.event.path) query.set("event_path", listState.event.path);
+    const sinceISO = eventSinceTimestamp(listState.event.since);
+    if (sinceISO) query.set("event_since", sinceISO);
+    query.set("event_mode", listState.event.mode);
+  } else {
+    query.set("include_events", "false");
+  }
+  if (!includeManaged) {
+    query.set("include_managed", "false");
+  }
+
+  const controller =
+    typeof AbortController === "function" ? new AbortController() : null;
+  activeStateController = controller;
+
   try {
-    const payload = await panelJSON(`api/state?${query}`);
+    const payload = await panelJSON(
+      `api/state?${query}`,
+      controller ? { signal: controller.signal } : {},
+    );
     if (sequence !== requestSequence) return;
-    latestState = payload;
-    latestEvents = {
-      events: payload.events || [],
-      recent: payload.recent_events || [],
-      summary: payload.event_summary || {},
-      ...payload.events_page,
+    if (includeManaged && Array.isArray(payload.managed_rules)) {
+      managedRulesCache = payload.managed_rules;
+    }
+    const previous = latestState || {};
+    const merged = {
+      ...previous,
+      ready: payload.ready,
+      default_mode: payload.default_mode ?? previous.default_mode,
+      custom_rules: payload.custom_rules || [],
+      exclusions: payload.exclusions || [],
+      managed_rules: managedRulesCache || payload.managed_rules || [],
+      error: payload.error || "",
+      notice: payload.notice ?? previous.notice,
+      access: payload.access ?? previous.access,
     };
-    eventFailure = payload.events_available ? null : "宿主事件记录暂时不可用。";
+    if (includeEntries) {
+      merged.entries = payload.entries || [];
+      merged.entries_page = payload.entries_page;
+      merged.coverage = payload.coverage || {};
+    }
+    if (includeEvents) {
+      merged.events_available = payload.events_available;
+      merged.events = payload.events || [];
+      merged.events_page = payload.events_page;
+      merged.recent_events = payload.recent_events || [];
+      merged.event_summary = payload.event_summary || {};
+      latestEvents = {
+        events: payload.events || [],
+        recent: payload.recent_events || [],
+        summary: payload.event_summary || {},
+        ...payload.events_page,
+      };
+      eventFailure = payload.events_available
+        ? null
+        : "宿主事件记录暂时不可用。";
+    }
+    latestState = merged;
+
     if (latestState.ready === false) {
       showContext("unavailable");
+      if (mainApp) mainApp.dataset.ready = "true";
       return;
     }
     showContext("");
-    renderEntries(latestState.entries || []);
-    renderPagination("entry", latestState.entries_page);
-    renderEvents();
-    renderRules();
+    if (includeEntries) {
+      renderEntries(latestState.entries || []);
+      renderPagination("entry", latestState.entries_page);
+    }
+    if (includeEvents) {
+      renderEvents();
+    }
+    if (scope === "all" || scope === "rules" || includeManaged) {
+      renderRules();
+    }
     renderOverview();
+    if (mainApp) mainApp.dataset.ready = "true";
     if (latestState.error) showStatus(latestState.error, true);
+  } catch (error) {
+    if (error && error.name === "AbortError") return;
+    throw error;
   } finally {
+    if (activeStateController === controller) {
+      activeStateController = null;
+    }
     if (sequence === requestSequence) setLoading(false);
   }
 };
 
-const refreshWorkspace = async () => {
+const refreshWorkspace = async (scope = "all") => {
   const refreshButton = $("#refresh-state");
   if (refreshButton) {
     refreshButton.disabled = true;
@@ -1931,8 +2341,9 @@ const refreshWorkspace = async () => {
     refreshButton.textContent = "正在刷新…";
   }
   try {
-    await renderWorkspace();
+    await renderWorkspace(scope);
   } catch (error) {
+    if (error && error.name === "AbortError") return;
     console.error("[waf] refresh failed", error);
     if (failureCopy(error).kind === "denied") showFailure(error);
     else {
@@ -1947,24 +2358,44 @@ const refreshWorkspace = async () => {
     }
   }
 };
-$("#refresh-state")?.addEventListener("click", refreshWorkspace);
+$("#refresh-state")?.addEventListener("click", () => refreshWorkspace("all"));
+
+const applySearch = (kind) => {
+  if (searchTimers[kind]) {
+    clearTimeout(searchTimers[kind]);
+    searchTimers[kind] = null;
+  }
+  listState[kind].page = 1;
+  listState[kind].query = ($("#" + kind + "-query")?.value || "").trim();
+  listState[kind].mode = $("#" + kind + "-mode")?.value || "";
+  if (kind === "event") {
+    listState.event.path = ($("#event-path")?.value || "").trim();
+    listState.event.since = $("#event-since")?.value || "";
+  }
+  refreshWorkspace(kind === "event" ? "events" : "entries");
+};
+
+const scheduleSearch = (kind) => {
+  if (searchTimers[kind]) clearTimeout(searchTimers[kind]);
+  searchTimers[kind] = setTimeout(() => {
+    searchTimers[kind] = null;
+    applySearch(kind);
+  }, SEARCH_DEBOUNCE_MS);
+};
 
 ["entry", "event"].forEach((kind) => {
   const search = (event) => {
     event?.preventDefault();
-    listState[kind].page = 1;
-    listState[kind].query = $("#" + kind + "-query").value.trim();
-    listState[kind].mode = $("#" + kind + "-mode").value;
-    if (kind === "event") {
-      listState.event.path = ($("#event-path")?.value || "").trim();
-      listState.event.since = $("#event-since")?.value || "";
-    }
-    refreshWorkspace();
+    applySearch(kind);
   };
   $("#" + kind + "-search-form")?.addEventListener("submit", search);
   $("#" + kind + "-mode")?.addEventListener("change", search);
+  $("#" + kind + "-query")?.addEventListener("input", () =>
+    scheduleSearch(kind),
+  );
   if (kind === "event") {
     $("#event-since")?.addEventListener("change", search);
+    $("#event-path")?.addEventListener("input", () => scheduleSearch("event"));
   }
 });
 
@@ -1982,20 +2413,29 @@ agentPicker.onChange = async (value) => {
       return;
     }
   }
+  if (searchTimers.entry) {
+    clearTimeout(searchTimers.entry);
+    searchTimers.entry = null;
+  }
+  if (searchTimers.event) {
+    clearTimeout(searchTimers.event);
+    searchTimers.event = null;
+  }
   closeRuleDialog();
   selectedAgentID = next;
-  eventDialog?.close();
+  if (eventDialog?.open) eventDialog.close();
   settleConfirm(false);
-  workspaceNode.hidden = true;
+  if (workspaceNode) workspaceNode.hidden = true;
   latestState = null;
   latestEvents = null;
+  eventFailure = null;
   ["entry", "event"].forEach((kind) => {
     listState[kind] =
       kind === "event"
         ? { page: 1, query: "", path: "", since: "", mode: "" }
         : { page: 1, query: "", mode: "" };
-    $("#" + kind + "-query").value = "";
-    $("#" + kind + "-mode").value = "";
+    if ($("#" + kind + "-query")) $("#" + kind + "-query").value = "";
+    if ($("#" + kind + "-mode")) $("#" + kind + "-mode").value = "";
   });
   if ($("#event-path")) $("#event-path").value = "";
   if ($("#event-since")) $("#event-since").value = "";
@@ -2003,7 +2443,7 @@ agentPicker.onChange = async (value) => {
   if (selectedAgentID) url.searchParams.set("agent_id", selectedAgentID);
   else url.searchParams.delete("agent_id");
   window.history.replaceState({}, "", url);
-  await refreshWorkspace();
+  await refreshWorkspace("all");
 };
 
 [
@@ -2026,10 +2466,10 @@ agentPicker.onChange = async (value) => {
         method: "POST",
         body: JSON.stringify({ agent_id: selectedAgentID, mode }),
       });
-      await refreshWorkspace();
+      await refreshWorkspace("entries");
       showStatus("已更新当前节点的入口模式。", false);
     } catch (error) {
-      await refreshWorkspace();
+      await refreshWorkspace("entries");
       showStatus(`${error.message} 部分入口可能已更新，请检查当前状态。`, true);
     } finally {
       if (globalObserve) globalObserve.disabled = false;
@@ -2038,41 +2478,30 @@ agentPicker.onChange = async (value) => {
   });
 });
 
-const bindDialog = (dialog, selector) => {
+const bindEventDialog = () => {
   document
-    .querySelectorAll(selector)
+    .querySelectorAll("[data-close-event]")
     .forEach((button) =>
-      button.addEventListener("click", () => dialog?.close()),
+      button.addEventListener("click", () => closeKitDialog(eventDialog)),
     );
-  dialog?.addEventListener("click", (event) => {
-    if (event.target !== dialog) return;
-    const rect = dialog.getBoundingClientRect();
-    if (
-      event.clientX < rect.left ||
-      event.clientX > rect.right ||
-      event.clientY < rect.top ||
-      event.clientY > rect.bottom
-    )
-      dialog.close();
-  });
 };
+
 const bindRuleDialog = () => {
   document
     .querySelectorAll("#close-rule-dialog,[data-close-dialog]")
     .forEach((button) =>
       button.addEventListener("click", () => void requestRuleDialogClose()),
     );
-  ruleDialog?.addEventListener("click", (event) => {
-    if (event.target !== ruleDialog) return;
-    const rect = ruleDialog.getBoundingClientRect();
-    if (
-      event.clientX < rect.left ||
-      event.clientX > rect.right ||
-      event.clientY < rect.top ||
-      event.clientY > rect.bottom
-    )
+  ruleDialog?.addEventListener(
+    "click",
+    (event) => {
+      if (event.target !== ruleDialog) return;
+      event.stopImmediatePropagation();
+      event.preventDefault();
       void requestRuleDialogClose();
-  });
+    },
+    true,
+  );
   ruleDialog?.addEventListener("cancel", (event) => {
     event.preventDefault();
     void requestRuleDialogClose();
@@ -2086,7 +2515,7 @@ const bindRuleDialog = () => {
   });
 };
 bindRuleDialog();
-bindDialog(eventDialog, "[data-close-event]");
+bindEventDialog();
 
 [
   [customForm, "api/custom-rules"],
@@ -2109,7 +2538,7 @@ bindDialog(eventDialog, "[data-close-event]");
       body.agent_id = selectedAgentID;
       await panelJSON(path, { method: "POST", body: JSON.stringify(body) });
       closeRuleDialog();
-      await refreshWorkspace();
+      await refreshWorkspace("rules");
       showStatus("规则已添加。", false);
     } catch (error) {
       showSubmitError(form, alert, error);
@@ -2119,6 +2548,23 @@ bindDialog(eventDialog, "[data-close-event]");
     }
   });
 });
+
+if (
+  window.NREUI &&
+  window.NREUI.i18n &&
+  typeof window.NREUI.i18n.onChange === "function"
+) {
+  window.NREUI.i18n.onChange(() => {
+    agentPicker.refresh();
+    if (latestState && latestState.ready !== false) {
+      renderEvents();
+      renderOverview();
+      if (eventDialog?.open && detailEvent) {
+        renderEventDetailContent(detailEvent);
+      }
+    }
+  });
+}
 
 if (typeof window.addEventListener === "function") {
   window.addEventListener("beforeunload", (event) => {
@@ -2136,8 +2582,9 @@ const start = async () => {
   hideFailure();
   try {
     await loadAgents();
-    await renderWorkspace();
+    await renderWorkspace("all");
   } catch (error) {
+    if (error && error.name === "AbortError") return;
     console.error("[waf] start failed", error);
     showFailure(error);
   } finally {

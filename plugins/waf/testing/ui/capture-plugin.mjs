@@ -50,7 +50,7 @@ export const scenes = [
     name: "overview",
     title: "防护概览",
     run: async (ui) => {
-      await ui.waitFor("#view-overview #stat-deny");
+      await ui.waitFor('#waf-app[data-ready="true"] #view-overview #stat-deny');
       await ui.waitFor("#protection-title");
     },
   },
@@ -58,7 +58,7 @@ export const scenes = [
     name: "events",
     title: "安全事件",
     run: async (ui) => {
-      await ui.waitFor("#tab-events");
+      await ui.waitFor('#waf-app[data-ready="true"] #tab-events');
       await ui.click("#tab-events");
       await ui.waitFor("#event-list tr");
     },
@@ -67,7 +67,7 @@ export const scenes = [
     name: "event-detail",
     title: "事件详情",
     run: async (ui) => {
-      await ui.waitFor("#tab-events");
+      await ui.waitFor('#waf-app[data-ready="true"] #tab-events');
       await ui.click("#tab-events");
       await ui.waitFor("#event-list tr button");
       await ui.click("#event-list tr button");
@@ -78,7 +78,7 @@ export const scenes = [
     name: "rules",
     title: "检测规则",
     run: async (ui) => {
-      await ui.waitFor("#tab-rules");
+      await ui.waitFor('#waf-app[data-ready="true"] #tab-rules');
       await ui.click("#tab-rules");
       await ui.waitFor("#managed-list .managed-group");
     },
@@ -87,7 +87,7 @@ export const scenes = [
     name: "scope",
     title: "入口范围",
     run: async (ui) => {
-      await ui.waitFor("#tab-scope");
+      await ui.waitFor('#waf-app[data-ready="true"] #tab-scope');
       await ui.click("#tab-scope");
       await ui.waitFor("#entry-list tr");
     },
@@ -111,34 +111,44 @@ export async function startPreview({ root = moduleRoot } = {}) {
       if (url.pathname === "/panel-api/agents") return json(200, { agents });
       if (url.pathname === "/panel-api/plugins/waf") return json(200, { instances: [{ targets: ["edge"] }] });
       if (url.pathname === "/api/state") {
-        const filtered = entries.filter((entry) => {
-          const mode = entry.attached ? entry.mode : "skip";
-          const wanted = url.searchParams.get("entry_mode");
-          const query = (url.searchParams.get("entry_query") || "").toLowerCase();
-          return (!wanted || mode === wanted) && JSON.stringify(entry).toLowerCase().includes(query);
-        });
-        const page = paginate(filtered, url.searchParams.get("entry_page") || 1);
-        const filteredEvents = events.filter((event) => {
-          const wanted = url.searchParams.get("event_mode");
-          const query = (url.searchParams.get("event_query") || "").toLowerCase();
-          return (!wanted || modeOf(event) === wanted) && JSON.stringify(event).toLowerCase().includes(query);
-        });
-        const eventPage = paginate(filteredEvents, url.searchParams.get("event_page") || 1);
-        return json(200, {
+        const includeEntries = url.searchParams.get("include_entries") !== "false";
+        const includeEvents = url.searchParams.get("include_events") !== "false";
+        const includeManaged = url.searchParams.get("include_managed") !== "false";
+        const payload = {
           ready: true,
-          events_available: true,
           error: "",
-          events: eventPage.items,
-          events_page: eventPage,
-          recent_events: events.slice(0, 4),
-          event_summary: { deny: 2, observe: 1, skip: 1 },
-          entries: page.items,
-          entries_page: page,
-          managed_rules: managed,
           custom_rules: [],
           exclusions: [],
-          coverage: { total: entries.length, deny: 2, observe: 1, unprotected: 1, disabled: 0 },
-        });
+        };
+        if (includeManaged) {
+          payload.managed_rules = managed;
+        }
+        if (includeEntries) {
+          const filtered = entries.filter((entry) => {
+            const mode = entry.attached ? entry.mode : "skip";
+            const wanted = url.searchParams.get("entry_mode");
+            const query = (url.searchParams.get("entry_query") || "").toLowerCase();
+            return (!wanted || mode === wanted) && JSON.stringify(entry).toLowerCase().includes(query);
+          });
+          const page = paginate(filtered, url.searchParams.get("entry_page") || 1);
+          payload.entries = page.items;
+          payload.entries_page = page;
+          payload.coverage = { total: entries.length, deny: 2, observe: 1, unprotected: 1, disabled: 0 };
+        }
+        if (includeEvents) {
+          const filteredEvents = events.filter((event) => {
+            const wanted = url.searchParams.get("event_mode");
+            const query = (url.searchParams.get("event_query") || "").toLowerCase();
+            return (!wanted || modeOf(event) === wanted) && JSON.stringify(event).toLowerCase().includes(query);
+          });
+          const eventPage = paginate(filteredEvents, url.searchParams.get("event_page") || 1);
+          payload.events_available = true;
+          payload.events = eventPage.items;
+          payload.events_page = eventPage;
+          payload.recent_events = events.slice(0, 4);
+          payload.event_summary = { deny: 2, observe: 1, skip: 1 };
+        }
+        return json(200, payload);
       }
       const relative = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname.slice(1));
       const file = normalize(join(staticRoot, relative));

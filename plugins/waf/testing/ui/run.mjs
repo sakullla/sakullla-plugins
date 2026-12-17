@@ -279,53 +279,72 @@ const server = createServer(async (req, res) => {
           { ready: false, error: "暂时无法管理 Web 防火墙。" },
           stateStatus,
         );
-      const filtered = entries.filter(
-        (e) =>
-          (!url.searchParams.get("entry_mode") ||
-            (e.attached ? e.mode : "skip") ===
-              url.searchParams.get("entry_mode")) &&
-          JSON.stringify(e)
-            .toLowerCase()
-            .includes(
-              (url.searchParams.get("entry_query") || "").toLowerCase(),
-            ),
-      );
-      const page = paginate(filtered, url.searchParams.get("entry_page") || 1);
-      const filteredEvents = events.filter(
-        (e) =>
-          (!url.searchParams.get("event_mode") ||
-            mode(e) === url.searchParams.get("event_mode")) &&
-          JSON.stringify(e)
-            .toLowerCase()
-            .includes(
-              (url.searchParams.get("event_query") || "").toLowerCase(),
-            ),
-      );
-      const eventPage = paginate(
-        filteredEvents,
-        url.searchParams.get("event_page") || 1,
-      );
-      return json({
+      const includeEntries =
+        url.searchParams.get("include_entries") !== "false";
+      const includeEvents =
+        url.searchParams.get("include_events") !== "false";
+      const includeManaged =
+        url.searchParams.get("include_managed") !== "false";
+      const payload = {
         ready: true,
-        events_available: !eventError,
-        error: eventError ? "宿主事件记录暂时不可用。" : "",
-        events: eventError ? [] : eventPage.items,
-        events_page: eventPage,
-        recent_events: eventError ? [] : events.slice(0, 5),
-        event_summary: eventError ? null : { deny: 16, observe: 12, skip: 3 },
-        entries: page.items,
-        entries_page: page,
-        managed_rules: managed,
+        error: "",
         custom_rules: custom,
         exclusions,
-        coverage: {
+      };
+      if (includeManaged) {
+        payload.managed_rules = managed;
+      }
+      if (includeEntries) {
+        const filtered = entries.filter(
+          (e) =>
+            (!url.searchParams.get("entry_mode") ||
+              (e.attached ? e.mode : "skip") ===
+                url.searchParams.get("entry_mode")) &&
+            JSON.stringify(e)
+              .toLowerCase()
+              .includes(
+                (url.searchParams.get("entry_query") || "").toLowerCase(),
+              ),
+        );
+        const page = paginate(
+          filtered,
+          url.searchParams.get("entry_page") || 1,
+        );
+        payload.entries = page.items;
+        payload.entries_page = page;
+        payload.coverage = {
           total: 23,
           deny: 7,
           observe: 15,
           unprotected: 1,
           disabled: 0,
-        },
-      });
+        };
+      }
+      if (includeEvents) {
+        const filteredEvents = events.filter(
+          (e) =>
+            (!url.searchParams.get("event_mode") ||
+              mode(e) === url.searchParams.get("event_mode")) &&
+            JSON.stringify(e)
+              .toLowerCase()
+              .includes(
+                (url.searchParams.get("event_query") || "").toLowerCase(),
+              ),
+        );
+        const eventPage = paginate(
+          filteredEvents,
+          url.searchParams.get("event_page") || 1,
+        );
+        payload.events_available = !eventError;
+        payload.error = eventError ? "宿主事件记录暂时不可用。" : "";
+        payload.events = eventError ? [] : eventPage.items;
+        payload.events_page = eventPage;
+        payload.recent_events = eventError ? [] : events.slice(0, 5);
+        payload.event_summary = eventError
+          ? null
+          : { deny: 16, observe: 12, skip: 3 };
+      }
+      return json(payload);
     }
     if (req.method === "POST" || req.method === "DELETE") {
       let raw = "";
@@ -506,6 +525,27 @@ try {
     await page.evaluate("document.querySelector('#stat-deny').textContent"),
     "16",
   );
+  assert.equal(
+    await page.evaluate(
+      "document.querySelectorAll('#recent-events table thead th').length",
+    ),
+    5,
+    "overview recent events table must include a 5-column thead",
+  );
+  assert.equal(
+    await page.evaluate(
+      "document.querySelectorAll('#coverage-bar .waf-coverage__seg').length >= 3",
+    ),
+    true,
+    "overview coverage bar must render proportional segments",
+  );
+  assert.equal(
+    await page.evaluate(
+      "document.querySelectorAll('[role=tablist][data-ui-tabs]').length === 2 && document.querySelectorAll('dialog[data-ui-dialog]').length === 3",
+    ),
+    true,
+    "tabs and dialogs must wire NREUI kit attributes",
+  );
   assert.equal(await page.visible("#view-scope"), false);
   await capture("overview");
   stateDelay = 400;
@@ -546,6 +586,16 @@ try {
   );
   await page.click("#event-pagination .actions button:last-child");
   await loaded();
+  assert.ok(
+    calls.some(
+      (call) =>
+        call.path === "/api/state" &&
+        call.query.event_page === "2" &&
+        call.query.include_entries === "false" &&
+        call.query.include_managed === "false",
+    ),
+    "event pagination should scope out entries and managed catalog",
+  );
   assert.equal(
     await page.evaluate(
       "document.querySelector('#event-pagination .actions span').textContent",
@@ -600,6 +650,22 @@ try {
       "document.querySelector('#exclusion-count').textContent",
     ),
     "1",
+  );
+  assert.equal(
+    await page.evaluate(
+      "document.querySelector('#exclusion-quota-text').textContent",
+    ),
+    "1 / 16",
+  );
+  assert.ok(
+    calls.some(
+      (call) =>
+        call.path === "/api/state" &&
+        call.query.include_entries === "false" &&
+        call.query.include_events === "false" &&
+        call.query.include_managed === "false",
+    ),
+    "rule/exclusion mutations should scope out entries, events, and managed catalog",
   );
   await page.click("#exclusion-list button");
   await page.waitVisible("#confirm-dialog");
@@ -707,12 +773,23 @@ try {
   assert.equal(custom.length, 0);
   await page.click("#managed-tab");
   await page.click(".managed-group summary");
+  assert.equal(
+    await page.evaluate("document.querySelector('.managed-group').open"),
+    true,
+  );
+  await page.click("#refresh-state");
+  await loaded();
+  assert.equal(
+    await page.evaluate("document.querySelector('.managed-group').open"),
+    true,
+    "managed group expansion state must be preserved across refreshes",
+  );
   await capture("rules");
   assert.equal(
     await page.evaluate("document.querySelector('#managed-count').textContent"),
     String(managed.length),
   );
-  console.log("PASS managed detection visibility and custom rule lifecycle");
+  console.log("PASS managed detection visibility, expansion preservation, and custom rule lifecycle");
   await page.click("#tab-scope");
   assert.equal(
     await page.evaluate("document.querySelectorAll('#entry-list tr').length"),
@@ -722,8 +799,13 @@ try {
   await loaded();
   assert.ok(
     calls.some(
-      (call) => call.path === "/api/state" && call.query.entry_page === "2",
+      (call) =>
+        call.path === "/api/state" &&
+        call.query.entry_page === "2" &&
+        call.query.include_events === "false" &&
+        call.query.include_managed === "false",
     ),
+    "entry pagination should scope out events and managed catalog",
   );
   await capture("scope");
   await page.click("#entry-list tr:first-child [data-mode=deny][type=button]");
@@ -826,6 +908,42 @@ try {
     deviceScaleFactor: 1,
     mobile: true,
   });
+  await page.click("#tab-events");
+  await page.waitVisible("#event-list tr");
+  const mobileEventGrid = await page.evaluate(`(() => {
+    const row = document.querySelector("#event-list tr");
+    if (!row) return null;
+    const rr = row.getBoundingClientRect();
+    const cells = Array.from(row.querySelectorAll("td")).map((td) => {
+      const r = td.getBoundingClientRect();
+      return {
+        top: Math.round(r.top - rr.top),
+        left: Math.round(r.left - rr.left),
+        right: Math.round(r.right - rr.left),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+      };
+    });
+    return { rowWidth: Math.round(rr.width), cells };
+  })()`);
+  assert.equal(mobileEventGrid.cells.length, 5, "mobile event row has 5 cells");
+  for (const [idx, cell] of mobileEventGrid.cells.entries()) {
+    assert.ok(cell.width > 0 && cell.height > 0, `mobile event cell ${idx} visible`);
+    assert.ok(
+      cell.right <= mobileEventGrid.rowWidth + 2,
+      `mobile event cell ${idx} fits inside row card`,
+    );
+  }
+  assert.ok(
+    mobileEventGrid.cells[1].top <= mobileEventGrid.cells[2].top &&
+      mobileEventGrid.cells[2].top <= mobileEventGrid.cells[0].top,
+    "mobile event card places site/status above rule and time/actions",
+  );
+  assert.ok(
+    await page.evaluate("document.documentElement.scrollWidth<=innerWidth"),
+    "mobile events view must not overflow horizontally",
+  );
+  await capture("mobile-events");
   await page.click("#tab-scope");
   await page.waitVisible(".waf-help > summary");
   await page.click(".agent-search-select__trigger");
@@ -856,12 +974,29 @@ try {
     await page.evaluate("document.documentElement.scrollWidth<=innerWidth"),
   );
   await capture("mobile");
+  await page.evaluate(`(() => {
+    localStorage.setItem("nre_locale", "en-US");
+    window.dispatchEvent(new StorageEvent("storage", { key: "nre_locale", newValue: "en-US" }));
+  })()`);
+  await eventually(
+    () =>
+      page.evaluate(
+        "document.documentElement.getAttribute('data-locale') === 'en-US'",
+      ),
+    "locale switched to en-US",
+  );
+  await page.click("#tab-events");
+  await page.waitVisible("#event-list tr");
+  const enTime = await page.evaluate(
+    "document.querySelector('#event-list tr td:first-child').textContent",
+  );
+  assert.equal(/[\u4e00-\u9fff]/.test(enTime), false, "en-US event timestamp must not contain CJK");
   assert.ok(
     !calls.some((call) => call.path === "/panel-api/plugins/waf/events"),
   );
   assert.deepEqual(page.errors, []);
   console.log(
-    "PASS unavailable telemetry, dark mode, mobile layout and no page errors",
+    "PASS unavailable telemetry, dark mode, mobile 5-cell events grid, en-US locale, and no page errors",
   );
 } catch (error) {
   if (page)

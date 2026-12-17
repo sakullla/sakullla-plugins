@@ -99,3 +99,42 @@ test("deployment lookup errors propagate instead of falling back to all nodes", 
     await assert.rejects(load({ status }), (error) => error.status === status);
   }
 });
+
+test("formatEventTime follows active locale and failureCopy preserves informative non-CJK errors", async () => {
+  const makeEnv = (locale) => {
+    const context = createContext({
+      URLSearchParams,
+      Intl,
+      document: {
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        documentElement: {
+          getAttribute: (name) =>
+            name === "data-locale" || name === "lang" ? locale : "light",
+          setAttribute() {},
+        },
+      },
+      window: { location: { search: "" } },
+      fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+    });
+    runInContext(script.replace(/start\(\);\s*$/, ""), context);
+    return context;
+  };
+
+  const enCtx = makeEnv("en-US");
+  const enTime = runInContext(
+    'formatEventTime("2026-10-17T08:12:00Z")',
+    enCtx,
+  );
+  assert.equal(/[\u4e00-\u9fff]/.test(enTime), false);
+  assert.match(enTime, /2026/);
+
+  const msg = runInContext(
+    'failureCopy({ status: 503, message: "Upstream policy unavailable." }).desc',
+    enCtx,
+  );
+  assert.ok(
+    msg.includes("Upstream policy unavailable."),
+    "non-CJK server errors must not be dropped by CJK regex gating",
+  );
+});

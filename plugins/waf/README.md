@@ -8,12 +8,12 @@ The guest consumes host-normalized HTTP fields and the shared bounded body windo
 
 ## Management workflow
 
-- **防护概览** shows configured coverage and counts within the recent records returned by the existing SDK. It does not claim full-history statistics or collection health.
-- **安全事件** searches and pages those returned records. Existing event data does not include time or request path. A confirmed false positive can prefill the rule ID; the operator must enter the exact path prefix.
-- **防护策略** lists compiled literal checks, custom rules, and exclusions. Removing a custom rule also removes its associated exclusions.
+- **防护概览** shows the node's protection posture badge, entry coverage distribution, configured counts, and recent events within the records returned by the existing SDK. It does not claim full-history statistics or collection health.
+- **安全事件** searches, filters (query, path, time window, disposition), and pages those returned records with debounced section-scoped fetches. A confirmed false positive can prefill the rule ID and path prefix into the exclusion dialog; the operator can narrow the prefix before saving.
+- **防护策略** lists compiled literal checks (preserving expanded group state across updates), custom rules (up to 16), and exclusions (up to 16) with live quota meters. Removing a custom rule also removes its associated exclusions.
 - **防护范围** controls each HTTP entry. Detection records matches while allowing requests; blocking rejects matching requests. Bulk changes affect only the selected node and preserve the instance default.
 
-This plugin uses the public SDK's existing HTTP catalog, instance configuration and event-list capabilities. It does not require host-specific WAF routes, tables, heartbeat fields or retention jobs. Pagination is bounded by the records the existing host API returns; it cannot retrieve older records outside that window. No new audit store, event reporting pipeline or cleanup worker is introduced.
+This plugin uses the public SDK's existing HTTP catalog, instance configuration and event-list capabilities, along with section-scoped `api/state` flags (`include_entries`, `include_events`, `include_managed`). It does not require host-specific WAF routes, tables, heartbeat fields or retention jobs. Pagination is bounded by the records the existing host API returns; it cannot retrieve older records outside that window. No new audit store, event reporting pipeline or cleanup worker is introduced.
 
 ## Ownership and uninstall
 
