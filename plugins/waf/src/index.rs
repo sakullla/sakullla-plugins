@@ -11,17 +11,17 @@ pub const MAX_CONDITIONS: usize = 2048;
 pub const MAX_EXCLUSIONS: usize = 1024;
 pub const MAX_RATE_RULES: usize = 128;
 
-pub const STRING_POOL_BYTES: usize = 131_072; // 128 KiB
-pub const MAX_POOLED_REGEXES: usize = 384;
-pub const REGEX_INST_POOL_CAP: usize = 8_192; // 32 KiB
-pub const REGEX_CLASS_POOL_CAP: usize = 256; // 8 KiB
+pub const STRING_POOL_BYTES: usize = 524_288; // 512 KiB
+pub const MAX_POOLED_REGEXES: usize = 512;
+pub const REGEX_INST_POOL_CAP: usize = 32_768; // 128 KiB
+pub const REGEX_CLASS_POOL_CAP: usize = 512; // 16 KiB
 pub const MAX_CIDRS: usize = 128;
 
 const HASH_BUCKETS: usize = 1024;
 const HASH_MASK: usize = HASH_BUCKETS - 1;
 const BITSET_WORDS: usize = MAX_CUSTOM_RULES / 64; // 16
 
-/// Packed 4-byte slice handle into `StringPool` (18-bit offset, 14-bit length).
+/// Packed 4-byte slice handle into `StringPool` (20-bit offset up to 1 MiB, 12-bit length up to 4095B).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Span(u32);
 
@@ -33,25 +33,25 @@ impl Span {
         if len == 0 {
             return Some(Self::EMPTY);
         }
-        if offset > 0x3_FFFF || len > 0x3FFF {
+        if offset > 0xF_FFFF || len > 0xFFF {
             return None;
         }
-        Some(Self(((offset as u32) << 14) | (len as u32)))
+        Some(Self(((offset as u32) << 12) | (len as u32)))
     }
 
     #[inline]
     pub const fn is_empty(self) -> bool {
-        (self.0 & 0x3FFF) == 0
+        (self.0 & 0xFFF) == 0
     }
 
     #[inline]
     pub const fn offset(self) -> usize {
-        (self.0 >> 14) as usize
+        (self.0 >> 12) as usize
     }
 
     #[inline]
     pub const fn len(self) -> usize {
-        (self.0 & 0x3FFF) as usize
+        (self.0 & 0xFFF) as usize
     }
 }
 
@@ -138,6 +138,12 @@ impl RegexHeader {
     };
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RegexPoolError {
+    Compile(RegexError),
+    PoolExhausted,
+}
+
 /// Compact contiguous storage for up to 512 compiled Thompson NFA custom regexes.
 #[derive(Clone, Copy)]
 pub struct RegexPool {
@@ -165,33 +171,56 @@ impl RegexPool {
         self.class_used = 0;
     }
 
-    pub fn compile_and_store(&mut self, pattern: &[u8]) -> Result<u16, RegexError> {
-        let idx = self.header_count as usize;
-        if idx >= MAX_POOLED_REGEXES {
-            return Err(RegexError::TooComplex);
-        }
-        let inst_start = self.inst_used as usize;
-        let class_start = self.class_used as usize;
-        let inst_slice = self
-            .insts
-            .get_mut(inst_start..)
-            .ok_or(RegexError::TooComplex)?;
-        let class_slice = self
-            .classes
-            .get_mut(class_start..)
-            .ok_or(RegexError::TooComplex)?;
+    pub fn compile_and_store(&mut self, pattern: &[u8]) -> Result<u16, RegexPoolError> {
+        // Compile into bounded scratch buffers first so syntax/complexity errors are
+        // distinguished accurately from pool capacity exhaustion.
+        let mut tmp_insts = [Inst::ZERO; regex::MAX_REGEX_STATES];
+        let mut tmp_classes = [CharClass::EMPTY; regex::MAX_REGEX_CLASSES];
         let (inst_len, class_len, start_anchored) =
-            regex::compile_into(pattern, inst_slice, class_slice)?;
-        self.headers[idx] = RegexHeader {
-            inst_start: inst_start as u16,
-            inst_len,
-            class_start: class_start as u16,
-            class_len,
-            start_anchored,
-        };
+            regex::compile_into(pattern, &mut tmp_insts, &mut tmp_classes)
+                .map_err(RegexPoolError::Compile)?;
+
+        let idx = self.header_count as usize;
+        let inst_start = self.inst_used as usize;
+        let inst_end = inst_start.saturating_add(inst_len as usize);
+        let class_start = self.class_used as usize;
+        let class_end = class_start.saturating_add(usize::from(class_len));
+
+        if idx >= MAX_POOLED_REGEXES
+            || inst_end > REGEX_INST_POOL_CAP
+            || class_end > REGEX_CLASS_POOL_CAP
+        {
+            return Err(RegexPoolError::PoolExhausted);
+        }
+
+        if let (Some(dst), Some(src)) = (
+            self.insts.get_mut(inst_start..inst_end),
+            tmp_insts.get(..inst_len as usize),
+        ) {
+            for (d, &s) in dst.iter_mut().zip(src.iter()) {
+                *d = s;
+            }
+        }
+        if let (Some(dst), Some(src)) = (
+            self.classes.get_mut(class_start..class_end),
+            tmp_classes.get(..usize::from(class_len)),
+        ) {
+            for (d, &s) in dst.iter_mut().zip(src.iter()) {
+                *d = s;
+            }
+        }
+        if let Some(h) = self.headers.get_mut(idx) {
+            *h = RegexHeader {
+                inst_start: inst_start as u16,
+                inst_len,
+                class_start: class_start as u16,
+                class_len,
+                start_anchored,
+            };
+        }
         self.header_count += 1;
-        self.inst_used += inst_len;
-        self.class_used += u16::from(class_len);
+        self.inst_used = inst_end as u16;
+        self.class_used = class_end as u16;
         Ok(idx as u16)
     }
 

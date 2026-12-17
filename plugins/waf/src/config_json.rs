@@ -5,9 +5,10 @@ use crate::engine::{
     MAX_OVERLAY_EXCLUSIONS, MAX_OVERLAY_RATE_RULES, MIN_BODY_INSPECT_MAX_BYTES, OverrideMode,
     PreparedConfig, RuleAction, RuleOverride, TruncatedBodyAction, WafMode, WafProfile, ascii_mask,
     index::{
-        MAX_CONDITIONS, MAX_CUSTOM_RULES, MAX_EXCLUSIONS, MAX_RATE_RULES, METHOD_MASK_ALL, Span,
-        method_bit,
+        MAX_CONDITIONS, MAX_CUSTOM_RULES, MAX_EXCLUSIONS, MAX_RATE_RULES, METHOD_MASK_ALL,
+        RegexPoolError, Span, method_bit,
     },
+    normalize::{NormalizeOptions, normalize_into},
     parse_i64_ascii, valid_id,
 };
 
@@ -193,7 +194,25 @@ pub fn decode_config_into(input: &[u8], out: &mut PreparedConfig) -> Result<(), 
 
     out.mode = default_mode_val.or(mode_val).unwrap_or(WafMode::Observe);
 
-    // Post-parse validation: verify all exclusion rule_id references exist in managed or custom rules.
+    // Post-parse validation: verify all exclusion rule_id and custom rule skip_rule_id references
+    // exist in managed or custom rules.
+    let custom_count = out.arena().custom_count as usize;
+    for i in 0..custom_count {
+        let Some(&rule) = out.arena().custom_rules.get(i) else {
+            break;
+        };
+        if !rule.skip_rule_id.is_empty() {
+            let rid_bytes = out.arena().strings.get(rule.skip_rule_id);
+            let rid_str =
+                core::str::from_utf8(rid_bytes).map_err(|_| ConfigDecodeError::InvalidValue)?;
+            if PreparedConfig::managed_rule_index(rid_str).is_none()
+                && !out.has_custom_rule_id(rid_bytes)
+            {
+                return Err(ConfigDecodeError::Prepare(ConfigError::UnknownExcludedRule));
+            }
+        }
+    }
+
     let excl_count = out.arena().exclusion_count as usize;
     for i in 0..excl_count {
         let Some(&excl) = out.arena().exclusions.get(i) else {
@@ -593,6 +612,7 @@ impl Parser<'_> {
         if self.consume(b'}') {
             return Ok(());
         }
+        let mut seen = [0_u64; 3];
         loop {
             let mut key = [0_u8; 48];
             let klen = self.string_ascii_into(&mut key)?;
@@ -601,6 +621,13 @@ impl Parser<'_> {
                 .map_err(|_| ConfigDecodeError::InvalidValue)?;
             let idx = PreparedConfig::managed_rule_index(id_str)
                 .ok_or(ConfigDecodeError::Prepare(ConfigError::UnknownRuleOverride))?;
+            if let Some(word) = seen.get_mut(idx >> 6) {
+                let bit = 1_u64 << (idx & 63);
+                if (*word & bit) != 0 {
+                    return Err(ConfigDecodeError::DuplicateField);
+                }
+                *word |= bit;
+            }
             let ro = self.parse_override_value(true)?;
             if let Some(slot) = overrides.get_mut(idx) {
                 *slot = ro;
@@ -1119,7 +1146,14 @@ impl Parser<'_> {
                 aux_idx = arena
                     .regexes
                     .compile_and_store(val_slice)
-                    .map_err(|_| ConfigDecodeError::Prepare(ConfigError::InvalidRegex))?;
+                    .map_err(|err| match err {
+                        RegexPoolError::Compile(_) => {
+                            ConfigDecodeError::Prepare(ConfigError::InvalidRegex)
+                        }
+                        RegexPoolError::PoolExhausted => {
+                            ConfigDecodeError::Prepare(ConfigError::PoolExhausted)
+                        }
+                    })?;
             }
             CondOp::Contains | CondOp::Equals | CondOp::Prefix | CondOp::Suffix | CondOp::Glob => {
                 if val_num.is_some() || val_len == 0 {
@@ -2042,6 +2076,17 @@ fn compile_exclusion_into_config(
     if raw.all_rules {
         flags |= EXCL_FLAG_ALL_RULES;
     }
+    let mut norm_path = [0_u8; 256];
+    let norm_path_len = if raw.path_len > 0 {
+        normalize_into(
+            sub(&raw.path, raw.path_len),
+            &mut norm_path,
+            NormalizeOptions::PATH_CANONICAL,
+        )
+        .len
+    } else {
+        0
+    };
     let arena = out.arena_mut();
     Ok(CompiledExclusion {
         rule_id: arena
@@ -2050,7 +2095,7 @@ fn compile_exclusion_into_config(
             .ok_or(ConfigDecodeError::Prepare(ConfigError::PoolExhausted))?,
         path: arena
             .strings
-            .push(sub(&raw.path, raw.path_len))
+            .push(sub(&norm_path, norm_path_len))
             .ok_or(ConfigDecodeError::Prepare(ConfigError::PoolExhausted))?,
         entry_id: arena
             .strings
@@ -2081,6 +2126,17 @@ fn compile_exclusion_into_overlay(
     if raw.all_rules {
         flags |= EXCL_FLAG_ALL_RULES;
     }
+    let mut norm_path = [0_u8; 256];
+    let norm_path_len = if raw.path_len > 0 {
+        normalize_into(
+            sub(&raw.path, raw.path_len),
+            &mut norm_path,
+            NormalizeOptions::PATH_CANONICAL,
+        )
+        .len
+    } else {
+        0
+    };
     Ok(CompiledExclusion {
         rule_id: overlay
             .strings
@@ -2088,7 +2144,7 @@ fn compile_exclusion_into_overlay(
             .ok_or(ConfigDecodeError::Prepare(ConfigError::PoolExhausted))?,
         path: overlay
             .strings
-            .push(sub(&raw.path, raw.path_len))
+            .push(sub(&norm_path, norm_path_len))
             .ok_or(ConfigDecodeError::Prepare(ConfigError::PoolExhausted))?,
         entry_id: overlay
             .strings

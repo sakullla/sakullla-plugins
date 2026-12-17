@@ -486,6 +486,15 @@ fn strip_sql_comments_in_place(buf: &mut [u8]) -> usize {
                 }
                 read = close_pos + 2;
                 continue;
+            } else {
+                // No closing `*/` exists anywhere in the remainder: copy tail in O(N) and finish.
+                while read < len {
+                    let c = at(buf, read);
+                    set(buf, write, c);
+                    write += 1;
+                    read += 1;
+                }
+                break;
             }
         }
         let c = at(buf, read);
@@ -548,6 +557,9 @@ fn fold_and_clean_in_place(
 }
 
 /// Normalize path segments in place (`//`, `/./`, and optional `/../`).
+///
+/// Uses backward slash scanning for `..` popping so depth is unbounded and total
+/// time is strictly O(N) with O(1) stack space.
 fn normalize_path_segments_in_place(buf: &mut [u8], resolve_parent: bool) -> (usize, bool) {
     let len = buf.len();
     if len == 0 {
@@ -555,9 +567,8 @@ fn normalize_path_segments_in_place(buf: &mut [u8], resolve_parent: bool) -> (us
     }
     let leading_slash = at(buf, 0) == b'/';
     let trailing_slash = len > 1 && at(buf, len - 1) == b'/';
+    let root_len = if leading_slash { 1 } else { 0 };
 
-    let mut seg_starts = [0_usize; 128];
-    let mut seg_depth = 0_usize;
     let mut write = 0_usize;
     let mut had_traversal = false;
 
@@ -566,7 +577,7 @@ fn normalize_path_segments_in_place(buf: &mut [u8], resolve_parent: bool) -> (us
         write = 1;
     }
 
-    let mut read = if leading_slash { 1 } else { 0 };
+    let mut read = root_len;
     while read < len {
         while read < len && at(buf, read) == b'/' {
             read += 1;
@@ -587,16 +598,22 @@ fn normalize_path_segments_in_place(buf: &mut [u8], resolve_parent: bool) -> (us
         if seg_len == 2 && at(buf, seg_start) == b'.' && at(buf, seg_start + 1) == b'.' {
             had_traversal = true;
             if resolve_parent {
-                if seg_depth > 0 {
-                    seg_depth -= 1;
-                    write = seg_starts.get(seg_depth).copied().unwrap_or(write);
+                if write > root_len {
+                    // Scan backward to the preceding '/' (or clamp at `root_len`).
+                    let mut pos = write;
+                    while pos > root_len {
+                        pos -= 1;
+                        if at(buf, pos) == b'/' {
+                            break;
+                        }
+                    }
+                    write = pos;
                 }
                 continue;
             }
         }
 
-        let need_sep = if leading_slash { write > 1 } else { write > 0 };
-        let recorded_start = write;
+        let need_sep = write > root_len;
         if need_sep {
             set(buf, write, b'/');
             write += 1;
@@ -607,10 +624,6 @@ fn normalize_path_segments_in_place(buf: &mut [u8], resolve_parent: bool) -> (us
             set(buf, write, c);
             write += 1;
             k += 1;
-        }
-        if let Some(slot) = seg_starts.get_mut(seg_depth) {
-            *slot = recorded_start;
-            seg_depth += 1;
         }
     }
 
@@ -719,5 +732,36 @@ mod tests {
         let res = normalize_query(&bomb, &mut buf);
         assert_eq!(res.len, 64);
         assert!(res.truncated);
+    }
+
+    #[test]
+    fn unclosed_sql_comments_run_in_linear_time() {
+        let input = b"/*a".repeat(21_845); // ~64 KiB of unclosed `/*` with zero `*/`
+        let mut out = vec![0_u8; input.len()];
+        let start = std::time::Instant::now();
+        let res = normalize_body(&input, &mut out);
+        assert_eq!(res.len, input.len());
+        assert_eq!(&out[..res.len], &input[..]);
+        assert!(
+            start.elapsed().as_millis() < 200,
+            "unclosed /* took too long: {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn deep_path_normalization_exceeding_128_segments_preserves_git() {
+        let mut path = String::new();
+        for _ in 0..128 {
+            path.push_str("/a");
+        }
+        let mut expected = path.clone();
+        path.push_str("/.git/x/../config");
+        expected.push_str("/.git/config");
+
+        let mut buf = [0_u8; 1024];
+        let res = normalize_path(path.as_bytes(), &mut buf);
+        assert_eq!(&buf[..res.len], expected.as_bytes());
+        assert!(res.had_traversal);
     }
 }

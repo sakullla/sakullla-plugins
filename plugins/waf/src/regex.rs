@@ -377,7 +377,6 @@ impl Compiler<'_> {
             return Err(RegexError::TooDeep);
         }
         let alt_start = self.inst_len;
-        let saved_ci = self.case_insensitive;
         self.parse_concat(depth)?;
 
         // Collect jumps from end of each branch to patch to the end of alternation.
@@ -386,8 +385,6 @@ impl Compiler<'_> {
 
         while self.peek() == Some(b'|') {
             self.pos += 1;
-            // Reset scoped flag per branch unless set before alternation.
-            self.case_insensitive = saved_ci;
             // Insert Split at `alt_start` pointing to branch1 (`alt_start + 1`) and branch2.
             self.shift_right(alt_start, 1)?;
             // Adjust previously recorded branch jumps since they shifted right by 1.
@@ -1195,7 +1192,12 @@ fn add_epsilon_closure(
     out: &mut [u64; 4],
     stack: &mut [u8; MAX_REGEX_STATES],
 ) {
+    let start_idx = start_pc as usize;
+    if start_idx >= insts.len() {
+        return;
+    }
     let mut visited = [0_u64; 4];
+    bit_set(&mut visited, start_idx);
     stack[0] = start_pc;
     let mut sp = 1_usize;
 
@@ -1205,14 +1207,11 @@ fn add_epsilon_closure(
         let Some(&inst) = insts.get(pc) else {
             continue;
         };
-        if bit_is_set(&visited, pc) {
-            continue;
-        }
-        bit_set(&mut visited, pc);
         match inst.op {
             Op::Jump => {
                 let target = inst.b as usize;
                 if target < insts.len() && !bit_is_set(&visited, target) {
+                    bit_set(&mut visited, target);
                     if let Some(slot) = stack.get_mut(sp) {
                         *slot = target as u8;
                         sp += 1;
@@ -1223,12 +1222,14 @@ fn add_epsilon_closure(
                 let t2 = inst.b as usize;
                 let t1 = inst.a as usize;
                 if t2 < insts.len() && !bit_is_set(&visited, t2) {
+                    bit_set(&mut visited, t2);
                     if let Some(slot) = stack.get_mut(sp) {
                         *slot = t2 as u8;
                         sp += 1;
                     }
                 }
                 if t1 < insts.len() && !bit_is_set(&visited, t1) {
+                    bit_set(&mut visited, t1);
                     if let Some(slot) = stack.get_mut(sp) {
                         *slot = t1 as u8;
                         sp += 1;
@@ -1236,33 +1237,48 @@ fn add_epsilon_closure(
                 }
             }
             Op::AnchorStart => {
-                if pos == 0 && pc + 1 < insts.len() {
+                let next_pc = pc + 1;
+                if pos == 0 && next_pc < insts.len() && !bit_is_set(&visited, next_pc) {
+                    bit_set(&mut visited, next_pc);
                     if let Some(slot) = stack.get_mut(sp) {
-                        *slot = (pc + 1) as u8;
+                        *slot = next_pc as u8;
                         sp += 1;
                     }
                 }
             }
             Op::AnchorEnd => {
-                if pos == haystack.len() && pc + 1 < insts.len() {
+                let next_pc = pc + 1;
+                if pos == haystack.len() && next_pc < insts.len() && !bit_is_set(&visited, next_pc)
+                {
+                    bit_set(&mut visited, next_pc);
                     if let Some(slot) = stack.get_mut(sp) {
-                        *slot = (pc + 1) as u8;
+                        *slot = next_pc as u8;
                         sp += 1;
                     }
                 }
             }
             Op::WordBoundary => {
-                if at_word_boundary(haystack, pos) && pc + 1 < insts.len() {
+                let next_pc = pc + 1;
+                if at_word_boundary(haystack, pos)
+                    && next_pc < insts.len()
+                    && !bit_is_set(&visited, next_pc)
+                {
+                    bit_set(&mut visited, next_pc);
                     if let Some(slot) = stack.get_mut(sp) {
-                        *slot = (pc + 1) as u8;
+                        *slot = next_pc as u8;
                         sp += 1;
                     }
                 }
             }
             Op::NotWordBoundary => {
-                if !at_word_boundary(haystack, pos) && pc + 1 < insts.len() {
+                let next_pc = pc + 1;
+                if !at_word_boundary(haystack, pos)
+                    && next_pc < insts.len()
+                    && !bit_is_set(&visited, next_pc)
+                {
+                    bit_set(&mut visited, next_pc);
                     if let Some(slot) = stack.get_mut(sp) {
-                        *slot = (pc + 1) as u8;
+                        *slot = next_pc as u8;
                         sp += 1;
                     }
                 }
@@ -1285,7 +1301,12 @@ fn add_epsilon_closure_with_start(
     out_starts: &mut [u32; MAX_REGEX_STATES],
     stack: &mut [u8; MAX_REGEX_STATES],
 ) {
+    let start_idx = start_pc as usize;
+    if start_idx >= insts.len() {
+        return;
+    }
     let mut visited = [0_u64; 4];
+    bit_set(&mut visited, start_idx);
     stack[0] = start_pc;
     let mut sp = 1_usize;
 
@@ -1295,14 +1316,11 @@ fn add_epsilon_closure_with_start(
         let Some(&inst) = insts.get(pc) else {
             continue;
         };
-        if bit_is_set(&visited, pc) {
-            continue;
-        }
-        bit_set(&mut visited, pc);
         match inst.op {
             Op::Jump => {
                 let target = inst.b as usize;
                 if target < insts.len() && !bit_is_set(&visited, target) {
+                    bit_set(&mut visited, target);
                     if let Some(slot) = stack.get_mut(sp) {
                         *slot = target as u8;
                         sp += 1;
@@ -1313,12 +1331,14 @@ fn add_epsilon_closure_with_start(
                 let t2 = inst.b as usize;
                 let t1 = inst.a as usize;
                 if t2 < insts.len() && !bit_is_set(&visited, t2) {
+                    bit_set(&mut visited, t2);
                     if let Some(slot) = stack.get_mut(sp) {
                         *slot = t2 as u8;
                         sp += 1;
                     }
                 }
                 if t1 < insts.len() && !bit_is_set(&visited, t1) {
+                    bit_set(&mut visited, t1);
                     if let Some(slot) = stack.get_mut(sp) {
                         *slot = t1 as u8;
                         sp += 1;
@@ -1326,33 +1346,48 @@ fn add_epsilon_closure_with_start(
                 }
             }
             Op::AnchorStart => {
-                if pos == 0 && pc + 1 < insts.len() {
+                let next_pc = pc + 1;
+                if pos == 0 && next_pc < insts.len() && !bit_is_set(&visited, next_pc) {
+                    bit_set(&mut visited, next_pc);
                     if let Some(slot) = stack.get_mut(sp) {
-                        *slot = (pc + 1) as u8;
+                        *slot = next_pc as u8;
                         sp += 1;
                     }
                 }
             }
             Op::AnchorEnd => {
-                if pos == haystack.len() && pc + 1 < insts.len() {
+                let next_pc = pc + 1;
+                if pos == haystack.len() && next_pc < insts.len() && !bit_is_set(&visited, next_pc)
+                {
+                    bit_set(&mut visited, next_pc);
                     if let Some(slot) = stack.get_mut(sp) {
-                        *slot = (pc + 1) as u8;
+                        *slot = next_pc as u8;
                         sp += 1;
                     }
                 }
             }
             Op::WordBoundary => {
-                if at_word_boundary(haystack, pos) && pc + 1 < insts.len() {
+                let next_pc = pc + 1;
+                if at_word_boundary(haystack, pos)
+                    && next_pc < insts.len()
+                    && !bit_is_set(&visited, next_pc)
+                {
+                    bit_set(&mut visited, next_pc);
                     if let Some(slot) = stack.get_mut(sp) {
-                        *slot = (pc + 1) as u8;
+                        *slot = next_pc as u8;
                         sp += 1;
                     }
                 }
             }
             Op::NotWordBoundary => {
-                if !at_word_boundary(haystack, pos) && pc + 1 < insts.len() {
+                let next_pc = pc + 1;
+                if !at_word_boundary(haystack, pos)
+                    && next_pc < insts.len()
+                    && !bit_is_set(&visited, next_pc)
+                {
+                    bit_set(&mut visited, next_pc);
                     if let Some(slot) = stack.get_mut(sp) {
-                        *slot = (pc + 1) as u8;
+                        *slot = next_pc as u8;
                         sp += 1;
                     }
                 }
@@ -1471,5 +1506,17 @@ mod tests {
         evil[4096] = b'b';
         assert!(!re.is_match(&evil));
         assert!(re.is_match(&evil[..4096]));
+    }
+
+    #[test]
+    fn case_insensitive_flag_persists_across_alternation_and_scopes_to_group() {
+        let re = Regex::compile(br"(?i)foo|bar").unwrap();
+        assert!(re.is_match(b"FOO"));
+        assert!(re.is_match(b"BAR"));
+        assert!(re.is_match(b"bAr"));
+
+        let scoped = Regex::compile(br"(?:(?i)foo|bar)baz").unwrap();
+        assert!(scoped.is_match(b"BARbaz"));
+        assert!(!scoped.is_match(b"BARBAZ"));
     }
 }

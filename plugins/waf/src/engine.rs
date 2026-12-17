@@ -712,13 +712,22 @@ impl PreparedArena {
 #[cfg(not(target_arch = "wasm32"))]
 static EMPTY_ARENA: PreparedArena = PreparedArena::EMPTY;
 
+#[cfg(not(target_arch = "wasm32"))]
+fn alloc_empty_arena() -> Box<PreparedArena> {
+    let mut boxed = Box::<PreparedArena>::new_uninit();
+    // SAFETY: `PreparedArena::EMPTY` is strictly all-zero bytes (enforced by `.bss` design).
+    unsafe {
+        core::ptr::write_bytes(boxed.as_mut_ptr(), 0, 1);
+        boxed.assume_init()
+    }
+}
+
 /// Fixed-capacity compiled WAF configuration.
 ///
 /// On `wasm32` (`no_std`), `arena` is stored inline with all-zero `const` defaults so
 /// static instances reside in `.bss` (0 bytes in the compiled `.wasm` binary).
 /// On native targets, `arena` is heap-boxed on demand so stack frames stay tiny.
 #[cfg_attr(target_arch = "wasm32", derive(Clone, Copy))]
-#[cfg_attr(not(target_arch = "wasm32"), derive(Clone))]
 pub struct PreparedConfig {
     pub(crate) mode: WafMode,
     pub(crate) profile: WafProfile,
@@ -734,6 +743,30 @@ pub struct PreparedConfig {
     pub(crate) arena: PreparedArena,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) arena: Option<Box<PreparedArena>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Clone for PreparedConfig {
+    fn clone(&self) -> Self {
+        let arena = self.arena.as_deref().map(|src| {
+            let mut dst = alloc_empty_arena();
+            // SAFETY: `src` and `dst` are valid, distinct `PreparedArena` allocations.
+            unsafe {
+                core::ptr::copy_nonoverlapping(src as *const PreparedArena, dst.as_mut(), 1);
+            }
+            dst
+        });
+        Self {
+            mode: self.mode,
+            profile: self.profile,
+            body_truncated_action: self.body_truncated_action,
+            anomaly_threshold: self.anomaly_threshold,
+            block_status_code: self.block_status_code,
+            body_inspect_max_bytes: self.body_inspect_max_bytes,
+            block_message: self.block_message,
+            arena,
+        }
+    }
 }
 
 impl PreparedConfig {
@@ -774,8 +807,7 @@ impl PreparedConfig {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.arena
-                .get_or_insert_with(|| Box::new(PreparedArena::EMPTY))
+            self.arena.get_or_insert_with(alloc_empty_arena)
         }
     }
 
@@ -1169,9 +1201,16 @@ pub fn prepare_config(config: WafConfig<'_>) -> Result<PreparedConfig, ConfigErr
                 .strings
                 .push(exclusion.rule_id.as_bytes())
                 .ok_or(ConfigError::PoolExhausted)?;
+            let mut norm_path = [0_u8; 256];
+            let norm_len = normalize_into(
+                exclusion.path_prefix,
+                &mut norm_path,
+                NormalizeOptions::PATH_CANONICAL,
+            )
+            .len;
             let path_span = arena
                 .strings
-                .push(exclusion.path_prefix)
+                .push(norm_path.get(..norm_len).unwrap_or(&[]))
                 .ok_or(ConfigError::PoolExhausted)?;
             let excl_slot = arena
                 .exclusions
@@ -1612,8 +1651,6 @@ struct PreparedViews<'a> {
     host: &'a [u8],
     entry_id: &'a [u8],
     client_ip: &'a [u8],
-    user_agent: &'a [u8],
-    cookie: &'a [u8],
     path_raw: ViewSlice<'a>,
     path_norm: ViewSlice<'a>,
     path_canon: ViewSlice<'a>,
@@ -1846,8 +1883,6 @@ impl<'a> WafEngine<'a> {
         } else {
             extract_header_value(req.headers, b"host").unwrap_or(&[])
         };
-        let user_agent = extract_header_value(req.headers, b"user-agent").unwrap_or(&[]);
-        let cookie = extract_header_value(req.headers, b"cookie").unwrap_or(&[]);
         let method = if req.method.is_empty() {
             b"GET".as_slice()
         } else {
@@ -1859,8 +1894,6 @@ impl<'a> WafEngine<'a> {
             host: effective_host,
             entry_id: req.entry_id,
             client_ip: req.trusted_source.address,
-            user_agent,
-            cookie,
             path_raw: ViewSlice::from_raw(req.path),
             path_norm: ViewSlice::from_normalized(
                 scratch.path_norm.get(..path_norm_res.len).unwrap_or(&[]),
@@ -2017,8 +2050,6 @@ impl<'a> WafEngine<'a> {
         } else {
             extract_header_value(req.headers, b"host").unwrap_or(&[])
         };
-        let user_agent = extract_header_value(req.headers, b"user-agent").unwrap_or(&[]);
-        let cookie = extract_header_value(req.headers, b"cookie").unwrap_or(&[]);
         let method = if req.method.is_empty() {
             b"GET".as_slice()
         } else {
@@ -2030,8 +2061,6 @@ impl<'a> WafEngine<'a> {
             host: effective_host,
             entry_id: req.entry_id,
             client_ip: req.trusted_source.address,
-            user_agent,
-            cookie,
             path_raw: ViewSlice::from_raw(req.path),
             path_norm: ViewSlice::from_normalized(
                 scratch.path_norm.get(..path_norm_res.len).unwrap_or(&[]),
@@ -2102,16 +2131,12 @@ impl<'a> WafEngine<'a> {
         let headers_norm_res = normalize_into(headers, headers_scratch, NormalizeOptions::HEADERS);
 
         let effective_host = extract_header_value(headers, b"host").unwrap_or(&[]);
-        let user_agent = extract_header_value(headers, b"user-agent").unwrap_or(&[]);
-        let cookie = extract_header_value(headers, b"cookie").unwrap_or(&[]);
 
         let views = PreparedViews {
             method: b"GET",
             host: effective_host,
             entry_id: &[],
             client_ip: &[],
-            user_agent,
-            cookie,
             path_raw: ViewSlice::from_raw(path),
             path_norm: ViewSlice::from_normalized(
                 path_scratch.get(..path_norm_res.len).unwrap_or(&[]),
@@ -2188,8 +2213,6 @@ impl<'a> WafEngine<'a> {
                 host: &[],
                 entry_id: &[],
                 client_ip: &[],
-                user_agent: &[],
-                cookie: &[],
                 path_raw: ViewSlice::from_raw(path),
                 path_norm: ViewSlice::from_raw(path),
                 path_canon: ViewSlice::from_normalized(path_canon_slice),
@@ -2490,26 +2513,93 @@ impl<'a> WafEngine<'a> {
             };
         }
 
+        // Handle Header / Cookie / UserAgent across ALL matching header lines
+        // (using normalized headers unless `raw_view` is explicitly requested).
+        if matches!(
+            cond.field,
+            CondField::Header | CondField::Cookie | CondField::UserAgent
+        ) {
+            let target_hname = match cond.field {
+                CondField::Header => arena.strings.get(cond.header_name),
+                CondField::Cookie => b"cookie".as_slice(),
+                CondField::UserAgent => b"user-agent".as_slice(),
+                _ => &[],
+            };
+            let sensitive =
+                cond.field == CondField::Cookie || is_sensitive_header_name(target_hname);
+            let header_block = if cond.raw_view {
+                views.headers_raw.bytes
+            } else {
+                views.headers_norm.bytes
+            };
+            let mut found_any = false;
+            let mut start = 0_usize;
+            while start < header_block.len() {
+                let mut end = start;
+                while end < header_block.len() && header_block.get(end) != Some(&b'\n') {
+                    end += 1;
+                }
+                let mut line = header_block.get(start..end).unwrap_or(&[]);
+                if line.ends_with(b"\r") {
+                    line = line.get(..line.len() - 1).unwrap_or(&[]);
+                }
+                if let Some(colon) = line.iter().position(|&b| b == b':') {
+                    let hname = trim_hws(line.get(..colon).unwrap_or(&[]));
+                    if hname.eq_ignore_ascii_case(target_hname) {
+                        found_any = true;
+                        let val = trim_hws(line.get(colon + 1..).unwrap_or(&[]));
+                        let view = if cond.raw_view {
+                            ViewSlice::from_raw(val)
+                        } else {
+                            ViewSlice::from_normalized(val)
+                        };
+                        if let Some((ms, me)) = eval_condition_op(arena, cond, view) {
+                            let sample = if sensitive {
+                                FixedBytes::from_truncated(b"[REDACTED]")
+                            } else {
+                                sanitize_sample(val, ms, me, false)
+                            };
+                            return Some(sample);
+                        }
+                    }
+                }
+                start = if end < header_block.len() {
+                    end + 1
+                } else {
+                    end
+                };
+            }
+            if !found_any {
+                if let Some((ms, me)) = eval_condition_op(arena, cond, ViewSlice::EMPTY) {
+                    let sample = if sensitive {
+                        FixedBytes::from_truncated(b"[REDACTED]")
+                    } else {
+                        sanitize_sample(&[], ms, me, false)
+                    };
+                    return Some(sample);
+                }
+            }
+            return None;
+        }
+
         // Handle URI (path + '?' + query) using a small stack buffer when needed.
         let mut uri_buf = [0_u8; 4096];
-        let (view, is_header_sensitive) = match cond.field {
+        let view = match cond.field {
             CondField::Path => {
-                let v = if cond.raw_view {
+                if cond.raw_view {
                     views.path_raw
                 } else if cond.op == CondOp::Equals || cond.op == CondOp::Prefix {
                     views.path_canon
                 } else {
                     views.path_norm
-                };
-                (v, false)
+                }
             }
             CondField::Query => {
-                let v = if cond.raw_view {
+                if cond.raw_view {
                     views.query_raw
                 } else {
                     views.query_norm
-                };
-                (v, false)
+                }
             }
             CondField::Uri => {
                 let p = if cond.raw_view {
@@ -2524,122 +2614,39 @@ impl<'a> WafEngine<'a> {
                 };
                 let len = build_uri(p, q, &mut uri_buf);
                 let uri_slice = uri_buf.get(..len).unwrap_or(&[]);
-                let v = if cond.raw_view {
+                if cond.raw_view {
                     ViewSlice::from_raw(uri_slice)
                 } else {
                     ViewSlice::from_normalized(uri_slice)
-                };
-                (v, false)
+                }
             }
             CondField::Headers => {
-                let v = if cond.raw_view {
+                if cond.raw_view {
                     views.headers_raw
                 } else {
                     views.headers_norm
-                };
-                (v, true)
+                }
             }
-            CondField::Header => {
-                let hname = arena.strings.get(cond.header_name);
-                let hval = extract_header_value(views.headers_raw.bytes, hname).unwrap_or(&[]);
-                let sensitive = is_sensitive_header_name(hname);
-                (ViewSlice::from_raw(hval), sensitive)
-            }
-            CondField::Cookie => (ViewSlice::from_raw(views.cookie), true),
-            CondField::UserAgent => (ViewSlice::from_raw(views.user_agent), false),
             CondField::Body => {
-                let v = if cond.raw_view {
+                if cond.raw_view {
                     views.body_raw
                 } else {
                     views.body_norm
-                };
-                (v, false)
+                }
             }
-            CondField::Method => (ViewSlice::from_raw(views.method), false),
-            CondField::Host => (ViewSlice::from_raw(views.host), false),
-            CondField::Ip => (ViewSlice::from_raw(views.client_ip), false),
+            CondField::Method => ViewSlice::from_raw(views.method),
+            CondField::Host => ViewSlice::from_raw(views.host),
+            CondField::Ip => ViewSlice::from_raw(views.client_ip),
+            CondField::Header | CondField::Cookie | CondField::UserAgent => return None,
         };
 
-        let expected = arena.strings.get(cond.value);
-        let range = match cond.op {
-            CondOp::Contains => {
-                let pos = view.find_literal_mask64(expected, cond.num_or_mask64)?;
-                (pos, pos + expected.len())
-            }
-            CondOp::Equals => {
-                if view.bytes.len() == expected.len() && eq_ignore_ascii_lower(view.bytes, expected)
-                {
-                    (0, view.bytes.len())
-                } else {
-                    return None;
-                }
-            }
-            CondOp::Prefix => {
-                if view
-                    .bytes
-                    .get(..expected.len())
-                    .is_some_and(|head| eq_ignore_ascii_lower(head, expected))
-                {
-                    (0, expected.len())
-                } else {
-                    return None;
-                }
-            }
-            CondOp::Suffix => {
-                if view.bytes.len() >= expected.len() {
-                    let start = view.bytes.len() - expected.len();
-                    if view
-                        .bytes
-                        .get(start..)
-                        .is_some_and(|tail| eq_ignore_ascii_lower(tail, expected))
-                    {
-                        (start, view.bytes.len())
-                    } else {
-                        return None;
-                    }
-                } else {
-                    return None;
-                }
-            }
-            CondOp::Glob => {
-                if glob_match(expected, view.bytes) {
-                    (0, core::cmp::min(view.bytes.len(), 160))
-                } else {
-                    return None;
-                }
-            }
-            CondOp::Regex => arena.regexes.find_first(cond.aux_idx, view.bytes)?,
-            CondOp::Gt => {
-                let lhs = parse_numeric_or_len(view.bytes)?;
-                let rhs = cond.num_or_mask64 as i64;
-                if lhs > rhs {
-                    (0, view.bytes.len())
-                } else {
-                    return None;
-                }
-            }
-            CondOp::Lt => {
-                let lhs = parse_numeric_or_len(view.bytes)?;
-                let rhs = cond.num_or_mask64 as i64;
-                if lhs < rhs {
-                    (0, view.bytes.len())
-                } else {
-                    return None;
-                }
-            }
-            CondOp::Cidr => return None,
-        };
-
-        let sample = if is_header_sensitive && cond.field != CondField::Headers {
-            FixedBytes::from_truncated(b"[REDACTED]")
-        } else {
-            sanitize_sample(
-                view.bytes,
-                range.0,
-                range.1,
-                cond.field == CondField::Headers,
-            )
-        };
+        let range = eval_condition_op(arena, cond, view)?;
+        let sample = sanitize_sample(
+            view.bytes,
+            range.0,
+            range.1,
+            cond.field == CondField::Headers,
+        );
         Some(sample)
     }
 
@@ -2989,13 +2996,88 @@ fn handle_truncated_body(policy: &EffectivePolicy<'_>, score: u16) -> Evaluation
     }
 }
 
+fn eval_condition_op(
+    arena: &PreparedArena,
+    cond: &CompiledCondition,
+    view: ViewSlice<'_>,
+) -> Option<(usize, usize)> {
+    let expected = arena.strings.get(cond.value);
+    match cond.op {
+        CondOp::Contains => {
+            let pos = view.find_literal_mask64(expected, cond.num_or_mask64)?;
+            Some((pos, pos + expected.len()))
+        }
+        CondOp::Equals => {
+            if view.bytes.len() == expected.len() && eq_ignore_ascii_lower(view.bytes, expected) {
+                Some((0, view.bytes.len()))
+            } else {
+                None
+            }
+        }
+        CondOp::Prefix => {
+            if view
+                .bytes
+                .get(..expected.len())
+                .is_some_and(|head| eq_ignore_ascii_lower(head, expected))
+            {
+                Some((0, expected.len()))
+            } else {
+                None
+            }
+        }
+        CondOp::Suffix => {
+            if view.bytes.len() >= expected.len() {
+                let start = view.bytes.len() - expected.len();
+                if view
+                    .bytes
+                    .get(start..)
+                    .is_some_and(|tail| eq_ignore_ascii_lower(tail, expected))
+                {
+                    Some((start, view.bytes.len()))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+        CondOp::Glob => {
+            if glob_match(expected, view.bytes) {
+                Some((0, core::cmp::min(view.bytes.len(), 160)))
+            } else {
+                None
+            }
+        }
+        CondOp::Regex => arena.regexes.find_first(cond.aux_idx, view.bytes),
+        CondOp::Gt => {
+            let lhs = parse_numeric_or_len(view.bytes)?;
+            let rhs = cond.num_or_mask64 as i64;
+            if lhs > rhs {
+                Some((0, view.bytes.len()))
+            } else {
+                None
+            }
+        }
+        CondOp::Lt => {
+            let lhs = parse_numeric_or_len(view.bytes)?;
+            let rhs = cond.num_or_mask64 as i64;
+            if lhs < rhs {
+                Some((0, view.bytes.len()))
+            } else {
+                None
+            }
+        }
+        CondOp::Cidr => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn exclusion_matches(
     excl: &CompiledExclusion,
     pool: &StringPool,
     rule_id: &[u8],
     category: Category,
-    raw_path: &[u8],
+    _raw_path: &[u8],
     canon_path: &[u8],
     method_bit_val: u16,
     host: &[u8],
@@ -3023,9 +3105,9 @@ fn exclusion_matches(
         let p = pool.get(excl.path);
         let exact = (excl.flags & EXCL_FLAG_EXACT_PATH) != 0;
         let path_ok = if exact {
-            raw_path == p || canon_path == p
+            canon_path == p
         } else {
-            raw_path.starts_with(p) || canon_path.starts_with(p)
+            canon_path.starts_with(p)
         };
         if !path_ok {
             return false;
@@ -3046,7 +3128,7 @@ fn overlay_exclusion_matches(
     pool: &OverlayStringPool,
     rule_id: &[u8],
     category: Category,
-    raw_path: &[u8],
+    _raw_path: &[u8],
     canon_path: &[u8],
     method_bit_val: u16,
     host: &[u8],
@@ -3074,9 +3156,9 @@ fn overlay_exclusion_matches(
         let p = pool.get(excl.path);
         let exact = (excl.flags & EXCL_FLAG_EXACT_PATH) != 0;
         let path_ok = if exact {
-            raw_path == p || canon_path == p
+            canon_path == p
         } else {
-            raw_path.starts_with(p) || canon_path.starts_with(p)
+            canon_path.starts_with(p)
         };
         if !path_ok {
             return false;
@@ -3248,8 +3330,10 @@ fn is_sensitive_header_name(name: &[u8]) -> bool {
 }
 
 /// Extract a bounded (<= 160B) sanitized snippet around `(match_start..match_end)`.
-/// Strictly redacts sensitive header values (`Authorization`, `Cookie`, etc.) and
-/// sensitive query/body secret fields (`password`, `token`, `secret`, `api_key`).
+///
+/// Expands the pre-redaction scan window to safe token delimiters and strictly redacts
+/// sensitive headers (`Authorization`, `Cookie`, etc.), query/form/JSON secret keys,
+/// `Bearer`/`Basic` tokens, and JWTs BEFORE slicing to the final 160B snippet.
 fn sanitize_sample(
     haystack: &[u8],
     match_start: usize,
@@ -3259,24 +3343,62 @@ fn sanitize_sample(
     if haystack.is_empty() {
         return FixedBytes::EMPTY;
     }
-    let mut redacted_buf = [0_u8; 256];
-    let source = if is_headers_block {
-        let n = extract_sanitized_header_window(haystack, match_start, &mut redacted_buf);
-        redacted_buf.get(..n).unwrap_or(&[])
+    let mut redacted_buf = [0_u8; 512];
+    let (redacted_len, target_offset) = if is_headers_block {
+        extract_sanitized_header_window(haystack, match_start, &mut redacted_buf)
     } else {
-        let win_start = match_start.saturating_sub(32);
-        let win_end = core::cmp::min(
+        // Expand backward up to 160 bytes (starting at least 96 bytes before match_start)
+        // to land on a safe delimiter so secret keys before `match_start` are never split.
+        let base_start = match_start.saturating_sub(96);
+        let floor_start = match_start.saturating_sub(160);
+        let mut scan_start = base_start;
+        while scan_start > floor_start {
+            if let Some(&prev) = haystack.get(scan_start - 1) {
+                if is_window_delimiter(prev) {
+                    break;
+                }
+            }
+            scan_start -= 1;
+        }
+        // Expand forward up to 384 bytes (or 96 bytes past match_end), aligned to a delimiter.
+        let base_end = core::cmp::min(
             haystack.len(),
-            core::cmp::max(match_end + 64, win_start + 160),
+            core::cmp::max(match_end.saturating_add(96), scan_start.saturating_add(256)),
         );
-        let raw_window = haystack.get(win_start..win_end).unwrap_or(&[]);
-        let n = redact_kv_secrets(raw_window, &mut redacted_buf);
-        redacted_buf.get(..n).unwrap_or(&[])
+        let ceil_end = core::cmp::min(haystack.len(), scan_start.saturating_add(448));
+        let mut scan_end = base_end;
+        while scan_end < ceil_end {
+            if let Some(&b) = haystack.get(scan_end) {
+                if is_window_delimiter(b) {
+                    break;
+                }
+            }
+            scan_end += 1;
+        }
+        let raw_window = haystack.get(scan_start..scan_end).unwrap_or(&[]);
+        let rel_match = match_start.saturating_sub(scan_start);
+        redact_secrets(raw_window, rel_match, &mut redacted_buf)
+    };
+
+    let redacted = redacted_buf.get(..redacted_len).unwrap_or(&[]);
+    let final_slice = if redacted.len() <= 160 {
+        redacted
+    } else {
+        let mut start = target_offset.saturating_sub(48);
+        if start + 160 > redacted.len() {
+            start = redacted.len().saturating_sub(160);
+        }
+        // Avoid starting in the middle of a UTF-8 continuation sequence.
+        while start < redacted.len() && redacted.get(start).is_some_and(|&b| (b & 0xC0) == 0x80) {
+            start += 1;
+        }
+        let end = core::cmp::min(redacted.len(), start.saturating_add(160));
+        redacted.get(start..end).unwrap_or(&[])
     };
 
     let mut out = FixedBytes::<160>::EMPTY;
     let mut w = 0_usize;
-    for &b in source {
+    for &b in final_slice {
         let Some(slot) = out.bytes.get_mut(w) else {
             break;
         };
@@ -3290,7 +3412,16 @@ fn sanitize_sample(
     out
 }
 
-fn extract_sanitized_header_window(headers: &[u8], match_offset: usize, out: &mut [u8]) -> usize {
+#[inline]
+fn is_window_delimiter(b: u8) -> bool {
+    matches!(b, b'&' | b';' | b',' | b'{' | b'}' | b'\n' | b'\r')
+}
+
+fn extract_sanitized_header_window(
+    headers: &[u8],
+    match_offset: usize,
+    out: &mut [u8],
+) -> (usize, usize) {
     let clamped = core::cmp::min(match_offset, headers.len());
     let mut line_start = clamped;
     while line_start > 0 && headers.get(line_start - 1) != Some(&b'\n') {
@@ -3320,72 +3451,322 @@ fn extract_sanitized_header_window(headers: &[u8], match_offset: usize, out: &mu
                     w += 1;
                 }
             }
-            return w;
+            return (w, 0);
         }
     }
-    let take = core::cmp::min(line.len(), out.len());
-    if let (Some(dst), Some(src)) = (out.get_mut(..take), line.get(..take)) {
-        copy_slice(dst, src);
-    }
-    take
+    // Non-sensitive header line (e.g. Referer with ?token=SECRET): still run full secret redaction!
+    let rel_match = clamped.saturating_sub(line_start);
+    redact_secrets(line, rel_match, out)
 }
 
-fn redact_kv_secrets(input: &[u8], out: &mut [u8]) -> usize {
-    const SECRET_KEYS: &[&[u8]] = &[
-        b"password=",
-        b"passwd=",
-        b"token=",
-        b"access_token=",
-        b"secret=",
-        b"api_key=",
-        b"apikey=",
-        b"authorization=",
-        b"cookie=",
-    ];
+fn redact_secrets(input: &[u8], track_offset: usize, out: &mut [u8]) -> (usize, usize) {
     let mut r = 0_usize;
     let mut w = 0_usize;
+    let mut tracked = 0_usize;
+    let mut tracked_set = false;
+
     while r < input.len() && w < out.len() {
+        if !tracked_set && r >= track_offset {
+            tracked = w;
+            tracked_set = true;
+        }
         let rem = input.get(r..).unwrap_or(&[]);
-        let mut matched_key: Option<usize> = None;
-        for &key in SECRET_KEYS {
-            if rem
-                .get(..key.len())
-                .is_some_and(|head| eq_ignore_ascii_lower(head, key))
-            {
-                matched_key = Some(key.len());
-                break;
-            }
-        }
-        if let Some(klen) = matched_key {
-            let copy = core::cmp::min(klen, out.len().saturating_sub(w));
-            if let (Some(dst), Some(src)) = (out.get_mut(w..w + copy), rem.get(..copy)) {
-                copy_slice(dst, src);
-                w += copy;
-            }
-            r += klen;
-            for &b in b"[REDACTED]" {
-                if let Some(slot) = out.get_mut(w) {
-                    *slot = b;
-                    w += 1;
+
+        // 1. Auth scheme tokens: `Bearer <tok>` / `Basic <tok>` (space, `+`, `:`, `=`, `%20`).
+        if at_token_boundary(input, r) {
+            if let Some(prefix_len) = match_auth_scheme_prefix(rem) {
+                w = push_bytes_bounded(out, w, rem.get(..prefix_len).unwrap_or(&[]));
+                r += prefix_len;
+                w = push_bytes_bounded(out, w, b"[REDACTED]");
+                while r < input.len() && !is_unquoted_value_end(input.get(r).copied().unwrap_or(0))
+                {
+                    r += 1;
                 }
+                continue;
             }
-            while r < input.len()
-                && !matches!(
-                    input.get(r),
-                    Some(&b'&' | &b';' | &b' ' | &b'\n' | &b'\r' | &b'"')
-                )
-            {
-                r += 1;
-            }
-            continue;
         }
+
+        // 2. Full or truncated JWT (`eyJ... . ...` or `eyj... . ...` in normalized view).
+        if at_token_boundary(input, r) {
+            if let Some(jwt_len) = match_jwt_span(rem) {
+                w = push_bytes_bounded(out, w, b"[REDACTED]");
+                r += jwt_len;
+                continue;
+            }
+        }
+
+        // 3. Key-value / JSON secret fields (`key=val`, `"key": "val"`, `api.key=val`, `connect.sid=val`).
+        if at_key_boundary(input, r) {
+            if let Some(sep_end) = match_secret_key_prefix(rem) {
+                w = push_bytes_bounded(out, w, rem.get(..sep_end).unwrap_or(&[]));
+                r += sep_end;
+                // Skip optional whitespace after `:` or `=`.
+                while r < input.len() && matches!(input.get(r), Some(&b' ' | &b'\t')) {
+                    w = push_bytes_bounded(out, w, input.get(r..r + 1).unwrap_or(&[]));
+                    r += 1;
+                }
+                match input.get(r).copied() {
+                    Some(quote @ (b'"' | b'\'')) => {
+                        w = push_bytes_bounded(out, w, &[quote]);
+                        r += 1;
+                        w = push_bytes_bounded(out, w, b"[REDACTED]");
+                        // Skip quoted value honoring backslash escapes; handles truncated quotes safely.
+                        while r < input.len() {
+                            let c = input.get(r).copied().unwrap_or(0);
+                            if c == b'\\' {
+                                r = core::cmp::min(input.len(), r + 2);
+                                continue;
+                            }
+                            if c == quote {
+                                w = push_bytes_bounded(out, w, &[quote]);
+                                r += 1;
+                                break;
+                            }
+                            r += 1;
+                        }
+                    }
+                    _ => {
+                        w = push_bytes_bounded(out, w, b"[REDACTED]");
+                        while r < input.len()
+                            && !is_unquoted_value_end(input.get(r).copied().unwrap_or(0))
+                        {
+                            r += 1;
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+
         if let (Some(dst), Some(&src)) = (out.get_mut(w), input.get(r)) {
             *dst = src;
             w += 1;
         }
         r += 1;
     }
+
+    if !tracked_set {
+        tracked = w;
+    }
+    (w, tracked)
+}
+
+#[inline]
+fn push_bytes_bounded(out: &mut [u8], mut w: usize, src: &[u8]) -> usize {
+    for &b in src {
+        let Some(slot) = out.get_mut(w) else {
+            break;
+        };
+        *slot = b;
+        w += 1;
+    }
     w
+}
+
+#[inline]
+fn at_token_boundary(input: &[u8], pos: usize) -> bool {
+    if pos == 0 {
+        return true;
+    }
+    match input.get(pos - 1).copied() {
+        Some(b) => !(b.is_ascii_alphanumeric() || b == b'_'),
+        None => true,
+    }
+}
+
+#[inline]
+fn at_key_boundary(input: &[u8], pos: usize) -> bool {
+    if pos == 0 {
+        return true;
+    }
+    match input.get(pos - 1).copied() {
+        Some(b) => matches!(
+            b,
+            b'&' | b';'
+                | b','
+                | b'{'
+                | b'['
+                | b'('
+                | b'?'
+                | b' '
+                | b'\t'
+                | b'\n'
+                | b'\r'
+                | b'"'
+                | b'\''
+        ),
+        None => true,
+    }
+}
+
+#[inline]
+fn is_unquoted_value_end(b: u8) -> bool {
+    matches!(
+        b,
+        b'&' | b';' | b',' | b'}' | b']' | b')' | b'"' | b'\'' | b' ' | b'\t' | b'\n' | b'\r'
+    )
+}
+
+fn match_auth_scheme_prefix(rem: &[u8]) -> Option<usize> {
+    let scheme_len = if rem
+        .get(..6)
+        .is_some_and(|h| h.eq_ignore_ascii_case(b"bearer"))
+    {
+        6
+    } else if rem
+        .get(..5)
+        .is_some_and(|h| h.eq_ignore_ascii_case(b"basic"))
+    {
+        5
+    } else {
+        return None;
+    };
+    let after = rem.get(scheme_len..)?;
+    if after
+        .get(..3)
+        .is_some_and(|h| h.eq_ignore_ascii_case(b"%20") || h.eq_ignore_ascii_case(b"%09"))
+    {
+        let mut end = scheme_len + 3;
+        while rem
+            .get(end..end + 3)
+            .is_some_and(|h| h.eq_ignore_ascii_case(b"%20"))
+        {
+            end += 3;
+        }
+        if rem.get(end).is_some_and(|&b| !is_unquoted_value_end(b)) {
+            return Some(end);
+        }
+        return None;
+    }
+    match after.first().copied() {
+        Some(b' ' | b'+' | b':' | b'=' | b'\t') => {
+            let mut end = scheme_len + 1;
+            while matches!(rem.get(end), Some(&b' ' | &b'\t')) {
+                end += 1;
+            }
+            if rem.get(end).is_some_and(|&b| !is_unquoted_value_end(b)) {
+                Some(end)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn match_jwt_span(rem: &[u8]) -> Option<usize> {
+    if !rem.get(..3).is_some_and(|h| h.eq_ignore_ascii_case(b"eyj")) {
+        return None;
+    }
+    let mut i = 3_usize;
+    let mut dots = 0_usize;
+    while let Some(&b) = rem.get(i) {
+        if b == b'.' {
+            dots += 1;
+            i += 1;
+        } else if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if dots >= 1 && i >= 12 { Some(i) } else { None }
+}
+
+fn match_secret_key_prefix(rem: &[u8]) -> Option<usize> {
+    // Allow optional leading quote (`"password":...` when boundary was before quote).
+    let mut pos = 0_usize;
+    let open_quote = match rem.first().copied() {
+        Some(q @ (b'"' | b'\'')) => {
+            pos = 1;
+            Some(q)
+        }
+        _ => None,
+    };
+    let key_start = pos;
+    let mut key_end = pos;
+    while key_end < rem.len() && (key_end - key_start) < 48 {
+        let b = rem.get(key_end).copied().unwrap_or(0);
+        if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.' {
+            key_end += 1;
+        } else {
+            break;
+        }
+    }
+    if key_end == key_start {
+        return None;
+    }
+    let key_bytes = rem.get(key_start..key_end)?;
+    if !is_secret_key_name(key_bytes) {
+        return None;
+    }
+    pos = key_end;
+    if let Some(q) = open_quote {
+        if rem.get(pos) != Some(&q) {
+            return None;
+        }
+        pos += 1;
+    } else if matches!(rem.get(pos), Some(&b'"' | &b'\'')) {
+        // Opening quote was already emitted right before `rem` (`"password":...`).
+        pos += 1;
+    }
+    while matches!(rem.get(pos), Some(&b' ' | &b'\t')) {
+        pos += 1;
+    }
+    match rem.get(pos) {
+        Some(&b'=' | &b':') => Some(pos + 1),
+        _ => None,
+    }
+}
+
+fn is_secret_key_name(key: &[u8]) -> bool {
+    let mut saw_key_word = false;
+    let mut saw_key_qualifier = false;
+    let mut start = 0_usize;
+    while start < key.len() {
+        let mut end = start;
+        while end < key.len() && !matches!(key.get(end), Some(&b'_' | &b'-' | &b'.')) {
+            end += 1;
+        }
+        let seg = key.get(start..end).unwrap_or(&[]);
+        if !seg.is_empty() {
+            if seg.eq_ignore_ascii_case(b"password")
+                || seg.eq_ignore_ascii_case(b"passwd")
+                || seg.eq_ignore_ascii_case(b"pwd")
+                || seg.eq_ignore_ascii_case(b"passphrase")
+                || seg.eq_ignore_ascii_case(b"secret")
+                || seg.eq_ignore_ascii_case(b"token")
+                || seg.eq_ignore_ascii_case(b"apikey")
+                || seg.eq_ignore_ascii_case(b"authorization")
+                || seg.eq_ignore_ascii_case(b"cookie")
+                || seg.eq_ignore_ascii_case(b"sid")
+                || seg.eq_ignore_ascii_case(b"session")
+                || seg.eq_ignore_ascii_case(b"sessionid")
+                || seg.eq_ignore_ascii_case(b"jwt")
+                || seg.eq_ignore_ascii_case(b"bearer")
+                || seg.eq_ignore_ascii_case(b"credential")
+                || seg.eq_ignore_ascii_case(b"credentials")
+                || seg.eq_ignore_ascii_case(b"csrf")
+                || seg.eq_ignore_ascii_case(b"xsrf")
+            {
+                return true;
+            }
+            if seg.eq_ignore_ascii_case(b"key") {
+                saw_key_word = true;
+            }
+            if seg.eq_ignore_ascii_case(b"api")
+                || seg.eq_ignore_ascii_case(b"auth")
+                || seg.eq_ignore_ascii_case(b"access")
+                || seg.eq_ignore_ascii_case(b"private")
+                || seg.eq_ignore_ascii_case(b"signing")
+                || seg.eq_ignore_ascii_case(b"client")
+            {
+                saw_key_qualifier = true;
+            }
+        }
+        start = if end < key.len() { end + 1 } else { end };
+    }
+    saw_key_word && saw_key_qualifier
 }
 
 fn parse_numeric_or_len(bytes: &[u8]) -> Option<i64> {

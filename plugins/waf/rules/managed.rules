@@ -14,11 +14,11 @@
 #   lit (ASCII-lowercased substring), tokens (ordered &&-separated substrings), regex (linear-time Thompson NFA)
 #
 # === LFI & Path Traversal (lfi) ===
-managed-path-traversal	lfi	8	relaxed	path,query	both	lit	../	路径穿越序列	Path Traversal Dot-Dot Slash	检测路径或查询参数中的 ../ 目录穿越序列	Detects ../ directory traversal sequences in path or query
-managed-path-backslash	lfi	8	relaxed	path,query	raw	lit	..\	反斜杠路径穿越	Backslash Path Traversal	检测 Windows 风格的 ..\ 目录穿越序列	Detects Windows-style ..\ directory traversal sequences
-managed-path-encoded-slash	lfi	8	relaxed	path,query	raw	lit	..%2f	编码斜杠路径穿越	Encoded Slash Traversal	检测经 URL 编码的 ..%2f 路径穿越载荷	Detects URL-encoded ..%2f traversal payloads
-managed-path-encoded-bslash	lfi	8	relaxed	path,query	raw	lit	..%5c	编码反斜杠路径穿越	Encoded Backslash Traversal	检测经 URL 编码的 ..%5c 路径穿越载荷	Detects URL-encoded ..%5c traversal payloads
-managed-path-encoded-dotdot	lfi	8	relaxed	path,query	raw	lit	%2e%2e	编码点段路径穿越	Encoded Dot-Dot Traversal	检测经 URL 编码的 %2e%2e 路径穿越载荷	Detects URL-encoded %2e%2e directory traversal payloads
+managed-path-traversal	lfi	8	relaxed	path	both	lit	../	路径穿越序列	Path Traversal Dot-Dot Slash	检测路径中的 ../ 目录穿越序列	Detects ../ directory traversal sequences in request path
+managed-path-backslash	lfi	8	relaxed	path	raw	lit	..\	反斜杠路径穿越	Backslash Path Traversal	检测 Windows 风格的 ..\ 目录穿越序列	Detects Windows-style ..\ directory traversal sequences in path
+managed-path-encoded-slash	lfi	8	relaxed	path	raw	lit	..%2f	编码斜杠路径穿越	Encoded Slash Traversal	检测经 URL 编码的 ..%2f 路径穿越载荷	Detects URL-encoded ..%2f traversal payloads in path
+managed-path-encoded-bslash	lfi	8	relaxed	path	raw	lit	..%5c	编码反斜杠路径穿越	Encoded Backslash Traversal	检测经 URL 编码的 ..%5c 路径穿越载荷	Detects URL-encoded ..%5c traversal payloads in path
+managed-path-encoded-dotdot	lfi	8	relaxed	path	raw	lit	%2e%2e	编码点段路径穿越	Encoded Dot-Dot Traversal	检测经 URL 编码的 %2e%2e 路径穿越载荷	Detects URL-encoded %2e%2e directory traversal payloads in path
 managed-path-etc-passwd	lfi	8	relaxed	path,query,body	both	lit	/etc/passwd	访问 Linux 口令文件	Linux /etc/passwd Access	检测尝试读取系统 /etc/passwd 文件的请求	Detects attempts to read /etc/passwd
 managed-path-windows	lfi	8	relaxed	path,query,body	raw	lit	c:\windows	访问 Windows 系统目录	Windows System Directory Access	检测尝试访问 c:\windows 系统路径的请求	Detects attempts to access c:\windows paths
 managed-path-proc-self	lfi	8	relaxed	path,query,body	both	lit	/proc/self	访问进程敏感信息	Linux /proc/self Access	检测尝试读取 /proc/self 进程环境或内存信息的请求	Detects attempts to inspect /proc/self process files
@@ -52,7 +52,7 @@ managed-sqli-extractvalue	sqli	5	balanced	query,body	norm	lit	extractvalue(	MySQ
 managed-sqli-updatexml	sqli	5	balanced	query,body	norm	lit	updatexml(	MySQL 报错注入 updatexml	MySQL updatexml() SQLi	检测利用 updatexml() 触发报错回显数据的 SQL 注入	Detects error-based SQLi using updatexml()
 managed-sqli-tautology-regex	sqli	5	balanced	query,body	norm	regex	(?i)(?:'|")\s*(?:or|and)\s+[0-9a-z_]+\s*=\s*[0-9a-z_]+	SQL 恒等表达式注入	SQLi Boolean Tautology	检测单双引号后紧跟 OR/AND 恒等比较的布尔注入	Detects quote-escaped OR/AND equality tautology SQLi
 managed-sqli-stacked-drop	sqli	8	relaxed	query,body	norm	regex	(?i);\s*(?:drop|truncate|alter)\s+(?:table|database)	SQL 堆叠删表注入	SQLi Stacked Destructive Query	检测利用分号堆叠 DROP/TRUNCATE/ALTER 的破坏性注入	Detects stacked destructive DROP/TRUNCATE/ALTER SQL queries
-managed-sqli-comment-probe	sqli	3	balanced	query,body	norm	regex	(?i)(?:'|"|\))\s*(?:--|#|;)	SQL 注释截断探测	SQLi Comment Truncation Probe	检测引号或括号后的 SQL 注释符截断特征（异常评分）	Detects SQL comment truncation probes after quote or paren
+managed-sqli-comment-probe	sqli	3	balanced	query,body	norm	regex	(?i)'\s*(?:--(?:\s|$)|#(?:\s|$)|;\s*(?:select|union|insert|update|delete|drop|exec|declare|waitfor)\b)	SQL 注释截断探测	SQLi Comment Truncation Probe	检测单引号后的 SQL 注释符截断或堆叠语句特征（异常评分）	Detects single-quote SQL comment truncation or stacked query probes
 managed-sqli-select-from	sqli	3	balanced	query,body	norm	regex	(?i)\bselect\s+[a-z0-9_\*,\(\) ]+\s+from\b	SQL SELECT FROM 语句特征	SQLi SELECT ... FROM Pattern	检测参数或正文中嵌入的 SELECT ... FROM 语句特征（异常评分）	Detects embedded SELECT ... FROM SQL clause patterns
 managed-sqli-hex-char	sqli	2	strict	query,body	norm	regex	(?i)\b(?:char|concat|group_concat)\s*\(	SQL 字符拼接函数特征	SQLi Function Concatenation Heuristic	严格模式下检测 char()/concat()/group_concat() 等混淆函数	Detects char()/concat()/group_concat() obfuscation functions in strict mode
 #
