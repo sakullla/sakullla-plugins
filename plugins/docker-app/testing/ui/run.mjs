@@ -18,6 +18,7 @@ import { runHost } from "./host.mjs";
 import { runCompanion } from "./companion.mjs";
 import { createResourcesState, handleResourcesRequest } from "./fixtures/resources.mjs";
 import { createOperationsState, handleOperationsRequest, projectBackupCenter } from "./fixtures/operations.mjs";
+import { createV050State, handleV050Request } from "./fixtures/v050.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../../../..");
@@ -99,8 +100,8 @@ class Page {
     await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...point });
   }
   async key(key, {shift = false, ctrl = false, meta = false} = {}) {
-    const code = key === " " ? "Space" : key === "s" || key === "S" ? "KeyS" : key;
-    const keyCode = {Escape:27,Enter:13,Tab:9,ArrowDown:40,ArrowUp:38," ":32,s:83,S:83}[key] || 0;
+    const code = key === " " ? "Space" : /^[a-zA-Z]$/.test(key) ? `Key${key.toUpperCase()}` : key;
+    const keyCode = {Escape:27,Enter:13,Tab:9,ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40," ":32,s:83,S:83,f:70,F:70}[key] || 0;
     const modifiers = (ctrl ? 2 : 0) | (meta ? 4 : 0) | (shift ? 8 : 0);
     await this.send("Input.dispatchKeyEvent", {type:"keyDown",key,code,windowsVirtualKeyCode:keyCode,modifiers});
     await this.send("Input.dispatchKeyEvent", {type:"keyUp",key,code,windowsVirtualKeyCode:keyCode,modifiers});
@@ -132,7 +133,8 @@ if (suite === "host") {
 const requests = [];
 const operationsState = createOperationsState();
 const resourcesState = createResourcesState();
-const composeState = { previewError: "", saveError: "", listError: false, risk: false, riskItems: null, yamlError: null, portConflicts: null, previewCount: 0, saveCount: 0, lastSave: null, file: "original\n", fileError: false, fileListError: false };
+const v050State = createV050State();
+const composeState = { previewError: "", saveError: "", listError: false, risk: false, riskItems: null, yamlError: null, portConflicts: null, previewCount: 0, saveCount: 0, lastSave: null, file: "original\n", fileError: false, fileListError: false, httpRuleError: "", httpRuleCalls: [] };
 const gates = new Map();
 // The workspace suite uses this to prove a failed refresh keeps the rows that
 // were already on screen instead of clearing the list.
@@ -154,8 +156,10 @@ const server = createServer(async (request, response) => {
       const id = record.agent;
       return id === "denied" ? json({ error: "无权访问" }, 403) : json({ engine: engineFor(id) });
     }
+    const currentApps = suite === "operations" ? operationsState.apps : suite === "resources" ? resourcesState.apps : apps;
+    if (await handleV050Request({url, request, json, state: v050State, apps: currentApps, record})) return;
     if (suite === "resources" && await handleResourcesRequest({url, request, response, json, state:resourcesState, record})) return;
-    if (suite === "operations" && await handleOperationsRequest({url, request, json, state:operationsState, record})) return;
+    if (suite === "operations" && await handleOperationsRequest({url, request, json, state:operationsState, record, v050: v050State})) return;
     if (suite === "experience" && url.pathname === "/api/backup/center" && request.method === "GET") {
       return json({ backup_center: projectBackupCenter(operationsState) });
     }
@@ -197,6 +201,14 @@ const server = createServer(async (request, response) => {
         });
         apps = [...apps.filter((item) => item.id !== body.id), app];
         return json({apps:[appSummary(app)], deploy:{app_id:app.id, phase:"succeeded", message:"部署完成。", logs:"Compose 已应用。\n"}});
+      }
+      if (url.pathname.endsWith("/http-rule")) {
+        const appID = decodeURIComponent(url.pathname.split("/")[3] || "");
+        composeState.httpRuleCalls.push({ id: appID, body });
+        if (composeState.httpRuleError) return json({ error: composeState.httpRuleError }, 500);
+        const app = apps.find((item) => item.id === appID);
+        if (app) app.rules = [...(app.rules || []), { ref: `rule-${composeState.httpRuleCalls.length}`, domain: body.domain, port: body.port, enabled: true }];
+        return json({ accepted: true, apps: apps.map(appSummary) });
       }
       if (url.pathname.endsWith("/files")) {
         record.action = body.action;
@@ -1207,14 +1219,115 @@ try {
       apps = original;
     }
   });
+
+  await test("4-section primary navigation supports mouse click and ArrowLeft/ArrowRight roving tabindex", async () => {
+    await navigate("?agent_id=node-a");
+    await page.waitVisible("#primary-nav");
+    const initTabs = await page.evaluate(`Array.from(document.querySelectorAll('#primary-nav [data-primary-nav]')).map((b) => ({
+      nav: b.dataset.primaryNav, selected: b.getAttribute('aria-selected'), tabIndex: b.tabIndex,
+    }))`);
+    assert.deepEqual(initTabs, [
+      { nav: "apps", selected: "true", tabIndex: 0 },
+      { nav: "resources", selected: "false", tabIndex: -1 },
+      { nav: "automation", selected: "false", tabIndex: -1 },
+      { nav: "activity", selected: "false", tabIndex: -1 },
+    ]);
+    await page.click("#nav-tab-resources");
+    await page.waitVisible("#section-resources");
+    assert.equal(await page.visible("#app-workspace"), false);
+    await page.click("#nav-tab-automation");
+    await page.waitVisible("#backup-center-view");
+    await page.click("#nav-tab-activity");
+    await page.waitVisible("#section-activity");
+    await page.click("#nav-tab-apps");
+    await page.waitVisible("#app-workspace");
+    // Keyboard roving tabindex with ArrowRight / ArrowLeft on #primary-nav (auto-activating via data-ui-tabs).
+    await page.evaluate(`document.querySelector('#nav-tab-apps').focus()`);
+    await page.key("ArrowRight");
+    await page.waitVisible("#section-resources");
+    assert.equal(await page.evaluate(`document.activeElement?.id`), "nav-tab-resources", "ArrowRight moves roving focus and activates resources tab");
+    assert.equal(await page.evaluate(`document.querySelector('#nav-tab-resources').tabIndex`), 0);
+    assert.equal(await page.evaluate(`document.querySelector('#nav-tab-apps').tabIndex`), -1);
+    await page.key("ArrowLeft");
+    await page.waitVisible("#app-workspace");
+    assert.equal(await page.evaluate(`document.activeElement?.id`), "nav-tab-apps", "ArrowLeft moves focus back to apps tab");
+    await page.key("ArrowLeft");
+    await page.waitVisible("#section-activity");
+    assert.equal(await page.evaluate(`document.activeElement?.id`), "nav-tab-activity", "ArrowLeft wraps around to activity tab");
+    await page.click("#nav-tab-apps");
+    await page.waitVisible("#app-workspace");
+  });
+
+  await test("dual card/table views, inline CPU/Mem micro-bars, app meta edit, group filter and multi-sort work end-to-end", async () => {
+    const original = apps;
+    v050State.reset();
+    apps = [
+      makeApp("alpha", "node-a", {
+        meta: { app_id: "alpha", display_name: "Alpha Gateway", group: "web", tags: ["edge", "public"], note: "Main ingress", pinned: false },
+      }),
+      makeApp("beta", "node-a", {
+        meta: { app_id: "beta", display_name: "Beta Worker", group: "data", tags: ["queue"], note: "Background worker", pinned: false },
+      }),
+    ];
+    try {
+      await navigate("?agent_id=node-a");
+      await page.waitVisible('[data-id="alpha"] .micro-stat');
+      // Verify CPU/Mem micro-bars render on cards.
+      const cardStats = await page.evaluate(`document.querySelector('[data-id="alpha"] [data-app-stats]')?.textContent || ''`);
+      assert.match(cardStats, /CPU.*MEM/, `card renders CPU and MEM micro-bars: ${cardStats}`);
+
+      // Switch to compact table view and verify rows + persistence.
+      await page.click('#view-mode-switch [data-view-mode="table"]');
+      await page.waitVisible("#app-table-body tr");
+      assert.equal(await page.visible("#app-list"), false, "card wall hides in table view");
+      assert.equal(await page.evaluate(`document.querySelectorAll('#app-table-body tr').length`), 2);
+      assert.equal(await page.evaluate(`localStorage.getItem('nre.docker-app.view_mode')`), "table");
+
+      // Group filter narrows table rows cleanly.
+      await page.evaluate(`(() => { const s = document.querySelector('#app-group-filter'); s.value = 'web'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      assert.equal(await page.evaluate(`document.querySelectorAll('#app-table-body tr:not([hidden])').length`), 1);
+      await page.evaluate(`(() => { const s = document.querySelector('#app-group-filter'); s.value = 'all'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      assert.equal(await page.evaluate(`document.querySelectorAll('#app-table-body tr:not([hidden])').length`), 2);
+
+      // Sort by CPU descending places higher-CPU beta before alpha.
+      await page.evaluate(`(() => { const s = document.querySelector('#app-sort'); s.value = 'cpu'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      const sortedRows = await page.evaluate(`Array.from(document.querySelectorAll('#app-table-body tr')).map((r) => r.dataset.appRow)`);
+      assert.deepEqual(sortedRows, ["beta", "alpha"], `CPU sort orders highest CPU first: ${JSON.stringify(sortedRows)}`);
+
+      // Switch back to card view and edit App Meta from detail overview.
+      await page.click('#view-mode-switch [data-view-mode="cards"]');
+      await page.waitVisible('#app-list [data-id="alpha"]');
+      await page.click('[data-id="alpha"] [data-action="detail"]');
+      await page.waitVisible("#overview-edit-meta");
+      await page.click("#overview-edit-meta");
+      await page.waitVisible("#app-meta-dialog");
+      await page.evaluate(`(() => {
+        const set = (sel, v) => { const el = document.querySelector(sel); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+        set('#app-meta-display-name', 'Alpha Edge');
+        set('#app-meta-group', 'infra');
+        set('#app-meta-tags', 'core, tls');
+        set('#app-meta-note', 'Updated note');
+        document.querySelector('#app-meta-pinned').checked = true;
+      })()`);
+      await page.click("#app-meta-submit");
+      await eventually(async () => !(await page.visible("#app-meta-dialog")), "app meta dialog closed");
+      assert.ok(v050State.calls.some((c) => c.action === "meta" && c.id === "alpha" && c.body.group === "infra" && c.body.pinned === true));
+      assert.match(await page.evaluate(`document.querySelector('.overview-meta-card')?.textContent || ''`), /Alpha Edge.*已置顶.*分组：infra.*#core/);
+      await page.click("#detail-back");
+      await page.waitVisible("#app-list");
+    } finally {
+      await page.evaluate(`localStorage.removeItem('nre.docker-app.view_mode')`);
+      apps = original;
+    }
+  });
   } else if (suite === "compose") {
-    await runCompose({page, test, navigate, hold, requests, state:composeState, capture, eventually, outputDir:resolve(repo,"dist/docker-app-ui-validation/compose")});
+    await runCompose({page, test, navigate, hold, requests, state:composeState, v050:v050State, capture, eventually, outputDir:resolve(repo,"dist/docker-app-ui-validation/compose")});
   } else if (suite === "operations") {
-    await runOperations({page, test, navigate, hold, requests, state:operationsState, capture, eventually});
+    await runOperations({page, test, navigate, hold, requests, state:operationsState, v050:v050State, capture, eventually});
   } else if (suite === "resources") {
-    await runResources({page, test, navigate, hold, requests, state:resourcesState, capture, eventually, outputDir:resolve(repo,"dist/docker-app-ui-validation/resources")});
+    await runResources({page, test, navigate, hold, requests, state:resourcesState, v050:v050State, capture, eventually, outputDir:resolve(repo,"dist/docker-app-ui-validation/resources")});
   } else {
-    await runExperience({page,test,navigate,capture,eventually,origin});
+    await runExperience({page,test,navigate,capture,eventually,origin,v050:v050State});
   }
   assert.deepEqual(page.errors, [], "no uncaught page exceptions");
   evidence.status = "passed";

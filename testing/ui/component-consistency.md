@@ -5,7 +5,7 @@
 
 - 主题：light；视口：1440×900；场景：各页主流程及必要子视图（如 mirrors、limits、login、routing、files）；空状态优先使用页面自带的空数据场景。
 - 夹具中隐藏的空数据容器（docker-app #app-empty、shadowsocks-server #app-empty、waf #event-empty）在测量时临时解除自身与祖先的 hidden，测量后立即恢复；元素列标注该测量方式。
-- 结果：52 个存在的组件中 52 个通过，0 个未消除。
+- 结果：53 个存在的组件中 53 个通过，0 个未消除。
 
 ## 检查口径
 
@@ -38,7 +38,7 @@
 | cloudflare-dns | empty | 空状态 | div#mapping-empty.ui-empty | 是 | 是 | 已消除 |
 | docker-app | apps | 主按钮 | button#deploy-toggle.ui-btn.topbar__deploy | 是 | 是 | 已消除（布局类：topbar__deploy） |
 | docker-app | apps | 输入 | input#app-search.ui-input | 是 | 是 | 已消除（大尺寸变体（--ui-control-height-lg、--ui-text-base）） |
-| docker-app | apps | 表格 | — | — | — | 不适用（页面主流程没有表格） |
+| docker-app | apps | 表格 | table#app-table.ui-table.app-table（隐藏） | 是 | 是 | 已消除（布局类：app-table） |
 | docker-app | apps | 徽章 | p.app-card-status.ui-badge | 是 | 是 | 已消除（布局类：app-card-status） |
 | docker-app | files | 对话框 | dialog#files-mkdir-dialog.ui-dialog.files-dialog | 是 | 是 | 已消除（布局类：files-dialog） |
 | docker-app | apps | 空状态 | div#app-empty.ui-empty.app-empty（测量时临时解除 hidden） | 是 | 是 | 已消除（布局类：app-empty） |
@@ -89,7 +89,7 @@
 
 - 主按钮：10/10 页存在；类名与 token 检查全部通过；kit 变体：ui-btn--block、ui-btn--lg；页面布局类：doh-copy、ip-rule-submit、topbar__deploy。
 - 输入：9/10 页存在；类名与 token 检查全部通过；token 变体：大尺寸变体（--ui-control-height-lg、--ui-text-base）；不适用：doh。
-- 表格：6/10 页存在；类名与 token 检查全部通过；页面布局类：ip-rule-table、listing、routing-table、routing-table--rules、waf-events-table；不适用：accelerator-sources、docker-app、doh、reverse-l4。
+- 表格：7/10 页存在；类名与 token 检查全部通过；页面布局类：app-table、ip-rule-table、listing、routing-table、routing-table--rules、waf-events-table；不适用：accelerator-sources、doh、reverse-l4。
 - 徽章：10/10 页存在；类名与 token 检查全部通过；kit 变体：ui-badge--info、ui-badge--plain、ui-badge--success、ui-badge--warning；页面布局类：app-card-status、tab-badge。
 - 对话框：8/10 页存在；类名与 token 检查全部通过；kit 变体：ui-dialog--drawer；页面布局类：files-dialog；不适用：accelerator-sources、doh。
 - 空状态：9/10 页存在；类名与 token 检查全部通过；页面布局类：app-empty、ip-province-empty、rl-table-gap；不适用：doh。

@@ -143,6 +143,7 @@ export const createOperationsState = () => {
       backupSettingsError:"",
       backupTestError:"",
       backupSyncError:"",
+      asyncBackups:false,
     });
   }};
   state.reset();
@@ -231,7 +232,7 @@ const decorateApp = (state, app) => {
   };
 };
 
-export async function handleOperationsRequest({url,request,json,state,record}) {
+export async function handleOperationsRequest({url,request,json,state,record,v050}) {
   if (url.pathname === "/api/apps" && request.method === "GET") {
     const agentID = url.searchParams.get("agent_id");
     const list = agentID ? state.apps.filter((app) => app.agent_id === agentID) : state.apps;
@@ -380,6 +381,22 @@ export async function handleOperationsRequest({url,request,json,state,record}) {
       size_bytes: 2097152,
       note: String(body.note || "").trim(),
     });
+    if (state.asyncBackups && v050) {
+      const task = v050.createTask({
+        kind: "backup.run",
+        source: "manual",
+        app_id: app.id,
+        agent_id: app.agent_id,
+        summary: `Backup ${app.id}`,
+        stage: "archiving",
+        progress: 35,
+        onComplete: () => {
+          state.backups = sortNewestFirst([created, ...state.backups]);
+        },
+      });
+      json({ accepted: true, task }, 202);
+      return true;
+    }
     state.backups = sortNewestFirst([created, ...state.backups]);
     const center = projectBackupCenter(state);
     const projected = center.records.find((item) => item.id === recID) || created;
@@ -404,6 +421,22 @@ export async function handleOperationsRequest({url,request,json,state,record}) {
           status: "运行中",
           backup_scope: { compose: true, relative_binds: [], named_volumes: [], skipped_host_binds: [] },
         });
+    if (state.asyncBackups && v050) {
+      const task = v050.createTask({
+        kind: "backup.restore",
+        source: "manual",
+        app_id: restoredApp.id,
+        agent_id: targetAgent,
+        summary: `Restore ${restoredApp.id}`,
+        stage: "restoring",
+        progress: 40,
+        onComplete: () => {
+          state.apps = [...state.apps.filter((item) => item.id !== restoredApp.id), restoredApp];
+        },
+      });
+      json({ accepted: true, task }, 202);
+      return true;
+    }
     state.apps = [...state.apps.filter((item) => item.id !== restoredApp.id), restoredApp];
     const center = projectBackupCenter(state);
     json({
