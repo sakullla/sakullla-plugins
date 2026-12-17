@@ -56,58 +56,13 @@
       "type": "object",
       "hostInjected": true,
       "description": "由专用管理页写入，不作为通用配置表单。",
-      "additionalProperties": {
-        "oneOf": [
-          {
-            "type": "string",
-            "enum": ["deny", "enabled", "observe", "off", "disabled"]
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "mode": {
-                "type": "string",
-                "enum": ["deny", "enabled", "observe", "off", "disabled"]
-              },
-              "enabled": {
-                "type": "boolean"
-              }
-            }
-          }
-        ]
-      }
+      "additionalProperties": true
     },
     "rule_overrides": {
       "type": "object",
       "hostInjected": true,
       "description": "由专用管理页写入，不作为通用配置表单。",
-      "additionalProperties": {
-        "oneOf": [
-          {
-            "type": "string",
-            "enum": ["deny", "enabled", "observe", "off", "disabled"]
-          },
-          {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "mode": {
-                "type": "string",
-                "enum": ["deny", "enabled", "observe", "off", "disabled"]
-              },
-              "enabled": {
-                "type": "boolean"
-              },
-              "score": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 10
-              }
-            }
-          }
-        ]
-      }
+      "additionalProperties": true
     },
     "custom_rules": {
       "type": "array",
@@ -207,8 +162,15 @@
                   "maxLength": 64
                 },
                 "value": {
-                  "type": ["string", "integer"],
-                  "maxLength": 512
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "maxLength": 512
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ]
                 },
                 "negate": {
                   "type": "boolean"

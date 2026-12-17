@@ -504,3 +504,124 @@ func TestParseConfigurationAndOverlayModeFastPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestWAFConfigSchemaConformsToHostBoundedSubset(t *testing.T) {
+	t.Parallel()
+	rawSchema, err := os.ReadFile("config.schema.json")
+	if err != nil {
+		t.Fatalf("read config.schema.json: %v", err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(rawSchema, &root); err != nil {
+		t.Fatalf("unmarshal config.schema.json: %v", err)
+	}
+
+	allowedKeywords := map[string]bool{
+		"$schema": true, "type": true, "enum": true, "const": true, "oneOf": true,
+		"title": true, "description": true, "default": true, "properties": true,
+		"required": true, "additionalProperties": true, "items": true,
+		"minItems": true, "maxItems": true, "uniqueItems": true,
+		"minLength": true, "maxLength": true, "pattern": true,
+		"minimum": true, "maximum": true, "multipleOf": true,
+		"readOnly": true, "writeOnly": true, "hostInjected": true,
+	}
+	allowedTypes := map[string]bool{
+		"object": true, "array": true, "string": true, "integer": true,
+		"number": true, "boolean": true, "null": true,
+	}
+
+	var walk func(node map[string]any, isRoot, namedProp bool, path string)
+	walk = func(node map[string]any, isRoot, namedProp bool, path string) {
+		for k := range node {
+			if !allowedKeywords[k] {
+				t.Fatalf("%s: unsupported host JSON Schema keyword %q", path, k)
+			}
+		}
+		if dialect, ok := node["$schema"]; ok {
+			if !isRoot || dialect != "https://json-schema.org/draft/2020-12/schema" {
+				t.Fatalf("%s: invalid $schema %v", path, dialect)
+			}
+		}
+		typeName, hasType := "", false
+		if rawType, ok := node["type"]; ok {
+			s, ok := rawType.(string)
+			if !ok || !allowedTypes[s] {
+				t.Fatalf("%s: host schema type must be a single supported string, got %T (%v)", path, rawType, rawType)
+			}
+			typeName, hasType = s, true
+		}
+		if isRoot && (!hasType || typeName != "object") {
+			t.Fatalf("%s: root schema type must be object", path)
+		}
+		if rawPattern, ok := node["pattern"]; ok {
+			pat, ok := rawPattern.(string)
+			if !ok || !hasType || typeName != "string" || len(pat) > 1024 {
+				t.Fatalf("%s: invalid pattern constraint", path)
+			}
+			if _, err := regexp.Compile(pat); err != nil {
+				t.Fatalf("%s: invalid pattern %q: %v", path, pat, err)
+			}
+		}
+		if rawAP, ok := node["additionalProperties"]; ok {
+			if _, ok := rawAP.(bool); !ok || !hasType || typeName != "object" {
+				t.Fatalf("%s: additionalProperties must be boolean on an object schema, got %T", path, rawAP)
+			}
+		}
+		if rawHI, ok := node["hostInjected"]; ok {
+			b, ok := rawHI.(bool)
+			if !ok || (b && (isRoot || !namedProp)) {
+				t.Fatalf("%s: hostInjected must be boolean on a named object property", path)
+			}
+		}
+		for _, kw := range []string{"minLength", "maxLength"} {
+			if _, ok := node[kw]; ok && typeName != "string" {
+				t.Fatalf("%s: %s is only valid for schema type \"string\", got %q", path, kw, typeName)
+			}
+		}
+		for _, kw := range []string{"minItems", "maxItems", "uniqueItems"} {
+			if _, ok := node[kw]; ok && typeName != "array" {
+				t.Fatalf("%s: %s is only valid for schema type \"array\", got %q", path, kw, typeName)
+			}
+		}
+		for _, kw := range []string{"minimum", "maximum", "multipleOf"} {
+			if _, ok := node[kw]; ok && typeName != "integer" && typeName != "number" {
+				t.Fatalf("%s: %s is only valid for integer/number, got %q", path, kw, typeName)
+			}
+		}
+		if props, ok := node["properties"]; ok {
+			children, ok := props.(map[string]any)
+			if !ok || !hasType || typeName != "object" {
+				t.Fatalf("%s: properties requires an object schema", path)
+			}
+			for name, child := range children {
+				childObj, ok := child.(map[string]any)
+				if !ok {
+					t.Fatalf("%s.%s: property schema must be an object", path, name)
+				}
+				walk(childObj, false, true, path+"."+name)
+			}
+		}
+		if items, ok := node["items"]; ok {
+			childObj, ok := items.(map[string]any)
+			if !ok || !hasType || typeName != "array" {
+				t.Fatalf("%s: items requires an array schema", path)
+			}
+			walk(childObj, false, false, path+"[]")
+		}
+		if oneOf, ok := node["oneOf"]; ok {
+			branches, ok := oneOf.([]any)
+			if !ok || len(branches) == 0 {
+				t.Fatalf("%s: oneOf must be a non-empty array", path)
+			}
+			for i, b := range branches {
+				branchObj, ok := b.(map[string]any)
+				if !ok {
+					t.Fatalf("%s.oneOf[%d]: branch must be an object schema", path, i)
+				}
+				walk(branchObj, false, false, fmt.Sprintf("%s.oneOf[%d]", path, i))
+			}
+		}
+	}
+
+	walk(root, true, false, "$")
+}
