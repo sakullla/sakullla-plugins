@@ -644,6 +644,7 @@ const selectedEntry = () =>
 
 const sourceName = (id) =>
   state.sources.find((s) => s.source.id === id)?.source.name ||
+  id ||
   "地理数据";
 
 const provinceName = (name) =>
@@ -761,6 +762,7 @@ const confirmAction = (title, message) =>
     $("#confirm-title").textContent = title;
     $("#confirm-message").textContent = message;
     const dialog = $("#confirm-dialog");
+    dialog.returnValue = "";
     openModal(dialog);
     const done = () => resolve(dialog.returnValue === "ok");
     dialog.addEventListener("close", done, { once: true });
@@ -812,6 +814,11 @@ const updateWriteAccess = () => {
     $("#" + id).disabled = blocked;
   $("#entry-controls").disabled =
     blocked || !selectedEntry() || !online(agent(state.node));
+  if (!state.busy) {
+    for (const form of [$("#rule-form"), $("#entry-rule-form")]) {
+      if (form) updateRuleForm(form);
+    }
+  }
 };
 
 const switchTab = (tab) => {
@@ -1677,6 +1684,11 @@ const applyCorePayload = (payload) => {
   renderProvinces();
   renderDatasets();
   $("#tab-global").dataset.ready = "true";
+  if (state.config?.datasets?.length && !state.sourcesLoaded) {
+    loadSources(undefined, false).catch(() => {
+      /* Source names fall back cleanly to source_id when datasets API is unavailable. */
+    });
+  }
 };
 
 const loadCoreState = async ({ initialPayload = null, includeDatasets = false } = {}) => {
@@ -2332,6 +2344,16 @@ $("#binding-form").onsubmit = (e) => {
     }
     if (definition.classifications.length > 64)
       throw userError("每个数据源最多选择 64 个分类", 400);
+    const nextMode = currentMode();
+    if (
+      nextMode === "enforce" &&
+      savedMode() !== "enforce" &&
+      !(await confirmAction(
+        "启用拦截模式",
+        "命中拒绝规则或省份白名单之外的访问将被拒绝。此设置应用于所有使用本策略的入口。",
+      ))
+    )
+      return;
     const restore = setBusyButton($("#bind"), "正在绑定…");
     status("正在校验并绑定数据…");
     try {
@@ -2341,7 +2363,7 @@ $("#binding-form").onsubmit = (e) => {
           version_digest: version,
           dataset_id: definition.id,
           node_ids: [node],
-          mode: currentMode(),
+          mode: nextMode,
           config,
         },
       });
@@ -2695,28 +2717,35 @@ $("#event-dialog-done").onclick = () => closeModal("#event-dialog");
 const renderEvents = (rows) => {
   state.visiblePageEvents = rows;
   $("#events").innerHTML = rows
-    .map(
-      (item, index) =>
-        '<tr><td class="ui-mono">' +
+    .map((item, index) => {
+      const badgeTone =
+        item.category === "deny"
+          ? "ui-badge--danger"
+          : item.resultClass === "result-allow"
+            ? "ui-badge--success"
+            : "ui-badge--warning";
+      return (
+        '<tr><td class="ip-event-time-col ui-mono">' +
         esc(formatEventTime(item.createdAt)) +
-        '</td><td class="ui-mono">' +
+        '</td><td class="ip-event-source-col ui-mono">' +
         esc(item.sourceIP) +
-        '</td><td class="ui-mono">' +
+        '</td><td class="ip-event-path-col ui-mono">' +
         esc(item.path) +
-        "</td><td>" +
+        '</td><td class="ip-event-target-col">' +
         esc(item.entryDisplay) +
         "<small>" +
         esc(item.ruleDisplay) +
-        '</small></td><td class="' +
-        item.resultClass +
+        '</small></td><td class="ip-event-result-col"><span class="ui-badge ' +
+        badgeTone +
         '">' +
         esc(item.resultLabel) +
-        "</td><td>" +
+        '</span></td><td class="ip-event-reason-col">' +
         esc(item.reasonDisplay) +
         '</td><td class="ip-actions-col"><button type="button" class="ui-btn ui-btn--ghost ui-btn--sm" data-event-detail="' +
         index +
-        '" aria-label="查看事件详情">详情</button></td></tr>',
-    )
+        '" aria-label="查看事件详情">详情</button></td></tr>'
+      );
+    })
     .join("");
   $("#events")
     .querySelectorAll("[data-event-detail]")

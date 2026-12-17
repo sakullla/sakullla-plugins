@@ -810,6 +810,53 @@ try {
         null,
       );
       writeDelay = 0;
+
+      // Regression: backdrop dismiss on #confirm-dialog after a prior OK must cancel, never re-confirm.
+      await fill('#entry-rule-form [name="value"]', "198.51.100.9");
+      await click("#entry-rule-form button");
+      await until(() => entryRules.length === 1, "second entry rule saved");
+      await until(
+        async () =>
+          !(await evaluate('document.querySelector("#entry-rules [data-remove]")?.disabled')),
+        "entry rule remove ready",
+      );
+      await click("#entry-rules [data-remove]");
+      await until(async () => await evaluate('document.querySelector("#confirm-dialog").open'), "second confirm open");
+      await evaluate('document.querySelector("#confirm-dialog").dispatchEvent(new MouseEvent("click", { bubbles: true }))');
+      await until(async () => !(await evaluate('document.querySelector("#confirm-dialog").open')), "backdrop closed confirm");
+      await delay(150);
+      assert.equal(entryRules.length, 1, "backdrop dismiss must not confirm deletion");
+      await click("#entry-rules [data-remove]");
+      await click("#confirm-ok");
+      await until(() => entryRules.length === 0, "cleanup second entry rule");
+    },
+  );
+  await check(
+    "adding a geographic classification rule keeps #rule-value enabled after form reset",
+    async () => {
+      await click('[data-tab="global"]');
+      await fill('#rule-form [name="type"]', "classification");
+      assert.equal(await evaluate('document.querySelector("#rule-value").disabled'), true);
+      const classOption = await evaluate(
+        'document.querySelector("#rule-classification option:not([value=\'\'])")?.value || ""',
+      );
+      assert.ok(classOption, "bound classification option exists");
+      await fill('#rule-form [name="classification"]', classOption);
+      await click("#rule-form button");
+      assert.equal(
+        await evaluate('document.querySelector("#rule-form [name=type]").value'),
+        "ip",
+      );
+      assert.equal(
+        await evaluate('document.querySelector("#rule-value").disabled'),
+        false,
+        "#rule-value must be re-enabled after classification rule submit",
+      );
+      assert.equal(
+        await evaluate('document.querySelector("#rule-classification").disabled'),
+        true,
+      );
+      await click("#discard");
     },
   );
   await check(
@@ -1180,6 +1227,47 @@ try {
       'Math.round(document.querySelector("#global-rules tbody tr td").getBoundingClientRect().width)',
     );
     assert.ok(sourceWidth >= 110, "match source column is " + sourceWidth + "px");
+    const saveStatusWidth = await evaluate(
+      'Math.round(document.querySelector("#draft-status").getBoundingClientRect().width)',
+    );
+    assert.ok(saveStatusWidth >= 200, "#draft-status width at 390px is " + saveStatusWidth + "px");
+    for (const width of [768, 390]) {
+      await send("Emulation.setDeviceMetricsOverride", {
+        width,
+        height: 1000,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await click('[data-tab="events"]');
+      await until(
+        async () =>
+          (await evaluate('document.querySelectorAll("#events tr").length')) > 0,
+        "events rendered at " + width,
+      );
+      const metrics = await evaluate(`(() => {
+        const wrap = document.querySelector("#tab-events .ui-table-wrap");
+        const detailBtn = document.querySelector('#events [data-event-detail="0"]');
+        const badge = document.querySelector("#events .ip-event-result-col .ui-badge");
+        return {
+          wrapOverflow: wrap.scrollWidth - wrap.clientWidth,
+          detailRight: Math.round(detailBtn.getBoundingClientRect().right),
+          viewportWidth: window.innerWidth,
+          badgeHeight: Math.round(badge.getBoundingClientRect().height),
+        };
+      })()`);
+      assert.ok(
+        metrics.wrapOverflow <= 1,
+        `events table wrap overflow at ${width}px: ${metrics.wrapOverflow}px`,
+      );
+      assert.ok(
+        metrics.detailRight <= metrics.viewportWidth,
+        `detail button clipped at ${width}px: right=${metrics.detailRight} > ${metrics.viewportWidth}`,
+      );
+      assert.ok(
+        metrics.badgeHeight <= 32,
+        `event outcome badge wrapped vertically at ${width}px: height=${metrics.badgeHeight}px`,
+      );
+    }
     await send("Emulation.setDeviceMetricsOverride", {
       width: 1440,
       height: 1000,

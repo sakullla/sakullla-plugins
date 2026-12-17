@@ -836,6 +836,14 @@ body {
   font-size: var(--ui-text-xs);
 }
 
+.ip-events-table .ip-event-result-col {
+  white-space: nowrap;
+}
+
+.ip-events-table .ip-event-path-col {
+  overflow-wrap: anywhere;
+}
+
 .result-deny {
   color: var(--ui-danger-text);
   font-weight: 600;
@@ -947,6 +955,86 @@ body {
   .ip-class-actions {
     justify-content: flex-start;
   }
+
+  .ip-events-table thead {
+    display: none;
+  }
+
+  .ip-events-table,
+  .ip-events-table tbody {
+    display: grid;
+    width: 100%;
+  }
+
+  .ip-events-table tbody {
+    gap: var(--ui-space-2);
+    padding: var(--ui-space-2);
+  }
+
+  .ip-events-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "source result"
+      "path path"
+      "target target"
+      "reason reason"
+      "time action";
+    align-items: center;
+    gap: var(--ui-space-1) var(--ui-space-3);
+    padding: var(--ui-space-3);
+    border: 1px solid var(--ui-border-subtle);
+    border-radius: var(--ui-radius-lg);
+    background: var(--ui-surface);
+  }
+
+  .ip-events-table tbody tr td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+    border-bottom: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .ip-events-table tbody tr td.ip-event-source-col {
+    grid-area: source;
+    font-weight: 600;
+    color: var(--ui-text);
+  }
+
+  .ip-events-table tbody tr td.ip-event-result-col {
+    grid-area: result;
+    justify-self: end;
+    white-space: nowrap;
+  }
+
+  .ip-events-table tbody tr td.ip-event-path-col {
+    grid-area: path;
+    color: var(--ui-text-secondary);
+  }
+
+  .ip-events-table tbody tr td.ip-event-target-col {
+    grid-area: target;
+    color: var(--ui-text);
+  }
+
+  .ip-events-table tbody tr td.ip-event-reason-col {
+    grid-area: reason;
+    color: var(--ui-text-secondary);
+    font-size: var(--ui-text-xs);
+  }
+
+  .ip-events-table tbody tr td.ip-event-time-col {
+    grid-area: time;
+    color: var(--ui-text-tertiary);
+    font-size: var(--ui-text-xs);
+  }
+
+  .ip-events-table tbody tr td.ip-actions-col {
+    grid-area: action;
+    width: auto;
+    justify-self: end;
+  }
 }
 
 @media (max-width: 520px) {
@@ -995,8 +1083,18 @@ body {
     width: 100%;
   }
 
+  .ip-save-bar {
+    flex-wrap: wrap;
+    align-items: stretch;
+  }
+
+  .ip-save-bar .ui-save-bar__status {
+    flex: 1 1 100%;
+  }
+
   .ip-save-bar__actions {
     width: 100%;
+    margin-left: 0;
     justify-content: flex-end;
   }
 
