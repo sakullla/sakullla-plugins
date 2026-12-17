@@ -81,43 +81,59 @@ const policy = {
   },
 };
 
+const flagEnabled = (params, key) => {
+  const raw = (params.get(key) || "").trim().toLowerCase();
+  return raw === "" || (raw !== "false" && raw !== "0");
+};
+
 const stateFor = (url) => {
   const token = url.searchParams.get("entry_token");
   const node = url.searchParams.get("node_id") || "node-a";
-  const selected = entries.find((item) => item.entry.token === token);
+  const includeEntries = flagEnabled(url.searchParams, "include_entries");
+  const includeDatasets = flagEnabled(url.searchParams, "include_datasets");
+  const includeEvents = flagEnabled(url.searchParams, "include_events");
+  const selected = token ? entries.find((item) => item.entry.token === token) : undefined;
   return {
     ready: true,
     config,
     policy,
     access: { can_read: true, can_write: true },
-    entries,
+    entries: includeEntries ? entries : [],
     entry: selected
       ? {
           ...policy,
           node: { phase: "active", applied: { settings: { default_mode: "observe", entry_mode: "enforce" }, version: { revision: 7 } }, generation: "trusted-generation" },
         }
       : undefined,
-    entry_overlay: { schema: "sakullla.ip-policy-overlay/v1", rules: entryRules },
+    entry_overlay: selected
+      ? { schema: "sakullla.ip-policy-overlay/v1", rules: entryRules }
+      : undefined,
     provinces,
     issues: [],
-    events: [0, 1, 2, 3].map((index) => ({
-      code: "ip.rule_match",
-      disposition: index % 2 === 0 ? "deny" : "observe",
-      reason: "rule_matched",
-      created_at: `2026-10-17T0${index}:15:00Z`,
-      path: index % 2 === 0 ? "/api/v1/login" : "/media/stream",
-      context: { node_id: node, entry_id: "1", source_address: `192.0.2.${index + 8}`, rule_id: index % 2 === 0 ? "rule-lab" : "entry-rule-1" },
-    })),
-    datasets: config.datasets.map((definition) => ({
-      definition,
-      versions: [version],
-      status: { phase: "active", applied: digest },
-      classifications: [],
-    })),
-    bindings: config.datasets.map((definition) => ({
-      source_id: definition.source_id,
-      desired: { spec: { version_digest: digest } },
-    })),
+    events: includeEvents
+      ? [0, 1, 2, 3].map((index) => ({
+          code: "ip.rule_match",
+          disposition: index % 2 === 0 ? "deny" : "observe",
+          reason: "rule_matched",
+          created_at: `2026-10-17T0${index}:15:00Z`,
+          path: index % 2 === 0 ? "/api/v1/login" : "/media/stream",
+          context: { node_id: node, entry_id: "1", source_address: `192.0.2.${index + 8}`, rule_id: index % 2 === 0 ? "rule-lab" : "entry-rule-1" },
+        }))
+      : [],
+    datasets: includeDatasets
+      ? config.datasets.map((definition) => ({
+          definition,
+          versions: [version],
+          status: { phase: "active", applied: digest },
+          classifications: [],
+        }))
+      : [],
+    bindings: includeDatasets
+      ? config.datasets.map((definition) => ({
+          source_id: definition.source_id,
+          desired: { spec: { version_digest: digest } },
+        }))
+      : [],
   };
 };
 
@@ -129,6 +145,8 @@ export const scenes = [
     name: "global",
     title: "全局策略",
     run: async (ui) => {
+      await ui.waitFor('#workspace[data-ready="true"]');
+      await ui.waitFor('#tab-global[data-ready="true"]');
       await ui.waitFor("#rules tr");
       await ui.waitFor("#provinces label");
       await ui.waitFor("#desired-mode");
@@ -139,8 +157,9 @@ export const scenes = [
     name: "entry",
     title: "入口策略",
     run: async (ui) => {
-      await ui.waitFor("#workspace");
+      await ui.waitFor('#workspace[data-ready="true"]');
       await ui.click('[data-tab="entry"]');
+      await ui.waitFor('#tab-entry[data-ready="true"]');
       await ui.waitFor("#entry-select");
       await ui.evaluate(`(async () => {
         const end = Date.now() + 8000;
@@ -149,17 +168,10 @@ export const scenes = [
           if (ready()) return;
           await new Promise((resolve) => setTimeout(resolve, 40));
         }
-        throw new Error("入口选项未出现");
+        throw new Error("entry option did not appear");
       })()`);
       await ui.fill("#entry-select", "entry-token-000000000001");
-      await ui.evaluate(`(async () => {
-        const end = Date.now() + 8000;
-        while (Date.now() < end) {
-          if ((document.querySelector("#entry-hint")?.textContent || "").includes("仅作用于")) return;
-          await new Promise((resolve) => setTimeout(resolve, 40));
-        }
-        throw new Error("入口未选中");
-      })()`);
+      await ui.waitFor('#entry-controls[data-entry-ready="true"][data-entry-token="entry-token-000000000001"]');
       await ui.waitFor("#entry-rules tr");
     },
   },
@@ -167,8 +179,9 @@ export const scenes = [
     name: "data",
     title: "数据源",
     run: async (ui) => {
-      await ui.waitFor("#workspace");
+      await ui.waitFor('#workspace[data-ready="true"]');
       await ui.click('[data-tab="data"]');
+      await ui.waitFor('#tab-data[data-ready="true"]');
       await ui.waitFor("#source-select");
       await ui.evaluate(`(async () => {
         const end = Date.now() + 8000;
@@ -176,19 +189,26 @@ export const scenes = [
           if (document.querySelector('#source-select option[value="province-source"]')) return;
           await new Promise((resolve) => setTimeout(resolve, 40));
         }
-        throw new Error("数据源选项未出现");
+        throw new Error("source option did not appear");
       })()`);
-      await ui.fill("#source-select", "province-source");
-      await ui.waitFor("#catalog-classes label");
+      await ui.evaluate(`(() => {
+        const select = document.querySelector("#source-select");
+        select.value = "province-source";
+        select.dispatchEvent(new Event("input", { bubbles: true }));
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await ui.waitFor('#catalog-classes[data-catalog-ready="true"] label');
       await ui.waitFor("#datasets .dataset-card");
+      await ui.evaluate(`document.querySelector("#tab-data-tab")?.focus()`);
     },
   },
   {
     name: "events",
     title: "诊断事件",
     run: async (ui) => {
-      await ui.waitFor("#workspace");
+      await ui.waitFor('#workspace[data-ready="true"]');
       await ui.click('[data-tab="events"]');
+      await ui.waitFor('#tab-events[data-ready="true"]');
       await ui.waitFor("#events tr");
     },
   },

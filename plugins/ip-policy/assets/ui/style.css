@@ -1,25 +1,29 @@
-/* IP policy page styles. Layout, density and plugin identity only.
-   Colours and components come from ui-kit.css; page CSS consumes --ui-* tokens. */
+/* IP policy Security Console styles.
+   Layout, hierarchy, and responsive composition only; all colors and
+   components consume canonical --ui-* tokens from ui-kit.css. */
 
 body {
   margin: 0;
-  background: var(--ui-bg, #f8fafc);
-  color: var(--ui-text, #0f172a);
-  font-family: var(--ui-font-sans, "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif);
-}
-
-.ip-page {
-  --plugin-accent: #0e7490;
-  --plugin-accent-soft: rgba(14, 116, 144, 0.12);
+  background: var(--ui-bg);
+  color: var(--ui-text);
+  font-family: var(--ui-font-sans);
 }
 
 .ip-page-head {
   flex-wrap: wrap;
+  align-items: flex-end;
+}
+
+.ip-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
 }
 
 .ip-node-toolbar {
-  width: min(22rem, 100%);
-  flex: 0 1 22rem;
+  width: min(23rem, 100%);
+  flex: 0 1 23rem;
 }
 
 .ip-node-field {
@@ -42,14 +46,28 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: var(--ui-space-3);
+  gap: var(--ui-space-2);
   text-align: left;
+  cursor: pointer;
 }
 
-.select-trigger span:first-child {
+.ip-node-trigger-main {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ip-node-trigger-main #node-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ip-chevron {
+  flex: 0 0 auto;
+  color: var(--ui-text-tertiary);
 }
 
 .picker-menu {
@@ -58,7 +76,7 @@ body {
   top: calc(100% + 6px);
   right: 0;
   left: auto;
-  width: min(22rem, calc(100vw - 2.5rem));
+  width: min(23rem, calc(100vw - 2.5rem));
   padding: var(--ui-space-3);
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-xl);
@@ -89,15 +107,23 @@ body {
   text-align: left;
   font-size: var(--ui-text-sm);
   cursor: pointer;
+  transition: background var(--ui-duration) var(--ui-ease), color var(--ui-duration) var(--ui-ease);
 }
 
 .picker-options button:hover {
   background: var(--ui-hover);
 }
 
+.picker-options button:focus-visible {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: 2px;
+  box-shadow: var(--ui-focus-ring);
+}
+
 .picker-options button[aria-selected="true"] {
   background: var(--ui-primary-soft);
   color: var(--ui-primary);
+  font-weight: 600;
 }
 
 .picker-options small {
@@ -142,10 +168,17 @@ body {
   font-size: var(--ui-text-xs);
   font-weight: 600;
   cursor: pointer;
+  transition: background var(--ui-duration) var(--ui-ease), color var(--ui-duration) var(--ui-ease);
 }
 
 .chips button:hover {
   background: var(--ui-hover);
+}
+
+.chips button:focus-visible {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: 2px;
+  box-shadow: var(--ui-focus-ring);
 }
 
 .chips button[aria-pressed="true"] {
@@ -193,6 +226,8 @@ body {
   display: none;
 }
 
+/* ---------- Global Policy Posture Strip ---------- */
+
 .ip-status-strip {
   display: flex;
   flex-wrap: wrap;
@@ -207,7 +242,7 @@ body {
 }
 
 .ip-status-strip__metric {
-  flex: 1 1 8rem;
+  flex: 1 1 9.5rem;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -224,11 +259,37 @@ body {
 .ip-status-strip__label {
   color: var(--ui-text-tertiary);
   font-size: var(--ui-text-xs);
+  font-weight: 600;
 }
 
 .ip-status-strip__value {
   color: var(--ui-text);
-  font-size: var(--ui-text-sm);
+  font-size: var(--ui-text-base);
+  font-weight: 700;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.ip-status-strip__metric[data-tone="warning"] .ip-status-strip__value {
+  color: var(--ui-warning-text);
+}
+
+.ip-status-strip__metric[data-tone="danger"] .ip-status-strip__value {
+  color: var(--ui-danger-text);
+}
+
+.ip-status-strip__metric[data-tone="success"] .ip-status-strip__value {
+  color: var(--ui-success-text);
+}
+
+.ip-status-strip__metric[data-tone="primary"] .ip-status-strip__value {
+  color: var(--ui-primary);
+}
+
+.ip-status-strip__sub {
+  color: var(--ui-text-secondary);
+  font-size: var(--ui-text-xs);
   overflow-wrap: anywhere;
 }
 
@@ -258,6 +319,33 @@ body {
 [data-theme-family="dark"] .ip-status-strip__metric {
   border-left-color: color-mix(in srgb, var(--ui-primary) 22%, transparent);
 }
+
+/* ---------- Dedicated Entry Posture Banner ---------- */
+
+.ip-entry-posture {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: var(--ui-space-3);
+  padding: var(--ui-space-3) var(--ui-space-4);
+  margin-bottom: var(--ui-space-4);
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-xl);
+  background: var(--ui-sunken);
+}
+
+.ip-entry-posture__metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+[data-theme-family="dark"] .ip-entry-posture {
+  border-color: color-mix(in srgb, var(--ui-primary) 24%, transparent);
+  background: color-mix(in srgb, var(--ui-primary) 8%, var(--ui-sunken));
+}
+
+/* ---------- Tabs & Views ---------- */
 
 .ip-tabbar {
   display: flex;
@@ -295,8 +383,37 @@ body {
   text-decoration: none;
 }
 
+.ip-title-inline {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
+}
+
+.ip-quota-text {
+  color: var(--ui-text-tertiary);
+  font-size: var(--ui-text-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
 .ip-form-grid {
   align-items: start;
+}
+
+.ip-precedence-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-1);
+  margin: 0;
+  padding: var(--ui-space-2) var(--ui-space-3);
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-sunken);
+  color: var(--ui-text-secondary);
+  font-size: var(--ui-text-xs);
+  font-weight: 600;
 }
 
 .ip-segmented {
@@ -328,6 +445,8 @@ body {
   box-shadow: var(--ui-shadow-xs);
 }
 
+/* ---------- Rule Forms & Tables ---------- */
+
 .ip-rule-form {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
@@ -356,13 +475,22 @@ body {
 
 .ip-inline-hint {
   margin: 0 0 var(--ui-space-3);
-  color: var(--ui-warning-text, var(--ui-warning));
+  color: var(--ui-warning-text);
   font-size: var(--ui-text-xs);
+  font-weight: 500;
 }
 
 .ip-rule-table strong {
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+
+.ip-rule-table td:first-child {
+  min-width: 8rem;
+}
+
+.ip-rule-source--mono {
+  font-family: var(--ui-font-mono);
 }
 
 .ip-rule-type-inline {
@@ -379,6 +507,8 @@ body {
   color: var(--ui-text-secondary);
   text-align: center;
 }
+
+/* ---------- Province Allowlist ---------- */
 
 .ip-province-source {
   max-width: 28rem;
@@ -414,6 +544,7 @@ body {
   color: var(--ui-text-secondary);
   font-size: var(--ui-text-sm);
   cursor: pointer;
+  transition: border-color var(--ui-duration) var(--ui-ease), background var(--ui-duration) var(--ui-ease);
 }
 
 .ip-province-option:hover {
@@ -450,8 +581,22 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* ---------- Sticky Save / Discard Bar ---------- */
+
 .ip-save-bar {
   margin-top: var(--ui-space-5);
+}
+
+.ip-save-bar[data-dirty="true"] {
+  border-color: var(--ui-warning);
+}
+
+.ip-save-bar__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
+  margin-left: auto;
 }
 
 .ip-save-bar .ui-btn {
@@ -462,6 +607,12 @@ body {
   border-color: color-mix(in srgb, var(--ui-primary) 30%, var(--ui-border));
   box-shadow: var(--ui-shadow-xl);
 }
+
+[data-theme-family="dark"] .ip-save-bar[data-dirty="true"] {
+  border-color: var(--ui-warning);
+}
+
+/* ---------- Entry Tab ---------- */
 
 .ip-entry-picker {
   max-width: 34rem;
@@ -479,9 +630,11 @@ body {
 }
 
 .ip-entry-mode-head {
-  padding-top: var(--ui-space-4);
+  padding-top: var(--ui-space-3);
   border-top: 1px solid var(--ui-border-subtle);
 }
+
+/* ---------- Geo Data Tab ---------- */
 
 .ip-binding-form {
   display: grid;
@@ -545,6 +698,7 @@ body {
   color: var(--ui-text-secondary);
   font-size: var(--ui-text-sm);
   cursor: pointer;
+  transition: border-color var(--ui-duration) var(--ui-ease), background var(--ui-duration) var(--ui-ease);
 }
 
 .classification-grid label:hover {
@@ -664,9 +818,11 @@ body {
   grid-column: 1 / -1;
 }
 
+/* ---------- Diagnostics & Event Detail Drawer ---------- */
 
 .ip-event-filters {
-  max-width: 48rem;
+  max-width: 56rem;
+  margin-bottom: var(--ui-space-4);
 }
 
 .ip-events-empty {
@@ -686,7 +842,12 @@ body {
 }
 
 .result-observe {
-  color: var(--ui-warning-text, var(--ui-warning));
+  color: var(--ui-warning-text);
+  font-weight: 600;
+}
+
+.result-allow {
+  color: var(--ui-success-text);
   font-weight: 600;
 }
 
@@ -698,6 +859,44 @@ body {
   gap: var(--ui-space-3);
   margin-top: var(--ui-space-4);
 }
+
+.ip-event-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-4);
+}
+
+.ip-detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ui-space-3);
+  margin: 0;
+}
+
+.ip-detail-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-1);
+  padding: var(--ui-space-3);
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-sunken);
+}
+
+.ip-detail-item dt {
+  color: var(--ui-text-tertiary);
+  font-size: var(--ui-text-xs);
+  font-weight: 600;
+}
+
+.ip-detail-item dd {
+  margin: 0;
+  color: var(--ui-text);
+  font-size: var(--ui-text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Dialogs ---------- */
 
 #source-form.ui-stack {
   gap: 0;
@@ -717,6 +916,8 @@ body {
   max-width: 46ch;
 }
 
+/* ---------- Responsive ---------- */
+
 @media (max-width: 900px) {
   .ip-node-toolbar {
     width: 100%;
@@ -724,7 +925,7 @@ body {
   }
 
   .picker-menu {
-    width: min(22rem, calc(100vw - 3rem));
+    width: min(23rem, calc(100vw - 3rem));
   }
 }
 
@@ -794,20 +995,16 @@ body {
     width: 100%;
   }
 
+  .ip-save-bar__actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
   .ip-province-grid {
     grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr));
   }
 
-  .dataset-card dl {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 2px;
-  }
-
-  .dataset-card dt {
-    margin-top: var(--ui-space-2);
-  }
-
-  .pagination {
-    justify-content: space-between;
+  .ip-status-strip__metric {
+    flex-basis: 100%;
   }
 }

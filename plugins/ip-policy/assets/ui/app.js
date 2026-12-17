@@ -3,7 +3,8 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
     exact: {
       "IP 策略": "IP Policy",
       "安全 · 入口防护": "Security · Entry Protection",
-      "先确认当前节点和应用状态，再配置全局或入口规则、准备地理数据并查看诊断事件。": "Verify the target node and apply status first, then configure global or per-entry rules, prepare geo data, and inspect diagnostic events.",
+      "连接中": "Connecting",
+      "统一管理全局访问策略与单入口补充规则，按需绑定地理数据并排查最近命中事件。": "Manage global IP policies and per-entry rule overrides, bind geo datasets on demand, and inspect recent diagnostic events.",
       "查看节点": "Node",
       "选择节点": "Select Node",
       "全部": "All",
@@ -19,11 +20,18 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "暂时无法读取策略状态": "Unable to load policy status",
       "管理服务没有返回可用状态，请检查节点连接后重试。": "The management service did not return a valid status. Check node connectivity and retry.",
       "重新加载": "Reload",
+      "全局策略态势": "Global policy posture",
       "全局模式": "Global Mode",
+      "规则与白名单": "Rules & Allowlist",
       "所选入口模式": "Selected Entry Mode",
+      "所选入口状态": "Selected entry status",
+      "入口应用状态": "Entry Apply Status",
+      "入口已应用版本": "Entry Applied Version",
+      "专属规则配额": "Entry Rule Quota",
       "请先选择入口": "Select an entry first",
       "应用状态": "Apply Status",
       "配置版本": "Config Version",
+      "全局期望快照": "Global desired snapshot",
       "只读 · 没有保存权限": "Read-only · No write permission",
       "有未保存修改": "Unsaved changes",
       "全局规则": "Global Rules",
@@ -35,12 +43,28 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "应用于所有使用本策略的入口。观察模式只记录命中，拦截模式执行拒绝规则。": "Applies to all entries using this policy. Observe logs hits only; Block enforces deny rules.",
       "观察": "Observe",
       "拦截": "Block",
+      "观察模式": "Observe Mode",
+      "拦截模式": "Block Mode",
+      "只读": "Read-only",
+      "读取失败": "Load Error",
+      "无访问权限": "Access Denied",
       "未命中任何规则时": "When no rule matches",
       "允许访问": "Allow",
       "拒绝访问": "Deny",
+      "未命中时允许": "Default: Allow",
+      "未命中时拒绝": "Default: Deny",
+      "仅 IP / 网段": "IP / CIDR only",
+      "当前节点在线": "Selected node online",
+      "当前节点离线": "Selected node offline",
+      "管理服务尚未就绪": "Management service not ready",
+      "请选择节点查看入口与事件": "Select a node for entries & events",
+      "尚未下发": "Not published",
       "只影响没有命中任何允许或拒绝规则的访问。": "Applies only to requests that match no allow or deny rule.",
-      "修改方式": "How changes apply",
-      "修改全局规则或模式后，底部保存条会提示未保存；保存后对所有入口生效。": "Changes to global rules or mode are staged in the bottom bar and take effect across all entries once saved.",
+      "判定顺序与保存": "Precedence & Staging",
+      "拒绝规则优先": "Deny first",
+      "允许规则": "Allow rules",
+      "默认动作": "Default action",
+      "修改全局规则、模式或省份白名单后，需点击底部保存条确认生效，也可随时放弃草稿。": "Changes to global rules, mode, or province allowlist are staged until you save below, and can be discarded anytime.",
       "0 条": "0 rules",
       "在所有入口生效。全局和入口专属规则中，拒绝规则优先于允许规则。": "Applies to all entries. Deny rules take precedence over allow rules across global and entry scopes.",
       "处理方式": "Action",
@@ -67,6 +91,8 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "清空并停用": "Clear & Disable",
       "配置已保存": "Configuration saved",
       "保存配置": "Save Configuration",
+      "放弃修改": "Discard Changes",
+      "已放弃未保存的全局修改": "Unsaved global changes discarded",
       "只对选中的域名或监听端口生效，在全局规则之外补充限制。入口允许规则不能抵消全局拒绝规则。": "Applies only to the selected domain or listen port in addition to global rules. Entry allow rules cannot override global deny rules.",
       "选择入口": "Select Entry",
       "请先选择节点": "Select a node first",
@@ -93,6 +119,7 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "清空": "Clear",
       "搜索数据分类": "Search categories",
       "加载更多分类": "Load More Categories",
+      "当前有未保存的全局修改，绑定数据时将一并提交保存。": "You have unsaved global changes; binding data will commit them together.",
       "使用所选数据": "Bind Selected Data",
       "已使用的数据": "Bound Data",
       "这里的数据供全局地理规则、入口地理规则和省份白名单引用。": "Data listed here is referenced by global geo rules, entry geo rules, and the province allowlist.",
@@ -117,6 +144,13 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "来源 IP": "Source IP",
       "入口 / 规则": "Entry / Rule",
       "原因": "Reason",
+      "详情": "Details",
+      "事件详情": "Event Details",
+      "所属节点": "Node",
+      "命中规则": "Matched Rule",
+      "事件代码": "Event Code",
+      "原始原因": "Raw Reason",
+      "查看事件详情": "View event details",
       "上一页": "Previous",
       "下一页": "Next",
       "为什么这里不是完整拦截历史？": "Why is this not a complete block history?",
@@ -161,6 +195,8 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "网络连接失败：无法联系管理服务。请检查节点连接、管理服务状态和网络后重试。": "Network error: unable to reach management service. Check connectivity and retry.",
       "管理服务暂时不可用，请稍后重试；如持续失败，请检查节点状态。": "Management service temporarily unavailable. Please retry or check node status.",
       "操作未完成，请稍后重试；如持续失败，请检查节点连接或管理服务状态。": "Action did not complete. Please retry or check node connectivity.",
+      "版本校验失败，原配置保留": "Version verification failed; existing configuration preserved",
+      "文件格式无法识别": "Unrecognized file format",
       "未设置": "Not Set",
       "已应用": "Applied",
       "已就绪": "Ready",
@@ -322,6 +358,10 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
     },
     patterns: [
       [/^(\d+) 条$/, "$1 rules"],
+      [/^(\d+) 条规则 · (\d+) 个省份$/, "$1 rules · $2 provinces"],
+      [/^(\d+) 条规则 · 未限省份$/, "$1 rules · All provinces"],
+      [/^(\d+) 个地理数据源$/, "$1 geo dataset(s)"],
+      [/^实例版本 (\d+)$/, "Instance v$1"],
       [/^第 (\d+) 页$/, "Page $1"],
       [/^版本 (.+)$/, "Version $1"],
       [/^此入口单独使用(观察|拦截)模式。$/, (_, m) => `This entry uses ${m === "观察" ? "Observe" : "Block"} mode independently.`],
@@ -335,17 +375,69 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       [/^最近记录 · 第 (\d+) 页 · (.+)$/, "Recent events · Page $1 · $2"],
       [/^当前插件尚无可用节点。$/, "No available nodes for this plugin yet. "],
       [/ · 索引 /, " · Index "],
+      [/ · 地理数据$/, " · Geo Data"],
       [/ · 当前版本$/, " · Current"],
       [/IPv4 (完整|部分|无覆盖|未知)/g, (_, s) => `IPv4 ${s === "完整" ? "Complete" : s === "部分" ? "Partial" : s === "无覆盖" ? "No Coverage" : "Unknown"}`],
       [/IPv6 (完整|部分|无覆盖|未知)/g, (_, s) => `IPv6 ${s === "完整" ? "Complete" : s === "部分" ? "Partial" : s === "无覆盖" ? "No Coverage" : "Unknown"}`],
-      [/^上次获取未完成：(.+)。请检查下载地址和格式后重试。$/, "Last fetch failed: $1. Check URL/format and retry."]
+      [/^上次获取未完成：(.+)。请检查下载地址和格式后重试。$/, "Last fetch failed: $1. Check URL/format and retry."],
+      [/^(.+?) 请稍后点击“刷新事件”重试。$/, (_, prefix) => `${window.NREUI?.i18n?.translatePhrase?.(prefix) || prefix} Click Refresh Events to retry.`]
     ]
   });
 }
 
 const $ = (selector) => document.querySelector(selector);
+const currentLocale = () => window.NREUI?.i18n?.getLocale?.() || "zh-CN";
+const isEn = () => currentLocale() === "en-US";
+
+const displayNameCache = new Map();
+const getCountryNames = () => {
+  const locale = currentLocale();
+  if (!displayNameCache.has(locale)) {
+    displayNameCache.set(locale, new Intl.DisplayNames([locale], { type: "region" }));
+  }
+  return displayNameCache.get(locale);
+};
+
+const dateTimeFormatCache = new Map();
+const getDateTimeFormatter = () => {
+  const locale = currentLocale();
+  if (!dateTimeFormatCache.has(locale)) {
+    dateTimeFormatCache.set(
+      locale,
+      new Intl.DateTimeFormat(locale, {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      }),
+    );
+  }
+  return dateTimeFormatCache.get(locale);
+};
+
+const dateOnlyFormatCache = new Map();
+const getDateOnlyFormatter = () => {
+  const locale = currentLocale();
+  if (!dateOnlyFormatCache.has(locale)) {
+    dateOnlyFormatCache.set(
+      locale,
+      new Intl.DateTimeFormat(locale, {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }),
+    );
+  }
+  return dateOnlyFormatCache.get(locale);
+};
+
 const state = {
   config: null,
+  savedSnapshot: null,
+  draftMode: "observe",
   payload: null,
   node: "",
   token: "",
@@ -358,6 +450,7 @@ const state = {
   seq: 0,
   tab: "global",
   sources: [],
+  sourcesLoaded: false,
   versions: [],
   classes: [],
   classKeys: new Set(),
@@ -365,9 +458,45 @@ const state = {
   cursor: "",
   page: 1,
   eventSeq: 0,
+  recentEvents: [],
+  indexedEvents: [],
+  visiblePageEvents: [],
+  activeEvent: null,
   loadedEventPath: "",
   eventPathTimer: 0,
+  eventSearchTimer: 0,
+  cache: {
+    entriesByNode: new Map(),
+    entryLabelsByNode: new Map(),
+    datasetsByNode: new Map(),
+  },
+  abort: {
+    main: null,
+    entry: null,
+    entryDetail: null,
+    data: null,
+    events: null,
+    catalog: null,
+  },
 };
+
+const nextSignal = (lane) => {
+  if (state.abort[lane]) state.abort[lane].abort();
+  const controller = new AbortController();
+  state.abort[lane] = controller;
+  return controller.signal;
+};
+
+const isAbortError = (error) =>
+  error?.name === "AbortError" || Boolean(error?.aborted);
+
+const invalidateCaches = () => {
+  state.cache.entriesByNode.clear();
+  state.cache.entryLabelsByNode.clear();
+  state.cache.datasetsByNode.clear();
+  state.sourcesLoaded = false;
+};
+
 const authHeaders = () => {
   const headers = { "Content-Type": "application/json" };
   try {
@@ -378,6 +507,10 @@ const authHeaders = () => {
   } catch {}
   return headers;
 };
+
+const userError = (message, status) =>
+  Object.assign(new Error(message), { status, isUserMessage: true });
+
 const api = async (path, options = {}) => {
   const response = await fetch(path, {
     credentials: "same-origin",
@@ -385,19 +518,26 @@ const api = async (path, options = {}) => {
     headers: { ...authHeaders(), ...(options.headers || {}) },
   });
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok)
+  if (!response.ok) {
+    const serverMessage = payload.error || payload.message || "";
     throw Object.assign(
       new Error(
         response.status === 403
           ? "没有访问权限"
-          : payload.error || payload.message || "请求失败，请重试",
+          : serverMessage || "请求失败，请重试",
       ),
-      { status: response.status },
+      {
+        status: response.status,
+        isUserMessage: Boolean(serverMessage) && response.status < 500,
+      },
     );
+  }
   return payload;
 };
-const post = (path, body) =>
-  api(path, { method: "POST", body: JSON.stringify(body) });
+
+const post = (path, body, options = {}) =>
+  api(path, { method: "POST", body: JSON.stringify(body), ...options });
+
 const esc = (value) =>
   String(value ?? "").replace(
     /[&<>"']/g,
@@ -406,16 +546,22 @@ const esc = (value) =>
         c
       ],
   );
+
 const option = (value, label) =>
   '<option value="' + esc(value) + '">' + esc(label) + "</option>";
+
 const status = (message, failed = false) => {
   $("#status").textContent = message;
   $("#status").dataset.failed = String(failed);
 };
+
 const networkError = (error) =>
-  /failed to fetch|networkerror|network request failed|load failed|fetch failed|timed out|timeout|aborted/i.test(
-    String(error?.message || ""),
-  );
+  !isAbortError(error) &&
+  (error instanceof TypeError ||
+    /failed to fetch|networkerror|network request failed|load failed|fetch failed|timed out|timeout/i.test(
+      String(error?.message || ""),
+    ));
+
 const errorText = (error) => {
   if (error?.status === 403)
     return "没有访问策略的权限。请联系管理员授予策略管理权限。";
@@ -424,11 +570,12 @@ const errorText = (error) => {
   if (networkError(error))
     return "网络连接失败：无法联系管理服务。请检查节点连接、管理服务状态和网络后重试。";
   const raw = String(error?.message || "").trim();
-  if (/[\u4e00-\u9fff]/.test(raw)) return raw;
+  if (error?.isUserMessage && raw) return raw;
   if (error?.status >= 500)
     return "管理服务暂时不可用，请稍后重试；如持续失败，请检查节点状态。";
   return "操作未完成，请稍后重试；如持续失败，请检查节点连接或管理服务状态。";
 };
+
 const setBusyButton = (button, label) => {
   if (!button) return () => {};
   const previousText = button.textContent,
@@ -441,8 +588,10 @@ const setBusyButton = (button, label) => {
     else button.setAttribute("aria-busy", previousBusy);
   };
 };
+
 const modeLabel = (mode) =>
   ({ observe: "观察", enforce: "拦截", deny: "拦截" })[mode] || "未设置";
+
 const phaseLabel = (phase) =>
   ({
     active: "已应用",
@@ -456,19 +605,30 @@ const phaseLabel = (phase) =>
     unavailable: "尚未应用",
     degraded: "状态异常",
   })[phase] || "等待状态";
+
 const newID = (prefix) =>
   prefix + "-" + crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+
+const savedMode = () =>
+  state.savedSnapshot?.mode ||
+  state.payload?.policy?.desired?.settings?.default_mode ||
+  "observe";
+
 const currentMode = () =>
-  state.payload?.policy?.desired?.settings?.default_mode || "observe";
+  state.dirty ? state.draftMode : savedMode();
+
 const agent = (id) => state.agents.find((a) => a.id === id);
 const online = (a) => a?.status === "online" || a?.online === true;
+
 const agentName = (a) =>
   a?.name && a.name !== a.id
     ? a.name
     : a?.is_local || a?.id === "local"
       ? "控制面板本机"
       : a?.ddns_domain || a?.last_seen_ip || "未命名节点";
+
 const entryKey = (entry) => [entry.node_id, entry.kind, entry.id].join("/");
+
 const entryName = (entry) =>
   state.labels.get(entryKey(entry)) ||
   ({
@@ -478,22 +638,31 @@ const entryName = (entry) =>
     "plugin-tcp": "插件 TCP 入口",
     "plugin-udp": "插件 UDP 入口",
   }[entry.kind] || "入口") + "（名称暂不可用）";
+
 const selectedEntry = () =>
   state.entries.find((item) => item.entry.token === state.token)?.entry;
+
 const sourceName = (id) =>
   state.sources.find((s) => s.source.id === id)?.source.name ||
-  state.payload?.datasets?.find((v) => v.definition.source_id === id)?.name ||
   "地理数据";
+
 const provinceName = (name) =>
   state.payload?.provinces?.find((p) => p.classification === name)?.name;
-const countryNames = new Intl.DisplayNames(["zh-CN"], { type: "region" });
-const classificationName = (c) =>
-  provinceName(c.name) ||
-  (c.kind === "country" && /^[a-z]{2}$/i.test(c.name)
-    ? countryNames.of(c.name.toUpperCase())
-    : null) ||
-  c.display_name ||
-  c.name;
+
+const classificationName = (c) => {
+  const province = provinceName(c.name);
+  if (province) return province;
+  if (c.kind === "country" && /^[a-z]{2}$/i.test(c.name)) {
+    try {
+      const formatted = getCountryNames().of(c.name.toUpperCase());
+      if (formatted) return formatted;
+    } catch {
+      /* Fallback to display_name or raw code. */
+    }
+  }
+  return c.display_name || c.name;
+};
+
 const classificationLabel = (ref) => {
   const dataset = state.config?.datasets.find((d) => d.id === ref.dataset_id);
   const item = dataset?.classifications.find(
@@ -503,30 +672,47 @@ const classificationLabel = (ref) => {
     ? classificationName(item) + " · " + sourceName(dataset.source_id)
     : "分类已不可用";
 };
+
 const ruleLabel = (rule) =>
   rule.selector.type === "classification"
     ? classificationLabel(rule.selector)
     : rule.selector.value;
+
+const syncDraftBar = () => {
+  $("#save-bar").dataset.dirty = String(state.dirty);
+  $("#draft-status").textContent = state.dirty
+    ? "有未保存的全局修改"
+    : "配置已保存";
+  $("#dirty-badge").hidden = !state.dirty;
+  $("#discard").hidden = !state.dirty;
+  $("#binding-draft-note").hidden = !state.dirty;
+  updateWriteAccess();
+};
+
 const markDirty = () => {
   state.dirty = true;
-  $("#draft-status").textContent = "有未保存的全局修改";
-  $("#dirty-badge").hidden = false;
+  syncDraftBar();
+  renderSummary();
 };
+
 const clearDirty = () => {
   state.dirty = false;
-  $("#draft-status").textContent = "配置已保存";
-  $("#dirty-badge").hidden = true;
+  syncDraftBar();
+  renderSummary();
 };
+
 const clearLoadStates = () => {
   $("#denied-state").hidden = true;
   $("#load-error").hidden = true;
   $("#load-error-detail").hidden = true;
 };
+
 const showDenied = () => {
   $("#denied-state").hidden = false;
   $("#load-error").hidden = true;
   $("#load-error-detail").hidden = true;
 };
+
 const showLoadError = (detail, stale = false) => {
   $("#load-error").hidden = false;
   $("#denied-state").hidden = true;
@@ -536,27 +722,53 @@ const showLoadError = (detail, stale = false) => {
   $("#load-error-detail").textContent = text;
   $("#load-error-detail").hidden = !text;
 };
+
+const setHeaderPosture = (text, toneClass = "ui-badge--plain") => {
+  const badge = $("#header-posture");
+  if (!badge) return;
+  badge.className = "ui-badge " + toneClass;
+  badge.textContent = text;
+};
+
 const reportLoadError = (error, stale = false) => {
   if (error?.status === 403) {
     showDenied();
+    setHeaderPosture("无访问权限", "ui-badge--danger");
     status("没有访问策略的权限。请联系管理员授予策略管理权限。", true);
     return;
   }
   const text = errorText(error);
   showLoadError(text, stale);
+  setHeaderPosture("读取失败", "ui-badge--danger");
   status(text, true);
 };
+
+const openModal = (target) => {
+  if (window.NREUI?.openDialog) return window.NREUI.openDialog(target);
+  const dialog = typeof target === "string" ? $(target) : target;
+  if (dialog && !dialog.open) dialog.showModal();
+  return dialog;
+};
+
+const closeModal = (target) => {
+  if (window.NREUI?.closeDialog) return window.NREUI.closeDialog(target);
+  const dialog = typeof target === "string" ? $(target) : target;
+  if (dialog && dialog.open) dialog.close();
+};
+
 const confirmAction = (title, message) =>
   new Promise((resolve) => {
     $("#confirm-title").textContent = title;
     $("#confirm-message").textContent = message;
     const dialog = $("#confirm-dialog");
-    dialog.showModal();
+    openModal(dialog);
     const done = () => resolve(dialog.returnValue === "ok");
     dialog.addEventListener("close", done, { once: true });
   });
+
 $("#confirm-ok").onclick = () => $("#confirm-dialog").close("ok");
 $("#confirm-cancel").onclick = () => $("#confirm-dialog").close("cancel");
+
 const mutate = async (action) => {
   if (state.busy) return;
   if (state.payload?.access?.can_write === false) {
@@ -573,23 +785,26 @@ const mutate = async (action) => {
   try {
     await action();
   } catch (error) {
-    status(errorText(error), true);
+    if (!isAbortError(error)) status(errorText(error), true);
   } finally {
     controls.forEach(([node, disabled]) => (node.disabled = disabled));
     state.busy = false;
     updateWriteAccess();
   }
 };
+
 const updateWriteAccess = () => {
   const blocked =
     state.busy ||
     !state.payload?.ready ||
     state.payload?.access?.can_write === false;
-  for (const id of ["save", "bind", "add-source"])
+  for (const id of ["save", "bind", "add-source"]) {
     $("#" + id).disabled =
       blocked ||
       (id === "bind" &&
         (!state.node || !state.classKeys.size || !$("#version-select").value));
+  }
+  $("#discard").disabled = blocked || !state.dirty;
   document
     .querySelectorAll("[data-mode]")
     .forEach((b) => (b.disabled = blocked));
@@ -598,6 +813,7 @@ const updateWriteAccess = () => {
   $("#entry-controls").disabled =
     blocked || !selectedEntry() || !online(agent(state.node));
 };
+
 const switchTab = (tab) => {
   state.tab = tab;
   document.querySelectorAll("[data-tab]").forEach((b) => {
@@ -607,17 +823,28 @@ const switchTab = (tab) => {
   });
   for (const name of ["global", "entry", "data", "events"])
     $("#tab-" + name).hidden = name !== tab;
-  if (tab === "data")
-    loadSources().catch((e) => {
-      $("#catalog-status").textContent =
-        e.status === 403 ? "需要数据源管理权限才能选择或添加来源。" : errorText(e);
+  if (tab === "entry") {
+    loadEntryTab().catch((e) => {
+      if (!isAbortError(e)) status(errorText(e), true);
     });
-  if (tab === "events") loadEvents();
+  } else if (tab === "data") {
+    loadDataTab().catch((e) => {
+      if (!isAbortError(e)) {
+        $("#catalog-status").textContent =
+          e.status === 403 ? "需要数据源管理权限才能选择或添加来源。" : errorText(e);
+      }
+    });
+  } else if (tab === "events") {
+    loadEvents();
+  }
 };
+
 document
   .querySelectorAll("[data-tab]")
   .forEach((b) => (b.onclick = () => switchTab(b.dataset.tab)));
 $("#setup-provinces").onclick = () => switchTab("data");
+
+let nodeFilter = "";
 const closePicker = () => {
   $("#node-menu").hidden = true;
   $("#node-trigger").setAttribute("aria-expanded", "false");
@@ -629,11 +856,17 @@ const closePicker = () => {
       b.setAttribute("aria-pressed", String(b.dataset.online === "")),
     );
 };
-let nodeFilter = "";
+
 const renderPicker = () => {
+  const selectedAgent = agent(state.node);
   $("#node-label").textContent = state.node
-    ? agentName(agent(state.node))
+    ? agentName(selectedAgent)
     : "选择节点";
+  const dot = $("#node-trigger-dot");
+  if (dot) {
+    dot.className = "dot" + (selectedAgent && online(selectedAgent) ? " online" : "");
+    dot.hidden = !state.node;
+  }
   $("#node-hint").innerHTML = state.agents.length
     ? "只显示当前 IP 策略的节点。"
     : '当前插件尚无可用节点。<a href="/plugins/ip-policy" target="_top">打开插件详情</a>';
@@ -647,9 +880,10 @@ const renderPicker = () => {
           .includes(query),
       ),
   );
+  const locale = currentLocale();
   rows.sort(
     $("#node-sort").value === "name"
-      ? (a, b) => agentName(a).localeCompare(agentName(b), "zh")
+      ? (a, b) => agentName(a).localeCompare(agentName(b), locale)
       : (a, b) =>
           (Date.parse(b.last_seen_at) || 0) - (Date.parse(a.last_seen_at) || 0),
   );
@@ -680,18 +914,21 @@ const renderPicker = () => {
           state.node = b.dataset.node;
           state.token = "";
           state.page = 1;
+          if (state.payload) {
+            state.payload.entry = undefined;
+            state.payload.entry_overlay = undefined;
+          }
           closePicker();
           renderPicker();
           const url = new URL(location.href);
           url.searchParams.set("agent_id", state.node);
           url.searchParams.delete("node_id");
           history.replaceState(null, "", url);
-          load();
-          if (state.tab === "events") loadEvents();
-          updateWriteAccess();
+          loadActiveState();
         }),
     );
 };
+
 $("#node-trigger").onclick = () => {
   const open = $("#node-menu").hidden;
   $("#node-menu").hidden = !open;
@@ -724,14 +961,22 @@ $("#node-picker").onkeydown = (e) => {
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
     const rows = [...$("#node-options").querySelectorAll("button")];
+    if (!rows.length) return;
     const i = rows.indexOf(document.activeElement);
     rows[
       (i + (e.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length
     ]?.focus();
   }
 };
-const loadEntryNames = async (node, seq, entries = []) => {
+
+const loadEntryNames = async (node, entries = [], signal, force = false) => {
   if (!node) return;
+  if (!force && state.cache.entryLabelsByNode.has(node)) {
+    const cached = state.cache.entryLabelsByNode.get(node);
+    for (const [key, label] of cached.entries()) state.labels.set(key, label);
+    return;
+  }
+  const nodeLabels = new Map();
   const paths = [
     ["http-rule", "rules"],
     ["l4", "l4-rules"],
@@ -740,6 +985,7 @@ const loadEntryNames = async (node, seq, entries = []) => {
     paths.map(async ([kind, path]) => {
       const d = await api(
         "/panel-api/agents/" + encodeURIComponent(node) + "/" + path,
+        { signal },
       );
       return (d.rules || []).map((r) => {
         const type =
@@ -767,24 +1013,29 @@ const loadEntryNames = async (node, seq, entries = []) => {
       });
     }),
   );
-  if (seq !== state.seq) return;
-  for (const result of results)
-    if (result.status === "fulfilled")
-      for (const [key, label] of result.value) state.labels.set(key, label);
+  if (signal?.aborted) return;
+  for (const result of results) {
+    if (result.status === "fulfilled") {
+      for (const [key, label] of result.value) {
+        nodeLabels.set(key, label);
+        state.labels.set(key, label);
+      }
+    }
+  }
   const managed = entries.filter(
     (x) => x.entry.node_id === node && x.entry.kind.startsWith("plugin-"),
   );
   if (managed.length) {
     try {
-      const list = await api("/panel-api/plugins");
+      const list = await api("/panel-api/plugins", { signal });
       const details = await Promise.allSettled(
         (list.plugins || [])
           .filter((p) => p.runtime_kind !== "wasm-policy")
           .map((p) =>
-            api("/panel-api/plugins/" + encodeURIComponent(p.plugin_id)),
+            api("/panel-api/plugins/" + encodeURIComponent(p.plugin_id), { signal }),
           ),
       );
-      if (seq !== state.seq) return;
+      if (signal?.aborted) return;
       for (const result of details) {
         if (result.status !== "fulfilled") continue;
         const d = result.value;
@@ -793,65 +1044,144 @@ const loadEntryNames = async (node, seq, entries = []) => {
             instance = d.instances?.find((i) => i.id === entry.id);
           if (!instance) continue;
           const title = d.package?.manifest?.name || "插件监听";
-          state.labels.set(
-            entryKey(entry),
+          const label =
             title +
-              " · " +
-              (entry.kind === "plugin-udp" ? "UDP" : "TCP") +
-              " · " +
-              agentName(agent(node)),
-          );
+            " · " +
+            (entry.kind === "plugin-udp" ? "UDP" : "TCP") +
+            " · " +
+            agentName(agent(node));
+          nodeLabels.set(entryKey(entry), label);
+          state.labels.set(entryKey(entry), label);
         }
       }
     } catch {
       /* Keep an explicit unavailable label when metadata is not authorized. */
     }
   }
+  state.cache.entryLabelsByNode.set(node, nodeLabels);
 };
+
 const renderSummary = () => {
-  const node = state.payload?.entry?.node,
-    settings = state.payload?.entry?.desired?.settings;
-  $("#desired-mode").textContent = modeLabel(currentMode());
-  $("#applied-mode").textContent = state.token
-    ? modeLabel(
-        node?.applied?.settings?.entry_mode ||
-          node?.applied?.settings?.default_mode,
-      )
-    : "请先选择入口";
-  $("#phase").textContent = !state.node
+  const mode = currentMode();
+  const cfg = state.config;
+  const selectedAgent = agent(state.node);
+  const revision = state.payload?.policy?.desired?.version?.revision;
+  const instanceVersion = state.payload?.policy?.desired?.version?.instance_version;
+  const ruleCount = cfg?.rules?.length || 0;
+  const provinceCount = cfg?.province_whitelist?.length || 0;
+  const datasetCount = cfg?.datasets?.length || 0;
+
+  $("#desired-mode").textContent = modeLabel(mode);
+  $("#metric-global-mode").dataset.tone = mode === "enforce" ? "danger" : "warning";
+  $("#default-action-summary").textContent =
+    cfg?.default_action === "deny" ? "未命中时拒绝" : "未命中时允许";
+
+  $("#global-coverage-summary").textContent = provinceCount
+    ? ruleCount + " 条规则 · " + provinceCount + " 个省份"
+    : ruleCount + " 条规则 · 未限省份";
+  $("#dataset-summary").textContent = datasetCount
+    ? datasetCount + " 个地理数据源"
+    : "仅 IP / 网段";
+
+  const hasIssues = Boolean(state.payload?.issues?.length);
+  if (!state.payload?.ready) {
+    $("#phase").textContent = "等待状态";
+    $("#metric-apply-phase").dataset.tone = "";
+    $("#node-status-summary").textContent = "管理服务尚未就绪";
+  } else if (hasIssues) {
+    $("#phase").textContent = "状态异常";
+    $("#metric-apply-phase").dataset.tone = "warning";
+    $("#node-status-summary").textContent = state.payload.issues[0];
+  } else if (!state.node) {
+    $("#phase").textContent = "已就绪";
+    $("#metric-apply-phase").dataset.tone = "primary";
+    $("#node-status-summary").textContent = "请选择节点查看入口与事件";
+  } else if (!online(selectedAgent)) {
+    $("#phase").textContent = "节点离线";
+    $("#metric-apply-phase").dataset.tone = "warning";
+    $("#node-status-summary").textContent = "当前节点离线";
+  } else {
+    $("#phase").textContent = "已就绪";
+    $("#metric-apply-phase").dataset.tone = "success";
+    $("#node-status-summary").textContent = "当前节点在线";
+  }
+
+  $("#generation").textContent = revision ? "版本 " + revision : "尚未下发";
+  $("#version-meta-summary").textContent = instanceVersion
+    ? "实例版本 " + instanceVersion
+    : "全局期望快照";
+
+  if (state.payload?.access?.can_write === false) {
+    setHeaderPosture("只读", "ui-badge--warning");
+  } else if (mode === "enforce") {
+    setHeaderPosture("拦截模式", "ui-badge--danger");
+  } else {
+    setHeaderPosture("观察模式", "ui-badge--warning");
+  }
+
+  $("#tab-global-count").textContent = String(ruleCount);
+  $("#tab-data-count").textContent = String(datasetCount);
+
+  document
+    .querySelectorAll("[data-mode]")
+    .forEach((b) =>
+      b.setAttribute("aria-pressed", String(b.dataset.mode === mode)),
+    );
+
+  $("#dirty-badge").hidden = !state.dirty;
+  $("#readonly-badge").hidden = state.payload?.access?.can_write !== false;
+
+  renderEntryPosture();
+};
+
+const renderEntryPosture = () => {
+  const node = state.payload?.entry?.node;
+  const settings = state.payload?.entry?.desired?.settings;
+  const entryMode = settings?.entry_mode;
+  const appliedMode =
+    node?.applied?.settings?.entry_mode ||
+    node?.applied?.settings?.default_mode ||
+    entryMode ||
+    savedMode();
+  const entryRules = state.payload?.entry_overlay?.rules || [];
+
+  $("#applied-mode").textContent = state.token ? modeLabel(appliedMode) : "请先选择入口";
+  $("#entry-phase").textContent = !state.node
     ? "未选择节点"
     : !online(agent(state.node))
       ? "节点离线"
       : !state.token
         ? "请选择入口查看"
         : phaseLabel(node?.phase);
-  $("#generation").textContent =
+  $("#entry-generation").textContent =
     state.token && node?.applied?.version?.revision
       ? "版本 " + node.applied.version.revision
       : "尚未应用";
-  document
-    .querySelectorAll("[data-mode]")
-    .forEach((b) =>
-      b.setAttribute("aria-pressed", String(b.dataset.mode === currentMode())),
-    );
-  const mode = settings?.entry_mode;
-  $("#entry-mode-hint").textContent = mode
-    ? "此入口单独使用" + modeLabel(mode) + "模式。"
-    : "继承全局" + modeLabel(currentMode()) + "模式。";
+  $("#entry-rule-count").textContent = entryRules.length + " / 64";
+
+  $("#entry-mode-hint").textContent = entryMode
+    ? "此入口单独使用" + modeLabel(entryMode) + "模式。"
+    : "继承全局" + modeLabel(savedMode()) + "模式。";
   for (const [id, value] of [
     ["entry-reset", undefined],
     ["entry-observe", "observe"],
     ["entry-enforce", "enforce"],
-  ])
-    $("#" + id).setAttribute("aria-pressed", String(mode === value));
-  $("#dirty-badge").hidden = !state.dirty;
-  $("#readonly-badge").hidden = state.payload?.access?.can_write !== false;
+  ]) {
+    $("#" + id).setAttribute("aria-pressed", String(entryMode === value));
+  }
 };
+
 const renderEntries = () => {
   const entries = state.node
     ? state.entries.filter((x) => x.entry.node_id === state.node)
     : [];
-  if (!entries.some((x) => x.entry.token === state.token)) state.token = "";
+  if (!entries.some((x) => x.entry.token === state.token)) {
+    state.token = "";
+    if (state.payload) {
+      state.payload.entry = undefined;
+      state.payload.entry_overlay = undefined;
+    }
+  }
   $("#entry-select").innerHTML =
     option("", state.node ? "请选择域名或监听端口" : "请先选择节点") +
     entries.map((x) => option(x.entry.token, entryName(x.entry))).join("");
@@ -876,22 +1206,32 @@ const renderEntries = () => {
       ? "请先在节点上添加 HTTP、TCP 或 UDP 入口，再回到这里设置专属规则。"
       : "从上方选择域名或监听端口，查看并设置它自己的规则和模式。";
   $("#entry-controls").hidden = !selected;
+  if (!selected) {
+    delete $("#entry-controls").dataset.entryReady;
+    delete $("#entry-controls").dataset.entryToken;
+  }
   const rules = state.payload?.entry_overlay?.rules || [];
   renderRuleList($("#entry-rules"), rules, true);
+  renderEntryPosture();
   updateWriteAccess();
 };
+
 const ruleTypeLabel = (type) =>
   type === "ip" ? "单个 IP" : type === "cidr" ? "IP 网段" : "地理分类";
+
 const ruleActionBadge = (action) =>
   action === "deny"
     ? '<span class="ui-badge ui-badge--danger">拒绝访问</span>'
     : '<span class="ui-badge ui-badge--success">允许访问</span>';
+
 const renderRuleList = (root, rules, entry = false) => {
   root.innerHTML = rules.length
     ? rules
         .map(
           (r, i) =>
-            "<tr><td><strong>" +
+            '<tr><td><strong class="' +
+            (r.selector.type === "classification" ? "" : "ip-rule-source--mono") +
+            '">' +
             esc(ruleLabel(r)) +
             '</strong><small class="ip-rule-type-inline">' +
             ruleTypeLabel(r.selector.type) +
@@ -943,15 +1283,19 @@ const renderRuleList = (root, rules, entry = false) => {
           } finally {
             restore();
           }
-          await load();
+          await loadSelectedEntry();
           status("已删除入口规则");
           NREUI.toast?.("入口规则已删除", "success");
         });
       }),
   );
 };
+
 const renderRules = () => {
-  $("#rule-count").textContent = state.config.rules.length + " 条";
+  if (!state.config) return;
+  const count = state.config.rules.length;
+  $("#rule-count").textContent = count + " 条";
+  $("#rule-quota").textContent = count + " / 256";
   renderRuleList($("#rules"), state.config.rules);
   const values = state.config.datasets
     .flatMap((d) =>
@@ -972,6 +1316,7 @@ const renderRules = () => {
   for (const form of [$("#rule-form"), $("#entry-rule-form")])
     updateRuleForm(form);
 };
+
 const updateRuleForm = (form) => {
   const type = form.elements.type.value,
     geo = type === "classification";
@@ -986,17 +1331,20 @@ const updateRuleForm = (form) => {
   form.nextElementSibling.hidden =
     !geo || state.config?.datasets.some((d) => d.classifications.length);
 };
+
 const readRule = (form) => {
   const type = form.elements.type.value;
   let selector;
   if (type === "classification") {
     const [dataset_id, classification_id] =
       form.elements.classification.value.split("/");
-    if (!dataset_id || !classification_id) throw new Error("请选择地理分类");
+    if (!dataset_id || !classification_id)
+      throw userError("请选择地理分类", 400);
     selector = { type, dataset_id, classification_id };
   } else selector = { type, value: form.elements.value.value.trim() };
   return { id: newID("rule"), action: form.elements.action.value, selector };
 };
+
 for (const [id, isEntry] of [
   ["rule-form", false],
   ["entry-rule-form", true],
@@ -1009,9 +1357,9 @@ for (const [id, isEntry] of [
     mutate(async () => {
       const rule = readRule(form);
       if (isEntry) {
-        if (!selectedEntry()) throw new Error("请先选择入口");
+        if (!selectedEntry()) throw userError("请先选择入口", 400);
         const rules = [...(state.payload.entry_overlay?.rules || []), rule];
-        if (rules.length > 64) throw new Error("每个入口最多 64 条规则");
+        if (rules.length > 64) throw userError("每个入口最多 64 条规则", 400);
         const restore = setBusyButton(
           form.querySelector('button[type="submit"]'),
           "正在保存…",
@@ -1022,11 +1370,12 @@ for (const [id, isEntry] of [
         } finally {
           restore();
         }
-        await load();
+        await loadSelectedEntry();
         status("入口规则已保存");
+        NREUI.toast?.("入口规则已保存", "success");
       } else {
         if (state.config.rules.length >= 256)
-          throw new Error("最多 256 条全局规则");
+          throw userError("最多 256 条全局规则", 400);
         state.config.rules.push(rule);
         markDirty();
         renderRules();
@@ -1036,11 +1385,14 @@ for (const [id, isEntry] of [
     });
   };
 }
+
 const regionDatasets = () =>
-  state.config.datasets.filter((d) =>
+  (state.config?.datasets || []).filter((d) =>
     d.classifications.some((c) => c.kind === "region" && provinceName(c.name)),
   );
+
 const renderProvinces = () => {
+  if (!state.config) return;
   const datasets = regionDatasets();
   const old =
     $("#province-dataset").value ||
@@ -1057,7 +1409,7 @@ const renderProvinces = () => {
       (r) => r.dataset_id + "/" + r.classification_id,
     ),
   );
-  $("#provinces").innerHTML = (state.payload.provinces || [])
+  $("#provinces").innerHTML = (state.payload?.provinces || [])
     .map((p) => {
       const c = dataset?.classifications.find(
           (c) => c.kind === "region" && c.name === p.classification,
@@ -1111,6 +1463,7 @@ const renderProvinces = () => {
   renderProvinceCount();
   filterProvinces();
 };
+
 const filterProvinces = () => {
   const query = ($("#province-search").value || "").trim().toLowerCase();
   let shown = 0;
@@ -1125,7 +1478,9 @@ const filterProvinces = () => {
     $("#province-selected").textContent = "没有匹配的省份";
   else renderProvinceCount();
 };
+
 const renderProvinceCount = () => {
+  if (!state.config) return;
   const names = new Set(
     state.config.province_whitelist
       .map(
@@ -1145,6 +1500,7 @@ const renderProvinceCount = () => {
     ? "多选结果：" + labels.join("、")
     : "多选结果：未选择省份";
 };
+
 $("#province-dataset").onchange = renderProvinces;
 $("#province-search").oninput = filterProvinces;
 $("#province-all").onclick = () => {
@@ -1166,12 +1522,37 @@ $("#default-action").onchange = () => {
     markDirty();
   }
 };
-const save = async (mode, trigger) => {
+
+document.querySelectorAll("[data-mode]").forEach(
+  (b) =>
+    (b.onclick = () => {
+      if (state.busy || !state.config) return;
+      if (b.dataset.mode === currentMode()) return;
+      state.draftMode = b.dataset.mode;
+      markDirty();
+    }),
+);
+
+const discardDraft = () => {
+  if (state.busy || !state.dirty || !state.savedSnapshot) return;
+  state.config = structuredClone(state.savedSnapshot.config);
+  state.draftMode = state.savedSnapshot.mode;
+  $("#default-action").value = state.config.default_action;
+  clearDirty();
+  renderRules();
+  renderProvinces();
+  status("已放弃未保存的全局修改");
+  NREUI.toast?.("已放弃未保存的全局修改", "info");
+};
+
+$("#discard").onclick = discardDraft;
+
+const save = async (trigger) => {
   if (!state.config) return;
-  const nextMode = mode || currentMode();
+  const nextMode = currentMode();
   if (
     nextMode === "enforce" &&
-    currentMode() !== "enforce" &&
+    savedMode() !== "enforce" &&
     !(await confirmAction(
       "启用拦截模式",
       "命中拒绝规则或省份白名单之外的访问将被拒绝。此设置应用于所有使用本策略的入口。",
@@ -1189,31 +1570,41 @@ const save = async (mode, trigger) => {
     restore();
   }
   clearDirty();
-  await load();
+  await loadCoreState();
   status("全局配置已保存");
   NREUI.toast?.("全局配置已保存", "success");
 };
-$("#save").onclick = () => mutate(() => save(undefined, $("#save")));
-document
-  .querySelectorAll("[data-mode]")
-  .forEach((b) => (b.onclick = () => mutate(() => save(b.dataset.mode, b))));
+
+$("#save").onclick = () => mutate(() => save($("#save")));
+
 $("#entry-select").onchange = () => {
   if (state.busy) {
     $("#entry-select").value = state.token;
     return;
   }
   state.token = $("#entry-select").value;
-  load();
+  if (!state.token) {
+    if (state.payload) {
+      state.payload.entry = undefined;
+      state.payload.entry_overlay = undefined;
+    }
+    renderEntries();
+    return;
+  }
+  loadSelectedEntry().catch((error) => {
+    if (!isAbortError(error)) status(errorText(error), true);
+  });
 };
+
 for (const [id, mode, reset] of [
   ["entry-reset", "", true],
   ["entry-observe", "observe", false],
   ["entry-enforce", "enforce", false],
-])
+]) {
   $("#" + id).onclick = () =>
     mutate(async () => {
       const entry = selectedEntry();
-      if (!entry) throw new Error("请先选择入口");
+      if (!entry) throw userError("请先选择入口", 400);
       if (
         reset &&
         (state.payload?.entry_overlay?.rules?.length || 0) > 0 &&
@@ -1238,32 +1629,80 @@ for (const [id, mode, reset] of [
       } finally {
         restore();
       }
-      await load();
+      await loadSelectedEntry();
       status("入口模式已更新");
+      NREUI.toast?.("入口模式已更新", "success");
     });
-const load = async (initial) => {
-  const seq = ++state.seq,
-    node = state.node,
-    token = state.token;
-  const params = new URLSearchParams();
-  if (node) params.set("node_id", node);
-  if (token) params.set("entry_token", token);
+}
+
+const applyCorePayload = (payload) => {
+  const prevDatasets = state.payload?.datasets;
+  const prevBindings = state.payload?.bindings;
+  const prevEntry = state.payload?.entry;
+  const prevOverlay = state.payload?.entry_overlay;
+
+  state.payload = {
+    ...payload,
+    datasets:
+      payload.datasets?.length || !prevDatasets
+        ? payload.datasets || []
+        : prevDatasets,
+    bindings:
+      payload.bindings?.length || !prevBindings
+        ? payload.bindings || []
+        : prevBindings,
+    entry: payload.entry !== undefined ? payload.entry : prevEntry,
+    entry_overlay:
+      payload.entry_overlay !== undefined ? payload.entry_overlay : prevOverlay,
+  };
+
+  const serverMode = payload.policy?.desired?.settings?.default_mode || "observe";
+  state.savedSnapshot = {
+    config: structuredClone(payload.config),
+    mode: serverMode,
+  };
+
+  if (!state.dirty) {
+    state.config = structuredClone(payload.config);
+    state.draftMode = serverMode;
+  }
+
+  $("#workspace").hidden = false;
+  $("#workspace").dataset.ready = "true";
+  clearLoadStates();
+  $("#default-action").value = state.config.default_action;
+  syncDraftBar();
+  renderSummary();
+  renderRules();
+  renderProvinces();
+  renderDatasets();
+  $("#tab-global").dataset.ready = "true";
+};
+
+const loadCoreState = async ({ initialPayload = null, includeDatasets = false } = {}) => {
+  const seq = ++state.seq;
+  const signal = nextSignal("main");
+  const node = state.node;
   status("正在读取策略状态…");
   try {
-    const payload = initial || (await api("api/state?" + params));
-    await loadEntryNames(node, seq, payload.entries || []);
-    if (seq !== state.seq) return;
-    state.payload = payload;
-    state.entries = Array.isArray(payload.entries) ? payload.entries : [];
-    if (!state.dirty) state.config = structuredClone(payload.config);
-    $("#workspace").hidden = false;
-    clearLoadStates();
-    $("#default-action").value = state.config.default_action;
-    renderSummary();
-    renderEntries();
-    renderRules();
-    renderProvinces();
-    renderDatasets();
+    let payload = initialPayload;
+    if (!payload) {
+      const params = new URLSearchParams({
+        include_entries: "false",
+        include_datasets: includeDatasets ? "true" : "false",
+        include_events: "false",
+      });
+      if (node) params.set("node_id", node);
+      payload = await api("api/state?" + params, { signal });
+    }
+    if (seq !== state.seq || signal.aborted) return;
+    if (includeDatasets) {
+      state.cache.datasetsByNode.set(node || "__none__", {
+        datasets: payload.datasets || [],
+        bindings: payload.bindings || [],
+      });
+    }
+    applyCorePayload(payload);
     status(
       payload.issues?.length
         ? payload.issues.join("；")
@@ -1273,26 +1712,187 @@ const load = async (initial) => {
       !!payload.issues?.length,
     );
   } catch (error) {
-    if (seq !== state.seq) return;
+    if (seq !== state.seq || isAbortError(error)) return;
     if (!state.payload) $("#workspace").hidden = true;
     reportLoadError(error, !!state.payload);
     $("#phase").textContent = "状态读取失败";
   }
 };
-const loadAgents = async () => {
+
+const loadEntryTab = async (force = false) => {
+  const node = state.node;
+  const cacheKey = node || "__all__";
+  const signal = nextSignal("entry");
+  $("#tab-entry").dataset.ready = "false";
+  if (!force && state.cache.entriesByNode.has(cacheKey)) {
+    state.entries = state.cache.entriesByNode.get(cacheKey);
+    await loadEntryNames(node, state.entries, signal, false);
+    if (signal.aborted) return;
+    renderEntries();
+    $("#tab-entry").dataset.ready = "true";
+    if (state.token && selectedEntry()) {
+      await loadSelectedEntry();
+    }
+    return;
+  }
+  const params = new URLSearchParams({
+    include_entries: "true",
+    include_datasets: "false",
+    include_events: "false",
+  });
+  if (node) params.set("node_id", node);
+  if (state.token) params.set("entry_token", state.token);
+  const payload = await api("api/state?" + params, { signal });
+  if (signal.aborted) return;
+  const entries = Array.isArray(payload.entries) ? payload.entries : [];
+  state.entries = entries;
+  state.cache.entriesByNode.set(cacheKey, entries);
+  await loadEntryNames(node, entries, signal, force);
+  if (signal.aborted) return;
+  if (state.payload) {
+    state.payload.entry = payload.entry;
+    state.payload.entry_overlay = payload.entry_overlay;
+  }
+  renderEntries();
+  $("#tab-entry").dataset.ready = "true";
+  if (state.token && selectedEntry()) {
+    $("#entry-controls").dataset.entryReady = "true";
+    $("#entry-controls").dataset.entryToken = state.token;
+  }
+};
+
+const loadSelectedEntry = async () => {
+  const token = state.token;
+  const node = state.node;
+  if (!token) {
+    renderEntries();
+    return;
+  }
+  const signal = nextSignal("entryDetail");
+  delete $("#entry-controls").dataset.entryReady;
+  const params = new URLSearchParams({
+    entry_token: token,
+    include_entries: "false",
+    include_datasets: "false",
+    include_events: "false",
+  });
+  if (node) params.set("node_id", node);
+  const payload = await api("api/state?" + params, { signal });
+  if (signal.aborted || token !== state.token) return;
+  if (state.payload) {
+    state.payload.entry = payload.entry;
+    state.payload.entry_overlay = payload.entry_overlay;
+  }
+  renderEntries();
+  if (selectedEntry()) {
+    $("#entry-controls").dataset.entryReady = "true";
+    $("#entry-controls").dataset.entryToken = token;
+  }
+};
+
+const loadDatasetStatuses = async (force = false) => {
+  const node = state.node;
+  const cacheKey = node || "__none__";
+  if (!state.config?.datasets?.length) {
+    if (state.payload) {
+      state.payload.datasets = [];
+      state.payload.bindings = [];
+    }
+    renderDatasets();
+    return;
+  }
+  if (!force && state.cache.datasetsByNode.has(cacheKey)) {
+    const cached = state.cache.datasetsByNode.get(cacheKey);
+    if (state.payload) {
+      state.payload.datasets = cached.datasets;
+      state.payload.bindings = cached.bindings;
+    }
+    renderDatasets();
+    return;
+  }
+  const signal = nextSignal("data");
+  const params = new URLSearchParams({
+    include_entries: "false",
+    include_datasets: "true",
+    include_events: "false",
+  });
+  if (node) params.set("node_id", node);
+  const payload = await api("api/state?" + params, { signal });
+  if (signal.aborted) return;
+  const datasets = Array.isArray(payload.datasets) ? payload.datasets : [];
+  const bindings = Array.isArray(payload.bindings) ? payload.bindings : [];
+  state.cache.datasetsByNode.set(cacheKey, { datasets, bindings });
+  if (state.payload) {
+    state.payload.datasets = datasets;
+    state.payload.bindings = bindings;
+  }
+  renderDatasets();
+};
+
+const loadDataTab = async (force = false) => {
+  $("#tab-data").dataset.ready = "false";
+  const tasks = [];
+  if (force || !state.sourcesLoaded) {
+    tasks.push(
+      loadSources(undefined, force).catch((e) => {
+        if (!isAbortError(e)) {
+          $("#catalog-status").textContent =
+            e.status === 403 ? "需要数据源管理权限才能选择或添加来源。" : errorText(e);
+        }
+      }),
+    );
+  }
+  tasks.push(
+    loadDatasetStatuses(force).catch((e) => {
+      if (!isAbortError(e)) status(errorText(e), true);
+    }),
+  );
+  await Promise.all(tasks);
+  $("#tab-data").dataset.ready = "true";
+};
+
+const loadActiveState = async ({ force = false, initialPayload = null } = {}) => {
+  await loadCoreState({ initialPayload });
+  if (!state.payload?.ready) return;
+  if (state.tab === "entry") {
+    await loadEntryTab(force).catch((e) => {
+      if (!isAbortError(e)) status(errorText(e), true);
+    });
+  } else if (state.tab === "data") {
+    await loadDataTab(force);
+  } else if (state.tab === "events") {
+    await loadEvents();
+  }
+};
+
+const loadAgents = async ({ force = false } = {}) => {
+  if (force) invalidateCaches();
+  const signal = nextSignal("main");
   const [all, plugin, payload] = await Promise.all([
-    api("/panel-api/agents"),
-    api("/panel-api/plugins/ip-policy"),
-    api("api/state"),
+    api("/panel-api/agents", { signal }),
+    api("/panel-api/plugins/ip-policy", { signal }),
+    api(
+      "api/state?include_entries=false&include_datasets=false&include_events=false",
+      { signal },
+    ),
   ]);
+  if (signal.aborted) return;
   state.plugin = plugin;
   const ids = new Set((plugin.instances || []).flatMap((i) => i.targets || []));
   for (const a of plugin.agent_statuses || [])
     if (a.target_scope === "active") ids.add(a.agent_id);
   // Automatic policy faces publish to Host-authorized entries rather than
-  // management-process targets. Do not treat unrelated panel agents as targets.
-  if (plugin.package?.runtime?.policy)
-    for (const item of payload.entries || []) ids.add(item.entry.node_id);
+  // management-process targets. Fetch entries once only when needed.
+  if (plugin.package?.runtime?.policy) {
+    const entryPayload = await api(
+      "api/state?include_entries=true&include_datasets=false&include_events=false",
+      { signal },
+    );
+    if (signal.aborted) return;
+    const entries = Array.isArray(entryPayload.entries) ? entryPayload.entries : [];
+    state.entries = entries;
+    for (const item of entries) ids.add(item.entry.node_id);
+  }
   state.agents = (all.agents || []).filter((a) => ids.has(a.id));
   const requested =
     state.node ||
@@ -1304,10 +1904,15 @@ const loadAgents = async () => {
       ? state.agents[0].id
       : "";
   renderPicker();
-  await load(state.node ? undefined : payload);
+  await loadActiveState({ force, initialPayload: payload });
 };
+
 $("#load").onclick = () => {
-  if (!state.busy) loadAgents().catch((e) => reportLoadError(e, !!state.payload));
+  if (!state.busy) {
+    loadAgents({ force: true }).catch((e) => {
+      if (!isAbortError(e)) reportLoadError(e, !!state.payload);
+    });
+  }
 };
 
 const coverageLabel = (c) =>
@@ -1318,17 +1923,21 @@ const coverageLabel = (c) =>
     none: "无覆盖",
     unknown: "未知",
   })[c] || "未知";
+
 const versionLabel = (v) =>
   v.revision ||
   (v.created_at
-    ? new Date(v.created_at).toLocaleDateString("zh-CN")
+    ? getDateOnlyFormatter().format(new Date(v.created_at))
     : "已校验版本");
+
 const selectedSource = () =>
   state.sources.find((s) => s.source.id === $("#source-select").value);
+
 const byteLabel = (bytes) =>
   Number.isFinite(bytes) && bytes >= 0
     ? (bytes / 1048576).toFixed(1) + " MiB"
     : "大小未提供";
+
 const safeURL = (value) => {
   try {
     const u = new URL(value);
@@ -1337,11 +1946,15 @@ const safeURL = (value) => {
     return "";
   }
 };
-const loadSources = async (selected) => {
-  const data = await api("/panel-api/datasets");
-  state.sources = (data.sources || []).filter((s) =>
-    ["geoip", "geo-mmdb", "cidr"].includes(s.source?.format),
-  );
+
+const loadSources = async (selected, force = false) => {
+  if (force || !state.sourcesLoaded || selected) {
+    const data = await api("/panel-api/datasets");
+    state.sources = (data.sources || []).filter((s) =>
+      ["geoip", "geo-mmdb", "cidr"].includes(s.source?.format),
+    );
+    state.sourcesLoaded = true;
+  }
   const old = selected || $("#source-select").value;
   $("#source-select").innerHTML =
     option("", state.sources.length ? "选择数据源" : "尚未添加数据源") +
@@ -1357,6 +1970,7 @@ const loadSources = async (selected) => {
   if (selected || (!state.versions.length && $("#source-select").value))
     await loadVersions();
 };
+
 const renderVersionInfo = () => {
   const source = selectedSource(),
     version = state.versions.find(
@@ -1396,17 +2010,19 @@ const renderVersionInfo = () => {
       await post("api/dataset", {
         dataset: { action: "refresh", source_id: source.source.id },
       });
-      await loadSources(source.source.id);
+      await loadSources(source.source.id, true);
       status("已请求获取最新版本。若尚未出现，请稍后刷新版本列表。");
     });
   $("#refresh-source").hidden = !source.source.url;
   $("#reload-versions").onclick = () =>
-    loadVersions().catch((e) => status(errorText(e), true));
+    loadVersions().catch((e) => {
+      if (!isAbortError(e)) status(errorText(e), true);
+    });
   $("#delete-version").disabled = !version;
   for (const [id, action] of [
     ["delete-version", "delete-version"],
     ["delete-source", "delete-source"],
-  ])
+  ]) {
     $("#" + id).onclick = () =>
       mutate(async () => {
         if (
@@ -1428,7 +2044,7 @@ const renderVersionInfo = () => {
           });
         } catch (e) {
           if (e.status === 409)
-            throw new Error("该版本或来源仍被使用或用于回退，无法删除。");
+            throw userError("该版本或来源仍被使用或用于回退，无法删除。", 409);
           throw e;
         }
         $("#source-select").value =
@@ -1438,18 +2054,23 @@ const renderVersionInfo = () => {
         state.classKeys.clear();
         await loadSources(
           action === "delete-source" ? undefined : source.source.id,
+          true,
         );
         if (action === "delete-source") await loadVersions();
         status("已删除未使用数据。");
       });
+  }
 };
+
 const loadVersions = async () => {
   const seq = ++state.catalogSeq,
     source = $("#source-select").value;
+  const signal = nextSignal("catalog");
   state.versions = [];
   state.classes = [];
   state.classKeys.clear();
   state.cursor = "";
+  delete $("#catalog-classes").dataset.catalogReady;
   $("#version-select").innerHTML = option("", "正在读取版本…");
   $("#catalog-classes").replaceChildren();
   updateWriteAccess();
@@ -1463,8 +2084,9 @@ const loadVersions = async () => {
       "/panel-api/datasets/" +
         encodeURIComponent(source) +
         "/catalog?limit=100",
+      { signal },
     );
-    if (seq !== state.catalogSeq) return;
+    if (seq !== state.catalogSeq || signal.aborted) return;
     state.versions = d.versions || [];
     $("#version-select").innerHTML =
       option("", "选择已校验版本") +
@@ -1479,30 +2101,34 @@ const loadVersions = async () => {
           ),
         )
         .join("");
-    if (state.versions.length)
+    if (state.versions.length) {
       $("#version-select").value = state.versions.some(
         (v) => v.digest === selectedSource()?.current_digest,
       )
         ? selectedSource().current_digest
         : state.versions[0].digest;
+    }
     renderVersionInfo();
     await loadClasses();
   } catch (e) {
-    if (seq !== state.catalogSeq) return;
+    if (seq !== state.catalogSeq || isAbortError(e)) return;
     $("#version-select").innerHTML = option("", "版本读取失败");
     $("#catalog-status").textContent =
       e.status === 403 ? "没有查看数据版本的权限。" : errorText(e);
     renderVersionInfo();
   }
 };
+
 const loadClasses = async (append = false) => {
   const seq = ++state.catalogSeq,
     source = $("#source-select").value,
     version = $("#version-select").value;
+  const signal = nextSignal("catalog");
   if (!append) {
     state.classes = [];
     state.classKeys.clear();
     state.cursor = "";
+    delete $("#catalog-classes").dataset.catalogReady;
   }
   renderVersionInfo();
   if (!source || !version) {
@@ -1516,8 +2142,9 @@ const loadClasses = async (append = false) => {
   try {
     const d = await api(
       "/panel-api/datasets/" + encodeURIComponent(source) + "/catalog?" + q,
+      { signal },
     );
-    if (seq !== state.catalogSeq) return;
+    if (seq !== state.catalogSeq || signal.aborted) return;
     const valid = (d.classifications || []).filter(
       (c) =>
         ["country", "region", "cidr"].includes(c.classification?.kind) &&
@@ -1534,21 +2161,24 @@ const loadClasses = async (append = false) => {
       ),
     );
     state.cursor = d.next_cursor || "";
-    const existing = state.config.datasets.find((x) => x.source_id === source);
-    for (const c of state.classes)
+    const existing = state.config?.datasets.find((x) => x.source_id === source);
+    for (const c of state.classes) {
       if (
         existing?.classifications.some(
           (x) =>
             x.kind === c.classification.kind &&
             x.name === c.classification.name,
         )
-      )
+      ) {
         state.classKeys.add(
           c.classification.kind + "/" + c.classification.name,
         );
+      }
+    }
     renderClasses();
+    $("#catalog-classes").dataset.catalogReady = "true";
   } catch (e) {
-    if (seq === state.catalogSeq) {
+    if (seq === state.catalogSeq && !isAbortError(e)) {
       $("#catalog-classes").textContent = errorText(e);
       status(errorText(e), true);
     }
@@ -1556,6 +2186,7 @@ const loadClasses = async (append = false) => {
     if (seq === state.catalogSeq) $("#more-classes").disabled = false;
   }
 };
+
 const renderClasses = () => {
   const q = $("#classification-search").value.trim().toLowerCase();
   const rows = state.classes.filter((c) =>
@@ -1611,18 +2242,22 @@ const renderClasses = () => {
   $("#more-classes").hidden = !state.cursor;
   renderBindingHint();
 };
+
 const renderBindingHint = () => {
   $("#binding-hint").textContent =
     (!state.node ? "请先选择节点。" : "") +
     "已选择 " +
     state.classKeys.size +
     " 个分类。使用数据后，可在全局或入口规则中选择这些分类；省份分类同时用于省份白名单。已有配置分类会保留。";
+  $("#binding-draft-note").hidden = !state.dirty;
   updateWriteAccess();
 };
+
 $("#source-select").onchange = () => loadVersions();
 $("#version-select").onchange = () => loadClasses();
 $("#more-classes").onclick = () => loadClasses(true);
 $("#classification-search").oninput = renderClasses;
+
 $("#select-province-classes").onclick = async () => {
   if (!$("#version-select").value) {
     status("请先选择数据源和版本", true);
@@ -1643,18 +2278,22 @@ $("#select-province-classes").onclick = async () => {
       return;
     }
   }
-  for (const item of state.classes)
+  for (const item of state.classes) {
     if (
       item.classification.kind === "region" &&
       provinceName(item.classification.name)
-    )
+    ) {
       state.classKeys.add("region/" + item.classification.name);
+    }
+  }
   renderClasses();
 };
+
 $("#clear-classes").onclick = () => {
   state.classKeys.clear();
   renderClasses();
 };
+
 $("#binding-form").onsubmit = (e) => {
   e.preventDefault();
   mutate(async () => {
@@ -1662,13 +2301,13 @@ $("#binding-form").onsubmit = (e) => {
       version = $("#version-select").value,
       node = state.node;
     if (!source || !version || !state.classKeys.size || !node)
-      throw new Error("请选择节点、数据源、版本和分类");
+      throw userError("请选择节点、数据源、版本和分类", 400);
     const config = structuredClone(state.config);
     let definition = config.datasets.find(
       (d) => d.source_id === source.source.id,
     );
     if (!definition) {
-      if (config.datasets.length >= 4) throw new Error("最多使用 4 个数据源");
+      if (config.datasets.length >= 4) throw userError("最多使用 4 个数据源", 400);
       definition = {
         id: newID("geo"),
         source_id: source.source.id,
@@ -1692,7 +2331,7 @@ $("#binding-form").onsubmit = (e) => {
       });
     }
     if (definition.classifications.length > 64)
-      throw new Error("每个数据源最多选择 64 个分类");
+      throw userError("每个数据源最多选择 64 个分类", 400);
     const restore = setBusyButton($("#bind"), "正在绑定…");
     status("正在校验并绑定数据…");
     try {
@@ -1710,11 +2349,13 @@ $("#binding-form").onsubmit = (e) => {
       restore();
     }
     clearDirty();
-    await load();
+    state.cache.datasetsByNode.clear();
+    await loadCoreState({ includeDatasets: true });
     status("数据已绑定，分类现可用于规则和省份白名单。");
     NREUI.toast?.("数据已绑定", "success");
   });
 };
+
 const renderDatasets = () => {
   if (!state.config) return;
   const views = state.payload?.datasets || [],
@@ -1777,19 +2418,21 @@ const renderDatasets = () => {
       (b) =>
         (b.onclick = () => {
           switchTab("data");
-          loadSources(b.dataset.sourceEdit).catch((e) =>
-            status(errorText(e), true),
-          );
+          loadSources(b.dataset.sourceEdit, false).catch((e) => {
+            if (!isAbortError(e)) status(errorText(e), true);
+          });
           $("#source-select").focus();
         }),
     );
 };
+
 $("#add-source").onclick = () => {
   $("#source-form").reset();
   $("#source-error").textContent = "";
-  $("#source-dialog").showModal();
+  openModal("#source-dialog");
 };
-$("#source-close").onclick = () => $("#source-dialog").close();
+$("#source-close").onclick = () => closeModal("#source-dialog");
+
 $("#source-form").elements.file.onchange = () => {
   const file = $("#source-form").elements.file.files[0];
   if (!file) return;
@@ -1800,6 +2443,7 @@ $("#source-form").elements.file.onchange = () => {
   else if (extension === "dat") form.elements.format.value = "geoip";
   else if (extension === "txt") form.elements.format.value = "cidr";
 };
+
 $("#source-form").onsubmit = (e) => {
   e.preventDefault();
   if (state.busy) return;
@@ -1821,10 +2465,9 @@ $("#source-form").onsubmit = (e) => {
     };
     try {
       status("正在校验所选文件…");
-      const hash = await crypto.subtle.digest(
-        "SHA-256",
-        await file.arrayBuffer(),
-      );
+      let fileBuffer = await file.arrayBuffer();
+      const hash = await crypto.subtle.digest("SHA-256", fileBuffer);
+      fileBuffer = null;
       const expected =
         "sha256:" +
         Array.from(new Uint8Array(hash), (b) =>
@@ -1845,7 +2488,7 @@ $("#source-form").onsubmit = (e) => {
         },
       );
       if (uploaded.artifact_digest !== expected)
-        throw new Error("上传文件校验失败，请重新选择文件。");
+        throw userError("上传文件校验失败，请重新选择文件。", 400);
       status("正在解析数据并建立索引…");
       await post("/panel-api/datasets/control", {
         action: "import",
@@ -1856,8 +2499,8 @@ $("#source-form").onsubmit = (e) => {
           expected_digest: expected,
         },
       });
-      $("#source-dialog").close();
-      await loadSources(id);
+      closeModal("#source-dialog");
+      await loadSources(id, true);
       status("数据已导入。选择需要的分类后，点击“使用所选数据”。");
     } catch (error) {
       if (created) {
@@ -1867,8 +2510,9 @@ $("#source-form").onsubmit = (e) => {
             source_id: id,
           });
         } catch {
-          error = new Error(
+          error = userError(
             error.message + " 导入来源暂未清理，请在数据目录检查。",
+            error.status || 500,
           );
         }
       }
@@ -1877,6 +2521,7 @@ $("#source-form").onsubmit = (e) => {
     }
   });
 };
+
 const reasonLabel = (value) =>
   ({
     1: "无法确认来源身份",
@@ -1893,98 +2538,214 @@ const reasonLabel = (value) =>
     budget_exceeded: "检查超过资源预算",
     coverage_unknown: "该地址族没有覆盖数据",
   })[value] || (value ? "检查未完成" : "命中策略规则");
+
 const formatEventTime = (value) => {
   if (!value) return "时间未提供";
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime())
     ? String(value)
-    : parsed.toLocaleString("zh-CN");
+    : getDateTimeFormatter().format(parsed);
 };
+
 const eventWindowCutoff = (windowKey) => {
   const durations = { "1h": 3600e3, "24h": 86400e3, "7d": 7 * 86400e3 };
   const ms = durations[windowKey];
   return ms ? Date.now() - ms : 0;
 };
-const renderEvents = (rows) => {
-  $("#tab-events th:first-child").hidden = false;
-  $("#events").innerHTML = rows
-    .map((row) => {
-      const e = row.metadata
-        ? {
-            ...row.metadata,
-            action: row.metadata.action || row.result,
-            created_at: row.created_at,
-            path: row.path || row.metadata.path,
-            code: row.action,
-          }
-        : row;
-      const c = e.context || {},
-        mode = e.disposition || e.action || c.mode;
-      const result =
-        mode === "deny" || mode === "denied" || mode === "enforce"
-          ? "已拦截"
-          : mode === "observe"
-            ? "仅观察"
-            : mode === "allow" || mode === "allowed"
-              ? "已允许"
-              : "检查异常";
-      const target = state.entries.find(
-        (x) =>
-          x.entry.id === (c.entry_id || e.entry_id) &&
-          x.entry.node_id === state.node,
-      )?.entry;
-      const rule = [
-        ...(state.config?.rules || []),
-        ...(state.payload?.entry_overlay?.rules || []),
-      ].find((r) => r.id === (c.rule_id || e.rule_id));
-      return (
-        '<tr><td class="ui-mono">' +
-        esc(formatEventTime(e.created_at)) +
-        "</td><td>" +
-        esc(c.source_address || e.source_address || "未提供") +
-        '</td><td class="ui-mono">' +
-        esc(e.path || "—") +
-        "</td><td>" +
-        esc(target ? entryName(target) : e.site || "入口信息未提供") +
-        "<small>" +
-        esc(rule ? ruleLabel(rule) : "规则信息未提供") +
-        '</small></td><td class="result-' +
-        (result === "已拦截" ? "deny" : "observe") +
-        '">' +
-        result +
-        "</td><td>" +
-        esc(reasonLabel(c.reason || e.reason)) +
-        "</td></tr>"
-      );
-    })
-    .join("");
+
+const normalizeEvent = (row) => {
+  const e = row.metadata
+    ? {
+        ...row.metadata,
+        action: row.metadata.action || row.result,
+        created_at: row.created_at,
+        path: row.path || row.metadata.path,
+        code: row.action,
+      }
+    : row;
+  const c = e.context || {};
+  const rawMode = e.disposition || e.action || c.mode || "";
+  const category = ["deny", "denied", "enforce"].includes(rawMode)
+    ? "deny"
+    : rawMode === "observe"
+      ? "observe"
+      : "skip";
+  const resultLabel =
+    category === "deny"
+      ? "已拦截"
+      : rawMode === "observe"
+        ? "仅观察"
+        : rawMode === "allow" || rawMode === "allowed"
+          ? "已允许"
+          : "检查异常";
+  const resultClass =
+    category === "deny"
+      ? "result-deny"
+      : rawMode === "allow" || rawMode === "allowed"
+        ? "result-allow"
+        : "result-observe";
+  const entryId = c.entry_id || e.entry_id || "";
+  const ruleId = c.rule_id || e.rule_id || "";
+  const sourceIP = c.source_address || e.source_address || "";
+  const path = e.path || "";
+  const rawReason = c.reason ?? e.reason ?? "";
+  const nodeId = c.node_id || e.agent_id || state.node || "";
+  const target = state.entries.find(
+    (x) => x.entry.id === entryId && x.entry.node_id === state.node,
+  )?.entry;
+  const rule = [
+    ...(state.config?.rules || []),
+    ...(state.payload?.entry_overlay?.rules || []),
+  ].find((r) => r.id === ruleId);
+  const entryDisplay = target ? entryName(target) : e.site || "入口信息未提供";
+  const ruleDisplay = rule ? ruleLabel(rule) : ruleId || "规则信息未提供";
+  const reasonDisplay = reasonLabel(rawReason);
+  const ts = Date.parse(e.created_at || "");
+  const searchText = [
+    sourceIP,
+    path,
+    entryDisplay,
+    ruleDisplay,
+    ruleId,
+    resultLabel,
+    reasonDisplay,
+    rawReason,
+    e.code,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  return {
+    raw: e,
+    createdAt: e.created_at || "",
+    ts,
+    sourceIP: sourceIP || "未提供",
+    path: path || "—",
+    rawPath: path.toLowerCase(),
+    nodeId,
+    entryDisplay,
+    ruleDisplay,
+    ruleId,
+    category,
+    resultLabel,
+    resultClass,
+    reasonDisplay,
+    rawReason: rawReason ? String(rawReason) : "—",
+    code: e.code || "—",
+    searchText,
+  };
 };
+
+const rebuildEventIndex = () => {
+  state.indexedEvents = (state.recentEvents || []).map(normalizeEvent);
+};
+
+const renderEventDrawer = (item) => {
+  if (!item) return;
+  const nodeObj = agent(item.nodeId);
+  const badgeTone =
+    item.category === "deny"
+      ? "ui-badge--danger"
+      : item.resultClass === "result-allow"
+        ? "ui-badge--success"
+        : "ui-badge--warning";
+  $("#event-dialog-subtitle").textContent = formatEventTime(item.createdAt);
+  $("#event-dialog-body").innerHTML =
+    '<div><span class="ui-badge ' +
+    badgeTone +
+    '">' +
+    esc(item.resultLabel) +
+    '</span></div><dl class="ip-detail-grid">' +
+    '<div class="ip-detail-item"><dt>时间</dt><dd class="ui-mono">' +
+    esc(formatEventTime(item.createdAt)) +
+    "</dd></div>" +
+    '<div class="ip-detail-item"><dt>来源 IP</dt><dd class="ui-mono">' +
+    esc(item.sourceIP) +
+    "</dd></div>" +
+    '<div class="ip-detail-item"><dt>请求路径</dt><dd class="ui-mono">' +
+    esc(item.path) +
+    "</dd></div>" +
+    '<div class="ip-detail-item"><dt>所属节点</dt><dd>' +
+    esc(nodeObj ? agentName(nodeObj) : item.nodeId || "未提供") +
+    "</dd></div>" +
+    '<div class="ip-detail-item"><dt>入口</dt><dd>' +
+    esc(item.entryDisplay) +
+    "</dd></div>" +
+    '<div class="ip-detail-item"><dt>命中规则</dt><dd>' +
+    esc(item.ruleDisplay) +
+    (item.ruleId && item.ruleId !== item.ruleDisplay
+      ? ' <span class="ui-mono">(' + esc(item.ruleId) + ")</span>"
+      : "") +
+    "</dd></div>" +
+    '<div class="ip-detail-item"><dt>原因</dt><dd>' +
+    esc(item.reasonDisplay) +
+    "</dd></div>" +
+    '<div class="ip-detail-item"><dt>事件代码</dt><dd class="ui-mono">' +
+    esc(item.code) +
+    "</dd></div>" +
+    '<div class="ip-detail-item"><dt>原始原因</dt><dd class="ui-mono">' +
+    esc(item.rawReason) +
+    "</dd></div>" +
+    "</dl>";
+};
+
+$("#event-dialog-close").onclick = () => closeModal("#event-dialog");
+$("#event-dialog-done").onclick = () => closeModal("#event-dialog");
+
+const renderEvents = (rows) => {
+  state.visiblePageEvents = rows;
+  $("#events").innerHTML = rows
+    .map(
+      (item, index) =>
+        '<tr><td class="ui-mono">' +
+        esc(formatEventTime(item.createdAt)) +
+        '</td><td class="ui-mono">' +
+        esc(item.sourceIP) +
+        '</td><td class="ui-mono">' +
+        esc(item.path) +
+        "</td><td>" +
+        esc(item.entryDisplay) +
+        "<small>" +
+        esc(item.ruleDisplay) +
+        '</small></td><td class="' +
+        item.resultClass +
+        '">' +
+        esc(item.resultLabel) +
+        "</td><td>" +
+        esc(item.reasonDisplay) +
+        '</td><td class="ip-actions-col"><button type="button" class="ui-btn ui-btn--ghost ui-btn--sm" data-event-detail="' +
+        index +
+        '" aria-label="查看事件详情">详情</button></td></tr>',
+    )
+    .join("");
+  $("#events")
+    .querySelectorAll("[data-event-detail]")
+    .forEach(
+      (btn) =>
+        (btn.onclick = () => {
+          const item = state.visiblePageEvents[Number(btn.dataset.eventDetail)];
+          if (!item) return;
+          state.activeEvent = item;
+          renderEventDrawer(item);
+          openModal("#event-dialog");
+        }),
+    );
+};
+
 const renderEventPage = () => {
   const mode = $("#event-mode").value,
     windowKey = $("#event-window")?.value || "",
     cutoff = eventWindowCutoff(windowKey),
     pathFilter = ($("#event-path")?.value || "").trim().toLowerCase(),
     search = $("#event-search").value.trim().toLowerCase();
-  const rows = (state.recentEvents || []).filter((e) => {
-    const value = e.disposition || e.action || e.context?.mode;
-    const result = ["deny", "denied", "enforce"].includes(value)
-      ? "deny"
-      : value === "observe"
-        ? "observe"
-        : "skip";
-    if (mode && mode !== result) return false;
-    if (pathFilter && !String(e.path || "").toLowerCase().includes(pathFilter))
-      return false;
-    if (cutoff) {
-      const ts = Date.parse(e.created_at || "");
-      if (Number.isNaN(ts) || ts < cutoff) return false;
-    }
-    return !search || JSON.stringify(e).toLowerCase().includes(search);
+  const rows = (state.indexedEvents || []).filter((item) => {
+    if (mode && mode !== item.category) return false;
+    if (pathFilter && !item.rawPath.includes(pathFilter)) return false;
+    if (cutoff && (Number.isNaN(item.ts) || item.ts < cutoff)) return false;
+    return !search || item.searchText.includes(search);
   });
-  state.page = Math.max(
-    1,
-    Math.min(state.page, Math.max(1, Math.ceil(rows.length / 10))),
-  );
+  const totalPages = Math.max(1, Math.ceil(rows.length / 10));
+  state.page = Math.max(1, Math.min(state.page, totalPages));
   renderEvents(rows.slice((state.page - 1) * 10, state.page * 10));
   $("#events-empty").hidden = !!rows.length;
   $("#events-empty").textContent =
@@ -1993,53 +2754,77 @@ const renderEventPage = () => {
     "最近记录 · 第 " +
     state.page +
     " / " +
-    Math.max(1, Math.ceil(rows.length / 10)) +
+    totalPages +
     " 页 · " +
     rows.length +
     " 条";
   $("#events-prev").disabled = state.page <= 1;
   $("#events-next").disabled = state.page * 10 >= rows.length;
 };
+
 const loadEvents = async () => {
   clearTimeout(state.eventPathTimer);
   state.eventPathTimer = 0;
   const seq = ++state.eventSeq,
     node = state.node;
+  const signal = nextSignal("events");
+  $("#tab-events").dataset.ready = "false";
   $("#events-prev").disabled = true;
   $("#events-next").disabled = true;
   $("#events").replaceChildren();
   $("#events-empty").hidden = false;
   if (!node) {
     state.loadedEventPath = "";
+    state.recentEvents = [];
+    state.indexedEvents = [];
     $("#events-empty").textContent = "先选择节点，再查看它的 IP 策略诊断记录。";
+    $("#tab-events").dataset.ready = "true";
     return;
   }
   $("#events-empty").textContent = "正在读取最近记录…";
   try {
-    const params = new URLSearchParams({ node_id: node });
+    const cacheKey = node || "__all__";
+    const needEntries = !state.cache.entriesByNode.has(cacheKey);
+    const params = new URLSearchParams({
+      node_id: node,
+      include_entries: needEntries ? "true" : "false",
+      include_datasets: "false",
+      include_events: "true",
+    });
     const pathFilter = ($("#event-path")?.value || "").trim();
     if (pathFilter) params.set("path", pathFilter);
     const cutoff = eventWindowCutoff($("#event-window")?.value || "");
     if (cutoff) params.set("since", new Date(cutoff).toISOString());
-    const payload = await api("api/state?" + params);
-    if (seq !== state.eventSeq || node !== state.node) return;
+    const payload = await api("api/state?" + params, { signal });
+    if (seq !== state.eventSeq || node !== state.node || signal.aborted) return;
+    if (needEntries && Array.isArray(payload.entries)) {
+      state.entries = payload.entries;
+      state.cache.entriesByNode.set(cacheKey, payload.entries);
+      await loadEntryNames(node, payload.entries, signal, false);
+      if (seq !== state.eventSeq || signal.aborted) return;
+    }
     if (payload.issues?.some((issue) => issue.includes("诊断事件")))
-      throw new Error("诊断记录暂时不可用，请稍后重试。");
+      throw userError("诊断记录暂时不可用，请稍后重试。", 503);
     state.recentEvents = Array.isArray(payload.events) ? payload.events : [];
     state.loadedEventPath = pathFilter.toLowerCase();
     state.page = 1;
+    rebuildEventIndex();
     $("#event-retention").textContent =
       "仅显示现有接口返回的最近记录，下面的翻页只对本次结果分组；不代表完整历史。记录保存和清理由控制面板统一管理。";
     renderEventPage();
+    $("#tab-events").dataset.ready = "true";
   } catch (error) {
-    if (seq !== state.eventSeq) return;
+    if (seq !== state.eventSeq || isAbortError(error)) return;
     state.recentEvents = [];
+    state.indexedEvents = [];
     state.loadedEventPath = "";
     $("#events-empty").textContent = errorText(error) + " 请稍后点击“刷新事件”重试。";
     $("#event-retention").textContent =
       "读取未完成，不能据此判断是否发生拦截。";
+    $("#tab-events").dataset.ready = "true";
   }
 };
+
 $("#events-refresh").onclick = loadEvents;
 $("#events-prev").onclick = () => {
   state.page--;
@@ -2053,6 +2838,7 @@ $("#event-mode").onchange = () => {
   state.page = 1;
   renderEventPage();
 };
+
 if ($("#event-window")) {
   $("#event-window").onchange = () => {
     state.page = 1;
@@ -2060,6 +2846,7 @@ if ($("#event-window")) {
     else renderEventPage();
   };
 }
+
 if ($("#event-path")) {
   const scheduleEventPathReload = (immediate = false) => {
     clearTimeout(state.eventPathTimer);
@@ -2078,7 +2865,7 @@ if ($("#event-path")) {
     state.eventPathTimer = setTimeout(() => {
       state.eventPathTimer = 0;
       loadEvents();
-    }, 250);
+    }, 180);
   };
   $("#event-path").oninput = () => {
     state.page = 1;
@@ -2095,27 +2882,58 @@ if ($("#event-path")) {
     }
   };
 }
+
 $("#event-search").oninput = () => {
-  state.page = 1;
-  renderEventPage();
+  clearTimeout(state.eventSearchTimer);
+  state.eventSearchTimer = setTimeout(() => {
+    state.eventSearchTimer = 0;
+    state.page = 1;
+    renderEventPage();
+  }, 150);
 };
+
 $("#retry-load").onclick = () => {
-  if (!state.busy)
-    loadAgents().catch((error) => reportLoadError(error, !!state.payload));
+  if (!state.busy) {
+    loadAgents({ force: true }).catch((error) => {
+      if (!isAbortError(error)) reportLoadError(error, !!state.payload);
+    });
+  }
 };
+
 window.addEventListener("beforeunload", (e) => {
   if (state.dirty) {
     e.preventDefault();
     e.returnValue = "";
   }
 });
-loadAgents()
-  .then(() =>
-    loadSources().catch((error) => {
-      $("#catalog-status").textContent =
-        error.status === 403
-          ? "需要数据源管理权限才能选择或添加来源。"
-          : errorText(error);
-    }),
-  )
-  .catch((error) => reportLoadError(error));
+
+if (window.NREUI?.i18n?.onChange) {
+  window.NREUI.i18n.onChange(() => {
+    renderPicker();
+    if (state.config) {
+      renderSummary();
+      renderRules();
+      renderProvinces();
+      renderDatasets();
+    }
+    if (state.tab === "entry") renderEntries();
+    if (state.tab === "data") {
+      renderVersionInfo();
+      if (state.classes.length) renderClasses();
+    }
+    if (state.recentEvents.length) {
+      rebuildEventIndex();
+      renderEventPage();
+      if ($("#event-dialog")?.open && state.activeEvent) {
+        const refreshed =
+          state.indexedEvents.find((item) => item.raw === state.activeEvent.raw) ||
+          state.activeEvent;
+        renderEventDrawer(refreshed);
+      }
+    }
+  });
+}
+
+loadAgents().catch((error) => {
+  if (!isAbortError(error)) reportLoadError(error);
+});

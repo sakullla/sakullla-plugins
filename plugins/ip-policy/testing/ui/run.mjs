@@ -155,8 +155,15 @@ const server = createServer(async (req, res) => {
         return;
       }
       if (deniedState) return json({ error: "没有访问权限" }, 403);
+      const flagEnabled = (key) => {
+        const raw = (url.searchParams.get(key) || "").trim().toLowerCase();
+        return raw === "" || (raw !== "false" && raw !== "0");
+      };
+      const includeEntries = flagEnabled("include_entries");
+      const includeDatasets = flagEnabled("include_datasets");
+      const includeEvents = flagEnabled("include_events");
       const token = url.searchParams.get("entry_token"),
-        selected = entries.find((e) => e.entry.token === token);
+        selected = token ? entries.find((e) => e.entry.token === token) : undefined;
       const policy = {
         desired: {
           settings: { default_mode: "observe" },
@@ -168,7 +175,7 @@ const server = createServer(async (req, res) => {
         config,
         policy,
         access: { can_read: true, can_write: true },
-        entries,
+        entries: includeEntries ? entries : [],
         entry: selected
           ? {
               ...policy,
@@ -179,32 +186,42 @@ const server = createServer(async (req, res) => {
               },
             }
           : undefined,
-        entry_overlay: {
-          schema: "sakullla.ip-policy-overlay/v1",
-          rules: entryRules,
-        },
+        entry_overlay: selected
+          ? {
+              schema: "sakullla.ip-policy-overlay/v1",
+              rules: entryRules,
+            }
+          : undefined,
         provinces,
         issues: [],
-        events: Array.from({ length: 12 }, (_, i) => ({
-          code: "ip.rule_match",
-          disposition: "deny",
-          reason: "rule_matched",
-          context: {
-            node_id: url.searchParams.get("node_id"),
-            entry_id: "1",
-            source_address: "192.0.2." + i,
-          },
-        })),
-        datasets: config.datasets.map((d) => ({
-          definition: d,
-          versions: [version],
-          status: { phase: "active", applied: digest },
-          classifications: [],
-        })),
-        bindings: config.datasets.map((d) => ({
-          source_id: d.source_id,
-          desired: { spec: { version_digest: digest } },
-        })),
+        events: includeEvents
+          ? Array.from({ length: 12 }, (_, i) => ({
+              code: "ip.rule_match",
+              disposition: "deny",
+              reason: "rule_matched",
+              created_at: `2026-10-17T08:${String(i).padStart(2, "0")}:00Z`,
+              path: i === 0 ? "/api/v1/login" : "/media/stream/" + i,
+              context: {
+                node_id: url.searchParams.get("node_id"),
+                entry_id: "1",
+                source_address: "192.0.2." + i,
+              },
+            }))
+          : [],
+        datasets: includeDatasets
+          ? config.datasets.map((d) => ({
+              definition: d,
+              versions: [version],
+              status: { phase: "active", applied: digest },
+              classifications: [],
+            }))
+          : [],
+        bindings: includeDatasets
+          ? config.datasets.map((d) => ({
+              source_id: d.source_id,
+              desired: { spec: { version_digest: digest } },
+            }))
+          : [],
       };
       if (stateDelay) await delay(stateDelay);
       return json(data);
@@ -542,8 +559,35 @@ try {
       });
     },
   );
+  await check(
+    "global status strip reflects real global posture and uses scoped initial load",
+    async () => {
+      const stripText = await evaluate(
+        'document.querySelector(".ip-status-strip").innerText',
+      );
+      assert.equal(stripText.includes("请先选择入口"), false);
+      assert.match(
+        await evaluate('document.querySelector("#desired-mode").textContent'),
+        /观察/,
+      );
+      assert.match(
+        await evaluate('document.querySelector("#generation").textContent'),
+        /版本 7/,
+      );
+      const firstStateCall = calls.find((c) => c.path.endsWith("/api/state"));
+      assert.equal(firstStateCall.query.include_entries, "false");
+      assert.equal(firstStateCall.query.include_datasets, "false");
+      assert.equal(firstStateCall.query.include_events, "false");
+    },
+  );
   await check("entry labels show domains and ports, not raw IDs", async () => {
     await click('[data-tab="entry"]');
+    await until(
+      async () =>
+        (await evaluate('document.querySelector("#tab-entry").dataset.ready')) ===
+        "true",
+      "entry tab ready",
+    );
     const options = await evaluate(
       'document.querySelector("#entry-select").innerText',
     );
@@ -560,8 +604,23 @@ try {
     await fill("#entry-select", "entry-token-000000000001");
     await until(
       async () =>
+        (await evaluate(
+          'document.querySelector("#entry-controls").dataset.entryReady',
+        )) === "true" &&
         !(await evaluate('document.querySelector("#entry-controls").disabled')),
       "entry loaded",
+    );
+    assert.match(
+      await evaluate('document.querySelector("#applied-mode").textContent'),
+      /观察/,
+    );
+    assert.match(
+      await evaluate('document.querySelector("#entry-phase").textContent'),
+      /已应用/,
+    );
+    assert.match(
+      await evaluate('document.querySelector("#entry-generation").textContent'),
+      /版本 7/,
     );
   });
   await check(
@@ -594,6 +653,16 @@ try {
       assert.equal(await visible("#rule-form [data-class-field]"), true);
       assert.equal(await visible("#province-empty"), true);
       await click("#setup-provinces");
+      await until(
+        async () =>
+          (await evaluate('document.querySelector("#tab-data").dataset.ready')) ===
+            "true" &&
+          (await evaluate(
+            '!!document.querySelector(\'#source-select option[value="province-source"]\')',
+          )),
+        "data tab sources ready",
+      );
+      assert.equal(await visible("#binding-draft-note"), true);
       await fill("#source-select", "province-source");
       await until(
         async () =>
@@ -744,7 +813,7 @@ try {
     },
   );
   await check(
-    "diagnostics reuse recent plugin results without custom audit endpoints",
+    "diagnostics reuse recent plugin results with debounced search and detail drawer",
     async () => {
       await click('[data-tab="events"]');
       await until(
@@ -766,7 +835,37 @@ try {
       );
       const q = calls.filter((c) => c.path.endsWith("/api/state")).at(-1).query;
       assert.equal(q.node_id, "node-a");
+      assert.equal(q.include_datasets, "false");
+      assert.equal(q.include_events, "true");
       assert.match(await body(), /不代表完整历史/);
+
+      await fill("#event-search", "192.0.2.0");
+      await until(
+        async () =>
+          (await evaluate('document.querySelectorAll("#events tr").length')) === 1,
+        "debounced event search filtered",
+      );
+      await click('#events [data-event-detail="0"]');
+      await until(
+        async () => await evaluate('document.querySelector("#event-dialog").open'),
+        "event detail drawer opened",
+      );
+      const drawerText = await evaluate(
+        'document.querySelector("#event-dialog-body").innerText',
+      );
+      assert.match(drawerText, /192\.0\.2\.0/);
+      assert.match(drawerText, /\/api\/v1\/login/);
+      assert.match(drawerText, /ip\.rule_match/);
+      await click("#event-dialog-close");
+      await until(
+        async () => !(await evaluate('document.querySelector("#event-dialog").open')),
+        "event detail drawer closed",
+      );
+      await fill("#event-search", "");
+      await until(
+        async () => (await body()).includes("第 1 / 2 页"),
+        "event search cleared",
+      );
     },
   );
   await mkdir(output, { recursive: true });
@@ -913,12 +1012,40 @@ try {
       "状态已更新",
     "clean final preview state",
   );
-  await check("sticky save bar and unsaved indicator stay observable", async () => {
+  await check("sticky save bar supports explicit discard and observable save", async () => {
     await click('[data-tab="global"]');
     assert.equal(
       await evaluate('getComputedStyle(document.querySelector("#save-bar")).position'),
       "sticky",
     );
+    assert.equal(await evaluate('document.querySelector("#discard").hidden'), true);
+    const configPostsBefore = received.filter((r) => r.path.endsWith("/api/config")).length;
+    await click('[data-mode="enforce"]');
+    assert.equal(
+      received.filter((r) => r.path.endsWith("/api/config")).length,
+      configPostsBefore,
+      "clicking mode button must stage draft instead of silently posting",
+    );
+    assert.equal(await evaluate('document.querySelector("#discard").hidden'), false);
+    await fill('#rule-form [name="type"]', "ip");
+    await fill('#rule-form [name="value"]', "203.0.113.88");
+    await click("#rule-form button");
+    assert.match(
+      await evaluate('document.querySelector("#rules").innerText'),
+      /203\.0\.113\.88/,
+    );
+    await click("#discard");
+    assert.equal(await evaluate('document.querySelector("#discard").hidden'), true);
+    assert.equal(await evaluate('document.querySelector("#dirty-badge").hidden'), true);
+    assert.equal(
+      (await evaluate('document.querySelector("#rules").innerText')).includes("203.0.113.88"),
+      false,
+    );
+    assert.match(
+      await evaluate('document.querySelector("#desired-mode").textContent'),
+      /观察/,
+    );
+
     await fill('#rule-form [name="type"]', "ip");
     await fill('#rule-form [name="value"]', "203.0.113.9");
     await click("#rule-form button");

@@ -13,9 +13,12 @@
       <header class="ui-page-head ip-page-head">
         <div class="ui-page-head__copy">
           <p class="ui-eyebrow">安全 · 入口防护</p>
-          <h1 class="ui-title">IP 策略</h1>
+          <div class="ip-title-row">
+            <h1 class="ui-title">IP 策略</h1>
+            <span id="header-posture" class="ui-badge ui-badge--plain">连接中</span>
+          </div>
           <p class="ui-lede">
-            先确认当前节点和应用状态，再配置全局或入口规则、准备地理数据并查看诊断事件。
+            统一管理全局访问策略与单入口补充规则，按需绑定地理数据并排查最近命中事件。
           </p>
         </div>
         <div class="ui-page-actions ip-node-toolbar">
@@ -31,8 +34,11 @@
                   aria-controls="node-menu"
                   aria-labelledby="node-heading node-label"
                 >
-                  <span id="node-label">选择节点</span
-                  ><span aria-hidden="true">⌄</span>
+                  <span class="ip-node-trigger-main">
+                    <span id="node-trigger-dot" class="dot" aria-hidden="true"></span>
+                    <span id="node-label">选择节点</span>
+                  </span>
+                  <span class="ip-chevron" aria-hidden="true">⌄</span>
                 </button>
                 <div id="node-menu" class="picker-menu" hidden>
                   <input
@@ -43,9 +49,9 @@
                     placeholder="搜索节点名称或地址"
                   />
                   <div id="node-filters" class="chips" role="group" aria-label="节点状态筛选">
-                    <button type="button" data-online="" aria-pressed="true">全部</button
-                    ><button type="button" data-online="online" aria-pressed="false">在线</button
-                    ><button type="button" data-online="offline" aria-pressed="false">离线</button>
+                    <button type="button" data-online="" aria-pressed="true">全部</button>
+                    <button type="button" data-online="online" aria-pressed="false">在线</button>
+                    <button type="button" data-online="offline" aria-pressed="false">离线</button>
                   </div>
                   <div
                     id="node-options"
@@ -53,12 +59,13 @@
                     role="listbox"
                     aria-label="当前插件的节点"
                   ></div>
-                  <label class="sort-field"
-                    >排序<select id="node-sort" class="ui-select">
+                  <label class="sort-field">
+                    <span>排序</span>
+                    <select id="node-sort" class="ui-select">
                       <option value="seen">最近活跃</option>
                       <option value="name">名称</option>
-                    </select></label
-                  >
+                    </select>
+                  </label>
                 </div>
               </div>
               <button id="load" class="ui-btn ui-btn--secondary" type="button">刷新</button>
@@ -91,22 +98,26 @@
       </section>
 
       <section id="workspace" hidden>
-        <section class="ip-status-strip" aria-label="当前策略状态">
-          <div class="ip-status-strip__metric">
+        <section class="ip-status-strip" aria-label="全局策略态势">
+          <div class="ip-status-strip__metric" id="metric-global-mode">
             <span class="ip-status-strip__label">全局模式</span>
             <strong id="desired-mode" class="ip-status-strip__value">—</strong>
+            <span id="default-action-summary" class="ip-status-strip__sub">—</span>
           </div>
-          <div class="ip-status-strip__metric">
-            <span class="ip-status-strip__label">所选入口模式</span>
-            <strong id="applied-mode" class="ip-status-strip__value">请先选择入口</strong>
+          <div class="ip-status-strip__metric" id="metric-global-coverage">
+            <span class="ip-status-strip__label">规则与白名单</span>
+            <strong id="global-coverage-summary" class="ip-status-strip__value">—</strong>
+            <span id="dataset-summary" class="ip-status-strip__sub">—</span>
           </div>
-          <div class="ip-status-strip__metric">
+          <div class="ip-status-strip__metric" id="metric-apply-phase">
             <span class="ip-status-strip__label">应用状态</span>
             <strong id="phase" class="ip-status-strip__value">—</strong>
+            <span id="node-status-summary" class="ip-status-strip__sub">—</span>
           </div>
-          <div class="ip-status-strip__metric">
+          <div class="ip-status-strip__metric" id="metric-config-version">
             <span class="ip-status-strip__label">配置版本</span>
             <strong id="generation" class="ip-status-strip__value">—</strong>
+            <span id="version-meta-summary" class="ip-status-strip__sub">全局期望快照</span>
           </div>
           <div class="ip-status-badges">
             <span id="readonly-badge" class="ui-badge ui-badge--warning" hidden>
@@ -129,7 +140,8 @@
               aria-controls="tab-global"
               type="button"
             >
-              全局规则
+              <span>全局规则</span>
+              <span id="tab-global-count" class="ui-tab__badge">0</span>
             </button>
             <button
               id="tab-entry-tab"
@@ -141,7 +153,7 @@
               tabindex="-1"
               type="button"
             >
-              入口专属规则
+              <span>入口专属规则</span>
             </button>
             <button
               id="tab-data-tab"
@@ -153,7 +165,8 @@
               tabindex="-1"
               type="button"
             >
-              地理数据
+              <span>地理数据</span>
+              <span id="tab-data-count" class="ui-tab__badge">0</span>
             </button>
             <button
               id="tab-events-tab"
@@ -165,7 +178,7 @@
               tabindex="-1"
               type="button"
             >
-              诊断事件
+              <span>诊断事件</span>
             </button>
           </div>
         </div>
@@ -221,10 +234,19 @@
                 <span class="ui-help-text">只影响没有命中任何允许或拒绝规则的访问。</span>
               </div>
               <div class="ui-field">
-                <span class="ui-label">修改方式</span>
-                <span class="ui-help-text"
-                  >修改全局规则或模式后，底部保存条会提示未保存；保存后对所有入口生效。</span
-                >
+                <span class="ui-label">判定顺序与保存</span>
+                <p class="ip-precedence-note">
+                  <span>拒绝规则优先</span>
+                  <span aria-hidden="true">›</span>
+                  <span>省份白名单</span>
+                  <span aria-hidden="true">›</span>
+                  <span>允许规则</span>
+                  <span aria-hidden="true">›</span>
+                  <span>默认动作</span>
+                </p>
+                <span class="ui-help-text">
+                  修改全局规则、模式或省份白名单后，需点击底部保存条确认生效，也可随时放弃草稿。
+                </span>
               </div>
             </div>
           </section>
@@ -232,9 +254,10 @@
           <section id="global-rules" class="ui-card">
             <div class="ui-card__head">
               <div>
-                <h2 class="ui-card__title">
-                  全局规则
+                <h2 class="ui-card__title ip-title-inline">
+                  <span>全局规则</span>
                   <span id="rule-count" class="ui-badge ui-badge--plain">0 条</span>
+                  <span id="rule-quota" class="ip-quota-text">0 / 256</span>
                 </h2>
                 <p class="ui-card__desc">
                   在所有入口生效。全局和入口专属规则中，拒绝规则优先于允许规则。
@@ -340,9 +363,14 @@
             </div>
           </section>
 
-          <div id="save-bar" class="ui-save-bar ip-save-bar">
+          <div id="save-bar" class="ui-save-bar ip-save-bar" data-dirty="false">
             <span id="draft-status" class="ui-save-bar__status">配置已保存</span>
-            <button id="save" class="ui-btn" type="button">保存配置</button>
+            <div class="ip-save-bar__actions">
+              <button id="discard" class="ui-btn ui-btn--ghost" type="button" hidden>
+                放弃修改
+              </button>
+              <button id="save" class="ui-btn" type="button">保存配置</button>
+            </div>
           </div>
         </section>
 
@@ -379,6 +407,26 @@
             </div>
             <fieldset id="entry-controls" class="ip-entry-controls" disabled hidden>
               <legend class="ui-sr-only">所选入口的设置</legend>
+
+              <section id="entry-posture" class="ip-entry-posture" aria-label="所选入口状态">
+                <div class="ip-entry-posture__metric">
+                  <span class="ip-status-strip__label">所选入口模式</span>
+                  <strong id="applied-mode" class="ip-status-strip__value">—</strong>
+                </div>
+                <div class="ip-entry-posture__metric">
+                  <span class="ip-status-strip__label">入口应用状态</span>
+                  <strong id="entry-phase" class="ip-status-strip__value">—</strong>
+                </div>
+                <div class="ip-entry-posture__metric">
+                  <span class="ip-status-strip__label">入口已应用版本</span>
+                  <strong id="entry-generation" class="ip-status-strip__value">—</strong>
+                </div>
+                <div class="ip-entry-posture__metric">
+                  <span class="ip-status-strip__label">专属规则配额</span>
+                  <strong id="entry-rule-count" class="ip-status-strip__value">0 / 64</strong>
+                </div>
+              </section>
+
               <div class="ui-card__head ip-entry-mode-head">
                 <div>
                   <h3 class="ui-card__title">此入口的模式</h3>
@@ -539,10 +587,18 @@
                 />
               </div>
               <div id="catalog-classes" class="classification-grid"></div>
-              <button id="more-classes" type="button" class="ui-btn ui-btn--secondary ui-btn--sm" hidden>
+              <button
+                id="more-classes"
+                type="button"
+                class="ui-btn ui-btn--secondary ui-btn--sm"
+                hidden
+              >
                 加载更多分类
               </button>
               <p id="binding-hint" class="ui-help-text"></p>
+              <p id="binding-draft-note" class="ip-inline-hint" hidden>
+                当前有未保存的全局修改，绑定数据时将一并提交保存。
+              </p>
               <div class="ip-form-actions">
                 <button id="bind" class="ui-btn" type="submit" disabled>使用所选数据</button>
               </div>
@@ -628,7 +684,7 @@
               </div>
             </div>
             <div class="ui-table-wrap">
-              <table class="ui-table" aria-label="诊断事件">
+              <table class="ui-table ip-events-table" aria-label="诊断事件">
                 <thead>
                   <tr>
                     <th scope="col">时间</th>
@@ -637,6 +693,7 @@
                     <th scope="col">入口 / 规则</th>
                     <th scope="col">结果</th>
                     <th scope="col">原因</th>
+                    <th scope="col" class="ip-actions-col"><span class="ui-sr-only">操作</span></th>
                   </tr>
                 </thead>
                 <tbody id="events"></tbody>
@@ -644,11 +701,21 @@
             </div>
             <p id="events-empty" class="ui-empty ip-events-empty" hidden></p>
             <div class="pagination">
-              <button id="events-prev" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" disabled>
+              <button
+                id="events-prev"
+                class="ui-btn ui-btn--secondary ui-btn--sm"
+                type="button"
+                disabled
+              >
                 上一页
               </button>
               <span id="events-page" class="ui-help-text">第 1 页</span>
-              <button id="events-next" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" disabled>
+              <button
+                id="events-next"
+                class="ui-btn ui-btn--secondary ui-btn--sm"
+                type="button"
+                disabled
+              >
                 下一页
               </button>
             </div>
@@ -666,7 +733,7 @@
       </section>
     </main>
 
-    <dialog id="source-dialog" class="ui-dialog" aria-labelledby="source-title">
+    <dialog id="source-dialog" class="ui-dialog" data-ui-dialog aria-labelledby="source-title">
       <form id="source-form" class="ui-stack">
         <div class="ui-dialog__head">
           <div>
@@ -741,7 +808,7 @@
       </form>
     </dialog>
 
-    <dialog id="confirm-dialog" class="ui-dialog" aria-labelledby="confirm-title">
+    <dialog id="confirm-dialog" class="ui-dialog" data-ui-dialog aria-labelledby="confirm-title">
       <div class="ui-dialog__head">
         <div>
           <h2 class="ui-dialog__title" id="confirm-title">确认修改</h2>
@@ -751,6 +818,33 @@
       <div class="ui-dialog__footer">
         <button id="confirm-cancel" class="ui-btn ui-btn--secondary" type="button">取消</button>
         <button id="confirm-ok" class="ui-btn ui-btn--danger" type="button">确定</button>
+      </div>
+    </dialog>
+
+    <dialog
+      id="event-dialog"
+      class="ui-dialog ui-dialog--drawer"
+      data-ui-dialog
+      aria-labelledby="event-dialog-title"
+    >
+      <div class="ui-dialog__head">
+        <div>
+          <p class="ui-eyebrow">诊断事件</p>
+          <h2 class="ui-dialog__title" id="event-dialog-title">事件详情</h2>
+          <p class="ui-dialog__desc" id="event-dialog-subtitle"></p>
+        </div>
+        <button
+          id="event-dialog-close"
+          type="button"
+          class="ui-btn ui-btn--icon ui-btn--ghost"
+          aria-label="关闭"
+        >
+          ×
+        </button>
+      </div>
+      <div id="event-dialog-body" class="ui-dialog__body ip-event-detail-body"></div>
+      <div class="ui-dialog__footer">
+        <button id="event-dialog-done" type="button" class="ui-btn ui-btn--secondary">关闭</button>
       </div>
     </dialog>
 
