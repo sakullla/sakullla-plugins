@@ -12,7 +12,7 @@ use crate::engine::{
 };
 
 const CAS_MAX_ATTEMPTS: usize = 4;
-const MAX_KEY_BYTES: usize = 160;
+const MAX_KEY_BYTES: usize = 192;
 const MAX_BAN_JSON_BYTES: usize = 384;
 const MAX_SOURCE_KEY_BYTES: usize = 64;
 const MAX_SCOPE_KEY_BYTES: usize = 48;
@@ -445,6 +445,11 @@ impl RateLimitEngine {
     ) -> AdaptiveBanOutcome {
         let ab = config.adaptive_ban();
         if !ab.enabled || req.effective_mode == WafMode::Off {
+            return AdaptiveBanOutcome::Skipped;
+        }
+        // Shadow / observe-only rules (custom `action: "observe"`, observe-overridden managed
+        // rules, or `body_window_skipped`) must never trigger hard bans on Deny instances.
+        if req.effective_mode == WafMode::Deny && evaluation.action == PolicyAction::Observe {
             return AdaptiveBanOutcome::Skipped;
         }
         let is_violation = matches!(

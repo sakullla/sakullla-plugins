@@ -154,11 +154,32 @@ impl<'a> JsonEventWriter<'a> {
     }
 
     fn push_escaped(&mut self, raw: &[u8], max_in: usize) -> Option<()> {
-        let mut end = core::cmp::min(raw.len(), max_in);
-        while end > 0 && core::str::from_utf8(raw.get(..end).unwrap_or(&[])).is_err() {
-            end -= 1;
+        let mut slice = raw.get(..core::cmp::min(raw.len(), max_in)).unwrap_or(&[]);
+        while !slice.is_empty() {
+            match core::str::from_utf8(slice) {
+                Ok(valid) => {
+                    self.push_escaped_utf8(valid)?;
+                    break;
+                }
+                Err(err) => {
+                    let valid_up_to = err.valid_up_to();
+                    if valid_up_to > 0
+                        && let Ok(valid) =
+                            core::str::from_utf8(slice.get(..valid_up_to).unwrap_or(&[]))
+                    {
+                        self.push_escaped_utf8(valid)?;
+                    }
+                    self.push_byte(b'?')?;
+                    let skip = valid_up_to + err.error_len().unwrap_or(slice.len() - valid_up_to);
+                    slice = slice.get(skip..).unwrap_or(&[]);
+                }
+            }
         }
-        for &b in raw.get(..end).unwrap_or(&[]) {
+        Some(())
+    }
+
+    fn push_escaped_utf8(&mut self, valid: &str) -> Option<()> {
+        for &b in valid.as_bytes() {
             match b {
                 b'"' => self.push_raw(b"\\\"")?,
                 b'\\' => self.push_raw(b"\\\\")?,
@@ -295,7 +316,6 @@ mod wasm {
         headers: [u8; MAX_HEADERS_BYTES],
         source: [u8; MAX_SOURCE_BYTES],
         method: [u8; MAX_METHOD_BYTES],
-        entry_id: [u8; MAX_ENTRY_ID_BYTES],
     }
 
     static FALLBACK: Shared<FallbackBuf> = Shared(UnsafeCell::new(FallbackBuf {
@@ -304,8 +324,10 @@ mod wasm {
         headers: [0; MAX_HEADERS_BYTES],
         source: [0; MAX_SOURCE_BYTES],
         method: [0; MAX_METHOD_BYTES],
-        entry_id: [0; MAX_ENTRY_ID_BYTES],
     }));
+
+    static ENTRY_ID_BUF: Shared<[u8; MAX_ENTRY_ID_BYTES]> =
+        Shared(UnsafeCell::new([0; MAX_ENTRY_ID_BYTES]));
 
     #[unsafe(no_mangle)]
     pub extern "C" fn nre_policy_version() -> u32 {
@@ -366,12 +388,15 @@ mod wasm {
         if decode_config_into(request.config, &mut next_config).is_err() {
             return AbiStatus::InvalidArgument as u32;
         }
+        // SAFETY: the host serializes calls into one policy instance.
+        let state = unsafe { &mut *STATE.0.get() };
         if has_active_rate_policy(&next_config, None) && !has_rate_grants {
+            if state.initialized {
+                state.config.commit_arena_slot();
+            }
             return AbiStatus::PermissionDenied as u32;
         }
 
-        // SAFETY: the host serializes calls into one policy instance.
-        let state = unsafe { &mut *STATE.0.get() };
         state.config = next_config;
         state.rate_limiter.reset_clock();
         state.has_rate_grants = has_rate_grants;
@@ -381,18 +406,32 @@ mod wasm {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn nre_policy_evaluate(pointer: u32, length: u32) -> u64 {
+        // SAFETY: the host serializes calls into one policy instance; STATE is
+        // borrowed once here and `cursor` is passed explicitly so no nested alias occurs.
+        let state = unsafe { &mut *STATE.0.get() };
+        let cursor = state.cursor;
         let input = match guest_input(pointer, length, EVAL_INPUT_BYTES) {
             Some(input) => input,
-            None => return error_response(RuntimeErrorCode::InvalidArgument, "invalid input"),
+            None => {
+                return error_response(cursor, RuntimeErrorCode::InvalidArgument, "invalid input");
+            }
         };
         let request = match EvaluateRequest::decode(input, WireLimits::POLICY_INPUT) {
             Ok(request) => request,
-            Err(_) => return error_response(RuntimeErrorCode::InvalidArgument, "invalid request"),
+            Err(_) => {
+                return error_response(
+                    cursor,
+                    RuntimeErrorCode::InvalidArgument,
+                    "invalid request",
+                );
+            }
         };
-        // SAFETY: the host serializes calls into one policy instance.
-        let state = unsafe { &mut *STATE.0.get() };
         if !state.initialized {
-            return error_response(RuntimeErrorCode::Unavailable, "policy not initialized");
+            return error_response(
+                cursor,
+                RuntimeErrorCode::Unavailable,
+                "policy not initialized",
+            );
         }
 
         // Decode per-entry overlay into `.bss` (fast-pathing empty and legacy mode-only overlays).
@@ -413,7 +452,11 @@ mod wasm {
             match prepare_overlay(request.payload, overlay_buf, &mut state.overlay_dirty) {
                 Ok(present) => present,
                 Err(_) => {
-                    return error_response(RuntimeErrorCode::InvalidArgument, "invalid overlay");
+                    return error_response(
+                        cursor,
+                        RuntimeErrorCode::InvalidArgument,
+                        "invalid overlay",
+                    );
                 }
             };
         let overlay_ref = if has_overlay {
@@ -426,13 +469,14 @@ mod wasm {
             .and_then(|o| o.mode)
             .unwrap_or_else(|| state.config.mode());
         if effective_mode == WafMode::Off {
-            return success_response(PolicyAction::Allow, &[]);
+            return success_response(cursor, PolicyAction::Allow, &[]);
         }
 
         let mut host_ready = false;
         if request.normalized_http.is_empty() {
             evaluate_fallback(
                 state,
+                cursor,
                 overlay_ref,
                 effective_mode,
                 request.request_id,
@@ -445,14 +489,15 @@ mod wasm {
             ) {
                 Ok(response) => response,
                 Err(error) => {
-                    return error_response(runtime_error(error.status), "invalid snapshot");
+                    return error_response(cursor, runtime_error(error.status), "invalid snapshot");
                 }
             };
             if let Err(status) = validate_snapshot_bounds(&response) {
-                return error_response(runtime_error(status), "invalid snapshot");
+                return error_response(cursor, runtime_error(status), "invalid snapshot");
             }
             evaluate_snapshot(
                 state,
+                cursor,
                 overlay_ref,
                 effective_mode,
                 request.request_id,
@@ -545,12 +590,14 @@ mod wasm {
 
     fn evaluate_fallback(
         state: &mut RuntimeState,
+        cursor: usize,
         overlay: Option<&EntryOverlay>,
         effective_mode: WafMode,
         request_id: &str,
         host_ready: &mut bool,
     ) -> u64 {
-        // SAFETY: host serializes calls; FALLBACK is exclusively owned here.
+        // SAFETY: host serializes calls; FALLBACK is exclusively owned here and
+        // never re-borrowed mutably inside `evaluate_snapshot`.
         let fb = unsafe { &mut *FALLBACK.0.get() };
         let (
             path_len,
@@ -565,33 +612,41 @@ mod wasm {
             let host = match ensure_host(host_ready) {
                 Ok(host) => host,
                 Err(status) => {
-                    return error_response(runtime_error(status), "host unavailable");
+                    return error_response(cursor, runtime_error(status), "host unavailable");
                 }
             };
             let response = match host.read_normalized_http() {
                 Ok(response) => response,
                 Err(error) => {
-                    return error_response(runtime_error(error.status), "host read failed");
+                    return error_response(cursor, runtime_error(error.status), "host read failed");
                 }
             };
             if let Err(status) = validate_snapshot_bounds(&response) {
-                return error_response(runtime_error(status), "host read failed");
+                return error_response(cursor, runtime_error(status), "host read failed");
             }
             let path_len = match copy_into(&mut fb.path, response.path) {
                 Ok(n) => n,
-                Err(status) => return error_response(runtime_error(status), "host read failed"),
+                Err(status) => {
+                    return error_response(cursor, runtime_error(status), "host read failed");
+                }
             };
             let query_len = match copy_into(&mut fb.query, response.query) {
                 Ok(n) => n,
-                Err(status) => return error_response(runtime_error(status), "host read failed"),
+                Err(status) => {
+                    return error_response(cursor, runtime_error(status), "host read failed");
+                }
             };
             let headers_len = match copy_into(&mut fb.headers, response.headers) {
                 Ok(n) => n,
-                Err(status) => return error_response(runtime_error(status), "host read failed"),
+                Err(status) => {
+                    return error_response(cursor, runtime_error(status), "host read failed");
+                }
             };
             let source_len = match copy_into(&mut fb.source, response.trusted_source) {
                 Ok(n) => n,
-                Err(status) => return error_response(runtime_error(status), "host read failed"),
+                Err(status) => {
+                    return error_response(cursor, runtime_error(status), "host read failed");
+                }
             };
             let method_take = core::cmp::min(response.method.len(), MAX_METHOD_BYTES);
             let method_len = match copy_into(
@@ -599,7 +654,9 @@ mod wasm {
                 response.method.get(..method_take).unwrap_or(&[]),
             ) {
                 Ok(n) => n,
-                Err(status) => return error_response(runtime_error(status), "host read failed"),
+                Err(status) => {
+                    return error_response(cursor, runtime_error(status), "host read failed");
+                }
             };
             (
                 path_len,
@@ -615,6 +672,7 @@ mod wasm {
 
         evaluate_snapshot(
             state,
+            cursor,
             overlay,
             effective_mode,
             request_id,
@@ -633,6 +691,7 @@ mod wasm {
     #[allow(clippy::too_many_arguments)]
     fn evaluate_snapshot(
         state: &mut RuntimeState,
+        cursor: usize,
         overlay: Option<&EntryOverlay>,
         effective_mode: WafMode,
         request_id: &str,
@@ -674,10 +733,11 @@ mod wasm {
                 retry_after: 0,
                 block_message: &[],
             };
-            return finalize_event(fields, host_header, host_ready);
+            return finalize_event(cursor, fields, host_header, host_ready);
         }
 
         // Resolve `entry_id` on demand ONLY when config/overlay contains entry-scoped rules/exclusions.
+        // Stored in dedicated `ENTRY_ID_BUF` so `FALLBACK` is never aliased.
         let mut entry_id_len = 0_usize;
         if needs_entry_id(&state.config, overlay)
             && let Ok(host) = ensure_host(host_ready)
@@ -686,20 +746,16 @@ mod wasm {
         {
             let bytes = src.entry_id.as_bytes();
             let take = core::cmp::min(bytes.len(), MAX_ENTRY_ID_BYTES);
-            // SAFETY: host serializes calls; entry_id buffer does not alias inline/fallback slices.
-            let fb = unsafe { &mut *FALLBACK.0.get() };
-            if let (Some(dst), Some(s)) = (fb.entry_id.get_mut(..take), bytes.get(..take)) {
+            // SAFETY: host serializes calls; ENTRY_ID_BUF is a distinct static and
+            // this mutable borrow ends before the shared slice borrow below.
+            let entry_buf = unsafe { &mut *ENTRY_ID_BUF.0.get() };
+            if let (Some(dst), Some(s)) = (entry_buf.get_mut(..take), bytes.get(..take)) {
                 dst.copy_from_slice(s);
                 entry_id_len = take;
             }
         }
-        // SAFETY: host serializes calls; read-only borrow of entry_id bytes.
-        let entry_id: &[u8] = unsafe {
-            (*FALLBACK.0.get())
-                .entry_id
-                .get(..entry_id_len)
-                .unwrap_or(&[])
-        };
+        // SAFETY: host serializes calls; no mutable borrow of ENTRY_ID_BUF is live.
+        let entry_id: &[u8] = unsafe { (*ENTRY_ID_BUF.0.get()).get(..entry_id_len).unwrap_or(&[]) };
 
         // Pre-detection: check active `waf:ban:` and matching `rate_rules`.
         // Zero host state calls when no rate rules are enabled and adaptive_ban is disabled.
@@ -716,6 +772,7 @@ mod wasm {
         if has_active_rate_policy(&state.config, overlay) {
             if !state.has_rate_grants {
                 return error_response(
+                    cursor,
                     RuntimeErrorCode::PermissionDenied,
                     "rate-limit permission denied",
                 );
@@ -723,7 +780,7 @@ mod wasm {
             let host = match ensure_host(host_ready) {
                 Ok(host) => host,
                 Err(status) => {
-                    return error_response(runtime_error(status), "host unavailable");
+                    return error_response(cursor, runtime_error(status), "host unavailable");
                 }
             };
             let pre =
@@ -735,6 +792,7 @@ mod wasm {
                 if pre.decision.action == PolicyAction::Deny {
                     // Short-circuit immediately (skip body read and WAF engine).
                     return finalize_rate_decision(
+                        cursor,
                         &state.config,
                         overlay,
                         &pre.decision,
@@ -775,7 +833,7 @@ mod wasm {
                 let host = match ensure_host(host_ready) {
                     Ok(host) => host,
                     Err(status) => {
-                        return error_response(runtime_error(status), "host read failed");
+                        return error_response(cursor, runtime_error(status), "host read failed");
                     }
                 };
                 // SAFETY: host serializes calls; BODY_BUF is exclusively owned here.
@@ -787,7 +845,11 @@ mod wasm {
                     let resp = match host.read_body_window(offset as u32, chunk_req as u32) {
                         Ok(r) => r,
                         Err(error) => {
-                            return error_response(runtime_error(error.status), "host read failed");
+                            return error_response(
+                                cursor,
+                                runtime_error(error.status),
+                                "host read failed",
+                            );
                         }
                     };
                     if !resp.found {
@@ -800,12 +862,14 @@ mod wasm {
                     }
                     if chunk_len > chunk_req || offset + chunk_len > target_len {
                         return error_response(
+                            cursor,
                             RuntimeErrorCode::ResourceExhausted,
                             "host read failed",
                         );
                     }
                     let Some(dst) = body_buf.get_mut(offset..offset + chunk_len) else {
                         return error_response(
+                            cursor,
                             RuntimeErrorCode::ResourceExhausted,
                             "host read failed",
                         );
@@ -850,7 +914,7 @@ mod wasm {
             let host = match ensure_host(host_ready) {
                 Ok(host) => host,
                 Err(status) => {
-                    return error_response(runtime_error(status), "host unavailable");
+                    return error_response(cursor, runtime_error(status), "host unavailable");
                 }
             };
             match state.rate_limiter.record_post_detection_violation(
@@ -863,6 +927,7 @@ mod wasm {
                 AdaptiveBanOutcome::FailClosed(decision) => {
                     if evaluation.action == PolicyAction::Allow {
                         return finalize_rate_decision(
+                            cursor,
                             &state.config,
                             overlay,
                             &decision,
@@ -902,6 +967,7 @@ mod wasm {
                             score: total_score,
                         };
                         return finalize_rate_decision(
+                            cursor,
                             &state.config,
                             overlay,
                             &ban_dec,
@@ -913,14 +979,49 @@ mod wasm {
                         );
                     }
                 }
-                AdaptiveBanOutcome::Skipped
-                | AdaptiveBanOutcome::Recorded
-                | AdaptiveBanOutcome::Observed { .. } => {}
+                AdaptiveBanOutcome::Observed { total_score, .. } => {
+                    if evaluation.action == PolicyAction::Allow {
+                        let mut rid = [0_u8; 48];
+                        let src_rid = if !evaluation.rule_id().is_empty() {
+                            evaluation.rule_id()
+                        } else {
+                            b"waf-adaptive-ban"
+                        };
+                        let take = core::cmp::min(src_rid.len(), rid.len());
+                        if let (Some(dst), Some(s)) = (rid.get_mut(..take), src_rid.get(..take)) {
+                            dst.copy_from_slice(s);
+                        }
+                        let obs_dec = RateDecision {
+                            action: PolicyAction::Observe,
+                            status_code: 0,
+                            retry_after_sec: 0,
+                            reason: crate::RateReason::AdaptiveBanTriggered,
+                            category: "adaptive_ban",
+                            rule_id: rid,
+                            rule_id_len: take as u8,
+                            ban_tier: 0,
+                            score: total_score,
+                        };
+                        return finalize_rate_decision(
+                            cursor,
+                            &state.config,
+                            overlay,
+                            &obs_dec,
+                            trusted_source,
+                            method,
+                            request_id,
+                            host_header,
+                            host_ready,
+                        );
+                    }
+                }
+                AdaptiveBanOutcome::Skipped | AdaptiveBanOutcome::Recorded => {}
             }
         }
 
         if evaluation.action != PolicyAction::Allow {
             return finalize_waf_evaluation(
+                cursor,
                 &evaluation,
                 trusted_source,
                 method,
@@ -932,6 +1033,7 @@ mod wasm {
 
         if let Some(obs) = rate_observe {
             return finalize_rate_decision(
+                cursor,
                 &state.config,
                 overlay,
                 &obs,
@@ -943,7 +1045,7 @@ mod wasm {
             );
         }
 
-        success_response(PolicyAction::Allow, &[])
+        success_response(cursor, PolicyAction::Allow, &[])
     }
 
     fn needs_entry_id(config: &PreparedConfig, overlay: Option<&EntryOverlay>) -> bool {
@@ -989,6 +1091,7 @@ mod wasm {
 
     #[allow(clippy::too_many_arguments)]
     fn finalize_rate_decision(
+        cursor: usize,
         config: &PreparedConfig,
         overlay: Option<&EntryOverlay>,
         decision: &RateDecision,
@@ -1020,10 +1123,12 @@ mod wasm {
             retry_after: decision.retry_after_sec,
             block_message: block_msg,
         };
-        finalize_event(fields, host_header, host_ready)
+        finalize_event(cursor, fields, host_header, host_ready)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finalize_waf_evaluation(
+        cursor: usize,
         evaluation: &Evaluation,
         source: &[u8],
         method: &[u8],
@@ -1053,17 +1158,20 @@ mod wasm {
             retry_after: 0,
             block_message: evaluation.block_message(),
         };
-        finalize_event(fields, host_header, host_ready)
+        finalize_event(cursor, fields, host_header, host_ready)
     }
 
     fn finalize_event(
+        cursor: usize,
         fields: EventPayloadFields<'_>,
         host_header: &[u8],
         host_ready: &mut bool,
     ) -> u64 {
         let host = match ensure_host(host_ready) {
             Ok(host) => host,
-            Err(status) => return error_response(runtime_error(status), "host read failed"),
+            Err(status) => {
+                return error_response(cursor, runtime_error(status), "host read failed");
+            }
         };
 
         let mut site_buf = [0_u8; MAX_SITE_BYTES];
@@ -1106,16 +1214,20 @@ mod wasm {
         // SAFETY: host serializes calls; EVENT_BUF is exclusively owned here.
         let event_buf = unsafe { &mut *EVENT_BUF.0.get() };
         let Some(event_len) = write_event_json(&enriched, event_buf) else {
-            return error_response(RuntimeErrorCode::ResourceExhausted, "event overflow");
+            return error_response(
+                cursor,
+                RuntimeErrorCode::ResourceExhausted,
+                "event overflow",
+            );
         };
 
         if let Err(status) = emit_observability(host, enriched.action) {
-            return error_response(runtime_error(status), "host operation failed");
+            return error_response(cursor, runtime_error(status), "host operation failed");
         }
         let Some(payload) = event_buf.get(..event_len) else {
-            return error_response(RuntimeErrorCode::Internal, "invalid event");
+            return error_response(cursor, RuntimeErrorCode::Internal, "invalid event");
         };
-        success_response(enriched.action, payload)
+        success_response(cursor, enriched.action, payload)
     }
 
     fn trim_ascii(input: &[u8]) -> &[u8] {
@@ -1208,10 +1320,8 @@ mod wasm {
         Ok(host)
     }
 
-    fn success_response(action: PolicyAction, payload: &[u8]) -> u64 {
-        // SAFETY: the host serializes calls into one policy instance.
-        let state = unsafe { &*STATE.0.get() };
-        let start = state.cursor.min(INIT_ARENA_BYTES);
+    fn success_response(cursor: usize, action: PolicyAction, payload: &[u8]) -> u64 {
+        let start = cursor.min(INIT_ARENA_BYTES);
         // SAFETY: evaluation is complete and `input` is no longer borrowed; the
         // output slice `[start..start + OUTPUT_BYTES]` never overlaps `[0..start]`.
         let arena = unsafe { &mut *ARENA.0.get() };
@@ -1224,10 +1334,8 @@ mod wasm {
         }
     }
 
-    fn error_response(code: RuntimeErrorCode, message: &str) -> u64 {
-        // SAFETY: the host serializes calls into one policy instance.
-        let state = unsafe { &*STATE.0.get() };
-        let start = state.cursor.min(INIT_ARENA_BYTES);
+    fn error_response(cursor: usize, code: RuntimeErrorCode, message: &str) -> u64 {
+        let start = cursor.min(INIT_ARENA_BYTES);
         // SAFETY: evaluation is complete; output range does not overlap input.
         let arena = unsafe { &mut *ARENA.0.get() };
         let Some(output) = arena.get_mut(start..start + OUTPUT_BYTES) else {

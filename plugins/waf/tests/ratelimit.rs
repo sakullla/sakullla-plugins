@@ -998,3 +998,198 @@ fn structured_event_json_contains_all_expected_keys_and_escapes_safely() {
     assert!(obs_text.contains("\"disposition\":\"observe\""));
     assert!(obs_text.contains("\"block_message\":\"\""));
 }
+
+#[test]
+fn observe_only_rules_on_deny_instance_never_trigger_adaptive_ban() {
+    let cfg = decode_config(
+        br#"{
+            "mode":"deny",
+            "rule_overrides":{"managed-sqli-union":{"mode":"observe"}},
+            "custom_rules":[{
+                "id":"shadow-probe",
+                "action":"observe",
+                "conditions":[{"field":"path","op":"contains","value":"/shadow-probe"}]
+            }],
+            "adaptive_ban":{
+                "enabled":true,
+                "window_sec":60,
+                "violation_threshold":1,
+                "score_threshold":1,
+                "ban_durations_sec":[60]
+            }
+        }"#,
+    )
+    .unwrap();
+    let waf = WafEngine::new(&cfg);
+    let mut scratch = EvalScratch::new_zeroed();
+    let mut host = new_host_client(300_000_000_000);
+    let mut limiter = RateLimitEngine::NEW;
+    let ip = b"198.51.100.88";
+
+    // 1. Custom rule with `action: "observe"` on a Deny instance must NEVER trigger adaptive_ban
+    for _ in 0..3 {
+        let req_ctx = RequestContext {
+            method: b"GET",
+            path: b"/shadow-probe",
+            query: b"",
+            headers: b"",
+            host: b"",
+            entry_id: b"site-1",
+            trusted_source: TrustedSource {
+                authenticated: true,
+                address: ip,
+            },
+            body: BodyWindow::Complete(b""),
+        };
+        let eval = waf.evaluate_request(&req_ctx, None, &mut scratch);
+        assert_eq!(eval.action, PolicyAction::Observe);
+        let outcome = limiter.record_post_detection_violation(
+            &cfg,
+            &rate_req(b"GET", b"/shadow-probe", b"site-1", ip, WafMode::Deny),
+            &eval,
+            None,
+            &mut host,
+        );
+        assert_eq!(outcome, AdaptiveBanOutcome::Skipped);
+    }
+
+    // 2. Managed rule overridden to `mode: "observe"` on a Deny instance must NEVER trigger adaptive_ban
+    for _ in 0..3 {
+        let req_ctx = RequestContext {
+            method: b"GET",
+            path: b"/search",
+            query: b"q=union select password",
+            headers: b"",
+            host: b"",
+            entry_id: b"site-1",
+            trusted_source: TrustedSource {
+                authenticated: true,
+                address: ip,
+            },
+            body: BodyWindow::Complete(b""),
+        };
+        let eval = waf.evaluate_request(&req_ctx, None, &mut scratch);
+        assert_eq!(eval.action, PolicyAction::Observe);
+        let outcome = limiter.record_post_detection_violation(
+            &cfg,
+            &rate_req(b"GET", b"/search", b"site-1", ip, WafMode::Deny),
+            &eval,
+            None,
+            &mut host,
+        );
+        assert_eq!(outcome, AdaptiveBanOutcome::Skipped);
+    }
+
+    assert!(
+        host.transport_mut().ban_keys().is_empty(),
+        "observe-only rules on Deny instance must never install waf:ban:"
+    );
+    assert_eq!(
+        host.transport().total_calls(),
+        0,
+        "skipped observe-only rules must not perform state mutations"
+    );
+}
+
+#[test]
+fn max_length_rate_and_dyn_keys_never_truncate_or_collide() {
+    let max_rule_id = "r".to_string() + &"a".repeat(47); // 48B
+    let max_entry_id = "e".to_string() + &"b".repeat(47); // 48B
+    let src_prefix = "s".repeat(63);
+    let src_a = format!("{src_prefix}1"); // 64B
+    let src_b = format!("{src_prefix}2"); // 64B (differs only in 64th byte!)
+    assert_eq!(max_rule_id.len(), 48);
+    assert_eq!(max_entry_id.len(), 48);
+    assert_eq!(src_a.len(), 64);
+    assert_eq!(src_b.len(), 64);
+
+    let cfg_json = format!(
+        r#"{{"mode":"deny","rate_rules":[{{"id":"{max_rule_id}","entry_id":"{max_entry_id}","path_prefix":"/api","qps":1,"burst":1,"penalty_factor":200}}]}}"#
+    );
+    let cfg = decode_config(cfg_json.as_bytes()).unwrap();
+    let mut host = new_host_client(10_000_000_000);
+    let mut limiter = RateLimitEngine::NEW;
+
+    // Source A: 1st allowed, 2nd breaches and writes 170B `waf:dyn:` key
+    let r1 = limiter.check_pre_detection(
+        &cfg,
+        None,
+        &rate_req(
+            b"GET",
+            b"/api/x",
+            max_entry_id.as_bytes(),
+            src_a.as_bytes(),
+            WafMode::Deny,
+        ),
+        &mut host,
+    );
+    assert!(r1.decision.is_allowed());
+    let r2 = limiter.check_pre_detection(
+        &cfg,
+        None,
+        &rate_req(
+            b"GET",
+            b"/api/x",
+            max_entry_id.as_bytes(),
+            src_a.as_bytes(),
+            WafMode::Deny,
+        ),
+        &mut host,
+    );
+    assert_eq!(r2.decision.action, PolicyAction::Deny);
+
+    // Source B (differs only at byte 64!) must NOT collide with Source A's bucket!
+    let r_b = limiter.check_pre_detection(
+        &cfg,
+        None,
+        &rate_req(
+            b"GET",
+            b"/api/x",
+            max_entry_id.as_bytes(),
+            src_b.as_bytes(),
+            WafMode::Deny,
+        ),
+        &mut host,
+    );
+    assert!(
+        r_b.decision.is_allowed(),
+        "distinct 64B source suffix must map to a distinct key"
+    );
+
+    let want_rl_a = format!("waf:rl:{max_rule_id}:{max_entry_id}:{src_a}");
+    let want_rl_b = format!("waf:rl:{max_rule_id}:{max_entry_id}:{src_b}");
+    let want_dyn_a = format!("waf:dyn:{max_rule_id}:{max_entry_id}:{src_a}");
+    assert_eq!(want_rl_a.len(), 169);
+    assert_eq!(want_dyn_a.len(), 170);
+    assert!(host.transport_mut().get_live(&want_rl_a).is_some());
+    assert!(host.transport_mut().get_live(&want_rl_b).is_some());
+    assert!(host.transport_mut().get_live(&want_dyn_a).is_some());
+}
+
+#[test]
+fn event_json_escaping_preserves_ascii_after_invalid_utf8_prefix() {
+    let fields = EventPayloadFields {
+        site: b"demo.example.com",
+        rule_id: b"managed-sqli-union",
+        rule_ids: b"managed-sqli-union",
+        source_digest: compute_source_digest(b"198.51.100.10"),
+        action: PolicyAction::Deny,
+        reason: b"rule_matched",
+        method: b"POST",
+        target: b"body",
+        category: b"sqli",
+        score: 8,
+        matched_sample: b"\xff\xfeUNION SELECT \"admin\"\\x\x80tail",
+        request_id: b"req-utf8",
+        status_code: 403,
+        retry_after: 0,
+        block_message: b"",
+    };
+    let mut buf = [0_u8; MAX_EVENT_PAYLOAD_BYTES];
+    let len = write_event_json(&fields, &mut buf).expect("event fits");
+    let text = core::str::from_utf8(&buf[..len]).expect("output must be valid utf-8");
+    assert!(
+        text.contains(r#""matched_sample":"??UNION SELECT \"admin\"\\x?tail""#),
+        "unexpected escaped sample in {text}"
+    );
+}
