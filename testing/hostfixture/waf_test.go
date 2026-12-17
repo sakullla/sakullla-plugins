@@ -528,7 +528,7 @@ func marshalPolicyInit(t *testing.T, config []byte, grants []string, generation 
 	message := newWAFPolicyMessage(t, "InitRequest")
 	message.ProtoReflect().Set(wafField(t, message, "config"), protoreflect.ValueOfBytes(config))
 	if len(grants) == 0 {
-		grants = []string{"policy.read-normalized-http", "policy.read-body-window", "policy.emit-event", "policy.add-metric"}
+		grants = []string{"http.inspect", "event.emit", string(pluginsdk.CapabilityPolicyTrustedSource)}
 	}
 	granted := message.ProtoReflect().Mutable(wafField(t, message, "granted_scopes")).List()
 	for _, grant := range grants {

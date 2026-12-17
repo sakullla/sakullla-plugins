@@ -2,11 +2,48 @@ package waf
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 )
+
+type operationKeyContextKey struct{}
+
+var (
+	wafOperationBootNonce = newWAFOperationBootNonce()
+	wafOperationSeq       atomic.Uint64
+)
+
+func newWAFOperationBootNonce() string {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err == nil {
+		return hex.EncodeToString(raw[:])
+	}
+	return strconv.FormatInt(time.Now().UnixNano(), 16)
+}
+
+func withOperationKey(ctx context.Context, key string) context.Context {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, operationKeyContextKey{}, trimmed)
+}
+
+func operationKeyFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	value, _ := ctx.Value(operationKeyContextKey{}).(string)
+	return strings.TrimSpace(value)
+}
 
 const (
 	hostHTTPRuleOperation  = pluginsdk.HostRuntimeHTTPRule
@@ -106,7 +143,7 @@ func (runtime *hostCapabilityRuntime) SetMode(ctx context.Context, agentID, rule
 	if err := request.Validate(); err != nil {
 		return ErrUnavailable
 	}
-	if err := callHost(ctx, runtime.client, overlayOperationID(agentID, ruleRef, mode), hostHTTPRuleOperation, request, nil); err != nil {
+	if err := callHost(ctx, runtime.client, overlayOperationID(ctx, agentID, ruleRef, mode), hostHTTPRuleOperation, request, nil); err != nil {
 		return ErrUnavailable
 	}
 	return nil
@@ -125,7 +162,7 @@ func (runtime *hostCapabilityRuntime) StoreConfig(ctx context.Context, config Co
 		return ErrUnavailable
 	}
 	var response pluginsdk.InstanceConfigResponse
-	if err := callHost(ctx, runtime.client, configOperationID(), hostInstanceConfigOp, request, &response); err != nil {
+	if err := callHost(ctx, runtime.client, configOperationID(ctx), hostInstanceConfigOp, request, &response); err != nil {
 		return ErrUnavailable
 	}
 	if !response.Stored {
@@ -202,12 +239,20 @@ func bindProductionHostCapabilities(config ControllerConfig) ControllerConfig {
 	return config
 }
 
-func overlayOperationID(agentID, ruleRef, mode string) string {
-	return "waf.overlay." + strings.TrimSpace(agentID) + "." + strings.TrimSpace(ruleRef) + "." + strings.TrimSpace(mode)
+func overlayOperationID(ctx context.Context, agentID, ruleRef, mode string) string {
+	if key := operationKeyFromContext(ctx); key != "" {
+		sum := sha256.Sum256([]byte(key + "\x00" + strings.TrimSpace(agentID) + "\x00" + strings.TrimSpace(ruleRef) + "\x00" + strings.TrimSpace(mode)))
+		return "waf.overlay.key." + hex.EncodeToString(sum[:12])
+	}
+	return "waf.overlay." + wafOperationBootNonce + "." + strconv.FormatUint(wafOperationSeq.Add(1), 10)
 }
 
-func configOperationID() string {
-	return "waf.instance.config"
+func configOperationID(ctx context.Context) string {
+	if key := operationKeyFromContext(ctx); key != "" {
+		sum := sha256.Sum256([]byte(key))
+		return "waf.config.key." + hex.EncodeToString(sum[:12])
+	}
+	return "waf.config." + wafOperationBootNonce + "." + strconv.FormatUint(wafOperationSeq.Add(1), 10)
 }
 
 func callHost(ctx context.Context, client hostRuntimeCaller, operationID, operation string, payload any, result any) error {

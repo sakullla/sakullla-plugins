@@ -468,7 +468,7 @@ func benchMarshalInit(tb testing.TB, desc *benchPolicyDescriptors, opts proto.Ma
 	f := desc.initRequest.Fields()
 	msg.Set(f.ByName("config"), protoreflect.ValueOfBytes(config))
 	if len(grants) == 0 {
-		grants = []string{"policy.read-normalized-http", "policy.read-body-window", "policy.emit-event", "policy.add-metric"}
+		grants = []string{"http.inspect", "event.emit", string(pluginsdk.CapabilityPolicyTrustedSource)}
 	}
 	list := msg.Mutable(f.ByName("granted_scopes")).List()
 	for _, grant := range grants {

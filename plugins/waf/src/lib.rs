@@ -36,9 +36,10 @@ mod wasm {
     const OUTPUT_BYTES: usize = 4096;
     const FIELD_BYTES: usize = 4096;
     const BODY_WINDOW_BYTES: usize = 4088;
-    const MAX_PATH_BYTES: usize = 1024;
-    const MAX_QUERY_BYTES: usize = 1024;
-    const MAX_HEADERS_BYTES: usize = 2048;
+    const MAX_PATH_BYTES: usize = 4096;
+    const MAX_QUERY_BYTES: usize = 4096;
+    const MAX_HEADERS_BYTES: usize = 32 * 1024;
+    const SCRATCH_HEADERS_BYTES: usize = 8192;
     const MAX_SOURCE_BYTES: usize = 64;
     const MAX_SITE_BYTES: usize = 96;
 
@@ -72,7 +73,7 @@ mod wasm {
     struct Scratch {
         path_lower: [u8; MAX_PATH_BYTES],
         query_lower: [u8; MAX_QUERY_BYTES],
-        headers_lower: [u8; MAX_HEADERS_BYTES],
+        headers_lower: [u8; SCRATCH_HEADERS_BYTES],
         body_lower: [u8; BODY_WINDOW_BYTES],
         fallback_path: [u8; MAX_PATH_BYTES],
         fallback_source: [u8; MAX_SOURCE_BYTES],
@@ -81,7 +82,7 @@ mod wasm {
     static SCRATCH: Shared<Scratch> = Shared(UnsafeCell::new(Scratch {
         path_lower: [0; MAX_PATH_BYTES],
         query_lower: [0; MAX_QUERY_BYTES],
-        headers_lower: [0; MAX_HEADERS_BYTES],
+        headers_lower: [0; SCRATCH_HEADERS_BYTES],
         body_lower: [0; BODY_WINDOW_BYTES],
         fallback_path: [0; MAX_PATH_BYTES],
         fallback_source: [0; MAX_SOURCE_BYTES],
@@ -122,12 +123,7 @@ mod wasm {
             Ok(request) => request,
             Err(error) => return error.status as u32,
         };
-        for required in [
-            "policy.read-normalized-http",
-            "policy.read-body-window",
-            "policy.emit-event",
-            "policy.add-metric",
-        ] {
+        for required in ["http.inspect", "event.emit", "policy.trusted-source"] {
             match request.granted_scopes.contains(required) {
                 Ok(true) => {}
                 Ok(false) => return AbiStatus::PermissionDenied as u32,
@@ -173,7 +169,7 @@ mod wasm {
         } else {
             let response = match NormalizedHttpResponse::decode(
                 request.normalized_http,
-                WireLimits::POLICY_OUTPUT,
+                WireLimits::POLICY_INPUT,
             ) {
                 Ok(response) => response,
                 Err(error) => {
@@ -382,19 +378,33 @@ mod wasm {
         };
         let mut event = [0; 256];
         let event_len = {
-            let site_response = match host.read_field("site") {
-                Ok(site_response) => site_response,
-                Err(error) => {
-                    return error_response(runtime_error(error.status), "host read failed");
+            let mut site_buf = [0_u8; MAX_SITE_BYTES];
+            let mut site_len = 0usize;
+            if let Ok(site_response) = host.read_field("site") {
+                if site_response.found && !site_response.value.is_empty() {
+                    let take = core::cmp::min(site_response.value.len(), MAX_SITE_BYTES);
+                    if let (Some(dst), Some(src)) =
+                        (site_buf.get_mut(..take), site_response.value.get(..take))
+                    {
+                        dst.copy_from_slice(src);
+                        site_len = take;
+                    }
                 }
-            };
-            if site_response.value.len() > MAX_SITE_BYTES {
-                return error_response(
-                    runtime_error(AbiStatus::ResourceExhausted),
-                    "host read failed",
-                );
             }
-            let site_text = core::str::from_utf8(site_response.value).unwrap_or("unknown");
+            if site_len == 0 {
+                if let Ok(host_response) = host.read_field("request.host") {
+                    if host_response.found && !host_response.value.is_empty() {
+                        let take = core::cmp::min(host_response.value.len(), MAX_SITE_BYTES);
+                        if let (Some(dst), Some(src)) =
+                            (site_buf.get_mut(..take), host_response.value.get(..take))
+                        {
+                            dst.copy_from_slice(src);
+                            site_len = take;
+                        }
+                    }
+                }
+            }
+            let site_text = bound_utf8(site_buf.get(..site_len).unwrap_or(&[]));
             match evaluation.write_event_with_source(site_text, source, &mut event) {
                 Some(len) => len,
                 None => {
@@ -412,6 +422,21 @@ mod wasm {
             return error_response(RuntimeErrorCode::Internal, "invalid event");
         };
         success_response(evaluation.action, payload)
+    }
+
+    #[inline]
+    fn bound_utf8(bytes: &[u8]) -> &str {
+        if bytes.is_empty() {
+            return "";
+        }
+        let mut end = bytes.len();
+        while end > 0 {
+            if let Ok(text) = core::str::from_utf8(bytes.get(..end).unwrap_or(&[])) {
+                return text;
+            }
+            end -= 1;
+        }
+        "unknown"
     }
 
     #[inline]

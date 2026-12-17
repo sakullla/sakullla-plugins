@@ -77,6 +77,9 @@ func (controller *Controller) ServeHTTP(writer http.ResponseWriter, request *htt
 		writeWAFJSON(writer, http.StatusServiceUnavailable, wafAPIResponse{Error: unavailableMessage})
 		return
 	}
+	if opKey := strings.TrimSpace(request.Header.Get("X-NRE-Operation-Key")); opKey != "" {
+		request = request.WithContext(withOperationKey(request.Context(), opKey))
+	}
 	switch request.URL.Path {
 	case "/api/state":
 		controller.serveState(writer, request)

@@ -117,6 +117,7 @@ type fakeHostRuntime struct {
 	events        []pluginsdk.PolicyEvent
 	stored        Configuration
 	reject        bool
+	operationIDs  []string
 	lastHTTPRule  pluginsdk.HTTPRuleRequest
 	lastConfig    pluginsdk.InstanceConfigRequest
 	lastEventList pluginsdk.EventListRequest
@@ -131,6 +132,9 @@ func (host *fakeHostRuntime) Call(_ context.Context, call pluginsdk.HostRuntimeC
 	defer host.mu.Unlock()
 	if host.reject {
 		return ErrUnavailable
+	}
+	if call.OperationID != "" {
+		host.operationIDs = append(host.operationIDs, call.OperationID)
 	}
 	switch call.Operation {
 	case pluginsdk.HostRuntimeHTTPRule:
@@ -210,5 +214,72 @@ func TestProjectHostPolicyEventIgnoresForeignCodes(t *testing.T) {
 	event, ok := projectHostPolicyEvent(pluginsdk.PolicyEvent{Code: hostWAFRuleMatchCode, Action: ModeDeny, Site: "app.example.com"})
 	if !ok || event.Disposition != ModeDeny || strings.Contains(event.Site, "<") {
 		t.Fatalf("event=%#v ok=%v", event, ok)
+	}
+}
+
+func TestHostRuntimeOperationIDsAreUniquePerMutationAndDeterministicWithKey(t *testing.T) {
+	t.Parallel()
+	host := newFakeHostRuntime()
+	host.rules["agent-1"] = []pluginsdk.HTTPRuleListItem{
+		{RuleRef: "12", FrontendURL: "http://a.example.com", Enabled: true, PolicyRef: &pluginsdk.PolicyRef{ID: "waf-instance", Overlay: json.RawMessage(`{"mode":"observe"}`)}},
+		{RuleRef: "13", FrontendURL: "http://b.example.com", Enabled: true, PolicyRef: &pluginsdk.PolicyRef{ID: "waf-instance", Overlay: json.RawMessage(`{"mode":"observe"}`)}},
+	}
+	runtime := newHostCapabilityRuntime(host)
+
+	// Without X-NRE-Operation-Key: add -> delete -> re-add config writes and
+	// observe -> deny -> observe -> deny overlay toggles must all emit distinct OperationIDs.
+	cfgWithRule := Configuration{Mode: ModeObserve, CustomRules: []CustomRule{{ID: "sss3232", Target: "query", Needle: "323232"}}}
+	cfgEmpty := Configuration{Mode: ModeObserve}
+	if err := runtime.StoreConfig(context.Background(), cfgWithRule); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.StoreConfig(context.Background(), cfgEmpty); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.StoreConfig(context.Background(), cfgWithRule); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{ModeDeny, ModeObserve, ModeDeny} {
+		if err := runtime.SetMode(context.Background(), "agent-1", "12", mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := make(map[string]struct{}, len(host.operationIDs))
+	for _, id := range host.operationIDs {
+		if id == "" || id == "waf.instance.config" {
+			t.Fatalf("unexpected static or empty operation id %q", id)
+		}
+		if _, duplicate := seen[id]; duplicate {
+			t.Fatalf("duplicate operation id %q across distinct mutations: %v", id, host.operationIDs)
+		}
+		seen[id] = struct{}{}
+	}
+
+	// With X-NRE-Operation-Key: retries reuse the same OperationID, while
+	// distinct entries within one mode-all request stay distinct.
+	host.operationIDs = nil
+	retryCtx := withOperationKey(context.Background(), "req-retry-42")
+	if err := runtime.StoreConfig(retryCtx, cfgEmpty); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.StoreConfig(retryCtx, cfgEmpty); err != nil {
+		t.Fatal(err)
+	}
+	if len(host.operationIDs) != 2 || host.operationIDs[0] != host.operationIDs[1] {
+		t.Fatalf("expected deterministic retry config OperationIDs, got %v", host.operationIDs)
+	}
+
+	host.operationIDs = nil
+	if err := runtime.SetMode(retryCtx, "agent-1", "12", ModeDeny); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.SetMode(retryCtx, "agent-1", "13", ModeDeny); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.SetMode(retryCtx, "agent-1", "12", ModeDeny); err != nil {
+		t.Fatal(err)
+	}
+	if len(host.operationIDs) != 3 || host.operationIDs[0] == host.operationIDs[1] || host.operationIDs[0] != host.operationIDs[2] {
+		t.Fatalf("expected distinct per-entry and deterministic retry overlay OperationIDs, got %v", host.operationIDs)
 	}
 }
