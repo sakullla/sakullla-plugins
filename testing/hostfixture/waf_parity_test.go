@@ -223,6 +223,9 @@ func TestWAFCrossLanguageParityCorpus(t *testing.T) {
 					if wasmPayload.Category != goResp.Category {
 						t.Errorf("MISMATCH category: Go=%q vs WASM=%q", goResp.Category, wasmPayload.Category)
 					}
+					if wasmPayload.Target != goResp.Target {
+						t.Errorf("MISMATCH target: Go=%q vs WASM=%q", goResp.Target, wasmPayload.Target)
+					}
 					if wasmPayload.Score != goResp.Score {
 						t.Errorf("MISMATCH score: Go=%d vs WASM=%d (go_rule=%q wasm_rule=%q)",
 							goResp.Score, wasmPayload.Score, goResp.RuleID, wasmPayload.RuleID)
@@ -232,6 +235,9 @@ func TestWAFCrossLanguageParityCorpus(t *testing.T) {
 					}
 					if wasmPayload.Reason != goResp.Reason {
 						t.Errorf("MISMATCH reason: Go=%q vs WASM=%q", goResp.Reason, wasmPayload.Reason)
+					}
+					if wasmPayload.BlockMessage != goResp.BlockMessage {
+						t.Errorf("MISMATCH block_message: Go=%q vs WASM=%q", goResp.BlockMessage, wasmPayload.BlockMessage)
 					}
 					if wasmPayload.Category != "" {
 						coveredCategories[wasmPayload.Category]++
