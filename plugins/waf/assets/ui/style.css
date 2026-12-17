@@ -464,6 +464,11 @@ body {
   flex: 0 0 10rem;
 }
 
+.waf-toolbar__filter--path {
+  flex: 0 1 13.5rem;
+  min-width: 11.5rem;
+}
+
 .waf-table-wrap {
   margin-top: var(--ui-space-2);
 }

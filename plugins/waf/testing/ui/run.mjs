@@ -646,6 +646,11 @@ try {
     "exclusion rendered",
   );
   assert.equal(
+    await page.evaluate("document.activeElement && document.activeElement.id"),
+    "add-rule",
+    "closing rule dialog opened from event detail must return focus to #add-rule",
+  );
+  assert.equal(
     await page.evaluate(
       "document.querySelector('#exclusion-count').textContent",
     ),

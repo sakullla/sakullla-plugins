@@ -1,4 +1,9 @@
 if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrases === "function") {
+  const translatePart = (part, whole) => {
+    const trimmed = String(part || "").trim();
+    if (!trimmed || trimmed === whole) return trimmed;
+    return window.NREUI.i18n.translatePhrase(trimmed);
+  };
   window.NREUI.i18n.registerPhrases({
     exact: {
       "Web 防火墙": "Web Application Firewall",
@@ -138,9 +143,18 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "无权管理 Web 防火墙。": "Permission denied to manage WAF.",
       "暂时无法管理 Web 防火墙。": "WAF management is temporarily unavailable.",
       "防护执行面暂时不可用。": "Protection runtime is temporarily unavailable.",
+      "Web 防火墙设置无效。": "Invalid WAF settings.",
       "超出自定义规则或排除项上限。": "Custom rule or exclusion limit reached.",
+      "HTTP 入口不存在。": "HTTP entry does not exist.",
+      "只能切换为观察或拦截。": "Mode can only be switched to observe or deny.",
+      "自定义规则无效。": "Invalid custom rule.",
       "自定义规则 ID 已存在。": "Custom rule ID already exists.",
       "排除项无效。": "Invalid exclusion.",
+      "请先选择一台节点。": "Please select a node first.",
+      "分页或筛选参数无效。": "Invalid pagination or filter parameters.",
+      "还没有 HTTP 入口。": "No HTTP entries yet.",
+      "节点：选择节点": "Node: Select node",
+      "后端 · 未配置": "Backend · Unconfigured",
       "请求失败": "Request failed",
       "刚刚": "just now",
       "搜索节点...": "Search nodes...",
@@ -260,10 +274,16 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       [/^(\d+) 小时前$/, "$1h ago"],
       [/^(\d+) 天前$/, "$1d ago"],
       [/（离线）$/, " (Offline)"],
-      [/^节点：(.+)$/, "Node: $1"],
+      [/^节点：(.+)$/, (whole, value) => `Node: ${translatePart(value, whole)}`],
       [/^共 (\d+) 条 · 每页 (\d+) 条$/, "$1 total · $2 per page"],
-      [/^后端 · (.+)$/, "Backend · $1"],
-      [/^查看 (.+) 详情$/, "View details for $1"],
+      [
+        /^后端 · (.+)$/,
+        (whole, value) => `Backend · ${translatePart(value, whole)}`,
+      ],
+      [
+        /^查看 (.+) 详情$/,
+        (whole, value) => `View details for ${translatePart(value, whole)}`,
+      ],
       [/^(\d+) 项检测$/, "$1 checks"],
       [/^拦截 (\d+)$/, "Block $1"],
       [/^仅检测 (\d+)$/, "Detect-Only $1"],
@@ -287,8 +307,8 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       ],
       [
         /^(.+) 已切为(检测并拦截|仅检测)。$/,
-        (_, name, mode) =>
-          `${name} switched to ${mode === "检测并拦截" ? "Detect & Block" : "Detect Only"}.`,
+        (whole, name, mode) =>
+          `${translatePart(name, whole)} switched to ${mode === "检测并拦截" ? "Detect & Block" : "Detect Only"}.`,
       ],
       [
         /^将删除规则 (.+) 及其关联的排除项，删除后无法恢复，相关请求会重新接受该规则的检查。$/,
@@ -300,15 +320,18 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       ],
       [
         /^(.+) 部分入口可能已更新，请检查当前状态。$/,
-        "$1 Some entries may have been updated; please check current status.",
+        (whole, detail) =>
+          `${translatePart(detail, whole)} Some entries may have been updated; please check current status.`,
       ],
       [
         /^(.+)请稍后重试；若持续失败，请联系管理员。$/,
-        "$1 Please try again later.",
+        (whole, detail) =>
+          `${translatePart(detail, whole)} Please try again later.`,
       ],
       [
         /^(.+)请重新加载；若问题持续，请联系管理员。$/,
-        "$1 Please reload the page.",
+        (whole, detail) =>
+          `${translatePart(detail, whole)} Please reload the page.`,
       ],
     ],
   });
@@ -1551,10 +1574,16 @@ $("#add-rule")?.addEventListener("click", () =>
 );
 $("#event-create-exclusion")?.addEventListener("click", () => {
   const event = detailEvent;
-  if (eventDialog?.open) eventDialog.close();
+  if (eventDialog) {
+    eventDialog._uiTrigger = null;
+    if (eventDialog.open) eventDialog.close();
+  }
   switchTab("rules");
   switchRuleTab("exclusion");
+  const addRule = $("#add-rule");
+  if (addRule && typeof addRule.focus === "function") addRule.focus();
   openRuleDialog("exclusion", event);
+  if (ruleDialog && addRule) ruleDialog._uiTrigger = addRule;
 });
 
 let pendingConfirm = null;
@@ -2333,8 +2362,11 @@ const renderWorkspace = async (requestedScope = "all") => {
   }
 };
 
+let refreshInFlight = 0;
+
 const refreshWorkspace = async (scope = "all") => {
   const refreshButton = $("#refresh-state");
+  refreshInFlight += 1;
   if (refreshButton) {
     refreshButton.disabled = true;
     refreshButton.setAttribute("aria-busy", "true");
@@ -2347,11 +2379,12 @@ const refreshWorkspace = async (scope = "all") => {
     console.error("[waf] refresh failed", error);
     if (failureCopy(error).kind === "denied") showFailure(error);
     else {
-      setLoading(false);
+      if (refreshInFlight <= 1) setLoading(false);
       showStatus(failureCopy(error).desc, true);
     }
   } finally {
-    if (refreshButton) {
+    refreshInFlight = Math.max(0, refreshInFlight - 1);
+    if (refreshInFlight === 0 && refreshButton) {
       refreshButton.disabled = false;
       refreshButton.removeAttribute("aria-busy");
       refreshButton.textContent = "刷新数据";

@@ -7,6 +7,10 @@ const script = await readFile(
   new URL("../../assets/ui/app.js", import.meta.url),
   "utf8",
 );
+const uiKitScript = await readFile(
+  new URL("../../assets/ui/ui-kit.js", import.meta.url),
+  "utf8",
+);
 const agents = [
   { id: "local", name: "本机", is_local: true, mode: "local", online: true },
   { id: "remote", name: "远程", online: false },
@@ -137,4 +141,89 @@ test("formatEventTime follows active locale and failureCopy preserves informativ
     msg.includes("Upstream policy unavailable."),
     "non-CJK server errors must not be dropped by CJK regex gating",
   );
+});
+
+test("en-US composite phrases and Go control-plane errors translate with zero CJK leaks", () => {
+  const attrs = new Map([["data-theme-mode", "host"]]);
+  const rootEl = {
+    getAttribute: (name) => (attrs.has(name) ? attrs.get(name) : null),
+    setAttribute: (name, value) => attrs.set(name, String(value)),
+    hasAttribute: (name) => attrs.has(name),
+    removeAttribute: (name) => attrs.delete(name),
+  };
+  const store = new Map([["nre_locale", "en-US"]]);
+  const sandbox = {
+    URLSearchParams,
+    Intl,
+    WeakMap,
+    Map,
+    Set,
+    Promise,
+    RegExp,
+    Object,
+    Array,
+    String,
+    Boolean,
+    Number,
+    Math,
+    console,
+    setTimeout,
+    clearTimeout,
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+    navigator: { language: "en-US", languages: ["en-US"] },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    addEventListener() {},
+    document: {
+      documentElement: rootEl,
+      body: null,
+      readyState: "complete",
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    location: { search: "" },
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+  };
+  sandbox.window = sandbox;
+  const ctx = createContext(sandbox);
+  runInContext(uiKitScript, ctx);
+  runInContext(script.replace(/start\(\);\s*$/, ""), ctx);
+
+  const cases = [
+    ["节点：选择节点", "Node: Select node"],
+    ["后端 · 未配置", "Backend · Unconfigured"],
+    [
+      "暂时无法管理 Web 防火墙。请稍后重试；若持续失败，请联系管理员。",
+      "WAF management is temporarily unavailable. Please try again later.",
+    ],
+    [
+      "请先选择一台节点。请重新加载；若问题持续，请联系管理员。",
+      "Please select a node first. Please reload the page.",
+    ],
+    [
+      "HTTP 入口不存在。 部分入口可能已更新，请检查当前状态。",
+      "HTTP entry does not exist. Some entries may have been updated; please check current status.",
+    ],
+    ["Web 防火墙设置无效。", "Invalid WAF settings."],
+    ["只能切换为观察或拦截。", "Mode can only be switched to observe or deny."],
+    ["自定义规则无效。", "Invalid custom rule."],
+    ["分页或筛选参数无效。", "Invalid pagination or filter parameters."],
+    ["还没有 HTTP 入口。", "No HTTP entries yet."],
+  ];
+  for (const [src, expected] of cases) {
+    const out = runInContext(
+      `window.NREUI.i18n.translatePhrase(${JSON.stringify(src)})`,
+      ctx,
+    );
+    assert.equal(out, expected, `unexpected translation for ${src}`);
+    assert.equal(
+      /[\u4e00-\u9fff]/.test(out),
+      false,
+      `en-US translation leaked CJK for ${src}: ${out}`,
+    );
+  }
 });
