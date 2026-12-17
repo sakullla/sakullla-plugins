@@ -188,6 +188,12 @@ pub fn decode_overlay(input: &[u8]) -> Result<Option<WafMode>, ConfigDecodeError
     if input.is_empty() || input == b"null" {
         return Ok(None);
     }
+    if input == br#"{"mode":"deny"}"# {
+        return Ok(Some(WafMode::Deny));
+    }
+    if input == br#"{"mode":"observe"}"# {
+        return Ok(Some(WafMode::Observe));
+    }
     let mut parser = Parser { input, offset: 0 };
     let mut mode = None;
     parser.expect(b'{')?;

@@ -6,9 +6,11 @@ import (
 	"strings"
 )
 
-func managedRuleCatalog() []CustomRule {
-	rules := []CustomRule{}
-	for _, line := range strings.Split(managedRulesSource, "\n") {
+var cachedManagedRuleCatalog = buildManagedRuleCatalog(managedRulesSource)
+
+func buildManagedRuleCatalog(source string) []CustomRule {
+	rules := make([]CustomRule, 0, len(managedRuleIDs))
+	for _, line := range strings.Split(source, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -19,6 +21,10 @@ func managedRuleCatalog() []CustomRule {
 		}
 	}
 	return rules
+}
+
+func managedRuleCatalog() []CustomRule {
+	return cachedManagedRuleCatalog
 }
 
 func (controller *Controller) serveEntryModes(writer http.ResponseWriter, request *http.Request) {

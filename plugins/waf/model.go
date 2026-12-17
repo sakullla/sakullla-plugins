@@ -1,13 +1,12 @@
 package waf
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 )
@@ -38,6 +37,9 @@ var (
 	ErrAgentRequired     = errors.New("请先选择一台节点。")
 	customRuleTargets    = map[string]struct{}{"path": {}, "query": {}, "headers": {}, "body": {}}
 	managedRuleIDs       = parseManagedRuleIDs(managedRulesSource)
+	nullJSONBytes        = []byte("null")
+	observeOverlayBytes  = []byte(`{"mode":"observe"}`)
+	denyOverlayBytes     = []byte(`{"mode":"deny"}`)
 )
 
 type Configuration struct {
@@ -80,10 +82,11 @@ type SecurityEvent struct {
 
 func ParseConfiguration(raw []byte) (Configuration, error) {
 	config := Configuration{Mode: ModeObserve}
-	if len(strings.TrimSpace(string(raw))) == 0 {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
 		return config, nil
 	}
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&config); err != nil {
 		return Configuration{}, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
@@ -104,15 +107,18 @@ func (config Configuration) Validate() error {
 	if len(config.CustomRules) > MaxRules || len(config.Exclusions) > MaxExclusions {
 		return ErrBoundExceeded
 	}
-	seen := make(map[string]struct{}, len(config.CustomRules))
-	for _, rule := range config.CustomRules {
-		if err := rule.Validate(); err != nil {
-			return err
+	var seen map[string]struct{}
+	if len(config.CustomRules) > 0 {
+		seen = make(map[string]struct{}, len(config.CustomRules))
+		for _, rule := range config.CustomRules {
+			if err := rule.Validate(); err != nil {
+				return err
+			}
+			if _, duplicate := seen[rule.ID]; duplicate {
+				return ErrDuplicateRule
+			}
+			seen[rule.ID] = struct{}{}
 		}
-		if _, duplicate := seen[rule.ID]; duplicate {
-			return ErrDuplicateRule
-		}
-		seen[rule.ID] = struct{}{}
 	}
 	for _, exclusion := range config.Exclusions {
 		if err := exclusion.Validate(); err != nil {
@@ -200,12 +206,12 @@ func validAgentID(value string) bool {
 }
 
 func boundedLiteral(value string, minimum, maximum int) bool {
-	length := utf8.RuneCountInString(value)
-	if length < minimum || length > maximum || strings.ContainsAny(value, "\r\n\x00") {
+	if len(value) < minimum || len(value) > maximum {
 		return false
 	}
-	for _, character := range value {
-		if character > unicode.MaxASCII || (!unicode.IsPrint(character) && !unicode.IsSpace(character)) {
+	for i := 0; i < len(value); i++ {
+		b := value[i]
+		if (b < 0x20 || b > 0x7e) && b != '\t' && b != '\v' && b != '\f' {
 			return false
 		}
 	}
@@ -217,11 +223,17 @@ func overlayKey(agentID, ruleRef string) string {
 }
 
 func parseOverlayMode(overlay json.RawMessage) (string, bool) {
-	overlay = json.RawMessage(strings.TrimSpace(string(overlay)))
-	if len(overlay) == 0 || string(overlay) == "null" {
+	trimmed := bytes.TrimSpace(overlay)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, nullJSONBytes) {
 		return "", true
 	}
-	decoder := json.NewDecoder(strings.NewReader(string(overlay)))
+	if bytes.Equal(trimmed, observeOverlayBytes) {
+		return ModeObserve, true
+	}
+	if bytes.Equal(trimmed, denyOverlayBytes) {
+		return ModeDeny, true
+	}
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
 	decoder.DisallowUnknownFields()
 	var parsed struct {
 		Mode string `json:"mode"`

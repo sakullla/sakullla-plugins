@@ -39,7 +39,7 @@ type ControllerConfig struct {
 
 type Controller struct {
 	*rpcplugin.Adapter
-	mu        sync.Mutex
+	mu        sync.RWMutex
 	config    Configuration
 	epoch     *commitEpoch
 	commit    *rpcplugin.Handle[*commitEpoch]
@@ -129,15 +129,21 @@ func (controller *Controller) stop(context.Context, *rpcplugin.Generation) error
 }
 
 func (controller *Controller) uiReady() bool {
-	controller.mu.Lock()
-	defer controller.mu.Unlock()
+	controller.mu.RLock()
+	defer controller.mu.RUnlock()
 	return controller.epoch != nil && controller.epoch.live.Load()
 }
 
 func (controller *Controller) currentConfig() Configuration {
-	controller.mu.Lock()
-	defer controller.mu.Unlock()
+	controller.mu.RLock()
+	defer controller.mu.RUnlock()
 	return cloneConfiguration(controller.config)
+}
+
+func (controller *Controller) currentMode() string {
+	controller.mu.RLock()
+	defer controller.mu.RUnlock()
+	return controller.config.Mode
 }
 
 func (controller *Controller) replaceConfig(ctx context.Context, next Configuration) error {

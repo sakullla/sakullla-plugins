@@ -28,14 +28,19 @@ mod wasm {
     };
 
     use crate::{
-        BodyWindow, NormalizedRequest, PreparedConfig, TrustedSource, WafEngine, WafMode,
-        decode_config, decode_overlay,
+        BodyWindow, DecisionReason, Evaluation, PreparedConfig, WafEngine, WafMode, decode_config,
+        decode_overlay,
     };
 
     const ARENA_BYTES: usize = 132 * 1024;
     const OUTPUT_BYTES: usize = 4096;
     const FIELD_BYTES: usize = 4096;
     const BODY_WINDOW_BYTES: usize = 4088;
+    const MAX_PATH_BYTES: usize = 1024;
+    const MAX_QUERY_BYTES: usize = 1024;
+    const MAX_HEADERS_BYTES: usize = 2048;
+    const MAX_SOURCE_BYTES: usize = 64;
+    const MAX_SITE_BYTES: usize = 96;
 
     type WafHost = HostClient<WasmHost, 512, FIELD_BYTES>;
 
@@ -45,82 +50,42 @@ mod wasm {
     // boundary here makes that ABI invariant explicit and auditable.
     unsafe impl<T> Sync for Shared<T> {}
 
-    struct Runtime {
-        arena: [u8; ARENA_BYTES + OUTPUT_BYTES],
+    // All statics below are all-zero initialized so the linker places them in
+    // `.bss` (0 bytes in the compiled `.wasm` binary).
+    static ARENA: Shared<[u8; ARENA_BYTES + OUTPUT_BYTES]> =
+        Shared(UnsafeCell::new([0; ARENA_BYTES + OUTPUT_BYTES]));
+
+    static HOST: Shared<WafHost> = Shared(UnsafeCell::new(HostClient::new_zeroed(WasmHost)));
+
+    struct RuntimeState {
         cursor: usize,
         config: PreparedConfig,
         initialized: bool,
     }
 
-    static RUNTIME: Shared<Runtime> = Shared(UnsafeCell::new(Runtime {
-        arena: [0; ARENA_BYTES + OUTPUT_BYTES],
+    static STATE: Shared<RuntimeState> = Shared(UnsafeCell::new(RuntimeState {
         cursor: 0,
         config: PreparedConfig::managed_only(WafMode::Observe),
         initialized: false,
     }));
 
-    #[derive(Clone, Copy)]
-    struct Field<const N: usize> {
-        bytes: [u8; N],
-        len: usize,
-        found: bool,
+    struct Scratch {
+        path_lower: [u8; MAX_PATH_BYTES],
+        query_lower: [u8; MAX_QUERY_BYTES],
+        headers_lower: [u8; MAX_HEADERS_BYTES],
+        body_lower: [u8; BODY_WINDOW_BYTES],
+        fallback_path: [u8; MAX_PATH_BYTES],
+        fallback_source: [u8; MAX_SOURCE_BYTES],
     }
 
-    impl<const N: usize> Field<N> {
-        const EMPTY: Self = Self {
-            bytes: [0; N],
-            len: 0,
-            found: false,
-        };
-
-        fn set(&mut self, value: &[u8], found: bool) -> Result<(), AbiStatus> {
-            if value.len() > N {
-                return Err(AbiStatus::ResourceExhausted);
-            }
-            // SAFETY: length was bounded above and source/destination do not overlap.
-            unsafe {
-                core::ptr::copy_nonoverlapping(value.as_ptr(), self.bytes.as_mut_ptr(), value.len())
-            };
-            self.len = value.len();
-            self.found = found;
-            Ok(())
-        }
-
-        fn as_slice(&self) -> &[u8] {
-            self.bytes.get(..self.len).unwrap_or(&[])
-        }
-    }
-
-    struct SnapshotFields {
-        path: Field<1024>,
-        query: Field<1024>,
-        headers: Field<2048>,
-        source: Field<64>,
-        source_authenticated: bool,
-        body_window_complete: bool,
-        body_window_length: usize,
-    }
-
-    impl SnapshotFields {
-        fn copy_from(snapshot: NormalizedHttpResponse<'_>) -> Result<Self, AbiStatus> {
-            let mut fields = Self {
-                path: Field::EMPTY,
-                query: Field::EMPTY,
-                headers: Field::EMPTY,
-                source: Field::EMPTY,
-                source_authenticated: snapshot.trusted_source_authenticated,
-                body_window_complete: snapshot.body_window_complete,
-                body_window_length: snapshot.body_window_length as usize,
-            };
-            fields.path.set(snapshot.path, true)?;
-            fields.query.set(snapshot.query, true)?;
-            fields.headers.set(snapshot.headers, true)?;
-            fields
-                .source
-                .set(snapshot.trusted_source, !snapshot.trusted_source.is_empty())?;
-            Ok(fields)
-        }
-    }
+    static SCRATCH: Shared<Scratch> = Shared(UnsafeCell::new(Scratch {
+        path_lower: [0; MAX_PATH_BYTES],
+        query_lower: [0; MAX_QUERY_BYTES],
+        headers_lower: [0; MAX_HEADERS_BYTES],
+        body_lower: [0; BODY_WINDOW_BYTES],
+        fallback_path: [0; MAX_PATH_BYTES],
+        fallback_source: [0; MAX_SOURCE_BYTES],
+    }));
 
     #[unsafe(no_mangle)]
     pub extern "C" fn nre_policy_version() -> u32 {
@@ -133,14 +98,13 @@ mod wasm {
         if length == 0 || length > ARENA_BYTES {
             return 0;
         }
-        // SAFETY: the host serializes calls into one policy instance.
-        let runtime = unsafe { &mut *RUNTIME.0.get() };
-        runtime.cursor = length;
-        let Some(input) = runtime.arena.get_mut(..length) else {
-            return 0;
-        };
-        input.fill(0);
-        runtime.arena.as_mut_ptr() as u32
+        // SAFETY: the host serializes calls into one policy instance and writes
+        // exact `length` bytes before invoking init or evaluate.
+        let state = unsafe { &mut *STATE.0.get() };
+        state.cursor = length;
+        // SAFETY: ARENA is instance-owned and serially accessed.
+        let arena = unsafe { &mut *ARENA.0.get() };
+        arena.as_mut_ptr() as u32
     }
 
     #[unsafe(no_mangle)]
@@ -175,9 +139,9 @@ mod wasm {
             Err(_) => return AbiStatus::InvalidArgument as u32,
         };
         // SAFETY: the host serializes calls into one policy instance.
-        let runtime = unsafe { &mut *RUNTIME.0.get() };
-        runtime.config = config;
-        runtime.initialized = true;
+        let state = unsafe { &mut *STATE.0.get() };
+        state.config = config;
+        state.initialized = true;
         AbiStatus::Ok as u32
     }
 
@@ -191,35 +155,21 @@ mod wasm {
             Ok(request) => request,
             Err(_) => return error_response(RuntimeErrorCode::InvalidArgument, "invalid request"),
         };
-        // SAFETY: the host serializes calls into one policy instance.
-        let runtime = unsafe { &mut *RUNTIME.0.get() };
-        if !runtime.initialized {
+        // SAFETY: the host serializes calls into one policy instance; STATE is
+        // only read during evaluation and never mutably aliased here.
+        let state = unsafe { &*STATE.0.get() };
+        if !state.initialized {
             return error_response(RuntimeErrorCode::Unavailable, "policy not initialized");
         }
-        let config = match decode_overlay(request.payload) {
-            Ok(Some(mode)) => runtime.config.with_mode(mode),
-            Ok(None) => runtime.config,
+        let mode = match decode_overlay(request.payload) {
+            Ok(Some(mode)) => mode,
+            Ok(None) => state.config.mode(),
             Err(_) => return error_response(RuntimeErrorCode::InvalidArgument, "invalid overlay"),
         };
 
-        let mut host = None;
-        let snapshot = if request.normalized_http.is_empty() {
-            let current = match ensure_host(&mut host) {
-                Ok(host) => host,
-                Err(status) => {
-                    return error_response(runtime_error(status), "host unavailable");
-                }
-            };
-            let response = match current.read_normalized_http() {
-                Ok(response) => response,
-                Err(error) => {
-                    return error_response(runtime_error(error.status), "host read failed");
-                }
-            };
-            match SnapshotFields::copy_from(response) {
-                Ok(snapshot) => snapshot,
-                Err(status) => return error_response(runtime_error(status), "host read failed"),
-            }
+        let mut host_ready = false;
+        if request.normalized_http.is_empty() {
+            evaluate_fallback(&state.config, mode, &mut host_ready)
         } else {
             let response = match NormalizedHttpResponse::decode(
                 request.normalized_http,
@@ -230,115 +180,262 @@ mod wasm {
                     return error_response(runtime_error(error.status), "invalid snapshot");
                 }
             };
-            match SnapshotFields::copy_from(response) {
-                Ok(snapshot) => snapshot,
-                Err(status) => return error_response(runtime_error(status), "invalid snapshot"),
+            if let Err(status) = validate_snapshot_bounds(&response) {
+                return error_response(runtime_error(status), "invalid snapshot");
             }
-        };
-        match evaluate_snapshot(&config, &snapshot, &mut host) {
-            Ok((action, event, event_len)) => {
-                let Some(event) = event.get(..event_len) else {
-                    return error_response(RuntimeErrorCode::Internal, "invalid event");
-                };
-                if action != PolicyAction::Allow {
-                    let current = match ensure_host(&mut host) {
-                        Ok(host) => host,
-                        Err(status) => {
-                            return error_response(runtime_error(status), "host unavailable");
-                        }
-                    };
-                    if let Err(status) = emit_observability(current, action) {
-                        return error_response(runtime_error(status), "host operation failed");
-                    }
-                }
-                success_response(action, event)
-            }
-            Err(status) => error_response(runtime_error(status), "host read failed"),
+            evaluate_inline(&state.config, mode, &response, &mut host_ready)
         }
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn nre_policy_reset() -> u32 {
         // SAFETY: the host serializes calls into one policy instance.
-        let runtime = unsafe { &mut *RUNTIME.0.get() };
-        runtime.cursor = 0;
+        let state = unsafe { &mut *STATE.0.get() };
+        state.cursor = 0;
         // Clear only per-request allocation/output state. The parsed config and
         // initialized generation remain reusable across requests.
         AbiStatus::Ok as u32
     }
 
-    fn evaluate_snapshot(
+    fn evaluate_inline(
         config: &PreparedConfig,
-        snapshot: &SnapshotFields,
-        host: &mut Option<WafHost>,
-    ) -> Result<(PolicyAction, [u8; 256], usize), AbiStatus> {
+        mode: WafMode,
+        response: &NormalizedHttpResponse<'_>,
+        host_ready: &mut bool,
+    ) -> u64 {
         let engine = WafEngine::new(config);
-        let request = NormalizedRequest {
-            path: snapshot.path.as_slice(),
-            query: snapshot.query.as_slice(),
-            headers: snapshot.headers.as_slice(),
-            trusted_source: TrustedSource {
-                authenticated: snapshot.source_authenticated && snapshot.source.found,
-                address: snapshot.source.as_slice(),
-            },
-            body: BodyWindow::Unavailable,
-        };
-        let mut evaluation = engine.evaluate(request);
-        if evaluation.reason == crate::DecisionReason::BodyWindowSkipped {
-            let mut body = Field::<BODY_WINDOW_BYTES>::EMPTY;
-            let body_window = if snapshot.body_window_length == 0 {
-                if snapshot.body_window_complete {
-                    BodyWindow::Complete(&[])
-                } else {
-                    BodyWindow::Truncated(&[])
+        // SAFETY: the host serializes calls into one policy instance.
+        let scratch = unsafe { &mut *SCRATCH.0.get() };
+        let authenticated =
+            response.trusted_source_authenticated && !response.trusted_source.is_empty();
+        let mut evaluation = engine.evaluate_non_body_with_mode(
+            response.path,
+            response.query,
+            response.headers,
+            authenticated,
+            mode,
+            &mut scratch.path_lower,
+            &mut scratch.query_lower,
+            &mut scratch.headers_lower,
+        );
+        if evaluation.reason == DecisionReason::BodyWindowSkipped {
+            let body_length = response.body_window_length as usize;
+            if body_length == 0 {
+                if response.body_window_complete {
+                    evaluation = Evaluation::clean_lazy();
                 }
             } else {
-                let requested = core::cmp::min(snapshot.body_window_length, BODY_WINDOW_BYTES);
-                let response = ensure_host(host)?
-                    .read_body_window(0, requested as u32)
-                    .map_err(|error| error.status)?;
-                body.set(response.value, response.found)?;
-                if !body.found {
-                    BodyWindow::Unavailable
-                } else if snapshot.body_window_complete
-                    && snapshot.body_window_length <= BODY_WINDOW_BYTES
-                {
-                    BodyWindow::Complete(body.as_slice())
-                } else {
-                    BodyWindow::Truncated(body.as_slice())
+                let requested = core::cmp::min(body_length, BODY_WINDOW_BYTES);
+                let host = match ensure_host(host_ready) {
+                    Ok(host) => host,
+                    Err(status) => {
+                        return error_response(runtime_error(status), "host read failed");
+                    }
+                };
+                let body_response = match host.read_body_window(0, requested as u32) {
+                    Ok(body_response) => body_response,
+                    Err(error) => {
+                        return error_response(runtime_error(error.status), "host read failed");
+                    }
+                };
+                if body_response.value.len() > BODY_WINDOW_BYTES {
+                    return error_response(
+                        runtime_error(AbiStatus::ResourceExhausted),
+                        "host read failed",
+                    );
                 }
-            };
-            evaluation = engine.evaluate(NormalizedRequest {
-                path: snapshot.path.as_slice(),
-                query: snapshot.query.as_slice(),
-                headers: snapshot.headers.as_slice(),
-                trusted_source: TrustedSource {
-                    authenticated: snapshot.source_authenticated && snapshot.source.found,
-                    address: snapshot.source.as_slice(),
-                },
-                body: body_window,
-            });
+                let body_window = if !body_response.found {
+                    BodyWindow::Unavailable
+                } else if response.body_window_complete && body_length <= BODY_WINDOW_BYTES {
+                    BodyWindow::Complete(body_response.value)
+                } else {
+                    BodyWindow::Truncated(body_response.value)
+                };
+                evaluation = engine.evaluate_body_with_mode(
+                    response.path,
+                    body_window,
+                    mode,
+                    &mut scratch.body_lower,
+                );
+            }
         }
-        let mut event = [0; 256];
         if evaluation.action == PolicyAction::Allow {
-            return Ok((evaluation.action, event, 0));
+            return success_response(PolicyAction::Allow, &[]);
         }
-        let mut site = Field::<96>::EMPTY;
-        read_field(ensure_host(host)?, "site", &mut site)?;
-        let site_text = core::str::from_utf8(site.as_slice()).unwrap_or("unknown");
-        let event_len = evaluation
-            .write_event(site_text, &mut event)
-            .ok_or(AbiStatus::ResourceExhausted)?;
-        Ok((evaluation.action, event, event_len))
+        finalize_non_allow(evaluation, response.trusted_source, host_ready)
     }
 
-    fn read_field<const N: usize>(
-        host: &mut WafHost,
-        name: &str,
-        output: &mut Field<N>,
-    ) -> Result<(), AbiStatus> {
-        let response = host.read_field(name).map_err(|error| error.status)?;
-        output.set(response.value, response.found)
+    fn evaluate_fallback(config: &PreparedConfig, mode: WafMode, host_ready: &mut bool) -> u64 {
+        let engine = WafEngine::new(config);
+        // SAFETY: the host serializes calls into one policy instance.
+        let scratch = unsafe { &mut *SCRATCH.0.get() };
+        let (mut evaluation, need_body, body_length, body_complete, path_len, source_len) = {
+            let host = match ensure_host(host_ready) {
+                Ok(host) => host,
+                Err(status) => {
+                    return error_response(runtime_error(status), "host unavailable");
+                }
+            };
+            let response = match host.read_normalized_http() {
+                Ok(response) => response,
+                Err(error) => {
+                    return error_response(runtime_error(error.status), "host read failed");
+                }
+            };
+            if let Err(status) = validate_snapshot_bounds(&response) {
+                return error_response(runtime_error(status), "host read failed");
+            }
+            let authenticated =
+                response.trusted_source_authenticated && !response.trusted_source.is_empty();
+            let mut evaluation = engine.evaluate_non_body_with_mode(
+                response.path,
+                response.query,
+                response.headers,
+                authenticated,
+                mode,
+                &mut scratch.path_lower,
+                &mut scratch.query_lower,
+                &mut scratch.headers_lower,
+            );
+            let body_length = response.body_window_length as usize;
+            let mut need_body = false;
+            if evaluation.reason == DecisionReason::BodyWindowSkipped {
+                if body_length == 0 {
+                    if response.body_window_complete {
+                        evaluation = Evaluation::clean_lazy();
+                    }
+                } else {
+                    need_body = true;
+                }
+            }
+            if !need_body && evaluation.action == PolicyAction::Allow {
+                return success_response(PolicyAction::Allow, &[]);
+            }
+            let path_len = if need_body && config.has_exclusions() {
+                match copy_into(&mut scratch.fallback_path, response.path) {
+                    Ok(len) => len,
+                    Err(status) => {
+                        return error_response(runtime_error(status), "host read failed");
+                    }
+                }
+            } else {
+                0
+            };
+            let source_len = match copy_into(&mut scratch.fallback_source, response.trusted_source)
+            {
+                Ok(len) => len,
+                Err(status) => return error_response(runtime_error(status), "host read failed"),
+            };
+            (
+                evaluation,
+                need_body,
+                body_length,
+                response.body_window_complete,
+                path_len,
+                source_len,
+            )
+        };
+        if need_body {
+            let requested = core::cmp::min(body_length, BODY_WINDOW_BYTES);
+            let host = match ensure_host(host_ready) {
+                Ok(host) => host,
+                Err(status) => return error_response(runtime_error(status), "host read failed"),
+            };
+            let body_response = match host.read_body_window(0, requested as u32) {
+                Ok(body_response) => body_response,
+                Err(error) => {
+                    return error_response(runtime_error(error.status), "host read failed");
+                }
+            };
+            if body_response.value.len() > BODY_WINDOW_BYTES {
+                return error_response(
+                    runtime_error(AbiStatus::ResourceExhausted),
+                    "host read failed",
+                );
+            }
+            let body_window = if !body_response.found {
+                BodyWindow::Unavailable
+            } else if body_complete && body_length <= BODY_WINDOW_BYTES {
+                BodyWindow::Complete(body_response.value)
+            } else {
+                BodyWindow::Truncated(body_response.value)
+            };
+            let saved_path = scratch.fallback_path.get(..path_len).unwrap_or(&[]);
+            evaluation = engine.evaluate_body_with_mode(
+                saved_path,
+                body_window,
+                mode,
+                &mut scratch.body_lower,
+            );
+        }
+        if evaluation.action == PolicyAction::Allow {
+            return success_response(PolicyAction::Allow, &[]);
+        }
+        let saved_source = scratch.fallback_source.get(..source_len).unwrap_or(&[]);
+        finalize_non_allow(evaluation, saved_source, host_ready)
+    }
+
+    fn finalize_non_allow(evaluation: Evaluation, source: &[u8], host_ready: &mut bool) -> u64 {
+        let host = match ensure_host(host_ready) {
+            Ok(host) => host,
+            Err(status) => return error_response(runtime_error(status), "host read failed"),
+        };
+        let mut event = [0; 256];
+        let event_len = {
+            let site_response = match host.read_field("site") {
+                Ok(site_response) => site_response,
+                Err(error) => {
+                    return error_response(runtime_error(error.status), "host read failed");
+                }
+            };
+            if site_response.value.len() > MAX_SITE_BYTES {
+                return error_response(
+                    runtime_error(AbiStatus::ResourceExhausted),
+                    "host read failed",
+                );
+            }
+            let site_text = core::str::from_utf8(site_response.value).unwrap_or("unknown");
+            match evaluation.write_event_with_source(site_text, source, &mut event) {
+                Some(len) => len,
+                None => {
+                    return error_response(
+                        runtime_error(AbiStatus::ResourceExhausted),
+                        "host read failed",
+                    );
+                }
+            }
+        };
+        if let Err(status) = emit_observability(host, evaluation.action) {
+            return error_response(runtime_error(status), "host operation failed");
+        }
+        let Some(payload) = event.get(..event_len) else {
+            return error_response(RuntimeErrorCode::Internal, "invalid event");
+        };
+        success_response(evaluation.action, payload)
+    }
+
+    #[inline]
+    fn validate_snapshot_bounds(snapshot: &NormalizedHttpResponse<'_>) -> Result<(), AbiStatus> {
+        if snapshot.path.len() > MAX_PATH_BYTES
+            || snapshot.query.len() > MAX_QUERY_BYTES
+            || snapshot.headers.len() > MAX_HEADERS_BYTES
+            || snapshot.trusted_source.len() > MAX_SOURCE_BYTES
+        {
+            return Err(AbiStatus::ResourceExhausted);
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn copy_into(dst: &mut [u8], src: &[u8]) -> Result<usize, AbiStatus> {
+        if src.len() > dst.len() {
+            return Err(AbiStatus::ResourceExhausted);
+        }
+        // SAFETY: length was bounded above and source/destination do not overlap.
+        unsafe {
+            core::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr(), src.len());
+        }
+        Ok(src.len())
     }
 
     fn emit_observability(host: &mut WafHost, action: PolicyAction) -> Result<(), AbiStatus> {
@@ -357,20 +454,27 @@ mod wasm {
         Ok(())
     }
 
-    fn ensure_host(host: &mut Option<WafHost>) -> Result<&mut WafHost, AbiStatus> {
-        if host.is_none() {
-            let current = HostClient::new(WasmHost, HostLimits::new(16, 256))
+    #[inline]
+    fn ensure_host(ready: &mut bool) -> Result<&'static mut WafHost, AbiStatus> {
+        // SAFETY: the host serializes calls into one policy instance; callers
+        // ensure no overlapping references into HOST exist across calls.
+        let host = unsafe { &mut *HOST.0.get() };
+        if !*ready {
+            host.reset_limits(HostLimits::new(16, FIELD_BYTES))
                 .map_err(|error| error.status)?;
-            *host = Some(current);
+            *ready = true;
         }
-        host.as_mut().ok_or(AbiStatus::Internal)
+        Ok(host)
     }
 
     fn success_response(action: PolicyAction, payload: &[u8]) -> u64 {
         // SAFETY: the host serializes calls into one policy instance.
-        let runtime = unsafe { &mut *RUNTIME.0.get() };
-        let start = runtime.cursor.min(ARENA_BYTES);
-        let Some(output) = runtime.arena.get_mut(start..start + OUTPUT_BYTES) else {
+        let state = unsafe { &*STATE.0.get() };
+        let start = state.cursor.min(ARENA_BYTES);
+        // SAFETY: evaluation is complete and `input` is no longer borrowed; the
+        // output slice `[start..start + OUTPUT_BYTES]` never overlaps `[0..start]`.
+        let arena = unsafe { &mut *ARENA.0.get() };
+        let Some(output) = arena.get_mut(start..start + OUTPUT_BYTES) else {
             return 0;
         };
         match encode_evaluate_success(output, action, payload) {
@@ -381,9 +485,11 @@ mod wasm {
 
     fn error_response(code: RuntimeErrorCode, message: &str) -> u64 {
         // SAFETY: the host serializes calls into one policy instance.
-        let runtime = unsafe { &mut *RUNTIME.0.get() };
-        let start = runtime.cursor.min(ARENA_BYTES);
-        let Some(output) = runtime.arena.get_mut(start..start + OUTPUT_BYTES) else {
+        let state = unsafe { &*STATE.0.get() };
+        let start = state.cursor.min(ARENA_BYTES);
+        // SAFETY: evaluation is complete; output range does not overlap input.
+        let arena = unsafe { &mut *ARENA.0.get() };
+        let Some(output) = arena.get_mut(start..start + OUTPUT_BYTES) else {
             return 0;
         };
         match encode_evaluate_error(output, code, message, false) {

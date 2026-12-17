@@ -9,7 +9,9 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 	"gopkg.in/yaml.v3"
@@ -697,6 +699,8 @@ func (catalog *memoryCatalog) SetMode(_ context.Context, agentID, ruleRef, mode 
 }
 
 func (catalog *memoryCatalog) ListEvents(_ context.Context, _ string) ([]SecurityEvent, error) {
+	catalog.mu.Lock()
+	defer catalog.mu.Unlock()
 	return cloneEvents(catalog.events), nil
 }
 
@@ -768,4 +772,121 @@ func (trace *writeTrace) snapshot() []string {
 	copied := make([]string, len(trace.steps))
 	copy(copied, trace.steps)
 	return copied
+}
+
+type countingConcurrentSource struct {
+	listCalls  atomic.Int32
+	eventCalls atomic.Int32
+	barrier    bool
+	listReady  chan struct{}
+	eventReady chan struct{}
+	entries    []HTTPEntry
+	events     []SecurityEvent
+}
+
+func (s *countingConcurrentSource) List(ctx context.Context, _ string) ([]HTTPEntry, error) {
+	s.listCalls.Add(1)
+	if s.barrier {
+		close(s.listReady)
+		select {
+		case <-s.eventReady:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(2 * time.Second):
+			return nil, fmt.Errorf("List did not overlap concurrently with ListEvents")
+		}
+	}
+	return cloneEntries(s.entries), nil
+}
+
+func (s *countingConcurrentSource) ListEvents(ctx context.Context, _ string) ([]SecurityEvent, error) {
+	s.eventCalls.Add(1)
+	if s.barrier {
+		close(s.eventReady)
+		select {
+		case <-s.listReady:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(2 * time.Second):
+			return nil, fmt.Errorf("ListEvents did not overlap concurrently with List")
+		}
+	}
+	return cloneEvents(s.events), nil
+}
+
+func TestStateResponseFetchesEntriesAndEventsConcurrently(t *testing.T) {
+	t.Parallel()
+	source := &countingConcurrentSource{
+		barrier:    true,
+		listReady:  make(chan struct{}),
+		eventReady: make(chan struct{}),
+		entries:    []HTTPEntry{{RuleRef: "1", FrontendURL: "https://app.example.com", Enabled: true, Attached: true, Mode: ModeDeny}},
+		events:     []SecurityEvent{{Site: "app.example.com", RuleID: "managed-sqli-union", Disposition: ModeDeny, Reason: "rule_matched"}},
+	}
+	controller := newUIController(t, uiControllerOptions{catalog: source, events: source})
+	rec := httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/state?agent_id=agent-1", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	payload := decodeWAFState(t, rec.Body.Bytes())
+	if !payload.Ready || payload.Error != "" || len(payload.Entries) != 1 || !payload.EventsAvailable || len(payload.Events) != 1 {
+		t.Fatalf("concurrent state = %+v", payload)
+	}
+	if source.listCalls.Load() != 1 || source.eventCalls.Load() != 1 {
+		t.Fatalf("calls list=%d events=%d, want 1/1", source.listCalls.Load(), source.eventCalls.Load())
+	}
+}
+
+func TestStateResponseScopedIncludeFlags(t *testing.T) {
+	t.Parallel()
+	source := &countingConcurrentSource{
+		entries: []HTTPEntry{{RuleRef: "1", FrontendURL: "https://app.example.com", Enabled: true, Attached: true, Mode: ModeDeny}},
+		events:  []SecurityEvent{{Site: "app.example.com", RuleID: "managed-sqli-union", Disposition: ModeDeny, Reason: "rule_matched"}},
+	}
+	controller := newUIController(t, uiControllerOptions{catalog: source, events: source})
+
+	// 1. include_managed=false omits managed_rules while keeping entries & events.
+	rec := httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/state?agent_id=agent-1&include_managed=false", ""))
+	payload := decodeWAFState(t, rec.Body.Bytes())
+	if rec.Code != http.StatusOK || len(payload.ManagedRules) != 0 || len(payload.Entries) != 1 || !payload.EventsAvailable || len(payload.Events) != 1 {
+		t.Fatalf("include_managed=false payload = %+v", payload)
+	}
+
+	// 2. include_entries=false skips catalog.List and omits entries/coverage/entries_page.
+	source.listCalls.Store(0)
+	source.eventCalls.Store(0)
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/state?agent_id=agent-1&include_entries=false&include_managed=false&page_size=10", ""))
+	payload = decodeWAFState(t, rec.Body.Bytes())
+	if rec.Code != http.StatusOK || source.listCalls.Load() != 0 || source.eventCalls.Load() != 1 {
+		t.Fatalf("include_entries=false status=%d list=%d events=%d", rec.Code, source.listCalls.Load(), source.eventCalls.Load())
+	}
+	if len(payload.Entries) != 0 || payload.Coverage != nil || payload.EntriesPage != nil || !payload.EventsAvailable || payload.EventsPage == nil || payload.EventsPage.Total != 1 {
+		t.Fatalf("include_entries=false payload = %+v", payload)
+	}
+
+	// 3. include_events=false skips events.ListEvents and omits events/events_page.
+	source.listCalls.Store(0)
+	source.eventCalls.Store(0)
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/state?agent_id=agent-1&include_events=false&page_size=10", ""))
+	payload = decodeWAFState(t, rec.Body.Bytes())
+	if rec.Code != http.StatusOK || source.listCalls.Load() != 1 || source.eventCalls.Load() != 0 {
+		t.Fatalf("include_events=false status=%d list=%d events=%d", rec.Code, source.listCalls.Load(), source.eventCalls.Load())
+	}
+	if len(payload.Entries) != 1 || payload.EntriesPage == nil || payload.EventsAvailable || payload.EventsPage != nil {
+		t.Fatalf("include_events=false payload = %+v", payload)
+	}
+
+	// 4. Both include_entries=false and include_events=false perform zero host RPCs.
+	source.listCalls.Store(0)
+	source.eventCalls.Store(0)
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/state?agent_id=agent-1&include_entries=false&include_events=false&include_managed=false", ""))
+	payload = decodeWAFState(t, rec.Body.Bytes())
+	if rec.Code != http.StatusOK || !payload.Ready || source.listCalls.Load() != 0 || source.eventCalls.Load() != 0 || len(payload.ManagedRules) != 0 {
+		t.Fatalf("all false payload = %+v list=%d events=%d", payload, source.listCalls.Load(), source.eventCalls.Load())
+	}
 }

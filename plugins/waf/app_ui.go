@@ -1,6 +1,7 @@
 package waf
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"embed"
@@ -28,8 +30,8 @@ const (
 )
 
 type wafAPIResponse struct {
-	ManagedRules    []CustomRule    `json:"managed_rules"`
-	Coverage        map[string]int  `json:"coverage"`
+	ManagedRules    []CustomRule    `json:"managed_rules,omitempty"`
+	Coverage        map[string]int  `json:"coverage,omitempty"`
 	Ready           bool            `json:"ready"`
 	DefaultMode     string          `json:"default_mode,omitempty"`
 	Entries         []HTTPEntry     `json:"entries,omitempty"`
@@ -47,6 +49,12 @@ type wafAPIResponse struct {
 		CanRead  bool `json:"can_read"`
 		CanWrite bool `json:"can_write"`
 	} `json:"access,omitempty"`
+}
+
+type wafStateOptions struct {
+	includeEntries bool
+	includeEvents  bool
+	includeManaged bool
 }
 
 type wafWriteRequest struct {
@@ -97,9 +105,15 @@ func (controller *Controller) serveState(writer http.ResponseWriter, request *ht
 		writeWAFJSON(writer, http.StatusForbidden, wafAPIResponse{Error: deniedMessage})
 		return
 	}
-	agentID := strings.TrimSpace(request.URL.Query().Get("agent_id"))
-	response := controller.stateResponseWithEvents(request.Context(), agentID, "", request.URL.Query().Get("include_events") != "false")
-	if err := paginateWAFState(&response, request.URL.Query()); err != nil {
+	query := request.URL.Query()
+	agentID := strings.TrimSpace(query.Get("agent_id"))
+	opts := wafStateOptions{
+		includeEntries: query.Get("include_entries") != "false",
+		includeEvents:  query.Get("include_events") != "false",
+		includeManaged: query.Get("include_managed") != "false",
+	}
+	response := controller.stateResponseWithOptions(request.Context(), agentID, "", opts)
+	if err := paginateWAFState(&response, query, opts); err != nil {
 		writeWAFJSON(writer, http.StatusBadRequest, wafAPIResponse{Error: "分页或筛选参数无效。"})
 		return
 	}
@@ -121,7 +135,7 @@ type wafPage struct {
 
 // Pagination covers the current catalog and the events retained by the host.
 // Callers without page_size keep the original state response contract.
-func paginateWAFState(response *wafAPIResponse, query url.Values) error {
+func paginateWAFState(response *wafAPIResponse, query url.Values, opts wafStateOptions) error {
 	if !query.Has("page_size") {
 		return nil
 	}
@@ -173,61 +187,75 @@ func paginateWAFState(response *wafAPIResponse, query url.Values) error {
 		utc := parsed.UTC()
 		eventUntil = &utc
 	}
-	entries := make([]HTTPEntry, 0, len(response.Entries))
-	for _, entry := range response.Entries {
-		mode := entry.Mode
-		if entry.OverlayInvalid || !entry.Attached {
-			mode = "skip"
-		}
-		text := strings.ToLower(strings.Join([]string{entry.FrontendURL, entry.Backend, entry.RuleRef}, " "))
-		if (entryMode == "" || mode == entryMode) && strings.Contains(text, entryQuery) {
-			entries = append(entries, entry)
-		}
-	}
-	events := make([]SecurityEvent, 0, len(response.Events))
-	for _, event := range response.Events {
-		mode := event.Disposition
-		if mode != ModeDeny {
-			mode = ModeObserve
-			if event.Reason != "" && event.Reason != "rule_matched" {
-				mode = "skip"
-			}
-		}
-		if eventMode != "" && mode != eventMode {
-			continue
-		}
-		if eventPath != "" && !strings.Contains(strings.ToLower(event.Path), eventPath) {
-			continue
-		}
-		if eventSince != nil || eventUntil != nil {
-			parsedTime, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(event.CreatedAt))
-			if err != nil {
-				continue
-			}
-			utc := parsedTime.UTC()
-			if eventSince != nil && utc.Before(*eventSince) {
-				continue
-			}
-			if eventUntil != nil && utc.After(*eventUntil) {
-				continue
-			}
-		}
-		text := strings.ToLower(strings.Join([]string{event.Site, event.Path, event.RuleID, event.Reason, event.Digest, event.CreatedAt}, " "))
-		if strings.Contains(text, eventQuery) {
-			events = append(events, event)
-		}
-	}
 	pageBounds := func(total, page int) (*wafPage, int, int) {
 		pages := max(1, (total+size-1)/size)
 		page = min(page, pages)
 		start := (page - 1) * size
 		return &wafPage{Page: page, PageSize: size, Total: total}, start, min(start+size, total)
 	}
-	var start, end int
-	response.EntriesPage, start, end = pageBounds(len(entries), entryPage)
-	response.Entries = entries[start:end]
-	response.EventsPage, start, end = pageBounds(len(events), eventPage)
-	response.Events = events[start:end]
+	if opts.includeEntries {
+		entries := make([]HTTPEntry, 0, len(response.Entries))
+		for _, entry := range response.Entries {
+			mode := entry.Mode
+			if entry.OverlayInvalid || !entry.Attached {
+				mode = "skip"
+			}
+			if entryMode != "" && mode != entryMode {
+				continue
+			}
+			if entryQuery != "" {
+				text := strings.ToLower(strings.Join([]string{entry.FrontendURL, entry.Backend, entry.RuleRef}, " "))
+				if !strings.Contains(text, entryQuery) {
+					continue
+				}
+			}
+			entries = append(entries, entry)
+		}
+		var start, end int
+		response.EntriesPage, start, end = pageBounds(len(entries), entryPage)
+		response.Entries = entries[start:end]
+	}
+	if opts.includeEvents {
+		events := make([]SecurityEvent, 0, len(response.Events))
+		for _, event := range response.Events {
+			mode := event.Disposition
+			if mode != ModeDeny {
+				mode = ModeObserve
+				if event.Reason != "" && event.Reason != "rule_matched" {
+					mode = "skip"
+				}
+			}
+			if eventMode != "" && mode != eventMode {
+				continue
+			}
+			if eventPath != "" && !strings.Contains(strings.ToLower(event.Path), eventPath) {
+				continue
+			}
+			if eventSince != nil || eventUntil != nil {
+				parsedTime, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(event.CreatedAt))
+				if err != nil {
+					continue
+				}
+				utc := parsedTime.UTC()
+				if eventSince != nil && utc.Before(*eventSince) {
+					continue
+				}
+				if eventUntil != nil && utc.After(*eventUntil) {
+					continue
+				}
+			}
+			if eventQuery != "" {
+				text := strings.ToLower(strings.Join([]string{event.Site, event.Path, event.RuleID, event.Reason, event.Digest, event.CreatedAt}, " "))
+				if !strings.Contains(text, eventQuery) {
+					continue
+				}
+			}
+			events = append(events, event)
+		}
+		var start, end int
+		response.EventsPage, start, end = pageBounds(len(events), eventPage)
+		response.Events = events[start:end]
+	}
 	return nil
 }
 
@@ -342,50 +370,102 @@ func (controller *Controller) stateResponse(ctx context.Context, agentID, failed
 }
 
 func (controller *Controller) stateResponseWithEvents(ctx context.Context, agentID, failed string, includeEvents bool) wafAPIResponse {
+	return controller.stateResponseWithOptions(ctx, agentID, failed, wafStateOptions{
+		includeEntries: true,
+		includeEvents:  includeEvents,
+		includeManaged: true,
+	})
+}
+
+func (controller *Controller) stateResponseWithOptions(ctx context.Context, agentID, failed string, opts wafStateOptions) wafAPIResponse {
 	config := controller.currentConfig()
-	response := wafAPIResponse{Ready: true, DefaultMode: config.Mode, CustomRules: config.CustomRules, Exclusions: config.Exclusions, ManagedRules: managedRuleCatalog(), Coverage: map[string]int{"total": 0, "deny": 0, "observe": 0, "unprotected": 0, "disabled": 0}}
+	response := wafAPIResponse{
+		Ready:       true,
+		DefaultMode: config.Mode,
+		CustomRules: config.CustomRules,
+		Exclusions:  config.Exclusions,
+	}
+	if opts.includeManaged {
+		response.ManagedRules = managedRuleCatalog()
+	}
+	if opts.includeEntries {
+		response.Coverage = map[string]int{"total": 0, "deny": 0, "observe": 0, "unprotected": 0, "disabled": 0}
+	}
 	response.Access.CanRead = true
 	response.Access.CanWrite = true
 	if failed != "" {
 		response.Error = failed
 		response.Ready = false
 	}
-	if strings.TrimSpace(agentID) == "" {
+	trimmedAgentID := strings.TrimSpace(agentID)
+	if trimmedAgentID == "" {
 		response.Notice = ErrAgentRequired.Error()
 		return response
 	}
-	entries, err := controller.listEntries(ctx, agentID)
-	if err != nil {
-		response.Ready = false
-		response.Error = publicWAFError(err)
+	if !opts.includeEntries && !opts.includeEvents {
 		return response
 	}
-	response.Entries = entries
-	for _, entry := range entries {
-		response.Coverage["total"]++
-		if !entry.Enabled {
-			response.Coverage["disabled"]++
-			continue
-		}
-		if !entry.Attached || entry.OverlayInvalid {
-			response.Coverage["unprotected"]++
-			continue
-		}
-		response.Coverage[entry.Mode]++
+	if !validAgentID(trimmedAgentID) {
+		response.Ready = false
+		response.Error = publicWAFError(ErrAgentRequired)
+		return response
 	}
-	if len(entries) == 0 {
-		response.Notice = emptyEntriesNotice
+
+	var (
+		entries    []HTTPEntry
+		entriesErr error
+		events     []SecurityEvent
+		eventsErr  error
+	)
+	fetchEntries := opts.includeEntries
+	fetchEvents := opts.includeEvents && controller.events != nil
+	if fetchEntries && fetchEvents {
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			events, eventsErr = controller.events.ListEvents(ctx, trimmedAgentID)
+		}()
+		entries, entriesErr = controller.listEntries(ctx, trimmedAgentID)
+		wg.Wait()
+	} else if fetchEntries {
+		entries, entriesErr = controller.listEntries(ctx, trimmedAgentID)
+	} else if fetchEvents {
+		events, eventsErr = controller.events.ListEvents(ctx, trimmedAgentID)
 	}
-	if !includeEvents {
+
+	if fetchEntries {
+		if entriesErr != nil {
+			response.Ready = false
+			response.Error = publicWAFError(entriesErr)
+			return response
+		}
+		response.Entries = entries
+		for _, entry := range entries {
+			response.Coverage["total"]++
+			if !entry.Enabled {
+				response.Coverage["disabled"]++
+				continue
+			}
+			if !entry.Attached || entry.OverlayInvalid {
+				response.Coverage["unprotected"]++
+				continue
+			}
+			response.Coverage[entry.Mode]++
+		}
+		if len(entries) == 0 {
+			response.Notice = emptyEntriesNotice
+		}
+	}
+	if !opts.includeEvents {
 		return response
 	}
 	if controller.events == nil {
 		response.Error = publicWAFError(ErrUnavailable)
 		return response
 	}
-	events, eventErr := controller.events.ListEvents(ctx, agentID)
-	if eventErr != nil {
-		response.Error = publicWAFError(eventErr)
+	if eventsErr != nil {
+		response.Error = publicWAFError(eventsErr)
 		return response
 	}
 	response.Events = events
@@ -415,7 +495,7 @@ func (controller *Controller) listEntries(ctx context.Context, agentID string) (
 	if err != nil {
 		return nil, err
 	}
-	defaultMode := controller.currentConfig().Mode
+	defaultMode := controller.currentMode()
 	entries := make([]HTTPEntry, 0, len(listed))
 	for _, entry := range listed {
 		projected := entry
@@ -540,10 +620,11 @@ func decodeWAFWrite(request *http.Request) (wafWriteRequest, error) {
 		return wafWriteRequest{}, err
 	}
 	var decoded wafWriteRequest
-	if len(strings.TrimSpace(string(body))) == 0 {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
 		return decoded, nil
 	}
-	if err := json.Unmarshal(body, &decoded); err != nil {
+	if err := json.Unmarshal(trimmed, &decoded); err != nil {
 		return wafWriteRequest{}, err
 	}
 	return decoded, nil

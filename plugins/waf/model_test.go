@@ -138,3 +138,42 @@ func TestConfigSchemaIDPatternRejectsDigitStart(t *testing.T) {
 		t.Fatal("schema pattern rejected valid ids")
 	}
 }
+
+func TestParseConfigurationAndOverlayModeFastPaths(t *testing.T) {
+	t.Parallel()
+	cfg, err := ParseConfiguration([]byte("  \n\t  "))
+	if err != nil || cfg.Mode != ModeObserve {
+		t.Fatalf("empty config = %+v, err=%v", cfg, err)
+	}
+	cfg, err = ParseConfiguration([]byte(`  {"mode":"deny","custom_rules":[{"id":"r1","target":"path","needle":"/admin"}]}  `))
+	if err != nil || cfg.Mode != ModeDeny || len(cfg.CustomRules) != 1 {
+		t.Fatalf("padded config = %+v, err=%v", cfg, err)
+	}
+	for _, tc := range []struct {
+		raw      string
+		wantMode string
+		wantOK   bool
+	}{
+		{"", "", true},
+		{"  null  ", "", true},
+		{`{"mode":"observe"}`, ModeObserve, true},
+		{`{"mode":"deny"}`, ModeDeny, true},
+		{`  { "mode" : "deny" }  `, ModeDeny, true},
+		{`{"mode":"block"}`, "", false},
+		{`{"mode":"deny","extra":1}`, "", false},
+		{`{"mode":"deny"} trailing`, "", false},
+	} {
+		got, ok := parseOverlayMode(json.RawMessage(tc.raw))
+		if ok != tc.wantOK || got != tc.wantMode {
+			t.Fatalf("parseOverlayMode(%q) = (%q, %v), want (%q, %v)", tc.raw, got, ok, tc.wantMode, tc.wantOK)
+		}
+	}
+	if !boundedLiteral("hello\tworld", 2, 32) {
+		t.Fatal("tab in ASCII literal should be accepted")
+	}
+	for _, bad := range []string{"a", "line\nbreak", "cr\rbreak", "null\x00byte", "中文"} {
+		if boundedLiteral(bad, 2, 32) {
+			t.Fatalf("boundedLiteral(%q) unexpectedly accepted", bad)
+		}
+	}
+}

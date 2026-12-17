@@ -416,3 +416,164 @@ fn invalid_and_unknown_config_is_rejected_at_prepare() {
         Err(ConfigError::UnknownExcludedRule)
     ));
 }
+
+#[test]
+fn custom_rule_needles_are_pre_lowercased_and_match_case_insensitively() {
+    let rules = [
+        CustomRule {
+            id: "mixed-path",
+            target: Target::Path,
+            needle: b"/Admin/Secret-Panel",
+        },
+        CustomRule {
+            id: "mixed-body",
+            target: Target::Body,
+            needle: b"DangerToken",
+        },
+    ];
+    let config = prepare_config(WafConfig {
+        mode: WafMode::Deny,
+        custom_rules: &rules,
+        exclusions: &[],
+    })
+    .unwrap();
+    let engine = WafEngine::new(&config);
+
+    let path_hit = engine.evaluate(request(
+        b"/admin/SECRET-panel/index",
+        b"",
+        BodyWindow::Complete(b""),
+    ));
+    assert_eq!(path_hit.action, PolicyAction::Deny);
+    assert_eq!(path_hit.rule_id(), b"mixed-path");
+
+    let body_hit = engine.evaluate(request(
+        b"/ok",
+        b"",
+        BodyWindow::Complete(br#"{"note":"has DANGertoken inside"}"#),
+    ));
+    assert_eq!(body_hit.action, PolicyAction::Deny);
+    assert_eq!(body_hit.rule_id(), b"mixed-body");
+}
+
+#[test]
+fn split_non_body_and_body_evaluation_matches_full_engine_and_lazy_digest() {
+    let rules = [CustomRule {
+        id: "custom-body-rule",
+        target: Target::Body,
+        needle: b"ForbiddenPayload",
+    }];
+    let config = prepare_config(WafConfig {
+        mode: WafMode::Observe,
+        custom_rules: &rules,
+        exclusions: &[],
+    })
+    .unwrap();
+    let engine = WafEngine::new(&config);
+    let mut path_scratch = [0_u8; 1024];
+    let mut query_scratch = [0_u8; 1024];
+    let mut headers_scratch = [0_u8; 2048];
+    let mut body_scratch = [0_u8; 4088];
+
+    // Pass 1 clean -> requests body inspection.
+    let pass1 = engine.evaluate_non_body_with_mode(
+        b"/api/upload",
+        b"v=1",
+        b"content-type: application/json",
+        true,
+        WafMode::Deny,
+        &mut path_scratch,
+        &mut query_scratch,
+        &mut headers_scratch,
+    );
+    assert_eq!(pass1.reason, DecisionReason::BodyWindowSkipped);
+    assert_eq!(pass1.source_digest, 0);
+
+    // Pass 2 clean body -> Allow with lazy zero digest.
+    let pass2_clean = engine.evaluate_body_with_mode(
+        b"/api/upload",
+        BodyWindow::Complete(br#"{"ok":true}"#),
+        WafMode::Deny,
+        &mut body_scratch,
+    );
+    assert_eq!(pass2_clean.action, PolicyAction::Allow);
+    assert_eq!(pass2_clean.reason, DecisionReason::Clean);
+    assert_eq!(pass2_clean.source_digest, 0);
+
+    // Pass 2 custom body hit with Deny overlay override (without cloning config).
+    let pass2_hit = engine.evaluate_body_with_mode(
+        b"/api/upload",
+        BodyWindow::Complete(b"prefix forbiddenpayload suffix"),
+        WafMode::Deny,
+        &mut body_scratch,
+    );
+    assert_eq!(pass2_hit.action, PolicyAction::Deny);
+    assert_eq!(pass2_hit.status_code, 403);
+    assert_eq!(pass2_hit.rule_id(), b"custom-body-rule");
+
+    // Lazy write_event_with_source matches eager evaluate().write_event() byte-for-byte.
+    let eager = WafEngine::new(&config.with_mode(WafMode::Deny)).evaluate(request(
+        b"/api/upload",
+        b"v=1",
+        BodyWindow::Complete(b"prefix forbiddenpayload suffix"),
+    ));
+    let mut lazy_buf = [0_u8; 256];
+    let mut eager_buf = [0_u8; 256];
+    let lazy_len = pass2_hit
+        .write_event_with_source("site-a", b"192.0.2.10", &mut lazy_buf)
+        .unwrap();
+    let eager_len = eager.write_event("site-a", &mut eager_buf).unwrap();
+    assert_eq!(&lazy_buf[..lazy_len], &eager_buf[..eager_len]);
+
+    // Truncated clean body -> visible skip.
+    let pass2_trunc = engine.evaluate_body_with_mode(
+        b"/api/upload",
+        BodyWindow::Truncated(b"clean prefix"),
+        WafMode::Deny,
+        &mut body_scratch,
+    );
+    assert_eq!(pass2_trunc.action, PolicyAction::Observe);
+    assert_eq!(pass2_trunc.reason, DecisionReason::BodyWindowSkipped);
+
+    // Excluded body rules skip pass 2 completely.
+    let exclude_all_body = [
+        Exclusion {
+            rule_id: "managed-sqli-union-body",
+            path_prefix: b"/skip-body",
+        },
+        Exclusion {
+            rule_id: "managed-xss-iframe",
+            path_prefix: b"/skip-body",
+        },
+        Exclusion {
+            rule_id: "managed-xss-script",
+            path_prefix: b"/skip-body",
+        },
+        Exclusion {
+            rule_id: "managed-xss-svg",
+            path_prefix: b"/skip-body",
+        },
+        Exclusion {
+            rule_id: "custom-body-rule",
+            path_prefix: b"/skip-body",
+        },
+    ];
+    let excluded_cfg = prepare_config(WafConfig {
+        mode: WafMode::Deny,
+        custom_rules: &rules,
+        exclusions: &exclude_all_body,
+    })
+    .unwrap();
+    let excluded_pass1 = WafEngine::new(&excluded_cfg).evaluate_non_body_with_mode(
+        b"/skip-body/item",
+        b"",
+        b"",
+        true,
+        WafMode::Deny,
+        &mut path_scratch,
+        &mut query_scratch,
+        &mut headers_scratch,
+    );
+    assert_eq!(excluded_pass1.action, PolicyAction::Allow);
+    assert_eq!(excluded_pass1.reason, DecisionReason::Clean);
+}
