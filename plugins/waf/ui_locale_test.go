@@ -39,6 +39,15 @@ func TestOfficialConfigUICopyIsChineseAndBindingsStayStable(t *testing.T) {
 		"命中与跳过事件",
 		"data-ui-tabs",
 		"data-ui-dialog",
+		"一键场景预设",
+		"命中聚合洞察",
+		"频控与封禁",
+		"模拟测试",
+		"纯模拟测试，不会产生真实拦截事件或修改运行状态",
+		"排除此路径",
+		"排除规则组",
+		"排除此规则",
+		"入口高级覆盖",
 	} {
 		if !strings.Contains(string(page), want) {
 			t.Fatalf("waf management page missing %q", want)

@@ -257,6 +257,15 @@ test("en-US composite phrases and Go control-plane errors translate with zero CJ
     ["自定义规则无效。", "Invalid custom rule."],
     ["分页或筛选参数无效。", "Invalid pagination or filter parameters."],
     ["还没有 HTTP 入口。", "No HTTP entries yet."],
+    ["规则 ID 未上报（请升级节点 Agent）", "Rule ID not reported (upgrade node Agent)"],
+    ["检测原因未上报（旧版节点 Agent）", "Reason not reported (legacy node Agent)"],
+    ["纯模拟测试，不会产生真实拦截事件或修改运行状态", "Dry-run only: produces no real events or state changes"],
+    ["频控与临时封禁基于节点本地原子状态生效，不跨节点同步。", "Rate limits and temporary bans use node-local atomic state and do not sync across nodes."],
+    ["节点当前离线或不支持实时封禁状态查询。", "Node is currently offline or does not support live ban inspection."],
+    ["排除此路径", "Exclude Path"],
+    ["排除规则组", "Exclude Group"],
+    ["排除此规则", "Exclude Rule"],
+    ["预校验通过：新增 2 · 更新 1 · 跳过 0 · 导入后总计 10", "Dry-run OK: +2 added · 1 updated · 0 skipped · 10 total after import"],
   ];
   for (const [src, expected] of cases) {
     const out = runInContext(
@@ -270,4 +279,79 @@ test("en-US composite phrases and Go control-plane errors translate with zero CJ
       `en-US translation leaked CJK for ${src}: ${out}`,
     );
   }
+});
+
+test("legacy events without rule_id keep path exclusion enabled and avoid contradictory copy", () => {
+  const context = createContext({
+    URLSearchParams,
+    document: {
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      documentElement: { getAttribute: () => "zh-CN", setAttribute() {} },
+    },
+    window: { location: { search: "" } },
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+  });
+  runInContext(script.replace(/start\(\);\s*$/, ""), context);
+
+  const legacyEvent = {
+    site: "emby.example.com",
+    path: "/emby/Items/42?fields=Overview",
+    source_address: "203.0.113.5",
+    digest: "",
+    rule_id: "",
+    reason: "",
+    disposition: "observe",
+  };
+  const state = JSON.parse(
+    runInContext(
+      `JSON.stringify({
+        legacy: isLegacyMissingRuleEvent(${JSON.stringify(legacyEvent)}),
+        excl: eventDetailExclusionState(${JSON.stringify(legacyEvent)}),
+        reason: reasonLabel("", ${JSON.stringify(legacyEvent)}),
+      })`,
+      context,
+    ),
+  );
+  assert.equal(state.legacy, true);
+  assert.equal(state.excl.canExcludeRule, false);
+  assert.equal(state.excl.canExcludePath, true);
+  assert.equal(state.excl.prefillPath, "/emby/Items/42");
+  assert.equal(state.reason, "检测原因未上报（旧版节点 Agent）");
+});
+
+test("buildOverlayPayload never emits body_inspect_max_bytes for host entry overlays", () => {
+  const context = createContext({
+    URLSearchParams,
+    document: {
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      documentElement: { getAttribute: () => "zh-CN", setAttribute() {} },
+    },
+    window: { location: { search: "" } },
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+  });
+  runInContext(script.replace(/start\(\);\s*$/, ""), context);
+
+  const payload = JSON.parse(
+    runInContext(
+      `JSON.stringify(buildOverlayPayload({
+        mode: "deny",
+        profile: "strict",
+        anomaly_threshold: 3,
+        body_inspect_max_bytes: 32768,
+        truncated_body_action: "deny",
+        disabled_groups: ["xss"],
+        block_response: { status_code: 403, message: "Blocked" },
+      }))`,
+      context,
+    ),
+  );
+  assert.equal("body_inspect_max_bytes" in payload, false);
+  assert.equal(payload.mode, "deny");
+  assert.equal(payload.profile, "strict");
+  assert.equal(payload.anomaly_threshold, 3);
+  assert.equal(payload.truncated_body_action, "deny");
+  assert.deepEqual(payload.disabled_groups, ["xss"]);
+  assert.deepEqual(payload.block_response, { status_code: 403, message: "Blocked" });
 });

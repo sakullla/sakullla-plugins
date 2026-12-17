@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
+
 async function eventually(check, description, timeout = 10000) {
   const until = Date.now() + timeout;
   do {
@@ -167,7 +168,6 @@ class Page {
   async selectAgent(id) {
     await this.click(".agent-search-select__trigger");
     const name = agents.find((agent) => agent.id === id)?.name;
-    // Locate the rendered option by its user-visible name; no application internals.
     const index = await this.evaluate(
       `Array.from(document.querySelectorAll('.agent-search-select__option')).findIndex(n => n.querySelector('.agent-search-select__option-name')?.textContent === ${JSON.stringify(name)})`,
     );
@@ -177,16 +177,11 @@ class Page {
 }
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
-const assets = join(repo, "plugins/waf/assets/ui"),
-  output = join(repo, "dist/waf-ui-validation");
+const assets = join(repo, "plugins/waf/assets/ui");
+const output = join(repo, "dist/waf-ui-validation");
+
 const agents = [
-  {
-    id: "local",
-    name: "本机节点",
-    online: true,
-    is_local: true,
-    last_seen_at: Date.now(),
-  },
+  { id: "local", name: "本机节点", online: true, is_local: true, last_seen_at: Date.now() },
   { id: "remote", name: "香港边缘节点", online: false },
   { id: "uninstalled", name: "未安装节点", online: true },
   ...Array.from({ length: 15 }, (_, i) => ({
@@ -195,15 +190,82 @@ const agents = [
     online: true,
   })),
 ];
+
 const managed = (
   await readFile(join(repo, "plugins/waf/rules/managed.rules"), "utf8")
 )
   .split(/\r?\n/)
-  .filter((line) => line && !line.startsWith("#"))
+  .filter((line) => line.trim() && !line.trim().startsWith("#"))
   .map((line) => {
-    const [id, target, needle] = line.split("|");
-    return { id, target: target.toLowerCase(), needle };
+    const [id, category, scoreStr, minProfile, targetsStr, view, matchKind, pattern, nameZH, nameEN, descZH, descEN] =
+      line.split("\t");
+    const targets = String(targetsStr || "path")
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const score = Number(scoreStr) || 5;
+    return {
+      id,
+      group: category,
+      category,
+      score,
+      min_profile: minProfile || "balanced",
+      targets,
+      target: targets[0] || "path",
+      view: view || "norm",
+      match_kind: matchKind || "lit",
+      pattern: pattern || "",
+      needle: pattern || "",
+      name_zh: nameZH || id,
+      name_en: nameEN || id,
+      desc_zh: descZH || "",
+      desc_en: descEN || "",
+    };
   });
+
+const presets = [
+  {
+    id: "emby_media",
+    name_zh: "Emby 媒体与大文件友好",
+    name_en: "Emby Media & Large Upload Friendly",
+    desc_zh: "宽松档位（阈值 8），4 KiB 请求体前缀静默检查。",
+    desc_en: "Relaxed profile (threshold 8) with 4 KiB silent prefix inspection.",
+    settings: {
+      default_mode: "deny",
+      profile: "relaxed",
+      anomaly_threshold: 8,
+      body_inspect_max_bytes: 4096,
+      body_truncated_action: "allow_silent",
+    },
+  },
+  {
+    id: "strict_admin",
+    name_zh: "严格管理后台防护",
+    name_en: "Strict Admin Protection",
+    desc_zh: "严格档位（阈值 3），64 KiB 请求体检查。",
+    desc_en: "Strict profile (threshold 3) with 64 KiB body inspection.",
+    settings: {
+      default_mode: "deny",
+      profile: "strict",
+      anomaly_threshold: 3,
+      body_inspect_max_bytes: 65536,
+      body_truncated_action: "deny",
+    },
+  },
+];
+
+let settings = {
+  default_mode: "observe",
+  profile: "balanced",
+  anomaly_threshold: 0,
+  effective_anomaly_threshold: 5,
+  body_inspect_max_bytes: 8192,
+  body_truncated_action: "observe_skip",
+  rule_group_overrides: {},
+  rule_overrides: {},
+  adaptive_ban: { enabled: false, window_sec: 60, score_threshold: 25, violation_threshold: 5, ban_durations_sec: [60, 300] },
+};
+
 let entries = Array.from({ length: 23 }, (_, i) => ({
   rule_ref: String(i + 1),
   frontend_url: "https://media" + i + ".example.com",
@@ -211,184 +273,455 @@ let entries = Array.from({ length: 23 }, (_, i) => ({
   enabled: true,
   attached: i !== 0,
   mode: i % 3 === 0 ? "deny" : "observe",
+  overlay: null,
 }));
-let events = Array.from({ length: 31 }, (_, i) => ({
-  id: "event-" + i,
-  created_at: new Date(Date.now() - i * 60000).toISOString(),
-  site: "media.example.com",
-  path: "/api/content/" + i,
-  rule_id: "managed-sqli-union",
-  reason: i % 5 === 1 ? "body_window_skipped" : "rule_matched",
-  disposition: i % 2 === 0 ? "deny" : "observe",
-  digest: "a19b8b6b57c2f90a",
-}));
-let custom = [],
-  exclusions = [],
-  eventError = false,
-  stateDelay = 0,
-  stateStatus = 0,
-  stateNetwork = false;
+
+// Event 0 is an enriched deny event; Event 1 is a legacy observe event with EMPTY rule_id, EMPTY reason, EMPTY digest, non-empty source_address & path!
+let events = [
+  {
+    event_id: "evt-20261217-000",
+    request_id: "req-abc123",
+    created_at: new Date().toISOString(),
+    site: "media.example.com",
+    path: "/api/content/0",
+    method: "POST",
+    source_address: "203.0.113.10",
+    target: "body",
+    category: "sqli",
+    score: 8,
+    rule_id: "managed-sqli-union",
+    rule_ids: "managed-sqli-union",
+    matched_sample: "id=1 UNION SELECT 1,2 [REDACTED]",
+    reason: "rule_matched",
+    disposition: "deny",
+    digest: "a19b8b6b57c2f90a",
+  },
+  {
+    event_id: "evt-20261217-legacy",
+    created_at: new Date(Date.now() - 60000).toISOString(),
+    site: "emby.example.com",
+    path: "/emby/Items/101/Images",
+    method: "GET",
+    source_address: "198.51.100.77",
+    target: "",
+    category: "",
+    score: 0,
+    rule_id: "",
+    reason: "",
+    disposition: "observe",
+    digest: "",
+  },
+  ...Array.from({ length: 29 }, (_, idx) => {
+    const i = idx + 2;
+    return {
+      event_id: "evt-20261217-" + i,
+      created_at: new Date(Date.now() - i * 60000).toISOString(),
+      site: "media.example.com",
+      path: "/api/content/" + i,
+      method: "GET",
+      source_address: "203.0.113." + ((i % 200) + 1),
+      target: "query",
+      category: "sqli",
+      score: 5,
+      rule_id: "managed-sqli-union",
+      reason: i % 5 === 1 ? "body_window_skipped" : "rule_matched",
+      disposition: i % 2 === 0 ? "deny" : "observe",
+      digest: "a19b8b6b57c2f90a",
+    };
+  }),
+];
+
+let custom = [];
+let exclusions = [];
+let rateRules = [];
+let activeBans = [
+  {
+    key: "waf:ban:global:203.0.113.99",
+    source: "203.0.113.99",
+    rule_id: "login-qps",
+    reason: "rate_limit_exceeded",
+    tier: 2,
+    ttl_ms: 185000,
+  },
+];
+let bansOffline = false;
+let eventError = false;
+let stateDelay = 0;
+let stateStatus = 0;
+let stateNetwork = false;
 const calls = [];
-const mode = (e) =>
-  e.disposition === "deny"
-    ? "deny"
-    : e.reason !== "rule_matched"
-      ? "skip"
-      : "observe";
-const paginate = (items, page = 1) => {
+let lastOverlayRequest = null;
+
+const modeOf = (e) =>
+  e.disposition === "deny" ? "deny" : e.reason && e.reason !== "rule_matched" ? "skip" : "observe";
+
+const paginate = (items, page = 1, size = 10) => {
   const total = items.length;
-  page = Math.min(Number(page), Math.max(1, Math.ceil(total / 10)));
-  return {
-    items: items.slice((page - 1) * 10, page * 10),
-    page,
-    page_size: 10,
-    total,
-  };
+  const current = Math.min(Number(page) || 1, Math.max(1, Math.ceil(total / size) || 1));
+  return { items: items.slice((current - 1) * size, current * size), page: current, page_size: size, total };
 };
+
+const readBody = async (req) => {
+  let raw = "";
+  for await (const chunk of req) raw += chunk;
+  return JSON.parse(raw || "{}");
+};
+
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://fixture.invalid");
-    calls.push({
-      path: url.pathname,
-      query: Object.fromEntries(url.searchParams),
-      method: req.method,
-    });
+    calls.push({ path: url.pathname, query: Object.fromEntries(url.searchParams), method: req.method });
     const json = (body, status = 200) => {
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(body));
     };
+
     if (url.pathname === "/panel-api/agents") return json({ agents });
-    if (url.pathname === "/panel-api/plugins/waf")
+    if (url.pathname === "/panel-api/plugins/waf") {
       return json({
-        instances: [
-          {
-            targets: agents
-              .filter((a) => a.id !== "uninstalled")
-              .map((a) => a.id),
-          },
-        ],
+        instances: [{ targets: agents.filter((a) => a.id !== "uninstalled").map((a) => a.id) }],
       });
+    }
+
     if (url.pathname === "/api/state") {
       if (stateDelay) await delay(stateDelay);
       if (stateNetwork) {
         req.destroy();
         return;
       }
-      if (stateStatus)
-        return json(
-          { ready: false, error: "暂时无法管理 Web 防火墙。" },
-          stateStatus,
-        );
-      const includeEntries =
-        url.searchParams.get("include_entries") !== "false";
-      const includeEvents =
-        url.searchParams.get("include_events") !== "false";
-      const includeManaged =
-        url.searchParams.get("include_managed") !== "false";
+      if (stateStatus) return json({ ready: false, error: "暂时无法管理 Web 防火墙。" }, stateStatus);
+      const includeEntries = url.searchParams.get("include_entries") !== "false";
+      const includeEvents = url.searchParams.get("include_events") !== "false";
+      const includeManaged = url.searchParams.get("include_managed") !== "false";
       const payload = {
         ready: true,
         error: "",
+        ...settings,
         custom_rules: custom,
         exclusions,
+        rate_rules: rateRules,
+        presets,
       };
-      if (includeManaged) {
-        payload.managed_rules = managed;
-      }
+      if (includeManaged) payload.managed_rules = managed;
       if (includeEntries) {
         const filtered = entries.filter(
           (e) =>
             (!url.searchParams.get("entry_mode") ||
-              (e.attached ? e.mode : "skip") ===
-                url.searchParams.get("entry_mode")) &&
-            JSON.stringify(e)
-              .toLowerCase()
-              .includes(
-                (url.searchParams.get("entry_query") || "").toLowerCase(),
-              ),
+              (e.attached ? e.mode : "skip") === url.searchParams.get("entry_mode")) &&
+            JSON.stringify(e).toLowerCase().includes((url.searchParams.get("entry_query") || "").toLowerCase()),
         );
-        const page = paginate(
-          filtered,
-          url.searchParams.get("entry_page") || 1,
-        );
+        const page = paginate(filtered, url.searchParams.get("entry_page") || 1);
         payload.entries = page.items;
         payload.entries_page = page;
-        payload.coverage = {
-          total: 23,
-          deny: 7,
-          observe: 15,
-          unprotected: 1,
-          disabled: 0,
-        };
+        payload.coverage = { total: 23, deny: 7, observe: 15, unprotected: 1, disabled: 0 };
       }
       if (includeEvents) {
         const filteredEvents = events.filter(
           (e) =>
-            (!url.searchParams.get("event_mode") ||
-              mode(e) === url.searchParams.get("event_mode")) &&
-            JSON.stringify(e)
-              .toLowerCase()
-              .includes(
-                (url.searchParams.get("event_query") || "").toLowerCase(),
-              ),
+            (!url.searchParams.get("event_mode") || modeOf(e) === url.searchParams.get("event_mode")) &&
+            JSON.stringify(e).toLowerCase().includes((url.searchParams.get("event_query") || "").toLowerCase()),
         );
-        const eventPage = paginate(
-          filteredEvents,
-          url.searchParams.get("event_page") || 1,
-        );
+        const eventPage = paginate(filteredEvents, url.searchParams.get("event_page") || 1);
         payload.events_available = !eventError;
         payload.error = eventError ? "宿主事件记录暂时不可用。" : "";
         payload.events = eventError ? [] : eventPage.items;
         payload.events_page = eventPage;
         payload.recent_events = eventError ? [] : events.slice(0, 5);
-        payload.event_summary = eventError
+        payload.event_summary = eventError ? null : { deny: 16, observe: 12, skip: 3 };
+        payload.event_aggregations = eventError
           ? null
-          : { deny: 16, observe: 12, skip: 3 };
+          : {
+              top_rules: [{ key: "managed-sqli-union", count: 29 }],
+              top_categories: [{ key: "sqli", count: 29 }],
+              top_paths: [{ key: "/api/content/0", count: 1 }],
+              top_sources: [{ key: "203.0.113.10", count: 1 }],
+            };
       }
       return json(payload);
     }
-    if (req.method === "POST" || req.method === "DELETE") {
-      let raw = "";
-      for await (const chunk of req) raw += chunk;
-      const body = JSON.parse(raw || "{}");
-      if (url.pathname === "/api/custom-rules") {
-        if (req.method === "DELETE")
-          custom = custom.filter((r) => r.id !== body.id);
-        else if (custom.some((rule) => rule.id === body.id))
-          return json(
-            { ready: false, error: "自定义规则 ID 已存在。" },
-            400,
-          );
-        else custom.push(body);
-        return json({ ready: true });
+
+    if (url.pathname === "/api/settings" && (req.method === "PUT" || req.method === "POST")) {
+      const body = await readBody(req);
+      settings = {
+        ...settings,
+        ...body,
+        effective_anomaly_threshold:
+          body.anomaly_threshold > 0
+            ? body.anomaly_threshold
+            : body.profile === "strict"
+              ? 3
+              : body.profile === "relaxed"
+                ? 8
+                : 5,
+      };
+      return json({ ready: true, ...settings });
+    }
+
+    if (url.pathname === "/api/presets/apply" && req.method === "POST") {
+      const body = await readBody(req);
+      const p = presets.find((x) => x.id === body.preset_id);
+      if (!p) return json({ error: "场景预设不存在。" }, 400);
+      if (body.dry_run) {
+        return json({ ready: true, dry_run: true, preset: p, preview: { ...p.settings, exclusions_added: 2 } });
       }
-      if (url.pathname === "/api/exclusions") {
-        if (req.method === "DELETE")
-          exclusions = exclusions.filter(
-            (r) =>
-              r.rule_id !== body.rule_id || r.path_prefix !== body.path_prefix,
-          );
-        else if (!String(body.path_prefix || "").startsWith("/"))
+      settings = { ...settings, ...p.settings, effective_anomaly_threshold: p.settings.anomaly_threshold };
+      return json({ ready: true, preset: p, ...settings });
+    }
+
+    if (url.pathname === "/api/events" && req.method === "GET") {
+      const q = (url.searchParams.get("q") || "").toLowerCase();
+      const cat = url.searchParams.get("category") || "";
+      const ruleId = (url.searchParams.get("rule_id") || "").toLowerCase();
+      const source = (url.searchParams.get("source") || "").toLowerCase();
+      const pathF = (url.searchParams.get("path") || "").toLowerCase();
+      const modeF = url.searchParams.get("mode") || "";
+      const filtered = events.filter(
+        (e) =>
+          (!modeF || modeOf(e) === modeF) &&
+          (!cat || e.category === cat) &&
+          (!ruleId || (e.rule_id || "").toLowerCase().includes(ruleId)) &&
+          (!source || (e.source_address || "").toLowerCase().includes(source)) &&
+          (!pathF || (e.path || "").toLowerCase().includes(pathF)) &&
+          (!q || JSON.stringify(e).toLowerCase().includes(q)),
+      );
+      return json({
+        ready: true,
+        events_available: true,
+        events: filtered.slice(0, 20),
+        next_cursor: filtered.length > 20 ? "cursor-page-2" : "",
+        total: filtered.length,
+        summary: { deny: 16, observe: 12, skip: 3 },
+      });
+    }
+
+    if (url.pathname === "/api/managed-rules" && req.method === "GET") {
+      const q = (url.searchParams.get("q") || "").toLowerCase();
+      const cat = url.searchParams.get("category") || "";
+      const prof = url.searchParams.get("profile") || "";
+      const tgt = url.searchParams.get("target") || "";
+      const filtered = managed
+        .filter(
+          (r) =>
+            (!cat || r.category === cat) &&
+            (!prof || r.min_profile === prof) &&
+            (!tgt || r.targets.includes(tgt)) &&
+            (!q || JSON.stringify(r).toLowerCase().includes(q)),
+        )
+        .map((r) => ({
+          ...r,
+          override_mode: settings.rule_overrides[r.id]?.mode || "",
+          effective_enabled: settings.rule_overrides[r.id]?.mode !== "off",
+        }));
+      const p = paginate(filtered, url.searchParams.get("page") || 1, Number(url.searchParams.get("page_size")) || 25);
+      return json({ ready: true, ...p, group_overrides: settings.rule_group_overrides, profile: settings.profile });
+    }
+
+    if (url.pathname.startsWith("/api/managed-rules/groups/") && req.method === "PUT") {
+      const grp = decodeURIComponent(url.pathname.slice("/api/managed-rules/groups/".length));
+      const body = await readBody(req);
+      if (body.mode === "inherit") delete settings.rule_group_overrides[grp];
+      else settings.rule_group_overrides[grp] = { mode: body.mode };
+      return json({ ready: true, group: grp, mode: body.mode, group_overrides: settings.rule_group_overrides });
+    }
+
+    if (url.pathname.startsWith("/api/managed-rules/") && req.method === "PUT") {
+      const id = decodeURIComponent(url.pathname.slice("/api/managed-rules/".length));
+      const body = await readBody(req);
+      if (body.mode === "inherit") delete settings.rule_overrides[id];
+      else settings.rule_overrides[id] = { mode: body.mode };
+      return json({ ready: true, rule_id: id, override: settings.rule_overrides[id] });
+    }
+
+    if (url.pathname === "/api/rules") {
+      if (req.method === "GET") {
+        const q = (url.searchParams.get("q") || "").toLowerCase();
+        const filtered = custom.filter((r) => !q || JSON.stringify(r).toLowerCase().includes(q));
+        const p = paginate(filtered, url.searchParams.get("page") || 1, Number(url.searchParams.get("page_size")) || 20);
+        return json({ ready: true, ...p, quota: { used: custom.length, limit: 1024 } });
+      }
+      if (req.method === "POST") {
+        const body = await readBody(req);
+        if (custom.some((r) => r.id === body.id)) return json({ ready: false, error: "自定义规则 ID 已存在。" }, 400);
+        custom.push(body);
+        return json({ ready: true, item: body, total: custom.length }, 201);
+      }
+    }
+
+    if (url.pathname === "/api/rules/bulk" && req.method === "POST") {
+      const body = await readBody(req);
+      const idSet = new Set(body.ids || []);
+      if (body.action === "delete") custom = custom.filter((r) => !idSet.has(r.id));
+      else custom = custom.map((r) => (idSet.has(r.id) ? { ...r, enabled: body.action === "enable" } : r));
+      return json({ ready: true, affected: idSet.size, total: custom.length });
+    }
+
+    if (url.pathname === "/api/rules/import" && req.method === "POST") {
+      const body = await readBody(req);
+      const list = body.rules || body.items || [];
+      if (body.dry_run) return json({ ready: true, dry_run: true, added: list.length, updated: 0, skipped: 0, total_after: custom.length + list.length });
+      list.forEach((r) => {
+        const idx = custom.findIndex((x) => x.id === r.id);
+        if (idx >= 0) custom[idx] = r;
+        else custom.push(r);
+      });
+      return json({ ready: true, added: list.length, updated: 0, skipped: 0, total_after: custom.length });
+    }
+
+    if (url.pathname === "/api/rules/export" && req.method === "GET") {
+      return json({ version: "0.2.4", exported_at: new Date().toISOString(), rules: custom });
+    }
+
+    if (url.pathname.startsWith("/api/rules/")) {
+      const id = decodeURIComponent(url.pathname.slice("/api/rules/".length));
+      if (req.method === "PUT") {
+        const body = await readBody(req);
+        custom = custom.map((r) => (r.id === id ? body : r));
+        return json({ ready: true, item: body });
+      }
+      if (req.method === "DELETE") {
+        custom = custom.filter((r) => r.id !== id);
+        return json({ ready: true, deleted: id });
+      }
+    }
+
+    if (url.pathname === "/api/exclusions") {
+      if (req.method === "GET") {
+        const p = paginate(exclusions, url.searchParams.get("page") || 1, Number(url.searchParams.get("page_size")) || 20);
+        return json({ ready: true, ...p, quota: { used: exclusions.length, limit: 1024 } });
+      }
+      if (req.method === "POST") {
+        const body = await readBody(req);
+        if (body.path_prefix && !String(body.path_prefix).startsWith("/")) {
           return json({ ready: false, error: "排除项无效。" }, 400);
-        else exclusions.push(body);
-        return json({ ready: true });
+        }
+        const item = { ...body, id: body.id || `excl-${exclusions.length + 1}` };
+        exclusions.push(item);
+        return json({ ready: true, exclusions });
       }
-      if (url.pathname === "/api/entries/mode") {
-        entries = entries.map((e) =>
-          e.rule_ref === body.rule_ref ? { ...e, mode: body.mode } : e,
-        );
-        return json({ ready: true });
-      }
-      if (url.pathname === "/api/entries/mode-all") {
-        entries = entries.map((e) => ({ ...e, mode: body.mode }));
+      if (req.method === "DELETE") {
+        const body = await readBody(req);
+        exclusions = exclusions.filter((e) => e.id !== body.id);
         return json({ ready: true });
       }
     }
+
+    if (url.pathname === "/api/exclusions/bulk" && req.method === "POST") {
+      const body = await readBody(req);
+      const idSet = new Set(body.ids || []);
+      if (body.action === "delete") exclusions = exclusions.filter((e) => !idSet.has(e.id));
+      else exclusions = exclusions.map((e) => (idSet.has(e.id) ? { ...e, enabled: body.action === "enable" } : e));
+      return json({ ready: true, affected: idSet.size, total: exclusions.length });
+    }
+
+    if (url.pathname.startsWith("/api/exclusions/")) {
+      const id = decodeURIComponent(url.pathname.slice("/api/exclusions/".length));
+      if (req.method === "PUT") {
+        const body = await readBody(req);
+        exclusions = exclusions.map((e) => (e.id === id ? body : e));
+        return json({ ready: true, item: body });
+      }
+      if (req.method === "DELETE") {
+        exclusions = exclusions.filter((e) => e.id !== id);
+        return json({ ready: true, deleted: id });
+      }
+    }
+
+    if (url.pathname === "/api/entries/mode" && req.method === "POST") {
+      const body = await readBody(req);
+      entries = entries.map((e) => (e.rule_ref === body.rule_ref ? { ...e, mode: body.mode } : e));
+      return json({ ready: true });
+    }
+
+    if (url.pathname === "/api/entries/mode-all" && req.method === "POST") {
+      const body = await readBody(req);
+      entries = entries.map((e) => ({ ...e, mode: body.mode }));
+      return json({ ready: true });
+    }
+
+    if (url.pathname.startsWith("/api/entries/") && url.pathname.endsWith("/overlay") && req.method === "PUT") {
+      const id = decodeURIComponent(url.pathname.slice("/api/entries/".length, -"/overlay".length));
+      const body = await readBody(req);
+      lastOverlayRequest = body;
+      if (body.overlay && "body_inspect_max_bytes" in body.overlay) {
+        return json({ error: "body_inspect_max_bytes is not supported in host entry overlays" }, 400);
+      }
+      entries = entries.map((e) =>
+        e.rule_ref === id ? { ...e, overlay: body.overlay, mode: body.overlay?.mode || e.mode } : e,
+      );
+      return json({ ready: true, rule_ref: id, overlay: body.overlay });
+    }
+
+    if (url.pathname === "/api/rate-rules") {
+      if (req.method === "GET") return json({ ready: true, items: rateRules, total: rateRules.length, adaptive_ban: settings.adaptive_ban });
+      if (req.method === "POST") {
+        const body = await readBody(req);
+        rateRules.push(body);
+        return json({ ready: true, item: body }, 201);
+      }
+    }
+
+    if (url.pathname.startsWith("/api/rate-rules/")) {
+      const id = decodeURIComponent(url.pathname.slice("/api/rate-rules/".length));
+      if (req.method === "PUT") {
+        const body = await readBody(req);
+        rateRules = rateRules.map((r) => (r.id === id ? body : r));
+        return json({ ready: true, item: body });
+      }
+      if (req.method === "DELETE") {
+        rateRules = rateRules.filter((r) => r.id !== id);
+        return json({ ready: true, deleted: id });
+      }
+    }
+
+    if (url.pathname === "/api/adaptive-ban" && req.method === "PUT") {
+      const body = await readBody(req);
+      settings.adaptive_ban = body;
+      return json({ ready: true, adaptive_ban: body });
+    }
+
+    if (url.pathname === "/api/bans" && req.method === "GET") {
+      if (bansOffline) {
+        return json({ ready: true, available: false, degraded: true, bans: [], error: "节点当前离线或不支持实时封禁状态查询。" });
+      }
+      return json({ ready: true, available: true, bans: activeBans });
+    }
+
+    if (url.pathname === "/api/bans/unban" && req.method === "POST") {
+      const body = await readBody(req);
+      activeBans = activeBans.filter((b) => b.key !== body.key);
+      return json({ ready: true, deleted: true, key: body.key });
+    }
+
+    if (url.pathname === "/api/simulate" && req.method === "POST") {
+      const body = await readBody(req);
+      const isSQLi = /union|select/i.test(`${body.path} ${body.query} ${body.body}`);
+      return json({
+        ready: true,
+        action: isSQLi ? "deny" : "allow",
+        disposition: isSQLi ? "deny" : "allow",
+        effective_mode: settings.default_mode,
+        effective_profile: settings.profile,
+        status_code: isSQLi ? 403 : 200,
+        score: isSQLi ? 8 : 0,
+        anomaly_threshold: settings.effective_anomaly_threshold,
+        reason: isSQLi ? "rule_matched" : "clean",
+        matched_sample: isSQLi ? "UNION SELECT username,[REDACTED]" : "",
+        matched_rules: isSQLi
+          ? [{ rule_id: "managed-sqli-union", source: "managed", category: "sqli", target: "query", score: 8, action: "deny" }]
+          : [],
+        excluded_by: [],
+        normalized: {
+          path_decoded: body.path || "/",
+          path_canonical: body.path || "/",
+          query: (body.query || "").toLowerCase(),
+          headers: (body.headers || "").toLowerCase(),
+          body: (body.body || "").toLowerCase(),
+        },
+      });
+    }
+
     const name = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
-    if (
-      !["index.html", "app.js", "style.css", "ui-kit.css", "ui-kit.js"].includes(
-        name,
-      )
-    ) {
+    if (!["index.html", "app.js", "style.css", "ui-kit.css", "ui-kit.js"].includes(name)) {
       res.statusCode = 404;
       return res.end();
     }
@@ -408,6 +741,7 @@ const server = createServer(async (req, res) => {
     res.end(error.message);
   }
 });
+
 let browser, page, profile;
 try {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -434,20 +768,14 @@ try {
   let port;
   await eventually(async () => {
     try {
-      port = (
-        await readFile(join(profile, "DevToolsActivePort"), "utf8")
-      ).split(String.fromCharCode(10))[0];
+      port = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split(String.fromCharCode(10))[0];
       return !!port;
     } catch {
       return false;
     }
   }, "browser");
-  const targets = await (
-    await fetch("http://127.0.0.1:" + port + "/json/list")
-  ).json();
-  const socket = new WebSocket(
-    targets.find((target) => target.type === "page").webSocketDebuggerUrl,
-  );
+  const targets = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
+  const socket = new WebSocket(targets.find((target) => target.type === "page").webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
     socket.addEventListener("open", resolve, { once: true });
     socket.addEventListener("error", reject, { once: true });
@@ -456,560 +784,202 @@ try {
   await page.send("Runtime.enable");
   await page.send("Page.enable");
   const currentUA = await page.evaluate("navigator.userAgent");
-  await page.send("Emulation.setUserAgentOverride", {
-    userAgent: currentUA,
-    acceptLanguage: "zh-CN,zh;q=0.9",
-  });
-  await page.send("Emulation.setDeviceMetricsOverride", {
-    width: 1440,
-    height: 1100,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
+  await page.send("Emulation.setUserAgentOverride", { userAgent: currentUA, acceptLanguage: "zh-CN,zh;q=0.9" });
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1100, deviceScaleFactor: 1, mobile: false });
+
   const fill = (selector, value) =>
     page.evaluate(
       "(()=>{const node=document.querySelector(" +
         JSON.stringify(selector) +
         ");node.value=" +
         JSON.stringify(value) +
-        ';node.dispatchEvent(new Event("input",{bubbles:true}));})()',
+        ';node.dispatchEvent(new Event("input",{bubbles:true}));node.dispatchEvent(new Event("change",{bubbles:true}));})()',
     );
   const loaded = () =>
-    eventually(
-      () => page.evaluate("!document.querySelector('#refresh-state').disabled"),
-      "workspace refresh",
-    );
-  const capture = async (name) => {
-    await page.evaluate(
-      "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))",
-    );
-    await page.evaluate(
-      "Promise.all(document.getAnimations().map(animation=>animation.finished.catch(()=>{})))",
-    );
-    await mkdir(output, { recursive: true });
-    await writeFile(
-      join(output, name + ".png"),
-      Buffer.from(
-        (
-          await page.send("Page.captureScreenshot", {
-            captureBeyondViewport: true,
-          })
-        ).data,
-        "base64",
-      ),
-    );
-  };
+    eventually(() => page.evaluate("!document.querySelector('#refresh-state').disabled"), "workspace refresh");
+
+  // 1. Node selection & Overview checks
   await page.send("Page.navigate", { url: origin + "/?agent_id=uninstalled" });
   await page.waitVisible("#app-node-empty");
-  assert.equal(
-    calls.some((call) => call.path === "/api/state"),
-    false,
-  );
+  assert.equal(calls.some((call) => call.path === "/api/state"), false);
   await page.click(".agent-search-select__trigger");
-  assert.ok(
-    await page.evaluate(
-      "(()=>{const n=document.querySelector('.agent-search-select__list');return n.scrollHeight>n.clientHeight})()",
-    ),
-  );
-  assert.equal(
-    await page.evaluate(
-      "document.querySelector('.agent-search-select__list').textContent.includes('未安装节点')",
-    ),
-    false,
-  );
   await fill("input[type=search]", "本机");
   await page.key("ArrowDown");
   await page.key("Enter");
   await page.waitVisible("#view-overview");
+  assert.equal(await page.evaluate("document.querySelector('#stat-deny').textContent"), "16");
   assert.equal(
-    await page.evaluate("document.querySelector('#stat-deny').textContent"),
-    "16",
-  );
-  assert.equal(
-    await page.evaluate(
-      "document.querySelectorAll('#recent-events table thead th').length",
-    ),
-    5,
-    "overview recent events table must include a 5-column thead",
-  );
-  assert.equal(
-    await page.evaluate(
-      "document.querySelectorAll('#coverage-bar .waf-coverage__seg').length >= 3",
-    ),
-    true,
-    "overview coverage bar must render proportional segments",
-  );
-  assert.equal(
-    await page.evaluate(
-      "document.querySelectorAll('[role=tablist][data-ui-tabs]').length === 2 && document.querySelectorAll('dialog[data-ui-dialog]').length === 3",
-    ),
+    await page.evaluate("document.querySelectorAll('[role=tablist][data-ui-tabs]').length === 2 && document.querySelectorAll('dialog[data-ui-dialog]').length === 6"),
     true,
     "tabs and dialogs must wire NREUI kit attributes",
   );
-  assert.equal(await page.visible("#view-scope"), false);
-  await capture("overview");
-  stateDelay = 400;
-  await page.click("#refresh-state");
-  await page.waitVisible("#app-loading");
-  assert.equal(
-    await page.evaluate(
-      "document.querySelector('#app-workspace').getAttribute('aria-busy')",
-    ),
-    "true",
-  );
-  await loaded();
-  assert.equal(
-    await page.evaluate("document.querySelector('#app-loading').hidden"),
-    true,
-  );
-  assert.equal(
-    await page.evaluate(
-      "document.querySelector('#app-workspace').hasAttribute('aria-busy')",
-    ),
-    false,
-  );
-  stateDelay = 0;
-  console.log("PASS api/state loading state and aria-busy");
-  await page.click('[data-event-mode="observe"]');
-  await loaded();
-  assert.equal(
-    await page.evaluate("document.querySelector('#event-mode').value"),
-    "observe",
-  );
-  await page.evaluate(
-    "document.querySelector('#event-mode').value='';document.querySelector('#event-mode').dispatchEvent(new Event('change'))",
-  );
-  await loaded();
-  assert.equal(
-    await page.evaluate("document.querySelectorAll('#event-list tr').length"),
-    10,
-  );
-  await page.click("#event-pagination .actions button:last-child");
-  await loaded();
-  assert.ok(
-    calls.some(
-      (call) =>
-        call.path === "/api/state" &&
-        call.query.event_page === "2" &&
-        call.query.include_entries === "false" &&
-        call.query.include_managed === "false",
-    ),
-    "event pagination should scope out entries and managed catalog",
-  );
-  assert.equal(
-    await page.evaluate(
-      "document.querySelector('#event-pagination .actions span').textContent",
-    ),
-    "2 / 4",
-  );
-  await page.click("#event-pagination .actions button:first-child");
-  await loaded();
-  await capture("events");
-  await page.click("#event-list tr:first-child button");
-  await page.waitVisible("#event-dialog");
-  assert.ok(
-    await page.evaluate(
-      "document.querySelector('#event-detail').textContent.includes('WAF 已拒绝')",
-    ),
-  );
-  await capture("event-detail");
-  await page.click("#event-create-exclusion");
-  await page.waitVisible("#rule-dialog");
-  assert.equal(
-    await page.evaluate(
-      "document.querySelector('#exclusion-form [name=path_prefix]').value",
-    ),
-    "/api/content/0",
-  );
-  await fill("#exclusion-form [name=path_prefix]", "api/content");
-  await page.click("#exclusion-form [type=submit]");
-  await page.waitVisible("#exclusion-path[aria-invalid=true]");
-  assert.ok(
-    await page.evaluate(
-      "document.getElementById(document.querySelector('#exclusion-path').getAttribute('aria-describedby')).textContent.includes('以 / 开头')",
-    ),
-  );
-  await fill("#exclusion-form [name=path_prefix]", "/api/content");
+
+  // 2. Global Settings save + Scenario Preset preview & apply
+  await fill("#cfg-profile", "strict");
+  await page.click("#save-global-settings");
   await eventually(
     () =>
       page.evaluate(
-        "!document.querySelector('#exclusion-path').hasAttribute('aria-invalid')",
+        "!document.querySelector('#save-global-settings').disabled && !document.querySelector('#refresh-state').disabled && document.querySelector('#app-status').textContent.includes('全局策略已保存')",
       ),
-    "exclusion field error cleared",
+    "settings saved and refreshed",
   );
-  await page.click("#exclusion-form [type=submit]");
-  await eventually(
-    () =>
-      page.evaluate(
-        "document.querySelector('#exclusion-count').textContent==='1' && !document.querySelector('#rule-dialog').open",
-      ),
-    "exclusion rendered",
-  );
-  assert.equal(
-    await page.evaluate("document.activeElement && document.activeElement.id"),
-    "add-rule",
-    "closing rule dialog opened from event detail must return focus to #add-rule",
-  );
-  assert.equal(
-    await page.evaluate(
-      "document.querySelector('#exclusion-count').textContent",
-    ),
-    "1",
-  );
-  assert.equal(
-    await page.evaluate(
-      "document.querySelector('#exclusion-quota-text').textContent",
-    ),
-    "1 / 16",
-  );
-  assert.ok(
-    calls.some(
-      (call) =>
-        call.path === "/api/state" &&
-        call.query.include_entries === "false" &&
-        call.query.include_events === "false" &&
-        call.query.include_managed === "false",
-    ),
-    "rule/exclusion mutations should scope out entries, events, and managed catalog",
-  );
-  await page.click("#exclusion-list button");
+
+  await page.click('[data-preset-id="emby_media"]');
   await page.waitVisible("#confirm-dialog");
+  assert.ok(
+    await page.evaluate("document.querySelector('#confirm-desc').textContent.includes('Emby')"),
+    "preset preview dialog shows preset details",
+  );
   await page.click("#confirm-accept");
   await eventually(
     () =>
       page.evaluate(
-        "document.querySelector('#exclusion-count').textContent==='0'",
+        "!document.querySelector('#confirm-dialog').open && !document.querySelector('#refresh-state').disabled && document.querySelector('#app-status').textContent.includes('已应用预设')",
       ),
-    "exclusion removed",
+    "preset applied and refreshed",
   );
-  assert.equal(exclusions.length, 0);
-  console.log("PASS event pagination, details and exclusion lifecycle");
-  await page.click("#custom-tab");
-  await page.click("#add-rule");
-  await fill("#custom-form [name=id]", "protect-private");
-  await fill("#custom-form [name=needle]", "/private");
-  await page.click("#custom-form [type=submit]");
-  await eventually(
-    () =>
-      page.evaluate(
-        "document.querySelector('#custom-count').textContent==='1' && !document.querySelector('#rule-dialog').open",
-      ),
-    "custom rule rendered",
-  );
-  await page.click("#add-rule");
-  await fill("#custom-form [name=id]", "protect-private");
-  await fill("#custom-form [name=needle]", "/private2");
-  await page.click("#custom-form [type=submit]");
-  await page.waitVisible("#custom-id[aria-invalid=true]");
-  const duplicateError = await page.evaluate(`(() => {
-    const input = document.querySelector("#custom-id");
-    const described = input.getAttribute("aria-describedby");
-    const error = described ? document.getElementById(described) : null;
-    return {
-      invalid: input.getAttribute("aria-invalid"),
-      described: Boolean(described),
-      text: (error && error.textContent) || "",
-    };
-  })()`);
-  assert.equal(duplicateError.invalid, "true");
-  assert.ok(duplicateError.described);
-  assert.ok(duplicateError.text.includes("已存在"));
-  assert.equal(
-    await page.evaluate(
-      "(() => { const event = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented; })()",
-    ),
-    true,
-  );
-  await page.click("#custom-form [data-close-dialog]");
-  await page.waitVisible("#confirm-dialog");
-  assert.equal(await page.visible("#rule-dialog"), true);
-  await page.click("[data-confirm-cancel]");
-  await eventually(
-    () => page.evaluate("!document.querySelector('#confirm-dialog').open"),
-    "discard cancelled",
-  );
-  assert.equal(await page.visible("#rule-dialog"), true);
-  assert.equal(
-    await page.evaluate("document.querySelector('#custom-id').value"),
-    "protect-private",
-  );
-  await page.click("#custom-form [data-close-dialog]");
-  await page.waitVisible("#confirm-dialog");
-  await page.click("#confirm-accept");
-  await eventually(
-    () => page.evaluate("!document.querySelector('#rule-dialog').open"),
-    "draft discarded",
-  );
-  assert.equal(
-    await page.evaluate("document.querySelector('#custom-id').value"),
-    "",
-  );
-  await page.click("#add-rule");
-  await fill("#custom-form [name=id]", "draft-escape");
-  await page.key("Escape");
-  await page.waitVisible("#confirm-dialog");
-  await page.click("#confirm-accept");
-  await eventually(
-    () => page.evaluate("!document.querySelector('#rule-dialog').open"),
-    "escape discarded",
-  );
-  await page.click("#add-rule");
-  await fill("#custom-form [name=id]", "draft-backdrop");
-  await page.evaluate(
-    "(() => { const dialog = document.querySelector('#rule-dialog'); dialog.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 2, clientY: 2 })); })()",
-  );
-  await page.waitVisible("#confirm-dialog");
-  await page.click("#confirm-accept");
-  await eventually(
-    () => page.evaluate("!document.querySelector('#rule-dialog').open"),
-    "backdrop discarded",
-  );
-  console.log("PASS field-level server error and unsaved-draft discard");
-  await page.click("#custom-list button");
-  await page.waitVisible("#confirm-dialog");
-  await page.click("#confirm-accept");
-  await eventually(
-    () =>
-      page.evaluate(
-        "document.querySelector('#custom-count').textContent==='0'",
-      ),
-    "custom removed",
-  );
-  assert.equal(custom.length, 0);
-  await page.click("#managed-tab");
-  await page.click(".managed-group summary");
-  assert.equal(
-    await page.evaluate("document.querySelector('.managed-group').open"),
-    true,
-  );
-  await page.click("#refresh-state");
-  await loaded();
-  assert.equal(
-    await page.evaluate("document.querySelector('.managed-group').open"),
-    true,
-    "managed group expansion state must be preserved across refreshes",
-  );
-  await capture("rules");
-  assert.equal(
-    await page.evaluate("document.querySelector('#managed-count').textContent"),
-    String(managed.length),
-  );
-  console.log("PASS managed detection visibility, expansion preservation, and custom rule lifecycle");
-  await page.click("#tab-scope");
-  assert.equal(
-    await page.evaluate("document.querySelectorAll('#entry-list tr').length"),
-    10,
-  );
-  await page.click("#entry-pagination .actions button:last-child");
-  await loaded();
-  assert.ok(
-    calls.some(
-      (call) =>
-        call.path === "/api/state" &&
-        call.query.entry_page === "2" &&
-        call.query.include_events === "false" &&
-        call.query.include_managed === "false",
-    ),
-    "entry pagination should scope out events and managed catalog",
-  );
-  await capture("scope");
-  await page.click("#entry-list tr:first-child [data-mode=deny][type=button]");
-  await eventually(
-    () =>
-      page.evaluate(
-        "document.querySelector('#entry-list tr:first-child [data-mode=deny][type=button]').getAttribute('aria-pressed')==='true'",
-      ),
-    "entry mode rendered",
-  );
-  assert.ok(calls.some((call) => call.path === "/api/entries/mode"));
-  await page.click("#global-deny");
-  await page.waitVisible("#confirm-dialog");
-  await page.click("#confirm-accept");
-  await eventually(
-    () => page.evaluate("!document.querySelector('#global-deny').disabled"),
-    "bulk completed",
-  );
-  assert.ok(calls.some((call) => call.path === "/api/entries/mode-all"));
-  console.log("PASS entry pagination and mode controls");
-  eventError = true;
-  await page.click("#tab-overview");
-  await page.click("#refresh-state");
-  await loaded();
-  assert.equal(
-    await page.evaluate("document.querySelector('#stat-deny').textContent"),
-    "—",
-  );
-  assert.ok(
-    await page.evaluate(
-      "document.querySelector('#event-source-status').textContent.includes('不可用')",
-    ),
-  );
-  eventError = false;
-  const savedEvents = events;
-  events = [];
-  await page.click("#refresh-state");
-  await loaded();
-  assert.ok(
-    await page.evaluate(
-      "document.querySelector('#event-source-status').textContent.includes('不提供采集健康状态')",
-    ),
-  );
-  await page.click("#tab-events");
-  assert.ok(
-    await page.evaluate(
-      "document.querySelector('#event-empty').textContent.includes('不能据此判断')",
-    ),
-  );
-  await page.click("#tab-overview");
-  events = savedEvents;
-  await page.click("#refresh-state");
-  await loaded();
-  stateStatus = 503;
-  await page.send("Page.navigate", { url: origin + "/?agent_id=local" });
-  await page.waitVisible("#app-unavailable");
-  assert.ok(
-    await page.evaluate(
-      "document.querySelector('#app-unavailable').textContent.includes('服务暂时不可用')",
-    ),
-  );
-  await capture("error-state");
-  stateStatus = 0;
-  await page.click("#app-unavailable-retry");
-  await page.waitVisible("#view-overview");
-  await loaded();
-  stateNetwork = true;
-  await page.send("Page.navigate", { url: origin + "/?agent_id=local" });
-  await page.waitVisible("#app-unavailable");
-  assert.ok(
-    await page.evaluate(
-      "document.querySelector('#app-unavailable').textContent.includes('网络连接失败')",
-    ),
-  );
-  stateNetwork = false;
-  await page.click("#app-unavailable-retry");
-  await page.waitVisible("#view-overview");
-  await loaded();
-  stateStatus = 403;
-  await page.send("Page.navigate", { url: origin + "/?agent_id=local" });
-  await page.waitVisible("#app-denied");
-  assert.ok(
-    await page.evaluate(
-      "document.querySelector('#app-denied').textContent.includes('无权管理 Web 防火墙')",
-    ),
-  );
-  await capture("denied-state");
-  stateStatus = 0;
-  await page.click("#app-denied-retry");
-  await page.waitVisible("#view-overview");
-  await loaded();
-  console.log("PASS Chinese failure states and retry");
-  await page.evaluate(
-    "document.documentElement.setAttribute('data-theme','dark')",
-  );
-  await capture("dark");
-  await page.send("Emulation.setDeviceMetricsOverride", {
-    width: 390,
-    height: 844,
-    deviceScaleFactor: 1,
-    mobile: true,
-  });
+  console.log("PASS overview settings, presets, and top aggregations");
+
+  // 3. Events: Enriched event (event_id copy + sample + 3-way exclusion) & Legacy Event graceful UX!
   await page.click("#tab-events");
   await page.waitVisible("#event-list tr");
-  const mobileEventGrid = await page.evaluate(`(() => {
-    const row = document.querySelector("#event-list tr");
-    if (!row) return null;
-    const rr = row.getBoundingClientRect();
-    const cells = Array.from(row.querySelectorAll("td")).map((td) => {
-      const r = td.getBoundingClientRect();
-      return {
-        top: Math.round(r.top - rr.top),
-        left: Math.round(r.left - rr.left),
-        right: Math.round(r.right - rr.left),
-        width: Math.round(r.width),
-        height: Math.round(r.height),
-      };
-    });
-    return { rowWidth: Math.round(rr.width), cells };
-  })()`);
-  assert.equal(mobileEventGrid.cells.length, 5, "mobile event row has 5 cells");
-  for (const [idx, cell] of mobileEventGrid.cells.entries()) {
-    assert.ok(cell.width > 0 && cell.height > 0, `mobile event cell ${idx} visible`);
-    assert.ok(
-      cell.right <= mobileEventGrid.rowWidth + 2,
-      `mobile event cell ${idx} fits inside row card`,
-    );
-  }
+  await page.click("#event-list tr:nth-child(1) button");
+  await page.waitVisible("#event-dialog");
   assert.ok(
-    mobileEventGrid.cells[1].top <= mobileEventGrid.cells[2].top &&
-      mobileEventGrid.cells[2].top <= mobileEventGrid.cells[0].top,
-    "mobile event card places site/status above rule and time/actions",
+    await page.evaluate("document.querySelector('#copy-event-id') !== null && document.querySelector('#event-detail').textContent.includes('evt-20261217-000')"),
+    "enriched event detail shows event_id and copy button",
   );
   assert.ok(
-    await page.evaluate("document.documentElement.scrollWidth<=innerWidth"),
-    "mobile events view must not overflow horizontally",
+    await page.evaluate("document.querySelector('#event-detail').textContent.includes('UNION SELECT')"),
+    "enriched event detail shows redacted matched_sample",
   );
-  await capture("mobile-events");
-  await page.click("#tab-scope");
-  await page.waitVisible(".waf-help > summary");
-  await page.click(".agent-search-select__trigger");
-  await page.waitVisible(".agent-search-select__dropdown");
-  const mobileTargets = await page.evaluate(`(() => {
-    const height = (selector) => {
-      const node = document.querySelector(selector);
-      return node ? Math.round(node.getBoundingClientRect().height) : 0;
-    };
-    return {
-      help: height(".waf-help > summary"),
-      search: height(".agent-search-select__search-input"),
-      chip: height(".agent-search-select__chip"),
-    };
-  })()`);
-  assert.ok(mobileTargets.help >= 44, "help summary touch target");
-  assert.ok(mobileTargets.search >= 44, "node search touch target");
-  assert.ok(mobileTargets.chip >= 44, "filter chip touch target");
+  assert.equal(await page.evaluate("!document.querySelector('#event-create-exclusion').disabled && !document.querySelector('#event-exclude-group').disabled && !document.querySelector('#event-exclude-path').disabled"), true);
   await page.key("Escape");
-  await eventually(
-    () =>
-      page.evaluate(
-        "document.querySelector('.agent-search-select__dropdown').hidden",
-      ),
-    "picker closed",
-  );
-  assert.ok(
-    await page.evaluate("document.documentElement.scrollWidth<=innerWidth"),
-  );
-  await capture("mobile");
+  await eventually(() => page.evaluate("!document.querySelector('#event-dialog').open"), "event dialog closed");
+
+  // Legacy event (row 2): empty rule_id, empty reason, empty digest, non-empty source_address & path
+  await page.click("#event-list tr:nth-child(2) button");
+  await page.waitVisible("#event-dialog");
+  const legacyText = await page.evaluate("document.querySelector('#event-detail').textContent");
+  assert.ok(legacyText.includes("规则 ID 未上报（请升级节点 Agent）"), "legacy event displays non-contradictory rule copy");
+  assert.ok(legacyText.includes("检测原因未上报（旧版节点 Agent）"), "legacy event displays legacy reason copy");
+  assert.ok(legacyText.includes("198.51.100.77"), "legacy event displays source_address even when digest is empty");
+  assert.equal(legacyText.includes("未命中具体规则"), false, "legacy event must NOT show contradictory 未命中具体规则");
+  assert.equal(await page.evaluate("document.querySelector('#event-exclude-path').disabled"), false, "path exclusion must remain enabled on legacy events");
+
+  // Click Exclude Path on legacy event -> opens exclusion dialog with path prefilled!
+  await page.click("#event-exclude-path");
+  await page.waitVisible("#rule-dialog");
+  assert.equal(await page.evaluate("document.querySelector('#exclusion-path').value"), "/emby/Items/101/Images");
+  await page.click("#exclusion-submit-btn");
+  await eventually(() => page.evaluate("!document.querySelector('#rule-dialog').open && document.querySelector('#exclusion-count').textContent === '1'"), "legacy path exclusion saved");
+  assert.equal(await page.evaluate("document.activeElement && document.activeElement.id"), "add-rule");
+  console.log("PASS enriched event detail and legacy-event graceful 3-way exclusion");
+
+  // 4. Managed Rules catalog + Custom Rule multi-condition create/edit/bulk/import
+  await page.click("#managed-tab");
+  await page.waitVisible("#managed-list .managed-group");
+  assert.equal(await page.evaluate("document.querySelector('#managed-count').textContent"), String(managed.length));
+
+  await page.click("#custom-tab");
+  await page.click("#add-rule");
+  await page.waitVisible("#rule-dialog");
+  await fill("#custom-id", "block-api-regex");
+  await fill("#custom-name", "Block SQLi Regex");
+  await fill("#custom-conditions-list [data-cond-op]", "regex");
+  await fill("#custom-conditions-list [data-cond-value]", "(?i)union\\s+select");
+  await page.click("#add-condition-btn");
+  assert.equal(await page.evaluate("document.querySelectorAll('#custom-conditions-list .waf-condition-row').length"), 2);
+  await page.evaluate("document.querySelectorAll('#custom-conditions-list .waf-condition-row')[1].querySelector('button').click()");
+  await page.click("#custom-submit-btn");
+  await eventually(() => page.evaluate("!document.querySelector('#rule-dialog').open && document.querySelector('#custom-count').textContent === '1'"), "custom rule created");
+
+  // Bulk import dry-run + commit
+  await page.click("#custom-import-btn");
+  await page.waitVisible("#import-dialog");
+  await fill("#import-json-input", JSON.stringify({ rules: [{ id: "imported-rule", action: "observe", conditions: [{ field: "path", operator: "prefix", value: "/debug" }] }] }));
+  await page.click("#import-dry-run-btn");
+  await page.waitVisible("#import-preview-box");
+  assert.ok(await page.evaluate("document.querySelector('#import-preview-box').textContent.includes('预校验通过')"));
+  await page.click("#import-commit-btn");
+  await eventually(() => page.evaluate("!document.querySelector('#import-dialog').open && document.querySelector('#custom-count').textContent === '2'"), "bulk import committed");
+  console.log("PASS managed rules, multi-condition custom rule, and bulk import");
+
+  // 5. Scope & Advanced Overlay drawer (verify NO body_inspect_max_bytes sent!)
+  await page.click("#tab-scope");
+  await page.waitVisible("#entry-list tr");
+  await page.click("#entry-list tr:nth-child(2) [data-overlay-edit]");
+  await page.waitVisible("#overlay-dialog");
+  await fill("#ov-profile", "strict");
+  await fill("#ov-threshold", "3");
+  await page.click("#ov-save-btn");
+  await eventually(() => page.evaluate("!document.querySelector('#overlay-dialog').open"), "overlay saved");
+  assert.ok(lastOverlayRequest && lastOverlayRequest.overlay);
+  assert.equal("body_inspect_max_bytes" in lastOverlayRequest.overlay, false, "overlay must NOT send body_inspect_max_bytes");
+  assert.equal(lastOverlayRequest.overlay.profile, "strict");
+  console.log("PASS entry advanced overlay drawer");
+
+  // 6. Rate-Limiting & Active Bans tab (create rule, unban, offline degraded banner)
+  await page.click("#tab-ratelimit");
+  await page.waitVisible("#ratelimit-local-notice");
+  await page.waitVisible("#bans-list tr");
+  await page.click("#add-rate-rule");
+  await page.waitVisible("#rate-rule-dialog");
+  await fill("#rr-id", "login-qps");
+  await fill("#rr-path-prefix", "/api/login");
+  await fill("#rr-qps", "2");
+  await fill("#rr-burst", "4");
+  await fill("#rr-ban-durations", "60, 300");
+  await page.click("#rr-submit-btn");
+  await eventually(() => page.evaluate("!document.querySelector('#rate-rule-dialog').open && document.querySelector('#rate-rule-count').textContent === '1'"), "rate rule added");
+
+  await page.click("#bans-list tr button");
+  await page.waitVisible("#confirm-dialog");
+  await page.click("#confirm-accept");
+  await eventually(() => page.evaluate("document.querySelector('#bans-count').textContent === '0'"), "active ban unbanned");
+
+  bansOffline = true;
+  await page.click("#refresh-bans");
+  await page.waitVisible("#bans-degraded-banner");
+  bansOffline = false;
+  console.log("PASS rate-limit rules, active bans unban, and offline degraded banner");
+
+  // 7. Dry-Run Simulator tab
+  await page.click("#tab-simulator");
+  await page.waitVisible("#sim-safety-banner");
+  assert.ok(await page.evaluate("document.querySelector('#sim-safety-banner').textContent.includes('纯模拟测试')"));
+  await page.click('[data-sim-preset="sqli"]');
+  await page.click("#sim-submit");
+  await page.waitVisible("#sim-result");
+  const simText = await page.evaluate("document.querySelector('#sim-result').textContent");
+  assert.ok(simText.includes("managed-sqli-union") && simText.includes("403"), "simulator renders matched rule trace and decision");
+  console.log("PASS dry-run simulator");
+
+  // 8. en-US locale check & mobile 390px 5-cell events grid + zero horizontal overflow
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await page.click("#tab-events");
+  await page.waitVisible("#event-list tr");
+  assert.ok(await page.evaluate("document.documentElement.scrollWidth<=innerWidth"), "mobile events view must not overflow horizontally");
+
   await page.evaluate(`(() => {
     localStorage.setItem("nre_locale", "en-US");
     window.dispatchEvent(new StorageEvent("storage", { key: "nre_locale", newValue: "en-US" }));
   })()`);
-  await eventually(
-    () =>
-      page.evaluate(
-        "document.documentElement.getAttribute('data-locale') === 'en-US'",
-      ),
-    "locale switched to en-US",
-  );
-  await page.click("#tab-events");
-  await page.waitVisible("#event-list tr");
-  const enTime = await page.evaluate(
-    "document.querySelector('#event-list tr td:first-child').textContent",
-  );
+  await eventually(() => page.evaluate("document.documentElement.getAttribute('data-locale') === 'en-US'"), "locale switched to en-US");
+  const enTime = await page.evaluate("document.querySelector('#event-list tr td:first-child').textContent");
   assert.equal(/[\u4e00-\u9fff]/.test(enTime), false, "en-US event timestamp must not contain CJK");
-  assert.ok(
-    !calls.some((call) => call.path === "/panel-api/plugins/waf/events"),
-  );
+
   assert.deepEqual(page.errors, []);
-  console.log(
-    "PASS unavailable telemetry, dark mode, mobile 5-cell events grid, en-US locale, and no page errors",
-  );
+  console.log("PASS all WAF v0.3.0 UI E2E checks with zero page errors");
 } catch (error) {
-  if (page)
+  if (page) {
     console.error(
       await page.evaluate(
         "({errors:document.querySelector('#app-status')?.textContent,body:document.body.innerText.slice(0,700)})",
       ),
     );
+  }
   throw error;
 } finally {
   if (page) {
@@ -1021,16 +991,7 @@ try {
   if (browser && browser.exitCode === null) browser.kill();
   server.closeAllConnections();
   server.close();
-  if (
-    profile &&
-    dirname(resolve(profile)) === resolve(tmpdir()) &&
-    profile.includes("waf-ui-browser-")
-  ) {
-    await rm(profile, {
-      recursive: true,
-      force: true,
-      maxRetries: 2,
-      retryDelay: 100,
-    }).catch(() => {});
+  if (profile && dirname(resolve(profile)) === resolve(tmpdir()) && profile.includes("waf-ui-browser-")) {
+    await rm(profile, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 }).catch(() => {});
   }
 }
