@@ -4817,7 +4817,7 @@ func TestAppUIListDetailFilesLogsAndConfirm(t *testing.T) {
 	bodyStart := strings.Index(js, "const formatDiskCleanupBody = (cleanup) => {")
 	previewStart := strings.Index(js, "const loadDiskCleanupPreview = async (agentID) => {")
 	applyStart := strings.Index(js, "const applyDiskCleanup = async () => {")
-	diskRunStart := strings.Index(js, "const runDiskCleanup = async () => {")
+	diskRunStart := strings.Index(js, `const runDiskCleanup = async (preferredAgentID = "") => {`)
 	cleanupEnd := strings.Index(js, "if (diskCleanup) {")
 	if cleanupStart < 0 || bodyStart < cleanupStart || previewStart < bodyStart || applyStart < previewStart || diskRunStart < applyStart || cleanupEnd <= diskRunStart {
 		t.Fatal("structured disk cleanup drawer handlers are missing")
@@ -9349,17 +9349,31 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 		src  string
 		want []string
 	}{
-		{"editor.js", editorJS, []string{"code-editor__gutter", "setEditorErrorLine", "code-editor__findbar", "openFindBar"}},
+		{"editor.js", editorJS, []string{"code-editor__gutter", "setEditorErrorLine", "code-editor__findbar", "openFindBar", "tok-interp", `tok("keyword"`, "textarea.offsetHeight"}},
 		{"compose-form.js", formJS, []string{"formToYaml", "yamlToForm", "stripEnvValuesToKeys", "mountCreateFormWizard"}},
-		{"views-resources.js", resJS, []string{"api/nodes/resources", "api/nodes/images/remove", "api/nodes/unmanaged", "api/nodes/unmanaged/draft"}},
+		{"views-resources.js", resJS, []string{"api/nodes/resources", "api/nodes/images/remove", "api/nodes/unmanaged", "api/nodes/unmanaged/draft", "resourcesAbort", "unmanagedAbort", "btn.tabIndex"}},
 		{"views-automation.js", autoJS, []string{"api/schedules", "api/schedules/backup/default", "api/schedules/auto-update", "api/automation/check-updates"}},
-		{"views-activity.js", actJS, []string{"api/activities", "/cancel", "task-dock-item", "visibilitychange"}},
-		{"app.js", appJS, []string{"api/apps/stats", "service-action", "/inspect", "/meta", "api/apps/batch", "api/templates", "api/nodes/unmanaged/stop", "isTransientTransferError"}},
+		{"views-activity.js", actJS, []string{"api/activities", "api/tasks/", "/cancel", "task-dock-item", "visibilitychange", "reconcileMissingTasks"}},
+		{"app.js", appJS, []string{"api/apps/stats", "service-action", "/inspect", "/meta", "api/apps/batch", "api/templates", "api/nodes/unmanaged/stop", "isTransientTransferError", "c.ports", "c.health_log", "api/backup/repositories", "openDiskCleanup: (agentID) => runDiskCleanup(agentID)", "nodeStatsStatus"}},
+		{"i18n-dict.js", i18nJS, []string{"单服务操作", "使用默认 S3 仓库", "后台任务 · 进行中", "健康检查记录", "端口映射"}},
 	} {
 		for _, token := range check.want {
 			if !strings.Contains(check.src, token) {
 				t.Fatalf("%s missing v0.5.0 token %q", check.name, token)
 			}
+		}
+	}
+	for _, want := range []string{
+		`id="primary-nav" class="ui-tabs primary-nav" role="tablist" data-ui-tabs`,
+		`id="resources-tabs" class="ui-tabs" role="tablist" data-ui-tabs`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html missing data-ui-tabs hook %q", want)
+		}
+	}
+	for _, want := range []string{"line-height: 1.7;", "max-height: 22rem;", "max-height: 14rem;", "max-height: 40rem;", ".inspect-health-log__output"} {
+		if !strings.Contains(viewsCSS, want) {
+			t.Fatalf("style-views.css missing editor/inspect rule %q", want)
 		}
 	}
 }

@@ -333,6 +333,29 @@
   color: var(--ui-text);
 }
 
+.inspect-health-log__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.inspect-health-log__output {
+  margin: 0.3rem 0 0;
+  padding: 0.45rem 0.6rem;
+  border-radius: var(--ui-radius-sm, 6px);
+  background: var(--ui-sunken);
+  border: 1px solid var(--ui-border-subtle);
+  font-family: var(--ui-font-mono);
+  font-size: var(--ui-text-xs);
+  color: var(--ui-text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 8rem;
+  overflow: auto;
+}
+
 /* ── Upgraded Logs Controls ─────────────────────────────────────────────── */
 .logs-options-group {
   display: inline-flex;
@@ -362,17 +385,30 @@
 .code-editor--gutter > .code-editor__gutter {
   grid-column: 1;
   grid-row: 1;
-  padding: 0.85rem 0.45rem 0.85rem 0.25rem;
+  box-sizing: border-box;
+  padding: 0.9rem 0.45rem 0.9rem 0.25rem;
+  max-height: 22rem;
   background: var(--ui-sunken);
   border-right: 1px solid var(--ui-border-subtle);
   color: var(--ui-text-tertiary);
-  font-family: var(--ui-font-mono);
+  font-family: var(--app-mono, var(--ui-font-mono));
   font-size: 0.8125rem;
-  line-height: 1.55;
+  line-height: 1.7;
   text-align: right;
   user-select: none;
   overflow: hidden;
 }
+
+.code-editor[data-lang="env"] > .code-editor__gutter {
+  max-height: 14rem;
+}
+
+.files-editor-field .code-editor--gutter > .code-editor__gutter {
+  max-height: 40rem;
+}
+
+.tok-bool { color: var(--ui-accent); }
+.tok-var { color: var(--ui-primary-hover); }
 
 .code-editor--gutter > .code-editor__highlight,
 .code-editor--gutter > .code-editor__input {

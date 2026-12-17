@@ -51,8 +51,12 @@
     let resourcesSnap = null;
     let unmanagedSnap = null;
     let selectedImages = new Set();
-    let activeAbort = null;
-    let loadingSeq = 0;
+    let resourcesAbort = null;
+    let resourcesSeq = 0;
+    let resourcesLoading = false;
+    let unmanagedAbort = null;
+    let unmanagedSeq = 0;
+    let unmanagedLoading = false;
 
     const resolveTargetAgent = () => {
       const agents = getAgents();
@@ -102,8 +106,8 @@
       errorEl.hidden = !msg;
     };
 
-    const setLoading = (on) => {
-      if (loadingEl) loadingEl.hidden = !on;
+    const syncLoading = () => {
+      if (loadingEl) loadingEl.hidden = !(resourcesLoading || unmanagedLoading);
     };
 
     const renderDiskMetrics = (snap) => {
@@ -580,7 +584,9 @@
       if (imageFilterSelect) imageFilterSelect.hidden = activeTab !== "images";
       if (tabsEl) {
         tabsEl.querySelectorAll("[data-resources-tab]").forEach((btn) => {
-          btn.setAttribute("aria-selected", String(btn.dataset.resourcesTab === activeTab));
+          const selected = btn.dataset.resourcesTab === activeTab;
+          btn.setAttribute("aria-selected", String(selected));
+          btn.tabIndex = selected ? 0 : -1;
         });
       }
       if (activeTab === "images") renderImages();
@@ -596,18 +602,19 @@
         setError("当前没有可查询的节点。");
         return;
       }
-      if (activeAbort) activeAbort.abort();
-      activeAbort = new AbortController();
-      const seq = ++loadingSeq;
-      setLoading(true);
+      if (resourcesAbort) resourcesAbort.abort();
+      resourcesAbort = new AbortController();
+      const seq = ++resourcesSeq;
+      resourcesLoading = true;
+      syncLoading();
       setError("");
       try {
         const qs = `agent_id=${encodeURIComponent(activeAgentID)}${forceRefresh ? "&refresh=1" : ""}`;
-        const payload = await panelJSON(`api/nodes/resources?${qs}`, { signal: activeAbort.signal });
-        if (seq !== loadingSeq) return;
+        const payload = await panelJSON(`api/nodes/resources?${qs}`, { signal: resourcesAbort.signal });
+        if (seq !== resourcesSeq) return;
         resourcesSnap = payload.node_resources || null;
         selectedImages.clear();
-        updateFreshness(resourcesSnap);
+        if (activeTab !== "unmanaged" || !unmanagedSnap) updateFreshness(resourcesSnap);
         renderDiskMetrics(resourcesSnap);
         if (legacyBanner) {
           legacyBanner.hidden = !(resourcesSnap && resourcesSnap.details_supported === false);
@@ -615,34 +622,41 @@
         renderCurrentTab();
       } catch (err) {
         if (err && err.name === "AbortError") return;
-        if (seq !== loadingSeq) return;
+        if (seq !== resourcesSeq) return;
         setError(err.message || "读取节点资源失败，请重试。");
       } finally {
-        if (seq === loadingSeq) setLoading(false);
+        if (seq === resourcesSeq) {
+          resourcesLoading = false;
+          syncLoading();
+        }
       }
     };
 
     const loadUnmanaged = async ({ forceRefresh = false } = {}) => {
       syncAgentSelect();
       if (!activeAgentID) return;
-      if (activeAbort) activeAbort.abort();
-      activeAbort = new AbortController();
-      const seq = ++loadingSeq;
-      setLoading(true);
+      if (unmanagedAbort) unmanagedAbort.abort();
+      unmanagedAbort = new AbortController();
+      const seq = ++unmanagedSeq;
+      unmanagedLoading = true;
+      syncLoading();
       setError("");
       try {
         const qs = `agent_id=${encodeURIComponent(activeAgentID)}${forceRefresh ? "&refresh=1" : ""}`;
-        const payload = await panelJSON(`api/nodes/unmanaged?${qs}`, { signal: activeAbort.signal });
-        if (seq !== loadingSeq) return;
+        const payload = await panelJSON(`api/nodes/unmanaged?${qs}`, { signal: unmanagedAbort.signal });
+        if (seq !== unmanagedSeq) return;
         unmanagedSnap = payload.unmanaged || null;
-        updateFreshness(unmanagedSnap);
+        if (activeTab === "unmanaged") updateFreshness(unmanagedSnap);
         renderUnmanaged();
       } catch (err) {
         if (err && err.name === "AbortError") return;
-        if (seq !== loadingSeq) return;
+        if (seq !== unmanagedSeq) return;
         setError(err.message || "扫描未纳管容器失败，请重试。");
       } finally {
-        if (seq === loadingSeq) setLoading(false);
+        if (seq === unmanagedSeq) {
+          unmanagedLoading = false;
+          syncLoading();
+        }
       }
     };
 
@@ -661,8 +675,12 @@
     });
     nodeSelect?.addEventListener("change", () => {
       activeAgentID = nodeSelect.value;
+      resourcesSnap = null;
       unmanagedSnap = null;
       selectedImages.clear();
+      renderDiskMetrics(null);
+      if (legacyBanner) legacyBanner.hidden = true;
+      renderCurrentTab();
       loadResources({ forceRefresh: false });
       if (activeTab === "unmanaged") loadUnmanaged({ forceRefresh: false });
     });
@@ -681,18 +699,34 @@
 
     return {
       activate() {
+        const prevAgent = activeAgentID;
         syncAgentSelect();
+        if (activeAgentID !== prevAgent) {
+          resourcesSnap = null;
+          unmanagedSnap = null;
+          selectedImages.clear();
+          renderDiskMetrics(null);
+          if (legacyBanner) legacyBanner.hidden = true;
+        }
         renderCurrentTab();
         loadResources({ forceRefresh: false });
+        if (activeTab === "unmanaged") loadUnmanaged({ forceRefresh: false });
       },
       deactivate() {
-        if (activeAbort) {
-          activeAbort.abort();
-          activeAbort = null;
+        if (resourcesAbort) {
+          resourcesAbort.abort();
+          resourcesAbort = null;
         }
+        if (unmanagedAbort) {
+          unmanagedAbort.abort();
+          unmanagedAbort = null;
+        }
+        resourcesLoading = false;
+        unmanagedLoading = false;
+        syncLoading();
       },
       refresh(forceRefresh = true) {
-        if (activeTab === "unmanaged") return loadUnmanaged({ forceRefresh });
+        if (activeTab === "unmanaged") return Promise.all([loadResources({ forceRefresh }), loadUnmanaged({ forceRefresh })]);
         return loadResources({ forceRefresh });
       },
       setTab,

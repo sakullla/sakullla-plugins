@@ -240,12 +240,18 @@
 
             const meta = document.createElement("p");
             meta.className = "hint";
-            meta.textContent = [
+            const metaParts = [
               KIND_LABELS[task.kind] || task.kind,
               SOURCE_LABELS[task.source] || task.source,
               task.app_id ? `应用 ${task.app_id}` : "",
               task.stage || "",
-            ].filter(Boolean).join(" · ");
+            ].filter(Boolean);
+            metaParts.forEach((part, idx) => {
+              if (idx > 0) meta.append(document.createTextNode(" · "));
+              const span = document.createElement("span");
+              span.textContent = part;
+              meta.append(span);
+            });
 
             const bar = document.createElement("div");
             bar.className = "task-dock-progress";
@@ -345,6 +351,17 @@
       }
     };
 
+    const fireTaskComplete = (id, latest) => {
+      const cb = callbacks.get(id);
+      if (!cb) return;
+      callbacks.delete(id);
+      try {
+        cb(latest);
+      } catch (_err) {
+        /* ignore callback failure */
+      }
+    };
+
     const mergeTaskSnapshots = (active, history) => {
       activeTasks = Array.isArray(active) ? active : [];
       historyRecords = Array.isArray(history) ? history : [];
@@ -361,22 +378,57 @@
       });
 
       // Update tracked dock tasks and fire completion callbacks once.
+      const missingIDs = [];
       for (const [id, prev] of dockTasks.entries()) {
         const latest = byID.get(id);
-        if (!latest) continue;
+        if (!latest) {
+          if (!isTerminal(prev.status)) missingIDs.push(id);
+          continue;
+        }
         dockTasks.set(id, latest);
         if (!isTerminal(prev.status) && isTerminal(latest.status)) {
-          const cb = callbacks.get(id);
-          if (cb) {
-            callbacks.delete(id);
-            try { cb(latest); } catch (_err) { /* ignore callback failure */ }
-          }
+          fireTaskComplete(id, latest);
         }
       }
 
       syncNavBadge();
       renderDock();
       if (sectionActive) renderSection();
+      return missingIDs;
+    };
+
+    const reconcileMissingTasks = async (ids) => {
+      if (!Array.isArray(ids) || !ids.length) return;
+      let changed = false;
+      await Promise.all(ids.map(async (id) => {
+        try {
+          const payload = await panelJSON(`api/tasks/${encodeURIComponent(id)}`);
+          const latest = payload && payload.task ? payload.task : null;
+          if (!latest || !latest.id) return;
+          const prev = dockTasks.get(id);
+          if (!prev) return;
+          dockTasks.set(id, latest);
+          changed = true;
+          if (!isTerminal(prev.status) && isTerminal(latest.status)) {
+            fireTaskComplete(id, latest);
+          }
+        } catch (err) {
+          if (err && err.status === 404) {
+            const prev = dockTasks.get(id);
+            if (prev && !isTerminal(prev.status)) {
+              const done = { ...prev, status: "failed", error: prev.error || "任务记录已不存在" };
+              dockTasks.set(id, done);
+              changed = true;
+              fireTaskComplete(id, done);
+            }
+          }
+        }
+      }));
+      if (changed) {
+        syncNavBadge();
+        renderDock();
+        if (sectionActive) renderSection();
+      }
     };
 
     const scheduleNextPoll = () => {
@@ -410,7 +462,10 @@
         const qs = params.toString();
         const payload = await panelJSON(`api/activities${qs ? `?${qs}` : ""}`);
         pollFailures = 0;
-        mergeTaskSnapshots(payload.active_tasks, payload.activities);
+        const missingIDs = mergeTaskSnapshots(payload.active_tasks, payload.activities);
+        if (missingIDs.length) {
+          await reconcileMissingTasks(missingIDs);
+        }
       } catch (_err) {
         pollFailures += 1;
       } finally {

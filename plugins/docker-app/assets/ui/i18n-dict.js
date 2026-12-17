@@ -679,7 +679,80 @@ window.DockerAppI18n = {
     "按来源筛选": "Filter by source",
     "按状态筛选": "Filter by status",
     "按类型筛选": "Filter by kind",
-    "任务已提交至后台执行，可继续操作控制台。": "Task submitted in background; you can keep using the console."
+    "任务已提交至后台执行，可继续操作控制台。": "Task submitted in background; you can keep using the console.",
+
+    // Additional bilingual parity coverage for v0.5.0 views, actions & feedback
+    "单服务操作": "Service Action",
+    "选择": "Select",
+    "可设置展示别名、所属分组、标签与备注，便于在多应用工作台中快速筛选。": "Set a display alias, group, tags, and notes for quick filtering in the multi-app workbench.",
+    "应用元信息已保存。": "App metadata saved.",
+    "保存元信息失败": "Failed to save metadata",
+    "读取容器详情失败": "Failed to inspect container",
+    "已删除自定义模板。": "Custom template deleted.",
+    "删除模板失败": "Failed to delete template",
+    "请填写模板名称并确保 Compose 内容非空。": "Enter a template name and ensure Compose YAML is not empty.",
+    "保存模板失败": "Failed to save template",
+    "停止原未纳管容器": "Stop Original Unmanaged Container(s)",
+    "已停止原容器，现在可以部署接管。": "Original container(s) stopped. You can deploy to take over now.",
+    "停止原容器失败": "Failed to stop original container(s)",
+    "下载文件失败": "Failed to download file",
+    "正在提交备份任务到后台…": "Submitting backup task in background...",
+    "已更新应用。": "App updated.",
+    "已部署应用。": "App deployed.",
+    "移除未使用镜像": "Remove Unused Images",
+    "移除被拒绝": "Removal rejected",
+    "移除失败": "Removal failed",
+    "没有匹配的镜像": "No matching images",
+    "暂无镜像数据": "No images found",
+    "没有匹配的命名卷": "No matching volumes",
+    "暂无命名卷": "No named volumes",
+    "没有匹配的网络": "No matching networks",
+    "暂无网络列表": "No networks found",
+    "正在生成脱敏 Compose 纳管草案…": "Generating redacted Compose import draft...",
+    "生成纳管草案失败": "Failed to generate import draft",
+    "当前没有可查询的节点。": "No nodes available to inspect.",
+    "读取节点资源失败，请重试。": "Failed to load node resources. Please retry.",
+    "扫描未纳管容器失败，请重试。": "Failed to scan unmanaged containers. Please retry.",
+    "延迟观察中": "Delayed",
+    "已应用": "Applied",
+    "有可更新": "Updates Available",
+    "读取定时策略失败": "Failed to load schedule policies",
+    "使用默认 S3 仓库": "Use default S3 repository",
+    "尚未配置 S3 仓库": "No S3 repository configured",
+    "全局定时备份策略已保存。": "Global backup schedule saved.",
+    "保存定时备份策略失败": "Failed to save backup schedule",
+    "策略模式": "Policy Mode",
+    "Cron / 保留": "Cron / Retention",
+    "最近执行": "Last Run",
+    "禁用此应用": "Disable App",
+    "启用此应用": "Enable App",
+    "禁用": "Disabled",
+    "启用": "Enabled",
+    "单独启用": "Enable Override",
+    "更新应用策略失败": "Failed to update app policy",
+    "重置失败": "Reset failed",
+    "检查更新失败": "Update check failed",
+    "后台自动更新策略已保存。": "Background auto-update policy saved.",
+    "保存自动更新策略失败": "Failed to save auto-update policy",
+    "应用开关": "App Toggle",
+    "覆盖策略": "Override Policy",
+    "最近检查": "Last Check",
+    "恢复启用": "Re-enable",
+    "单独禁用": "Disable Override",
+    "单独覆盖": "Override",
+    "更新失败": "Update failed",
+    "快照清理": "Snapshot Prune",
+    "镜像更新": "Image Update",
+    "磁盘清理": "Disk Cleanup",
+    "移除镜像": "Remove Image",
+    "停止旧容器": "Stop Original Container",
+    "更新巡检": "Update Check",
+    "已请求取消后台任务。": "Task cancellation requested.",
+    "取消任务失败": "Failed to cancel task",
+    "任务记录已不存在": "Task record no longer exists",
+    "请重试": "Please retry",
+    "恢复失败": "Restore failed",
+    "备份失败": "Backup failed"
   },
   patterns: [
     [/^(\d+) 分钟前$/, "$1m ago"],
@@ -758,16 +831,80 @@ window.DockerAppI18n = {
     [/^服务 (.+?) · 宿主机挂载 (.+?)：位于工作区边界外，不在工作区浏览与备份范围内$/, "Service $1 · Host mount $2: outside workspace boundary, excluded from browsing & backups"],
     [/^服务 ([^·]+) · /, "Service $1 · "],
     [/^(https?:\/\/\S+) 或 (https?:\/\/\S+)$/, "$1 or $2"],
+    [/^共 (\d+) 个容器（(\d+) 运行中） · 端口 (.+)$/, "$1 container(s) ($2 running) · Ports $3"],
     [/^共 (\d+) 个容器（(\d+) 运行中）$/, "$1 container(s) ($2 running)"],
+    [/^共 (\d+) 项（活跃 (\d+)）$/, "$1 total ($2 active)"],
+    [/^移除选中未使用镜像 \((\d+)\)$/, "Remove Selected Unused ($1)"],
+    [/^确定要安全移除 (\d+) 个未使用镜像吗？([\s\S]*?)系统不会强制删除正在被容器使用的镜像。$/, (_, n, mid) => {
+      const cleaned = mid.replace(/…等 (\d+) 个/g, "...and $1 total");
+      return `Safely remove ${n} unused image(s)?${cleaned}Images in use by containers will not be force-removed.`;
+    }],
+    [/^移除完成：成功 (\d+)，失败 (\d+)（(.+)）$/, "Removed: $1 succeeded, $2 failed ($3)"],
+    [/^已安全移除 (\d+) 个未使用镜像。$/, "Safely removed $1 unused image(s)."],
     [/^巡检完成：(\d+) 个应用，(\d+) 个可更新，(\d+) 个已应用$/, "Check done: $1 app(s), $2 updatable, $3 applied"],
     [/^已提交后台任务：(.+)$/, "Background task submitted: $1"],
+    [/^后台任务 · 进行中 (\d+)$/, "Background Tasks · $1 active"],
     [/^进行中 (\d+)$/, "$1 active"],
+    [/^(排队中|进行中|成功|失败|已跳过|已取消) · (\d+)%$/, (_, st, pct) => {
+      const map = { "排队中": "Queued", "进行中": "Running", "成功": "Succeeded", "失败": "Failed", "已跳过": "Skipped", "已取消": "Canceled" };
+      return `${map[st] || st} · ${pct}%`;
+    }],
     [/^第 (\d+) 行$/, "Line $1"],
     [/^匹配 (\d+) \/ (\d+)$/, "$1 / $2"],
     [/^已替换 (\d+) 处$/, "Replaced $1 match(es)"],
+    [/^上次同步 (.+?) · 缓存快照 · 后台刷新中…$/, "Synced $1 · Cached snapshot · Refreshing in background..."],
+    [/^上次同步 (.+?) · 缓存快照$/, "Synced $1 · Cached snapshot"],
+    [/^上次同步 (.+?) · 后台刷新中…$/, "Synced $1 · Refreshing in background..."],
     [/^上次同步 (.+)$/, "Synced $1"],
     [/^分组：(.+)$/, "Group: $1"],
+    [/^(.+?) · 保留 (\d+) 份 \/ (\d+) 天$/, "$1 · Keep $2 / $3d"],
+    [/^(.+?) · 保留 (\d+) 份$/, "$1 · Keep $2"],
     [/^保留 (\d+) 份$/, "Keep $1"],
-    [/^保留 (\d+) 份 \/ (\d+) 天$/, "Keep $1 / $2d"]
+    [/^保留 (\d+) 份 \/ (\d+) 天$/, "Keep $1 / $2d"],
+    [/^(启用|禁用) · 延迟 (\d+)h$/, (_, st, h) => `${st === "启用" ? "Enabled" : "Disabled"} · Delay ${h}h`],
+    [/延迟: /g, "Delayed: "],
+    [/^已更新 (.+) 的定时备份覆盖策略。$/, "Updated scheduled backup override for $1."],
+    [/^已重置 (.+) 为继承全局备份策略。$/, "Reset $1 to inherit global backup schedule."],
+    [/^已更新 (.+) 的自动更新覆盖策略。$/, "Updated auto-update override for $1."],
+    [/^已重置 (.+) 为继承全局自动更新策略。$/, "Reset $1 to inherit global auto-update policy."],
+    [/^应用 (.+) 已部署并配置 HTTP 入口 (.+)。$/, "App $1 deployed with HTTP route $2."],
+    [/^应用 (.+) 已部署，但 HTTP 入口创建失败（未回滚应用）。$/, "App $1 deployed, but HTTP route creation failed (app not rolled back)."],
+    [/^应用已成功部署，但 HTTP 入口创建失败：(.*)$/, (_, msg) => `App deployed successfully, but HTTP route creation failed: ${msg === "请重试" ? "Please retry" : msg}`],
+    [/^节点 (.+?) · 应用 (.+?)：已恢复备份并启动应用。$/, "Node $1 · App $2: Backup restored and app started."],
+    [/^节点 (.+?) · 应用 (.+?)：备份已完成。$/, "Node $1 · App $2: Backup completed."],
+    [/^节点 (.+?) · 应用 (.+?)：(.+)$/, (_, node, app, rest) => {
+      const restMap = { "恢复失败": "Restore failed", "备份失败": "Backup failed" };
+      return `Node ${node} · App ${app}: ${restMap[rest] || rest}`;
+    }],
+    [/^(.+)：已恢复备份并启动应用。$/, "$1: Backup restored and app started."],
+    [/^(.+)：备份已完成。$/, "$1: Backup completed."],
+    [/^应用 (.+)$/, "App $1"],
+    [/^批量(启动|停止|重启)完成。$/, (_, act) => {
+      const map = { "启动": "start", "停止": "stop", "重启": "restart" };
+      return `Batch ${map[act] || act} completed.`;
+    }],
+    [/^批量(启动|停止|重启)未全部成功。$/, (_, act) => {
+      const map = { "启动": "start", "停止": "stop", "重启": "restart" };
+      return `Batch ${map[act] || act} finished with errors.`;
+    }],
+    [/^批量(启动|停止|重启)提交失败$/, (_, act) => {
+      const map = { "启动": "start", "停止": "stop", "重启": "restart" };
+      return `Failed to submit batch ${map[act] || act}`;
+    }],
+    [/^正在(启动|停止|重启|重建)服务 (.+)…$/, (_, act, svc) => {
+      const map = { "启动": "Starting", "停止": "Stopping", "重启": "Restarting", "重建": "Recreating" };
+      return `${map[act] || act} service ${svc}...`;
+    }],
+    [/^服务 (.+) 已执行(启动|停止|重启|重建)。$/, (_, svc, act) => {
+      const map = { "启动": "started", "停止": "stopped", "重启": "restarted", "重建": "recreated" };
+      return `Service ${svc} ${map[act] || act}.`;
+    }],
+    [/^服务 (.+) (启动|停止|重启|重建)失败$/, (_, svc, act) => {
+      const map = { "启动": "start", "停止": "stop", "重启": "restart", "重建": "recreate" };
+      return `Failed to ${map[act] || act} service ${svc}`;
+    }],
+    [/^已保存自定义模板「(.+)」（敏感变量值已自动剥离）。$/, "Saved custom template \"$1\" (secret env values stripped)."],
+    [/^检测到宿主机端口冲突：(.+)。可先停止原容器后再部署，或修改端口映射。$/, "Host port conflict detected: $1. Stop the original container(s) first or adjust port mappings."],
+    [/^确定要停止目标节点上的 (\d+) 个原容器以释放端口吗？此操作不会删除原容器或数据。$/, "Stop $1 original container(s) on the target node to release ports? Containers and data will not be deleted."]
   ]
 };

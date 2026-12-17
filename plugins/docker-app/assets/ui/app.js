@@ -2950,6 +2950,8 @@ const closeCreate = () => {
 const syncListPanel = () => {
   const hasApps = listNode && listNode.children.length > 0;
   const inDetail = view === "detail";
+  const inApps = primarySection === "apps";
+  if (!inApps && workspaceNode) workspaceNode.hidden = true;
   if (emptyNode) emptyNode.hidden = inDetail || !selectedAgentID || (!isFleetMode() && !engineReady) || hasApps;
   // The home page is the card list. The idle board only covers an empty node,
   // and opening an application replaces the cards instead of sitting beside them.
@@ -2960,7 +2962,7 @@ const syncListPanel = () => {
   if (workspaceHead) workspaceHead.hidden = false;
   if (inventoryChipsNode) inventoryChipsNode.hidden = !hasApps;
   const canOperate = isFleetMode() ? readyAgents().length > 0 : Boolean(selectedAgentID && engineReady && agentOnline);
-  if (deployToggle) deployToggle.hidden = !canOperate;
+  if (deployToggle) deployToggle.hidden = !inApps || !canOperate;
   if (diskCleanup) diskCleanup.hidden = !canOperate;
   syncBatchUI();
   if (typeof syncAppsViewMode === "function") syncAppsViewMode(hasApps && document.querySelector("#app-no-results")?.hidden !== false);
@@ -6518,9 +6520,14 @@ if (restoreForm) {
         trackAsyncTask(payload.task, {
           onComplete: async (done) => {
             if (done.status === "succeeded") {
+              if (primarySection === "automation" || view === "backup-center") {
+                await loadBackupCenter();
+                loadAutomationSchedules();
+                void renderWorkspace().catch(() => {});
+              } else {
+                await renderWorkspace().catch(() => {});
+              }
               showStatus(`${targetLabel}：已恢复备份并启动应用。`, false);
-              if (view === "backup-center") await loadBackupCenter();
-              else await renderWorkspace().catch(() => {});
             } else {
               showStatus(`${targetLabel}：${done.error || "恢复失败"}`, true);
             }
@@ -6636,8 +6643,13 @@ const runBackup = async (app, form) => {
       trackAsyncTask(payload.task, {
         onComplete: async (done) => {
           if (done.status === "succeeded") {
+            if (primarySection === "automation" || view === "backup-center") {
+              await loadBackupCenter();
+              void renderWorkspace().catch(() => {});
+            } else {
+              await renderWorkspace().catch(() => {});
+            }
             showStatus(`${target}：备份已完成。`, false);
-            await renderWorkspace().catch(() => {});
           } else {
             showStatus(`${target}：${done.error || "备份失败"}`, true);
           }
@@ -8855,6 +8867,11 @@ const showUnreadyGuide = (engine) => {
 const executionFaceUnavailable = (engine) => agentOnline && engine?.state === "report-offline";
 
 const showContext = (which) => {
+  if (primarySection !== "apps") {
+    if (contextNode) contextNode.hidden = true;
+    if (engineGuide) engineGuide.hidden = true;
+    return;
+  }
   document.querySelector("#app-detection-failed").hidden = which !== "detection-failed";
   document.querySelector("#app-node-denied").hidden = which !== "denied";
   if (nodeEmpty) nodeEmpty.hidden = which !== "empty";
@@ -8888,7 +8905,7 @@ const scheduleImageRefresh = (apps) => {
   imageRefreshTimer = setTimeout(async () => {
     imageRefreshTimer = null;
     if (!contextCurrent(snapshot) || document.visibilityState === "hidden") return;
-    if (busy || !createPanel.hidden || view === "backup-center" || (view === "detail" && detailSection !== "overview")) { scheduleImageRefresh(apps); return; }
+    if (busy || !createPanel.hidden || primarySection !== "apps" || view === "backup-center" || (view === "detail" && detailSection !== "overview")) { scheduleImageRefresh(apps); return; }
     imageRefreshAttempts += 1;
     const navigation = navigationSnapshot();
     if (imageRefreshAbortController) imageRefreshAbortController.abort();
@@ -9709,12 +9726,24 @@ const openBatchUpdateDialog = async () => {
       if (item.kind === "safe") localSafe.push(item);
       else skipped.push(item);
     });
+    const needRepos = !Array.isArray(backupCenterState.repositories) || backupCenterState.repositories.length === 0;
+    const reposHydratePromise = needRepos
+      ? panelJSON("api/backup/repositories").then((repoPayload) => {
+        if (repoPayload?.backup_center) {
+          backupCenterState = repoPayload.backup_center;
+        } else if (Array.isArray(repoPayload?.repositories)) {
+          backupCenterState = { ...backupCenterState, repositories: repoPayload.repositories };
+        }
+      }).catch(() => {})
+      : Promise.resolve();
     if (localSafe.length) {
       showStatus("正在预检批量更新候选风险…", false, "running");
-      const probed = await probeBatchUpdateRisks(localSafe);
+      const [probed] = await Promise.all([probeBatchUpdateRisks(localSafe), reposHydratePromise]);
       safe = probed.safe;
       skipped = [...probed.risky, ...skipped];
       showStatus("", false);
+    } else {
+      await reposHydratePromise;
     }
   } finally {
     batchUpdateOpening = false;
@@ -9830,6 +9859,9 @@ const openBatchUpdateDialog = async () => {
         opt.textContent = `${r.name || r.id} (${r.bucket})`;
         buBackupRepo.append(opt);
       });
+      if (backupCenterState.default_repository_id && repos.some((r) => r.id === backupCenterState.default_repository_id)) {
+        buBackupRepo.value = backupCenterState.default_repository_id;
+      }
       buBackupRepo.hidden = true;
     }
   }
@@ -10152,9 +10184,9 @@ const showWorkspaceStale = (message) => {
 const retainWorkspaceAfterFailure = (error, previous) => {
   const retained = Array.isArray(previous) ? previous : [];
   if (!selectedAgentID || (!isFleetMode() && (!agentOnline || !engineReady)) || !retained.length) return false;
-  workspaceNode.hidden = false;
+  if (primarySection === "apps") workspaceNode.hidden = false;
   renderApps(retained);
-  showWorkspaceStale(`刷新失败，显示上次读取的 ${retained.length} 个应用。${error?.message || ""}`);
+  if (primarySection === "apps") showWorkspaceStale(`刷新失败，显示上次读取的 ${retained.length} 个应用。${error?.message || ""}`);
   return true;
 };
 
@@ -10255,8 +10287,12 @@ const hydrateAppsRuntime = async ({ seq, snapshot, apps, forceRefresh = false, r
 };
 
 const renderFleetWorkspace = async ({ seq, snapshot, navigation, keepDetailID, keepDetailApp, keepSection, composeRevision, forceRefresh, signal }) => {
-  showContext("");
-  workspaceNode.hidden = false;
+  if (primarySection === "apps") {
+    showContext("");
+    workspaceNode.hidden = false;
+  } else {
+    workspaceNode.hidden = true;
+  }
   const onlineIDs = agentsCache.filter(isAgentOnline).map((agent) => agent.id);
   if (forceRefresh) {
     onlineIDs.forEach((id) => engineCache.delete(id));
@@ -10283,6 +10319,10 @@ const renderFleetWorkspace = async ({ seq, snapshot, navigation, keepDetailID, k
   if (!forceRefresh) {
     void hydrateAppsRuntime({ seq, snapshot, apps: fleetApps });
   }
+  if (primarySection !== "apps") {
+    workspaceNode.hidden = true;
+    return !payload.error;
+  }
   if (!navigationCurrent(navigation) || detailApp !== keepDetailApp) return;
   if (payload.error) showStatus(payload.error, true);
   if (keepDetailID) {
@@ -10307,13 +10347,14 @@ const renderFleetWorkspace = async ({ seq, snapshot, navigation, keepDetailID, k
 const renderWorkspace = async () => {
   const forceRefresh = pendingForceRefresh;
   pendingForceRefresh = false;
-  clearWorkspaceStale();
+  const inAppsStart = primarySection === "apps";
+  if (inAppsStart) clearWorkspaceStale();
   const seq = ++workspaceSeq;
   const signal = resetWorkspaceControllers();
   const snapshot = contextSnapshot();
   const pendingRestore = restoreTarget;
   restoreTarget = null;
-  const keepDetailID = view === "detail" ? selectedAppID : (pendingRestore ? pendingRestore.app : "");
+  const keepDetailID = inAppsStart ? (view === "detail" ? selectedAppID : (pendingRestore ? pendingRestore.app : "")) : "";
   const keepDetailApp = detailApp;
   const composeRevision = composeDraft.revision;
   const keepSection = view === "detail" ? detailSection : (pendingRestore ? pendingRestore.section : "overview");
@@ -10325,24 +10366,28 @@ const renderWorkspace = async () => {
     engineReady = false;
     lastEngine = null;
   }
-  deniedNode.hidden = true;
-  unavailableNode.hidden = true;
-  if (backupCenterView) backupCenterView.hidden = true;
-  if (backupCenterToggle) backupCenterToggle.setAttribute("aria-pressed", "false");
-  if (view === "backup-center") view = "list";
-  closeCreate();
+  if (inAppsStart) {
+    deniedNode.hidden = true;
+    unavailableNode.hidden = true;
+    if (backupCenterView) backupCenterView.hidden = true;
+    if (backupCenterToggle) backupCenterToggle.setAttribute("aria-pressed", "false");
+    if (view === "backup-center") view = "list";
+    closeCreate();
+    showStatus("", false);
+  }
   const navigation = navigationSnapshot();
-  showStatus("", false);
-  if (!preserveSameNode) {
+  if (!preserveSameNode || !inAppsStart) {
     workspaceNode.hidden = true;
-    emptyNode.hidden = true;
-    renderApps([]);
+    if (!preserveSameNode) {
+      emptyNode.hidden = true;
+      renderApps([]);
+    }
   }
   if (!selectedAgentID) {
     lastRenderedAgentID = "";
     leaveDetail({ force: true });
     renderEngineBadge(null);
-    showContext(agentsCache.length ? "empty" : "undeployed");
+    if (primarySection === "apps") showContext(agentsCache.length ? "empty" : "undeployed");
     return;
   }
   if (isFleetMode()) {
@@ -10355,10 +10400,10 @@ const renderWorkspace = async () => {
     renderApps([]);
     leaveDetail({ force: true });
     renderEngineBadge(null);
-    showContext("offline");
+    if (primarySection === "apps") showContext("offline");
     return;
   }
-  showContext("");
+  if (primarySection === "apps") showContext("");
   const appsPath = forceRefresh
     ? `api/apps?agent_id=${encodeURIComponent(snapshot.agent)}&refresh=1`
     : `api/apps?agent_id=${encodeURIComponent(snapshot.agent)}`;
@@ -10382,8 +10427,10 @@ const renderWorkspace = async () => {
     renderApps([]);
     leaveDetail({ force: true });
     renderEngineBadge(null);
-    showContext(error.denied ? "denied" : "detection-failed");
-    if (error.denied) engineStatus.textContent = "无权管理该节点";
+    if (primarySection === "apps") {
+      showContext(error.denied ? "denied" : "detection-failed");
+      if (error.denied) engineStatus.textContent = "无权管理该节点";
+    }
     return false;
   }
   if (seq !== workspaceSeq) return;
@@ -10395,12 +10442,18 @@ const renderWorkspace = async () => {
     workspaceNode.hidden = true;
     renderApps([]);
     leaveDetail({ force: true });
-    renderGuide(engine);
-    showContext(executionFaceUnavailable(engine) ? "execution-unavailable" : engine?.state === "missing" ? "unready" : "detection-failed");
+    if (primarySection === "apps") {
+      renderGuide(engine);
+      showContext(executionFaceUnavailable(engine) ? "execution-unavailable" : engine?.state === "missing" ? "unready" : "detection-failed");
+    }
     return false;
   }
-  showContext("");
-  workspaceNode.hidden = false;
+  if (primarySection === "apps") {
+    showContext("");
+    workspaceNode.hidden = false;
+  } else {
+    workspaceNode.hidden = true;
+  }
   let payload;
   if (appsPromise) {
     const appsOutcome = await appsPromise;
@@ -10425,6 +10478,10 @@ const renderWorkspace = async () => {
   renderApps(payload.apps);
   if (!forceRefresh) {
     void hydrateAppsRuntime({ seq, snapshot, apps: payload.apps });
+  }
+  if (primarySection !== "apps") {
+    workspaceNode.hidden = true;
+    return !payload.error;
   }
   if (!navigationCurrent(navigation) || detailApp !== keepDetailApp) return;
   if (payload.error) showStatus(payload.error, true);
@@ -10485,7 +10542,7 @@ const loadAgents = async () => {
 
 agentPicker.onChange = async (value) => {
   if (busy) { agentPicker.setValue(selectedAgentID); return; }
-  if (!(await confirmLeaveEditor())) {
+  if (primarySection === "apps" && !(await confirmLeaveEditor())) {
     agentPicker.setValue(selectedAgentID);
     return;
   }
@@ -10501,7 +10558,19 @@ agentPicker.onChange = async (value) => {
   syncLocation();
   closeCreate();
   try {
-    await renderWorkspace();
+    if (primarySection === "resources") {
+      resourcesView.activate();
+      void renderWorkspace().catch(() => {});
+    } else if (primarySection === "automation" || view === "backup-center") {
+      await loadBackupCenter();
+      await loadAutomationSchedules();
+      void renderWorkspace().catch(() => {});
+    } else if (primarySection === "activity") {
+      await activityView.refresh();
+      void renderWorkspace().catch(() => {});
+    } else {
+      await renderWorkspace();
+    }
   } catch (error) {
     showStatus(error.message, true);
   }
@@ -10509,8 +10578,17 @@ agentPicker.onChange = async (value) => {
 
 const refreshWorkspace = async ({ forceRefresh = true } = {}) => {
   if (busy) return;
-  if (view === "backup-center") {
+  if (primarySection === "resources") {
+    await resourcesView.refresh(forceRefresh);
+    return;
+  }
+  if (primarySection === "automation" || view === "backup-center") {
     await loadBackupCenter();
+    await loadAutomationSchedules();
+    return;
+  }
+  if (primarySection === "activity") {
+    await activityView.refresh();
     return;
   }
   if (!(await confirmLeaveEditor())) return;
@@ -10916,7 +10994,7 @@ const applyDiskCleanup = async () => {
   }
 };
 
-const runDiskCleanup = async () => {
+const runDiskCleanup = async (preferredAgentID = "") => {
   if (busy || !selectedAgentID || !diskCleanupDialog || diskCleanupDialog.open) return;
   let targetAgentID = selectedAgentID;
   if (isFleetMode()) {
@@ -10925,11 +11003,19 @@ const runDiskCleanup = async () => {
       showStatus("当前没有在线且 Docker 已就绪的节点，无法清理磁盘。", true);
       return;
     }
-    const preferred = fleetNodeFilter !== "all" ? fleetNodeFilter : "";
+    const preferred = (preferredAgentID && ready.some((a) => a.id === preferredAgentID))
+      ? preferredAgentID
+      : (fleetNodeFilter !== "all" ? fleetNodeFilter : "");
     targetAgentID = populateReadyAgentSelect(diskCleanupAgent, preferred);
     if (diskCleanupAgentWrap) diskCleanupAgentWrap.hidden = false;
   } else {
-    if (!agentOnline || !engineReady) {
+    if (preferredAgentID && preferredAgentID !== selectedAgentID) {
+      const prefAgent = agentByID(preferredAgentID);
+      if (prefAgent && isAgentOnline(prefAgent)) {
+        targetAgentID = preferredAgentID;
+      }
+    }
+    if (targetAgentID === selectedAgentID && (!agentOnline || !engineReady)) {
       showStatus("当前节点无法清理磁盘，请检查节点状态。", true);
       return;
     }
@@ -11377,13 +11463,18 @@ const finishDeployWatch = async (deploy, updating) => {
     else closeCreate();
     showFormFeedback(form, "已保存。", "succeeded");
     showStatus(updating ? "已更新应用。" : "已部署应用。", false);
+    let ingressOutcome = null;
     if (pendingIngress && deployedID && typeof applyOneStopIngressAfterDeploy === "function") {
-      await applyOneStopIngressAfterDeploy(deployedID, pendingIngress);
+      ingressOutcome = await applyOneStopIngressAfterDeploy(deployedID, pendingIngress);
     }
     try {
       const refreshed = await renderWorkspace();
       if (refreshed === false) throw new Error("节点或详情未能刷新");
-      if (!pendingIngress) showStatus(updating ? "已更新应用。" : "已部署应用。", false);
+      if (ingressOutcome) {
+        showStatus(ingressOutcome.message, ingressOutcome.error, ingressOutcome.state);
+      } else {
+        showStatus(updating ? "已更新应用。" : "已部署应用。", false);
+      }
     } catch (refreshError) {
       showStatus(`${updating ? "应用已更新" : "应用已部署"}，但列表刷新失败：${refreshError.message}`, true, "partial");
       showFormFeedback(form, "操作已完成，但页面刷新失败。请稍后刷新，无需重复提交。", "partial");
@@ -11772,6 +11863,7 @@ let appViewMode = (() => {
 let appSortMode = "attention";
 let primarySection = "apps";
 let appStatsMap = new Map(); // key: `${agentID}/${appID}` -> AppStatsSnapshot
+let nodeStatsStatus = new Map(); // key: agentID -> { available: boolean, error: string }
 let statsInFlight = false;
 let statsAbortController = null;
 
@@ -11834,7 +11926,9 @@ function renderAppMicroStats(host, app) {
   host.replaceChildren();
   const agg = appAggregateStats(app);
   if (!agg) {
-    if (app.status === "运行中" && !isAppNodeReady(app)) {
+    const agentKey = app.agent_id || selectedAgentID || "";
+    const nodeStatus = nodeStatsStatus.get(agentKey);
+    if (app.status === "运行中" && (!isAppNodeReady(app) || nodeStatus?.available === false)) {
       const na = document.createElement("span");
       na.className = "micro-stat--na";
       na.textContent = "指标暂不可用";
@@ -11887,12 +11981,43 @@ function renderServiceStatsRow(app, serviceName) {
   return row;
 }
 
+function clearStatsForAgent(agentID) {
+  const prefix = `${agentID}/`;
+  for (const key of Array.from(appStatsMap.keys())) {
+    if (key.startsWith(prefix)) {
+      appStatsMap.delete(key);
+      const appID = key.slice(prefix.length);
+      if (appID) {
+        const owner = lastApps.find((a) => a && a.id === appID);
+        if (!owner || !owner.agent_id || owner.agent_id === agentID) {
+          appStatsMap.delete(`/${appID}`);
+        }
+      }
+    }
+  }
+}
+
+function patchVisibleStatsUI() {
+  listNode?.querySelectorAll(".app-card").forEach((card) => {
+    const app = lastApps.find((a) => a && a.id === card.dataset.id);
+    const slot = card.querySelector("[data-app-stats]");
+    if (app && slot) renderAppMicroStats(slot, app);
+  });
+  if (appViewMode === "table") renderAppsTable(lastApps);
+  if (view === "detail" && detailSection === "overview" && detailApp) {
+    renderOverview(detailApp);
+  }
+}
+
 async function hydrateAppStats(forceRefresh = false) {
   if (statsInFlight || document.visibilityState === "hidden") return;
   if (primarySection !== "apps") return;
   statsInFlight = true;
   if (statsAbortController) statsAbortController.abort();
   statsAbortController = new AbortController();
+  const queriedAgents = !isFleetMode() && selectedAgentID
+    ? [selectedAgentID]
+    : Array.from(new Set(lastApps.map((a) => a?.agent_id).filter(Boolean)));
   try {
     const qs = new URLSearchParams();
     if (!isFleetMode() && selectedAgentID) qs.set("agent_id", selectedAgentID);
@@ -11900,25 +12025,26 @@ async function hydrateAppStats(forceRefresh = false) {
     const path = `api/apps/stats${qs.toString() ? `?${qs.toString()}` : ""}`;
     const payload = await panelJSON(path, { signal: statsAbortController.signal });
     const statsObj = payload.stats || {};
+    const refreshedAgents = new Set([...queriedAgents, ...Object.keys(statsObj)]);
+    refreshedAgents.forEach((agentID) => clearStatsForAgent(agentID));
     Object.entries(statsObj).forEach(([agentID, nodeSnap]) => {
+      const available = Boolean(nodeSnap && nodeSnap.available !== false && nodeSnap.supported !== false && !nodeSnap.error);
+      nodeStatsStatus.set(agentID, { available, error: nodeSnap?.error || "" });
       if (!nodeSnap || !nodeSnap.apps) return;
       Object.entries(nodeSnap.apps).forEach(([appID, appSnap]) => {
         appStatsMap.set(`${agentID}/${appID}`, appSnap);
         appStatsMap.set(`/${appID}`, appSnap);
       });
     });
-    // Patch visible cards and table rows cleanly without tearing down focus.
-    listNode?.querySelectorAll(".app-card").forEach((card) => {
-      const app = lastApps.find((a) => a && a.id === card.dataset.id);
-      const slot = card.querySelector("[data-app-stats]");
-      if (app && slot) renderAppMicroStats(slot, app);
-    });
-    if (appViewMode === "table") renderAppsTable(lastApps);
-    if (view === "detail" && detailSection === "overview" && detailApp) {
-      renderOverview(detailApp);
+    patchVisibleStatsUI();
+  } catch (err) {
+    if (!isAbortError(err)) {
+      queriedAgents.forEach((agentID) => {
+        clearStatsForAgent(agentID);
+        nodeStatsStatus.set(agentID, { available: false, error: err?.message || "" });
+      });
+      patchVisibleStatsUI();
     }
-  } catch (_err) {
-    // Stats probe failures degrade gracefully without faking 0%.
   } finally {
     statsInFlight = false;
     statsAbortController = null;
@@ -12069,6 +12195,57 @@ async function openInspectDrawer(app, serviceName) {
       if (c.memory_limit > 0) addKV("内存上限", formatFileSize(c.memory_limit));
       if (c.nano_cpus > 0) addKV("CPU 配额", `${(c.nano_cpus / 1e9).toFixed(2)} CPU`);
       card.append(kv);
+
+      // Port Mappings
+      if (Array.isArray(c.ports) && c.ports.length) {
+        const h = document.createElement("h4");
+        h.className = "inspect-subhead";
+        h.textContent = "端口映射";
+        card.append(h);
+        const ul = document.createElement("ul");
+        ul.className = "unmanaged-container-list";
+        c.ports.forEach((p) => {
+          const li = document.createElement("li");
+          const target = `${p.container_port || "—"}${p.protocol ? `/${p.protocol}` : ""}`;
+          const host = p.host_port ? `${p.host_ip ? `${p.host_ip}:` : ""}${p.host_port}` : "—";
+          li.textContent = `${target} → ${host}`;
+          ul.append(li);
+        });
+        card.append(ul);
+      }
+
+      // Healthcheck Log
+      if (Array.isArray(c.health_log) && c.health_log.length) {
+        const h = document.createElement("h4");
+        h.className = "inspect-subhead";
+        h.textContent = "健康检查记录";
+        card.append(h);
+        const ul = document.createElement("ul");
+        ul.className = "unmanaged-container-list inspect-health-log";
+        c.health_log.forEach((entry) => {
+          const li = document.createElement("li");
+          const headLine = document.createElement("div");
+          headLine.className = "inspect-health-log__head";
+          const timeSpan = document.createElement("span");
+          const startStr = entry.start ? formatBackupTime(entry.start) : "";
+          const endStr = entry.end ? formatBackupTime(entry.end) : "";
+          timeSpan.textContent = startStr && endStr ? `${startStr} – ${endStr}` : (startStr || endStr || "—");
+          const codeBadge = document.createElement("span");
+          const code = Number(entry.exit_code ?? 0);
+          codeBadge.className = code === 0 ? "ui-badge ui-badge--success" : "ui-badge ui-badge--danger";
+          codeBadge.textContent = `Exit ${code}`;
+          headLine.append(timeSpan, " ", codeBadge);
+          li.append(headLine);
+          if (entry.output) {
+            const out = document.createElement("pre");
+            out.className = "inspect-health-log__output";
+            out.textContent = String(entry.output).trim();
+            li.append(out);
+          }
+          ul.append(li);
+        });
+        card.append(ul);
+      }
 
       // Networks
       if (Array.isArray(c.networks) && c.networks.length) {
@@ -12612,7 +12789,7 @@ function readOneStopIngressIntent() {
 }
 
 async function applyOneStopIngressAfterDeploy(appID, intent) {
-  if (!appID || !intent) return;
+  if (!appID || !intent) return null;
   try {
     await sendPluginJSON(`api/apps/${encodeURIComponent(appID)}/http-rule`, {
       domain: intent.domain,
@@ -12620,14 +12797,18 @@ async function applyOneStopIngressAfterDeploy(appID, intent) {
     });
     failedIngressContext = null;
     if (ingressRetryBanner) ingressRetryBanner.hidden = true;
-    showStatus(`应用 ${appID} 已部署并配置 HTTP 入口 ${intent.domain}。`, false);
+    const message = `应用 ${appID} 已部署并配置 HTTP 入口 ${intent.domain}。`;
+    showStatus(message, false);
+    return { message, error: false, state: "succeeded" };
   } catch (err) {
     failedIngressContext = { appID, domain: intent.domain, port: intent.port };
     if (ingressRetryCopy) {
       ingressRetryCopy.textContent = `应用已成功部署，但 HTTP 入口创建失败：${err.message || "请重试"}`;
     }
     if (ingressRetryBanner) ingressRetryBanner.hidden = false;
-    showStatus(`应用 ${appID} 已部署，但 HTTP 入口创建失败（未回滚应用）。`, true, "partial");
+    const message = `应用 ${appID} 已部署，但 HTTP 入口创建失败（未回滚应用）。`;
+    showStatus(message, true, "partial");
+    return { message, error: true, state: "partial" };
   }
 }
 
@@ -12635,8 +12816,9 @@ ingressRetryBtn?.addEventListener("click", async () => {
   if (!failedIngressContext) return;
   ingressRetryBtn.disabled = true;
   try {
-    await applyOneStopIngressAfterDeploy(failedIngressContext.appID, failedIngressContext);
+    const outcome = await applyOneStopIngressAfterDeploy(failedIngressContext.appID, failedIngressContext);
     await renderWorkspace().catch(() => {});
+    if (outcome) showStatus(outcome.message, outcome.error, outcome.state);
   } finally {
     ingressRetryBtn.disabled = false;
   }
@@ -12775,7 +12957,7 @@ const resourcesView = window.DockerAppResourcesView
     isFleetMode,
     isAgentOnline,
     agentDisplayName,
-    openDiskCleanup: () => runDiskCleanup(),
+    openDiskCleanup: (agentID) => runDiskCleanup(agentID),
     openUnmanagedImportDraft,
   })
   : { activate() {}, deactivate() {}, refresh() {} };
@@ -12812,7 +12994,7 @@ const automationView = window.DockerAppAutomationView
   : { load() {}, render() {} };
 
 function loadAutomationSchedules() {
-  automationView.load();
+  return automationView.load();
 }
 
 function syncPrimaryNavUI() {
@@ -12853,10 +13035,13 @@ async function setPrimarySection(nextSection) {
   if (view === "backup-center") view = "list";
 
   if (target === "apps") {
-    if (workspaceNode) workspaceNode.hidden = !lastRenderedAgentID && !isFleetMode();
-    if (deployToggle && (engineReady || isFleetMode())) deployToggle.hidden = false;
-    if (lastApps.length === 0) await renderWorkspace().catch(() => {});
-    else syncListPanel();
+    if (lastRenderedAgentID === selectedAgentID && (isFleetMode() || (agentOnline && engineReady))) {
+      showContext("");
+      if (workspaceNode) workspaceNode.hidden = false;
+      syncListPanel();
+    } else {
+      await renderWorkspace().catch(() => {});
+    }
     return;
   }
 

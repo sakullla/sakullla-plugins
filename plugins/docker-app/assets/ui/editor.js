@@ -32,7 +32,7 @@
 
   const highlightInterp = (text) => escapeHtml(text).replace(
     /\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*/g,
-    (match) => `<span class="tok-var">${match}</span>`,
+    (match) => `<span class="tok-interp">${match}</span>`,
   );
 
   const highlightScalar = (value) => {
@@ -47,7 +47,7 @@
     } else if (/^(".*"|'.*')$/.test(core)) {
       body = tokHtml("string", highlightInterp(core));
     } else if (/^(true|false|yes|no|on|off|null|~)$/i.test(core)) {
-      body = tok("bool", core);
+      body = tok("keyword", core);
     } else if (/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(core)) {
       body = tok("number", core);
     } else if (/^[|>&*]/.test(core)) {
@@ -80,7 +80,7 @@
     }
     const anchor = line.match(/^(\s*)(&|\*)([A-Za-z0-9_.-]+)(.*)$/);
     if (anchor) {
-      return `${escapeHtml(anchor[1])}${tok("var", anchor[2] + anchor[3])}${highlightScalar(anchor[4])}`;
+      return `${escapeHtml(anchor[1])}${tok("interp", anchor[2] + anchor[3])}${highlightScalar(anchor[4])}`;
     }
     return highlightScalar(line);
   };
@@ -97,7 +97,7 @@
     const val = /^\s*(".*"|'.*')\s*$/.test(head)
       ? tokHtml("string", highlightInterp(head))
       : tokHtml("value", highlightInterp(head));
-    return `${escapeHtml(indent)}${exp ? tok("bool", exp) : ""}${tok("key", key)}${escapeHtml(space)}${tok("punct", eq)}${val}${comment ? tok("comment", comment) : ""}`;
+    return `${escapeHtml(indent)}${exp ? tok("keyword", exp) : ""}${tok("key", key)}${escapeHtml(space)}${tok("punct", eq)}${val}${comment ? tok("comment", comment) : ""}`;
   };
 
   const highlightEnv = (source) => String(source || "").split("\n").map(highlightEnvLine).join("\n");
@@ -115,7 +115,7 @@
       if (piece[0] === "\"") {
         out += tok(/^\s*:/.test(next) ? "key" : "string", piece);
       } else if (/^(true|false|null)$/.test(piece)) {
-        out += tok("bool", piece);
+        out += tok("keyword", piece);
       } else if (/^[{}\[\]:,]$/.test(piece)) {
         out += tok("punct", piece);
       } else {
@@ -164,7 +164,7 @@
       let value = "";
       if (!core) value = "";
       else if (/^(".*"|'.*')$/.test(core)) value = tok("string", core);
-      else if (/^(true|false|yes|no|on|off)$/i.test(core)) value = tok("bool", core);
+      else if (/^(true|false|yes|no|on|off)$/i.test(core)) value = tok("keyword", core);
       else if (/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(core)) value = tok("number", core);
       else value = tokHtml("value", highlightInterp(core));
       return `${escapeHtml(indent)}${tok("key", key)}${escapeHtml(space)}${tok("punct", sep)}${escapeHtml(lead)}${value}${escapeHtml(trail)}${comment ? tok("comment", comment) : ""}`;
@@ -176,7 +176,7 @@
 
   const highlightShellVars = (text) => escapeHtml(text).replace(
     /\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?$!-]/g,
-    (match) => `<span class="tok-var">${match}</span>`,
+    (match) => `<span class="tok-interp">${match}</span>`,
   );
 
   const highlightShellLine = (line) => {
@@ -192,9 +192,9 @@
       const piece = match[0];
       if (piece[0] === "'") out += tok("string", piece);
       else if (piece[0] === "\"" || piece[0] === "`") out += tokHtml("string", highlightShellVars(piece));
-      else if (/^--?[A-Za-z0-9-]+$/.test(piece)) out += tok("var", piece);
+      else if (/^--?[A-Za-z0-9-]+$/.test(piece)) out += tok("interp", piece);
       else if (/^(?:\|\||&&|[|&;<>()])$/.test(piece)) out += tok("punct", piece);
-      else if (/^(?:if|then|else|elif|fi|for|in|do|done|while|until|case|esac|function|return|exit|export|local|readonly|set|unset|shift)$/.test(piece)) out += tok("bool", piece);
+      else if (/^(?:if|then|else|elif|fi|for|in|do|done|while|until|case|esac|function|return|exit|export|local|readonly|set|unset|shift)$/.test(piece)) out += tok("keyword", piece);
       else out += tok("key", piece);
       last = re.lastIndex;
     }
@@ -213,7 +213,7 @@
       if (match.index > last) out += escapeHtml(text.slice(last, match.index));
       const piece = match[0];
       if (piece[0] === "`") out += tok("string", piece);
-      else if (piece[0] === "[") out += tok("var", piece);
+      else if (piece[0] === "[") out += tok("interp", piece);
       else out += tok("key", piece);
       last = re.lastIndex;
     }
@@ -282,6 +282,8 @@
       }
       gutter.innerHTML = parts.join("");
     }
+    const targetHeight = textarea.offsetHeight;
+    gutter.style.height = targetHeight > 0 ? `${targetHeight}px` : "";
     gutter.scrollTop = textarea.scrollTop;
   };
 
