@@ -8770,3 +8770,444 @@ func (f *funcNodeResourcesHandle) RemoveUnusedImage(ctx context.Context, agentID
 	}
 	return NodeImageRemoveResult{Accepted: true, Supported: true, Image: ref}, nil
 }
+
+type concurrentMemoryAppState struct {
+	mu                        sync.Mutex
+	apps                      []App
+	runtime                   map[string]bool
+	deployments               deploymentSnapshot
+	found                     bool
+	deployFound               bool
+	storeAppsDelay            time.Duration
+	storeRuntimeDelay         time.Duration
+	inFlightStoreApps         atomic.Int32
+	maxConcurrentStoreApps    atomic.Int32
+	inFlightStoreRuntime      atomic.Int32
+	maxConcurrentStoreRuntime atomic.Int32
+}
+
+func recordMaxAtomic(maxCounter *atomic.Int32, cur int32) {
+	for {
+		prev := maxCounter.Load()
+		if cur <= prev || maxCounter.CompareAndSwap(prev, cur) {
+			return
+		}
+	}
+}
+
+func (s *concurrentMemoryAppState) LoadApps(context.Context) ([]App, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cloneApps(s.apps), s.found, nil
+}
+
+func (s *concurrentMemoryAppState) StoreApps(_ context.Context, apps []App) error {
+	cur := s.inFlightStoreApps.Add(1)
+	defer s.inFlightStoreApps.Add(-1)
+	recordMaxAtomic(&s.maxConcurrentStoreApps, cur)
+	if s.storeAppsDelay > 0 {
+		time.Sleep(s.storeAppsDelay)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.apps = cloneApps(apps)
+	s.found = true
+	return nil
+}
+
+func (s *concurrentMemoryAppState) LoadRuntime(context.Context) (map[string]bool, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cloneAppRuntime(s.runtime), s.found, nil
+}
+
+func (s *concurrentMemoryAppState) StoreRuntime(_ context.Context, values map[string]bool) error {
+	cur := s.inFlightStoreRuntime.Add(1)
+	defer s.inFlightStoreRuntime.Add(-1)
+	recordMaxAtomic(&s.maxConcurrentStoreRuntime, cur)
+	if s.storeRuntimeDelay > 0 {
+		time.Sleep(s.storeRuntimeDelay)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runtime = cloneAppRuntime(values)
+	s.found = true
+	return nil
+}
+
+func (s *concurrentMemoryAppState) LoadDeployments(context.Context) (deploymentSnapshot, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cloneDeploymentSnapshot(s.deployments), s.deployFound, nil
+}
+
+func (s *concurrentMemoryAppState) StoreDeployments(_ context.Context, snapshot deploymentSnapshot) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deployments = cloneDeploymentSnapshot(snapshot)
+	s.deployFound = true
+	return nil
+}
+
+func TestConcurrentBatchUpdatePreservesAllAppStateAndFinalActivityItems(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
+	catalog := NewReportedEngineCatalog()
+	for _, id := range []string{"agent-1", "agent-2", "agent-3", "agent-4"} {
+		catalog.Replace(AgentEngineReport{AgentID: id, Online: true, Installed: true, Version: "27.1.1"})
+	}
+	appState := &concurrentMemoryAppState{
+		storeAppsDelay:    10 * time.Millisecond,
+		storeRuntimeDelay: 10 * time.Millisecond,
+	}
+	imgObserver := &fakeSchedulerImageObserver{
+		tagsByImage: map[string][]string{
+			"nginx:1.27.0":    {"1.27.0", "1.27.1"},
+			"redis:7.2.0":     {"7.2.0", "7.2.1"},
+			"caddy:2.8.0":     {"2.8.0", "2.8.1"},
+			"postgres:16.1.0": {"16.1.0", "16.1.1"},
+		},
+	}
+
+	var batchPhase atomic.Bool
+	var applyEntered atomic.Int32
+	allEntered := make(chan struct{})
+	var closeBarrier sync.Once
+
+	controller := newSchedulerTestController(t, ControllerConfig{
+		UIEngineSource:  catalog,
+		UIImageObserver: imgObserver,
+		UIAppState:      appState,
+		UIApply: AppApplyExecutorFunc(func(ctx context.Context, app App) error {
+			if !batchPhase.Load() {
+				return nil
+			}
+			// Wait until all 4 batch update goroutines have taken their pre-I/O snapshots and entered remote apply I/O.
+			if applyEntered.Add(1) == 4 {
+				closeBarrier.Do(func() { close(allEntered) })
+			}
+			select {
+			case <-allEntered:
+			case <-time.After(3 * time.Second):
+				return errors.New("timed out waiting for concurrent batch apply barrier")
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			// Stagger exit order so later finishers would overwrite earlier finishers if full-slice replacement occurred.
+			switch app.ID {
+			case "app-2":
+				time.Sleep(15 * time.Millisecond)
+			case "app-3":
+				time.Sleep(30 * time.Millisecond)
+			case "app-4":
+				time.Sleep(20 * time.Millisecond)
+				return errors.New("simulated remote apply failure for app-4")
+			}
+			return nil
+		}),
+		SchedulerNow: func() time.Time { return now },
+	})
+
+	uiDeployCompose(t, controller, "app-1", "agent-1", "services:\n  web:\n    image: nginx:1.27.0\n")
+	uiDeployCompose(t, controller, "app-2", "agent-2", "services:\n  web:\n    image: redis:7.2.0\n")
+	uiDeployCompose(t, controller, "app-3", "agent-3", "services:\n  web:\n    image: caddy:2.8.0\n")
+	uiDeployCompose(t, controller, "app-4", "agent-4", "services:\n  web:\n    image: postgres:16.1.0\n")
+
+	// Start with app-1..app-3 marked stopped so we also verify runtime flags survive concurrent updates.
+	for _, id := range []string{"app-1", "app-2", "app-3", "app-4"} {
+		if err := controller.setAppRunning(context.Background(), id, false); err != nil {
+			t.Fatalf("setAppRunning(%s, false): %v", id, err)
+		}
+	}
+
+	batchPhase.Store(true)
+	rec := httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/apps/batch", `{"action":"update","app_ids":["app-1","app-2","app-3","app-4"]}`))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("batch update status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp appAPIResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Task == nil || resp.Task.ID == "" {
+		t.Fatalf("batch update response invalid: err=%v body=%s", err, rec.Body.String())
+	}
+
+	done, err := controller.asyncJobs.WaitForTask(context.Background(), resp.Task.ID)
+	if err != nil {
+		t.Fatalf("WaitForTask: %v", err)
+	}
+	if done.Record.Status != ActivityStatusFailed {
+		t.Fatalf("batch update status=%s want=%s", done.Record.Status, ActivityStatusFailed)
+	}
+	if applyEntered.Load() != 4 {
+		t.Fatalf("expected all 4 apps to enter apply concurrently, entered=%d", applyEntered.Load())
+	}
+	if got := appState.maxConcurrentStoreApps.Load(); got != 1 {
+		t.Fatalf("StoreApps was entered concurrently: max=%d want=1", got)
+	}
+	if got := appState.maxConcurrentStoreRuntime.Load(); got != 1 {
+		t.Fatalf("StoreRuntime was entered concurrently: max=%d want=1", got)
+	}
+
+	wantImages := map[string]string{
+		"app-1": "nginx:1.27.1",
+		"app-2": "redis:7.2.1",
+		"app-3": "caddy:2.8.1",
+		"app-4": "postgres:16.1.0",
+	}
+	assertAppsImages := func(label string, apps []App) {
+		t.Helper()
+		if len(apps) != 4 {
+			t.Fatalf("%s len(apps)=%d want=4", label, len(apps))
+		}
+		for _, app := range apps {
+			want, ok := wantImages[app.ID]
+			if !ok {
+				t.Fatalf("%s unexpected app %s", label, app.ID)
+			}
+			if !strings.Contains(app.Compose, want) || app.Image != want {
+				t.Fatalf("%s app %s lost update: image=%q compose=%q want=%q", label, app.ID, app.Image, app.Compose, want)
+			}
+		}
+	}
+	assertAppsImages("controller.Apps()", controller.Apps())
+	storedApps, found, loadErr := appState.LoadApps(context.Background())
+	if loadErr != nil || !found {
+		t.Fatalf("appState.LoadApps: found=%v err=%v", found, loadErr)
+	}
+	assertAppsImages("appState.LoadApps()", storedApps)
+
+	wantRuntime := map[string]bool{
+		"app-1": true,
+		"app-2": true,
+		"app-3": true,
+		"app-4": false,
+	}
+	controller.mu.Lock()
+	memRuntime := cloneAppRuntime(controller.appRuntime)
+	controller.mu.Unlock()
+	storedRuntime, _, _ := appState.LoadRuntime(context.Background())
+	for id, want := range wantRuntime {
+		if memRuntime[id] != want {
+			t.Fatalf("controller.appRuntime[%s]=%v want=%v (all=%v)", id, memRuntime[id], want, memRuntime)
+		}
+		if storedRuntime[id] != want {
+			t.Fatalf("appState.runtime[%s]=%v want=%v (all=%v)", id, storedRuntime[id], want, storedRuntime)
+		}
+	}
+
+	assertFinalBatchItems := func(label string, items []ActivityItem) {
+		t.Helper()
+		if len(items) != 4 {
+			t.Fatalf("%s len(items)=%d want=4 items=%+v", label, len(items), items)
+		}
+		byID := make(map[string]ActivityItem, len(items))
+		for _, item := range items {
+			if item.Status == ActivityStatusRunning || item.Status == ActivityStatusQueued {
+				t.Fatalf("%s retained stale non-terminal item: %+v", label, item)
+			}
+			byID[item.AppID] = item
+		}
+		for _, id := range []string{"app-1", "app-2", "app-3"} {
+			if byID[id].Status != ActivityStatusSucceeded {
+				t.Fatalf("%s item %s status=%s want=succeeded (item=%+v)", label, id, byID[id].Status, byID[id])
+			}
+		}
+		if byID["app-4"].Status != ActivityStatusFailed || strings.TrimSpace(byID["app-4"].Error) == "" {
+			t.Fatalf("%s item app-4=%+v want failed with non-empty error", label, byID["app-4"])
+		}
+	}
+	assertFinalBatchItems("WaitForTask", done.Record.Items)
+
+	taskRec := httptest.NewRecorder()
+	controller.ServeHTTP(taskRec, uiRequest(http.MethodGet, "/api/tasks/"+resp.Task.ID, ""))
+	if taskRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/tasks status=%d body=%s", taskRec.Code, taskRec.Body.String())
+	}
+	var taskResp appAPIResponse
+	if err := json.Unmarshal(taskRec.Body.Bytes(), &taskResp); err != nil || taskResp.Task == nil {
+		t.Fatalf("GET /api/tasks decode failed: err=%v body=%s", err, taskRec.Body.String())
+	}
+	assertFinalBatchItems("GET /api/tasks/{id}", taskResp.Task.Items)
+
+	acts, _, listErr := controller.asyncJobs.ListActivities(context.Background(), ActivityFilter{Kind: TaskKindAppsBatch})
+	if listErr != nil || len(acts) == 0 {
+		t.Fatalf("ListActivities: len=%d err=%v", len(acts), listErr)
+	}
+	assertFinalBatchItems("persisted activityStore", acts[0].Items)
+}
+
+func TestConcurrentBatchStartStopPreservesRuntimeStateAndFinalItems(t *testing.T) {
+	t.Parallel()
+	catalog := NewReportedEngineCatalog()
+	for _, id := range []string{"agent-1", "agent-2", "agent-3", "agent-4"} {
+		catalog.Replace(AgentEngineReport{AgentID: id, Online: true, Installed: true, Version: "27.1.1"})
+	}
+	appState := &concurrentMemoryAppState{
+		storeRuntimeDelay: 15 * time.Millisecond,
+	}
+
+	var startEntered atomic.Int32
+	startBarrier := make(chan struct{})
+	var closeStart sync.Once
+
+	var stopEntered atomic.Int32
+	stopBarrier := make(chan struct{})
+	var closeStop sync.Once
+
+	controller := newSchedulerTestController(t, ControllerConfig{
+		UIEngineSource: catalog,
+		UIAppState:     appState,
+		UIApply:        AppApplyExecutorFunc(func(context.Context, App) error { return nil }),
+		UIStart: StartExecutorFunc(func(ctx context.Context, app App) error {
+			if startEntered.Add(1) == 4 {
+				closeStart.Do(func() { close(startBarrier) })
+			}
+			select {
+			case <-startBarrier:
+			case <-time.After(3 * time.Second):
+				return errors.New("timed out waiting for concurrent batch start barrier")
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return nil
+		}),
+		UIStop: StopExecutorFunc(func(ctx context.Context, app App) error {
+			if stopEntered.Add(1) == 4 {
+				closeStop.Do(func() { close(stopBarrier) })
+			}
+			select {
+			case <-stopBarrier:
+			case <-time.After(3 * time.Second):
+				return errors.New("timed out waiting for concurrent batch stop barrier")
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			if app.ID == "app-4" {
+				time.Sleep(15 * time.Millisecond)
+				return errors.New("simulated remote stop failure for app-4")
+			}
+			return nil
+		}),
+	})
+
+	for i, id := range []string{"app-1", "app-2", "app-3", "app-4"} {
+		agentID := fmt.Sprintf("agent-%d", i+1)
+		uiDeployCompose(t, controller, id, agentID, "services:\n  web:\n    image: nginx:1.27.0\n")
+		if err := controller.setAppRunning(context.Background(), id, false); err != nil {
+			t.Fatalf("init setAppRunning(%s, false): %v", id, err)
+		}
+	}
+
+	// Phase 1: Concurrent batch start of all 4 apps.
+	startRec := httptest.NewRecorder()
+	controller.ServeHTTP(startRec, uiJSONRequest(http.MethodPost, "/api/apps/batch", `{"action":"start","app_ids":["app-1","app-2","app-3","app-4"]}`))
+	if startRec.Code != http.StatusAccepted {
+		t.Fatalf("batch start status=%d body=%s", startRec.Code, startRec.Body.String())
+	}
+	var startResp appAPIResponse
+	if err := json.Unmarshal(startRec.Body.Bytes(), &startResp); err != nil || startResp.Task == nil {
+		t.Fatalf("batch start decode: err=%v body=%s", err, startRec.Body.String())
+	}
+	startDone, err := controller.asyncJobs.WaitForTask(context.Background(), startResp.Task.ID)
+	if err != nil || startDone.Record.Status != ActivityStatusSucceeded {
+		t.Fatalf("batch start WaitForTask: err=%v record=%+v", err, startDone.Record)
+	}
+	if startEntered.Load() != 4 {
+		t.Fatalf("expected 4 concurrent starts, got %d", startEntered.Load())
+	}
+	if got := appState.maxConcurrentStoreRuntime.Load(); got != 1 {
+		t.Fatalf("StoreRuntime was entered concurrently during batch start: max=%d want=1", got)
+	}
+
+	controller.mu.Lock()
+	memRuntime := cloneAppRuntime(controller.appRuntime)
+	controller.mu.Unlock()
+	storedRuntime, _, _ := appState.LoadRuntime(context.Background())
+	for _, id := range []string{"app-1", "app-2", "app-3", "app-4"} {
+		if !memRuntime[id] {
+			t.Fatalf("after batch start controller.appRuntime[%s]=false (all=%v)", id, memRuntime)
+		}
+		if !storedRuntime[id] {
+			t.Fatalf("after batch start appState.runtime[%s]=false (all=%v)", id, storedRuntime)
+		}
+	}
+	if len(startDone.Record.Items) != 4 {
+		t.Fatalf("batch start items=%+v want 4", startDone.Record.Items)
+	}
+	for _, item := range startDone.Record.Items {
+		if item.Status != ActivityStatusSucceeded {
+			t.Fatalf("batch start item %+v want succeeded", item)
+		}
+	}
+
+	// Phase 2: Concurrent batch stop of all 4 apps where app-4 fails.
+	stopRec := httptest.NewRecorder()
+	controller.ServeHTTP(stopRec, uiJSONRequest(http.MethodPost, "/api/apps/batch", `{"action":"stop","app_ids":["app-1","app-2","app-3","app-4"]}`))
+	if stopRec.Code != http.StatusAccepted {
+		t.Fatalf("batch stop status=%d body=%s", stopRec.Code, stopRec.Body.String())
+	}
+	var stopResp appAPIResponse
+	if err := json.Unmarshal(stopRec.Body.Bytes(), &stopResp); err != nil || stopResp.Task == nil {
+		t.Fatalf("batch stop decode: err=%v body=%s", err, stopRec.Body.String())
+	}
+	stopDone, err := controller.asyncJobs.WaitForTask(context.Background(), stopResp.Task.ID)
+	if err != nil || stopDone.Record.Status != ActivityStatusFailed {
+		t.Fatalf("batch stop WaitForTask: err=%v record=%+v", err, stopDone.Record)
+	}
+	if stopEntered.Load() != 4 {
+		t.Fatalf("expected 4 concurrent stops, got %d", stopEntered.Load())
+	}
+	if got := appState.maxConcurrentStoreRuntime.Load(); got != 1 {
+		t.Fatalf("StoreRuntime was entered concurrently during batch stop: max=%d want=1", got)
+	}
+
+	controller.mu.Lock()
+	memRuntime = cloneAppRuntime(controller.appRuntime)
+	controller.mu.Unlock()
+	storedRuntime, _, _ = appState.LoadRuntime(context.Background())
+	for _, id := range []string{"app-1", "app-2", "app-3"} {
+		if memRuntime[id] {
+			t.Fatalf("after batch stop controller.appRuntime[%s]=true want=false (all=%v)", id, memRuntime)
+		}
+		if storedRuntime[id] {
+			t.Fatalf("after batch stop appState.runtime[%s]=true want=false (all=%v)", id, storedRuntime)
+		}
+	}
+	if !memRuntime["app-4"] || !storedRuntime["app-4"] {
+		t.Fatalf("after failed stop app-4 should remain running: mem=%v stored=%v", memRuntime, storedRuntime)
+	}
+
+	checkStopItems := func(label string, items []ActivityItem) {
+		t.Helper()
+		if len(items) != 4 {
+			t.Fatalf("%s len(items)=%d want=4 items=%+v", label, len(items), items)
+		}
+		byID := make(map[string]ActivityItem, len(items))
+		for _, item := range items {
+			if item.Status == ActivityStatusRunning || item.Status == ActivityStatusQueued {
+				t.Fatalf("%s retained stale non-terminal item: %+v", label, item)
+			}
+			byID[item.AppID] = item
+		}
+		for _, id := range []string{"app-1", "app-2", "app-3"} {
+			if byID[id].Status != ActivityStatusSucceeded {
+				t.Fatalf("%s item %s status=%s want=succeeded", label, id, byID[id].Status)
+			}
+		}
+		if byID["app-4"].Status != ActivityStatusFailed || strings.TrimSpace(byID["app-4"].Error) == "" {
+			t.Fatalf("%s item app-4=%+v want failed with non-empty error", label, byID["app-4"])
+		}
+	}
+	checkStopItems("WaitForTask", stopDone.Record.Items)
+
+	taskRec := httptest.NewRecorder()
+	controller.ServeHTTP(taskRec, uiRequest(http.MethodGet, "/api/tasks/"+stopResp.Task.ID, ""))
+	if taskRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/tasks status=%d body=%s", taskRec.Code, taskRec.Body.String())
+	}
+	var taskResp appAPIResponse
+	if err := json.Unmarshal(taskRec.Body.Bytes(), &taskResp); err != nil || taskResp.Task == nil {
+		t.Fatalf("GET /api/tasks decode failed: err=%v body=%s", err, taskRec.Body.String())
+	}
+	checkStopItems("GET /api/tasks/{id}", taskResp.Task.Items)
+}

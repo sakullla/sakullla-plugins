@@ -704,19 +704,27 @@ func (controller *Controller) serveAppCollection(writer http.ResponseWriter, req
 
 type deployPolicyError struct{ error }
 
-func (controller *Controller) persistDeployedApp(ctx context.Context, appID string, next []App, existing App, autoUpdate bool) error {
-	for index := range next {
-		if next[index].ID != appID {
-			continue
-		}
-		next[index].ImageLocks = cloneStringMap(existing.ImageLocks)
-		next[index].IgnoredUpdates = cloneStringSlicesMap(existing.IgnoredUpdates)
-		next[index].AutoUpdate = cloneBool(&autoUpdate)
-		if err := next[index].normalizeServicePolicies(); err != nil {
-			return deployPolicyError{err}
+func findAppByID(apps []App, appID string) (App, bool) {
+	for _, app := range apps {
+		if app.ID == appID {
+			return cloneApp(app), true
 		}
 	}
-	if err := controller.replaceApps(ctx, next); err != nil {
+	return App{}, false
+}
+
+func (controller *Controller) persistDeployedApp(ctx context.Context, appID string, next []App, existing App, autoUpdate bool) error {
+	deployed, ok := findAppByID(next, appID)
+	if !ok {
+		return ErrOperationFailed
+	}
+	deployed.ImageLocks = cloneStringMap(existing.ImageLocks)
+	deployed.IgnoredUpdates = cloneStringSlicesMap(existing.IgnoredUpdates)
+	deployed.AutoUpdate = cloneBool(&autoUpdate)
+	if err := deployed.normalizeServicePolicies(); err != nil {
+		return deployPolicyError{err}
+	}
+	if err := controller.upsertApp(ctx, deployed); err != nil {
 		return err
 	}
 	if err := controller.setAppRunning(ctx, appID, true); err != nil {
@@ -1212,8 +1220,7 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 			return
 		}
 		controller.invalidateObservation(appID)
-		next, err := DeleteManagedApp(request.Context(), controller.Apps(), appID, true, controller.uiRemove, controller.uiAuditor)
-		if err != nil {
+		if _, err := DeleteManagedApp(request.Context(), controller.Apps(), appID, true, controller.uiRemove, controller.uiAuditor); err != nil {
 			controller.allowImageObservation(appID)
 			stage := "delete"
 			if droppedRules {
@@ -1226,7 +1233,7 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 			writeAppJSON(writer, appStatus(err), response)
 			return
 		}
-		if err := controller.replaceApps(request.Context(), next); err != nil {
+		if err := controller.deleteAppFromState(request.Context(), appID); err != nil {
 			errMsg := publicAppActionError(err, "persist")
 			controller.recordSyncActivity(request.Context(), TaskKindAppDelete, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "删除应用 "+app.ID+" 失败", errMsg, startedAt)
 			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
@@ -1647,20 +1654,21 @@ func (controller *Controller) applyManualServiceUpdate(ctx context.Context, writ
 			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "update")})
 			return err
 		}
-		for index := range next {
-			if next[index].ID != app.ID {
-				continue
-			}
-			next[index].ImageLocks = cloneStringMap(updated.ImageLocks)
-			next[index].IgnoredUpdates = cloneStringSlicesMap(updated.IgnoredUpdates)
-			next[index].AutoUpdate = cloneBool(app.AutoUpdate)
-			if err := next[index].normalizeServicePolicies(); err != nil {
-				controller.allowImageObservation(app.ID)
-				writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: err.Error()})
-				return err
-			}
+		deployed, ok := findAppByID(next, app.ID)
+		if !ok {
+			controller.allowImageObservation(app.ID)
+			writeAppJSON(writer, appStatus(ErrOperationFailed), appAPIResponse{Error: publicAppActionError(ErrOperationFailed, "persist")})
+			return ErrOperationFailed
 		}
-		if err := controller.replaceApps(ctx, next); err != nil {
+		deployed.ImageLocks = cloneStringMap(updated.ImageLocks)
+		deployed.IgnoredUpdates = cloneStringSlicesMap(updated.IgnoredUpdates)
+		deployed.AutoUpdate = cloneBool(app.AutoUpdate)
+		if err := deployed.normalizeServicePolicies(); err != nil {
+			controller.allowImageObservation(app.ID)
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: err.Error()})
+			return err
+		}
+		if err := controller.upsertApp(ctx, deployed); err != nil {
 			controller.allowImageObservation(app.ID)
 			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "persist")})
 			return err
@@ -1679,23 +1687,24 @@ func (controller *Controller) applyManualServiceUpdate(ctx context.Context, writ
 		return nil
 	}
 	if policyChanged {
-		apps := cloneApps(controller.Apps())
-		for index := range apps {
-			if apps[index].ID != app.ID {
-				continue
+		current, found, err := controller.updateAppInState(ctx, app.ID, func(target *App) error {
+			target.ImageLocks = cloneStringMap(updated.ImageLocks)
+			target.IgnoredUpdates = cloneStringSlicesMap(updated.IgnoredUpdates)
+			if err := target.normalizeServicePolicies(); err != nil {
+				return deployPolicyError{err}
 			}
-			apps[index].ImageLocks = cloneStringMap(updated.ImageLocks)
-			apps[index].IgnoredUpdates = cloneStringSlicesMap(updated.IgnoredUpdates)
-			if err := apps[index].normalizeServicePolicies(); err != nil {
-				writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: err.Error()})
-				return err
+			return nil
+		})
+		if err != nil {
+			var policy deployPolicyError
+			if errors.As(err, &policy) {
+				writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: policy.Error()})
+				return policy.error
 			}
-		}
-		if err := controller.replaceApps(ctx, apps); err != nil {
 			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "persist")})
 			return err
 		}
-		if current, ok := controller.appByID(app.ID); ok {
+		if found {
 			app = current
 		}
 		if !digestRequested {
@@ -2286,14 +2295,81 @@ func (controller *Controller) lifecycleGeneration() string {
 }
 
 func (controller *Controller) replaceApps(ctx context.Context, apps []App) error {
+	controller.appStateMu.Lock()
+	defer controller.appStateMu.Unlock()
+	next := cloneApps(apps)
 	if controller.uiAppState != nil {
-		if err := controller.uiAppState.StoreApps(ctx, apps); err != nil {
+		if err := controller.uiAppState.StoreApps(ctx, next); err != nil {
 			return err
 		}
 	}
 	controller.mu.Lock()
-	defer controller.mu.Unlock()
-	controller.apps = cloneApps(apps)
+	controller.apps = next
+	controller.mu.Unlock()
+	return nil
+}
+
+func (controller *Controller) upsertApp(ctx context.Context, updated App) error {
+	controller.appStateMu.Lock()
+	defer controller.appStateMu.Unlock()
+	next, err := UpsertManaged(controller.Apps(), updated)
+	if err != nil {
+		return err
+	}
+	if controller.uiAppState != nil {
+		if err := controller.uiAppState.StoreApps(ctx, next); err != nil {
+			return err
+		}
+	}
+	controller.mu.Lock()
+	controller.apps = next
+	controller.mu.Unlock()
+	return nil
+}
+
+func (controller *Controller) updateAppInState(ctx context.Context, appID string, mutate func(*App) error) (App, bool, error) {
+	controller.appStateMu.Lock()
+	defer controller.appStateMu.Unlock()
+	next := controller.Apps()
+	foundIdx := -1
+	for index := range next {
+		if next[index].ID == appID {
+			foundIdx = index
+			break
+		}
+	}
+	if foundIdx < 0 {
+		return App{}, false, nil
+	}
+	if mutate != nil {
+		if err := mutate(&next[foundIdx]); err != nil {
+			return App{}, true, err
+		}
+	}
+	if controller.uiAppState != nil {
+		if err := controller.uiAppState.StoreApps(ctx, next); err != nil {
+			return App{}, true, err
+		}
+	}
+	updated := cloneApp(next[foundIdx])
+	controller.mu.Lock()
+	controller.apps = next
+	controller.mu.Unlock()
+	return updated, true, nil
+}
+
+func (controller *Controller) deleteAppFromState(ctx context.Context, appID string) error {
+	controller.appStateMu.Lock()
+	defer controller.appStateMu.Unlock()
+	next := RemoveManaged(controller.Apps(), appID)
+	if controller.uiAppState != nil {
+		if err := controller.uiAppState.StoreApps(ctx, next); err != nil {
+			return err
+		}
+	}
+	controller.mu.Lock()
+	controller.apps = next
+	controller.mu.Unlock()
 	return nil
 }
 
@@ -2323,6 +2399,8 @@ func (controller *Controller) pinComposeSaveObservation(appID string) {
 }
 
 func (controller *Controller) setAppRunning(ctx context.Context, appID string, running bool) error {
+	controller.appStateMu.Lock()
+	defer controller.appStateMu.Unlock()
 	controller.mu.Lock()
 	if controller.appRuntime == nil {
 		controller.appRuntime = map[string]bool{}
@@ -2347,6 +2425,8 @@ func (controller *Controller) setAppRunning(ctx context.Context, appID string, r
 }
 
 func (controller *Controller) clearAppRuntime(ctx context.Context, appID string) error {
+	controller.appStateMu.Lock()
+	defer controller.appStateMu.Unlock()
 	controller.mu.Lock()
 	next := cloneAppRuntime(controller.appRuntime)
 	delete(next, appID)
@@ -2899,23 +2979,11 @@ func (controller *Controller) persistCatalogCompose(ctx context.Context, appID, 
 	if strings.TrimSpace(appID) == "" || strings.TrimSpace(compose) == "" {
 		return nil
 	}
-	apps := cloneApps(controller.Apps())
-	found := false
-	for index := range apps {
-		if apps[index].ID != appID {
-			continue
-		}
-		apps[index].Compose = compose
-		if err := apps[index].bindCompose(); err != nil {
-			return err
-		}
-		found = true
-		break
-	}
-	if !found {
-		return nil
-	}
-	return controller.replaceApps(ctx, apps)
+	_, _, err := controller.updateAppInState(ctx, appID, func(target *App) error {
+		target.Compose = compose
+		return target.bindCompose()
+	})
+	return err
 }
 
 type imageTagFlight struct {
@@ -4369,11 +4437,7 @@ func (controller *Controller) syncRestoredAppInMemory(ctx context.Context, resto
 	if restored.Image == "" && strings.TrimSpace(restored.Compose) != "" {
 		_ = restored.bindCompose()
 	}
-	if next, err := UpsertManaged(controller.Apps(), restored); err == nil {
-		controller.mu.Lock()
-		controller.apps = cloneApps(next)
-		controller.mu.Unlock()
-	}
+	_ = controller.upsertApp(ctx, restored)
 	_ = controller.setAppRunning(ctx, restored.ID, true)
 	controller.invalidateObservation(restored.ID)
 	controller.allowImageObservation(restored.ID)
@@ -5882,7 +5946,9 @@ func (controller *Controller) serveAppBatch(writer http.ResponseWriter, request 
 		}
 		finalSucceeded := succeededCount
 		finalFailed := failedCount
+		finalSnap := snapshotItemsLocked()
 		mu.Unlock()
+		rep.SetItems(finalSnap)
 		if finalFailed > 0 {
 			return fmt.Errorf("批量%s完成：%d/%d 成功，%d 失败", actionLabel, finalSucceeded, len(targets), finalFailed)
 		}
@@ -5930,17 +5996,23 @@ func (controller *Controller) executeBatchAppAction(ctx context.Context, app App
 		if err := StartManaged(ctx, app, controller.uiStart, controller.uiAuditor); err != nil {
 			return errors.New(publicAppActionError(err, "start"))
 		}
-		_ = controller.setAppRunning(ctx, app.ID, true)
+		if err := controller.setAppRunning(ctx, app.ID, true); err != nil {
+			return errors.New(publicAppActionError(err, "persist"))
+		}
 	case "stop":
 		if err := StopManaged(ctx, app, controller.uiStop, controller.uiAuditor); err != nil {
 			return errors.New(publicAppActionError(err, "stop"))
 		}
-		_ = controller.setAppRunning(ctx, app.ID, false)
+		if err := controller.setAppRunning(ctx, app.ID, false); err != nil {
+			return errors.New(publicAppActionError(err, "persist"))
+		}
 	case "restart":
 		if err := RestartManaged(ctx, app, controller.uiRestart, controller.uiAuditor); err != nil {
 			return errors.New(publicAppActionError(err, "restart"))
 		}
-		_ = controller.setAppRunning(ctx, app.ID, true)
+		if err := controller.setAppRunning(ctx, app.ID, true); err != nil {
+			return errors.New(publicAppActionError(err, "persist"))
+		}
 	}
 	controller.publishHTTPBackendOffers(ctx)
 	return nil

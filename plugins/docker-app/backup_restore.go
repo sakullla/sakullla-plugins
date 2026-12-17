@@ -390,7 +390,11 @@ func (runtime *hostCapabilityRuntime) adoptRestoredApp(ctx context.Context, apps
 	if err := runtime.Start(ctx, restored); err != nil {
 		return App{}, fmt.Errorf("backup restore failed: %s: %w", backupRestoreStageStart, err)
 	}
-	next, err := UpsertManaged(apps, restored)
+	latestApps := apps
+	if loaded, found, loadErr := runtime.LoadApps(ctx); loadErr == nil && found {
+		latestApps = loaded
+	}
+	next, err := UpsertManaged(latestApps, restored)
 	if err != nil {
 		return App{}, backupRestoreFailure(backupRestoreStageAdopt, err)
 	}

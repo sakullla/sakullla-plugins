@@ -145,6 +145,7 @@ type Controller struct {
 	commandRunner             CommandRunner
 	callImages                ImageUpdateObserver
 	uiAppState                AppStateStore
+	appStateMu                sync.Mutex // serializes persisted apps/runtime read-modify-write transitions; acquire before mu.
 	backupSecrets             ScopedSecretSource
 	uiBackup                  BackupRuntime
 	backupSettings            BackupSettings
