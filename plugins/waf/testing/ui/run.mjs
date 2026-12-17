@@ -349,6 +349,7 @@ let eventError = false;
 let stateDelay = 0;
 let stateStatus = 0;
 let stateNetwork = false;
+let eventsApi404 = false;
 const calls = [];
 let lastOverlayRequest = null;
 
@@ -469,6 +470,7 @@ const server = createServer(async (req, res) => {
     }
 
     if (url.pathname === "/api/events" && req.method === "GET") {
+      if (eventsApi404) return json({ error: "not found" }, 404);
       const q = (url.searchParams.get("q") || "").toLowerCase();
       const cat = url.searchParams.get("category") || "";
       const ruleId = (url.searchParams.get("rule_id") || "").toLowerCase();
@@ -484,13 +486,18 @@ const server = createServer(async (req, res) => {
           (!pathF || (e.path || "").toLowerCase().includes(pathF)) &&
           (!q || JSON.stringify(e).toLowerCase().includes(q)),
       );
+      const pageItems = filtered.slice(0, 20);
+      const pageSummary = { deny: 0, observe: 0, skip: 0 };
+      pageItems.forEach((e) => {
+        pageSummary[modeOf(e)] += 1;
+      });
       return json({
         ready: true,
         events_available: true,
-        events: filtered.slice(0, 20),
+        events: pageItems,
         next_cursor: filtered.length > 20 ? "cursor-page-2" : "",
         total: filtered.length,
-        summary: { deny: 16, observe: 12, skip: 3 },
+        summary: pageSummary,
       });
     }
 
@@ -883,6 +890,14 @@ try {
     "refresh must re-query /api/events with preserved filters",
   );
   assert.equal(await page.evaluate("document.querySelectorAll('#event-list tr').length"), 1);
+  // Overview KPI cards & skip attention item MUST preserve global /api/state counts, not filtered /api/events summary!
+  assert.equal(await page.evaluate("document.querySelector('#stat-deny').textContent"), "16");
+  assert.equal(await page.evaluate("document.querySelector('#stat-observe').textContent"), "12");
+  assert.equal(await page.evaluate("document.querySelector('#stat-skip').textContent"), "3");
+  assert.ok(
+    await page.evaluate("document.querySelector('#attention-list').textContent.includes('存在未完成的请求检查')"),
+    "overview skip attention item must remain visible after filtered /api/events refresh",
+  );
   await page.click("#event-filter-reset");
   await eventually(() => page.evaluate("document.querySelectorAll('#event-list tr').length >= 2"), "event filters reset");
 
@@ -940,6 +955,11 @@ try {
     "managed enabled=false filter queried",
   );
   await eventually(() => page.evaluate("document.querySelectorAll('#managed-list .waf-managed-row').length === 1"), "only 1 disabled managed rule shown");
+  assert.equal(
+    await page.evaluate("document.querySelector('#managed-list details.managed-group')?.open === true"),
+    true,
+    "filtering solely by #managed-enabled must auto-expand matching category group",
+  );
   await fill("#managed-enabled", "");
 
   await page.click("#custom-tab");
@@ -1090,6 +1110,42 @@ try {
   assert.ok(await page.evaluate("document.documentElement.scrollWidth<=innerWidth"), "mobile events view must not overflow horizontally");
   const enFirstRow = await page.evaluate("document.querySelector('#event-list tr').textContent");
   assert.equal(/[\u4e00-\u9fff]/.test(enFirstRow), false, "en-US event row must not contain CJK: " + enFirstRow);
+
+  // 9. /api/events HTTP 404 fallback must degrade cleanly once to /api/state without looping or stuck refresh
+  eventsApi404 = true;
+  const callsBefore404 = calls.length;
+  await page.click("#refresh-state");
+  await loaded();
+  await delay(150);
+  const callsAfter404 = calls.slice(callsBefore404);
+  assert.equal(
+    callsAfter404.filter((c) => c.path === "/api/events").length,
+    1,
+    "/api/events 404 must be requested once without infinite recursion",
+  );
+  assert.ok(
+    callsAfter404.some((c) => c.path === "/api/state" && c.query.include_events !== "false"),
+    "/api/events 404 must fall back to /api/state",
+  );
+  await page.waitVisible("#event-list tr");
+  assert.equal(await page.evaluate("document.querySelector('#refresh-state').disabled"), false, "#refresh-state must not stay disabled after 404 fallback");
+
+  const callsBeforeFallbackFilter = calls.length;
+  await fill("#event-mode", "deny");
+  await eventually(
+    () =>
+      calls
+        .slice(callsBeforeFallbackFilter)
+        .some((c) => c.path === "/api/state" && c.query.event_mode === "deny"),
+    "subsequent event filter uses /api/state after 404 fallback",
+  );
+  assert.equal(
+    calls.slice(callsBeforeFallbackFilter).filter((c) => c.path === "/api/events").length,
+    0,
+    "subsequent event filters must not retry unsupported /api/events",
+  );
+  eventsApi404 = false;
+  console.log("PASS /api/events 404 single-shot fallback without recursion");
 
   assert.deepEqual(page.errors, []);
   console.log("PASS all WAF v0.3.0 UI E2E checks with zero page errors");

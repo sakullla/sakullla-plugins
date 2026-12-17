@@ -1625,6 +1625,7 @@ let latestEvents = null;
 let eventFailure = null;
 let detailEvent = null;
 let latestSimResult = null;
+let serverEventsUnsupported = false;
 let editingCustomRuleID = "";
 let editingExclusionID = "";
 let editingRateRuleID = "";
@@ -1659,7 +1660,8 @@ const switchTab = (tab, { skipFetch = false } = {}) => {
     view.hidden = name !== tab;
   });
   if (tab === "events" && selectedAgentID && !skipFetch) {
-    void fetchServerEvents();
+    if (!serverEventsUnsupported) void fetchServerEvents();
+    else void refreshWorkspace("events", { skipServerEvents: true });
   } else if (tab === "rules" && selectedAgentID) {
     void loadActiveRuleSubtab();
   } else if (tab === "ratelimit" && selectedAgentID) {
@@ -1782,6 +1784,10 @@ const renderEventCursorPagination = () => {
 
 const fetchServerEvents = async () => {
   if (!selectedAgentID) return;
+  if (serverEventsUnsupported) {
+    await refreshWorkspace("events", { skipServerEvents: true });
+    return;
+  }
   const st = listState.event;
   const params = new URLSearchParams({
     agent_id: selectedAgentID,
@@ -1813,10 +1819,11 @@ const fetchServerEvents = async () => {
     };
     renderEvents();
   } catch (error) {
-    // Graceful fallback if mock doesn't implement /api/events
+    // Graceful fallback if mock/older backend doesn't implement /api/events
     if (error && error.status === 404) {
+      serverEventsUnsupported = true;
       st.useServerEvents = false;
-      await refreshWorkspace("events");
+      await refreshWorkspace("events", { skipServerEvents: true });
       return;
     }
     eventFailure = error.message || "宿主事件记录暂时不可用。";
@@ -1844,7 +1851,7 @@ const showEvents = (filters = {}) => {
     cursorStack: [""],
     cursorIndex: 0,
     nextCursor: "",
-    useServerEvents: true,
+    useServerEvents: !serverEventsUnsupported,
   };
   if ($("#event-query")) $("#event-query").value = listState.event.query;
   if ($("#event-path")) $("#event-path").value = listState.event.path;
@@ -1854,7 +1861,8 @@ const showEvents = (filters = {}) => {
   if ($("#event-since")) $("#event-since").value = listState.event.since;
   if ($("#event-mode")) $("#event-mode").value = listState.event.mode;
   switchTab("events", { skipFetch: true });
-  void fetchServerEvents();
+  if (!serverEventsUnsupported) void fetchServerEvents();
+  else void refreshWorkspace("events", { skipServerEvents: true });
 };
 
 document.querySelectorAll("[data-event-mode]").forEach((button) =>
@@ -2378,7 +2386,11 @@ const renderManagedCatalog = () => {
   });
 
   const filteredMode = Boolean(
-    listState.managed.q || listState.managed.category || listState.managed.profile || listState.managed.target,
+    listState.managed.q ||
+      listState.managed.category ||
+      listState.managed.profile ||
+      listState.managed.target ||
+      listState.managed.enabled,
   );
 
   byCat.forEach((rules, catKey) => {
@@ -4930,10 +4942,11 @@ const renderOverview = () => {
   renderTopAggregations();
 
   const available = !eventFailure && latestState?.events_available === true;
+  const overviewSummary = latestState?.event_summary || latestEvents?.summary || {};
   ["deny", "observe", "skip"].forEach((mode) => {
     const node = $("#stat-" + mode);
     if (node) {
-      node.textContent = available ? (latestEvents?.summary?.[mode] ?? 0) : "—";
+      node.textContent = available ? (overviewSummary[mode] ?? 0) : "—";
     }
   });
   const status = $("#event-source-status");
@@ -4972,7 +4985,7 @@ const renderOverview = () => {
       tab: "events",
       label: "查看事件",
     });
-  if (latestEvents?.summary?.skip)
+  if (overviewSummary.skip)
     attention.push({
       title: "存在未完成的请求检查",
       copy: "请求体截断或来源无法验证，都需要进一步排查。",
@@ -5068,7 +5081,7 @@ const renderOverview = () => {
 // Workspace State Fetch & Event Listeners
 // ============================================================================
 
-const renderWorkspace = async (requestedScope = "all") => {
+const renderWorkspace = async (requestedScope = "all", opts = {}) => {
   const sequence = ++requestSequence;
   if (activeStateController) {
     activeStateController.abort();
@@ -5148,6 +5161,10 @@ const renderWorkspace = async (requestedScope = "all") => {
       merged.entries_page = payload.entries_page;
       merged.coverage = payload.coverage || {};
     }
+    const useServerEvents =
+      !serverEventsUnsupported &&
+      !opts.skipServerEvents &&
+      (activeTab === "events" || listState.event.useServerEvents || hasActiveEventFilters());
     if (includeEvents) {
       merged.events_available = payload.events_available;
       merged.events = payload.events || [];
@@ -5155,9 +5172,7 @@ const renderWorkspace = async (requestedScope = "all") => {
       merged.recent_events = payload.recent_events || [];
       merged.event_summary = payload.event_summary || {};
       merged.event_aggregations = payload.event_aggregations || previous.event_aggregations || {};
-      const preserveServerEvents =
-        listState.event.useServerEvents || activeTab === "events" || hasActiveEventFilters();
-      if (preserveServerEvents && latestEvents) {
+      if (useServerEvents && latestEvents) {
         latestEvents = {
           ...latestEvents,
           recent: payload.recent_events || [],
@@ -5186,7 +5201,7 @@ const renderWorkspace = async (requestedScope = "all") => {
       renderPagination("entry", latestState.entries_page);
     }
     if (includeEvents) {
-      if (activeTab === "events" || listState.event.useServerEvents || hasActiveEventFilters()) {
+      if (useServerEvents) {
         await fetchServerEvents();
       } else {
         renderEvents();
@@ -5210,7 +5225,7 @@ const renderWorkspace = async (requestedScope = "all") => {
 
 let refreshInFlight = 0;
 
-const refreshWorkspace = async (scope = "all") => {
+const refreshWorkspace = async (scope = "all", opts = {}) => {
   const refreshButton = $("#refresh-state");
   refreshInFlight += 1;
   if (refreshButton) {
@@ -5219,7 +5234,7 @@ const refreshWorkspace = async (scope = "all") => {
     refreshButton.textContent = "正在刷新…";
   }
   try {
-    await renderWorkspace(scope);
+    await renderWorkspace(scope, opts);
   } catch (error) {
     if (error && error.name === "AbortError") return;
     console.error("[waf] refresh failed", error);
@@ -5263,7 +5278,8 @@ const applySearch = (kind) => {
     listState.event.source = ($("#event-source")?.value || "").trim();
     listState.event.since = $("#event-since")?.value || "";
     listState.event.mode = $("#event-mode")?.value || "";
-    void fetchServerEvents();
+    if (!serverEventsUnsupported) void fetchServerEvents();
+    else void refreshWorkspace("events", { skipServerEvents: true });
     return;
   }
   if (kind === "managed") {
@@ -5375,6 +5391,7 @@ agentPicker.onChange = async (value) => {
   latestState = null;
   latestEvents = null;
   latestSimResult = null;
+  serverEventsUnsupported = false;
   eventFailure = null;
   bansData = null;
   listState.entry = { page: 1, query: "", mode: "" };
