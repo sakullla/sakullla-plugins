@@ -1455,7 +1455,9 @@ const eventRow = (event) => {
 
   const ruleCell = document.createElement("td");
   const rule = document.createElement("span");
-  rule.textContent = event.rule_id || "检查异常";
+  rule.textContent =
+    event.rule_id ||
+    (eventMode(event) === "skip" ? "检查未完成" : "检查异常");
   const reason = document.createElement("small");
   reason.textContent = reasonLabel(event.reason);
   ruleCell.append(rule, reason);
