@@ -456,7 +456,11 @@ impl RateLimitEngine {
             evaluation.reason,
             DecisionReason::RuleMatched | DecisionReason::BodyTruncatedDenied
         );
-        let add_score = u32::from(evaluation.score());
+        let add_score = if req.effective_mode == WafMode::Deny {
+            u32::from(evaluation.deny_score())
+        } else {
+            u32::from(evaluation.score())
+        };
         if !is_violation && add_score == 0 {
             return AdaptiveBanOutcome::Skipped;
         }

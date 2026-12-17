@@ -1322,11 +1322,10 @@ mod wasm {
 
     fn success_response(cursor: usize, action: PolicyAction, payload: &[u8]) -> u64 {
         let start = cursor.min(INIT_ARENA_BYTES);
-        // SAFETY: evaluation is complete and `input` is no longer borrowed; the
-        // output slice `[start..start + OUTPUT_BYTES]` never overlaps `[0..start]`.
-        let arena = unsafe { &mut *ARENA.0.get() };
-        let Some(output) = arena.get_mut(start..start + OUTPUT_BYTES) else {
-            return 0;
+        // SAFETY: `ARENA` has length `INIT_ARENA_BYTES + OUTPUT_BYTES` and `start <= INIT_ARENA_BYTES`,
+        // so `[start..start + OUTPUT_BYTES]` is strictly in-bounds and disjoint from `[0..start]`.
+        let output = unsafe {
+            slice::from_raw_parts_mut(ARENA.0.get().cast::<u8>().add(start), OUTPUT_BYTES)
         };
         match encode_evaluate_success(output, action, payload) {
             Ok(encoded) => pack_policy_buffer(encoded.as_ptr() as u32, encoded.len() as u32),
@@ -1336,10 +1335,10 @@ mod wasm {
 
     fn error_response(cursor: usize, code: RuntimeErrorCode, message: &str) -> u64 {
         let start = cursor.min(INIT_ARENA_BYTES);
-        // SAFETY: evaluation is complete; output range does not overlap input.
-        let arena = unsafe { &mut *ARENA.0.get() };
-        let Some(output) = arena.get_mut(start..start + OUTPUT_BYTES) else {
-            return 0;
+        // SAFETY: `ARENA` has length `INIT_ARENA_BYTES + OUTPUT_BYTES` and `start <= INIT_ARENA_BYTES`,
+        // so `[start..start + OUTPUT_BYTES]` is strictly in-bounds and disjoint from `[0..start]`.
+        let output = unsafe {
+            slice::from_raw_parts_mut(ARENA.0.get().cast::<u8>().add(start), OUTPUT_BYTES)
         };
         match encode_evaluate_error(output, code, message, false) {
             Ok(encoded) => pack_policy_buffer(encoded.as_ptr() as u32, encoded.len() as u32),

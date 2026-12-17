@@ -1471,6 +1471,7 @@ pub struct Evaluation {
     category: Category,
     target_name: &'static str,
     score: u16,
+    deny_score: u16,
     rule_id: FixedBytes<48>,
     rule_ids: FixedBytes<256>,
     matched_sample: FixedBytes<160>,
@@ -1504,6 +1505,10 @@ impl Evaluation {
 
     pub const fn score(&self) -> u16 {
         self.score
+    }
+
+    pub const fn deny_score(&self) -> u16 {
+        self.deny_score
     }
 
     pub fn matched_sample(&self) -> &[u8] {
@@ -1554,11 +1559,11 @@ impl Evaluation {
     #[inline]
     #[allow(dead_code)]
     pub(crate) const fn clean_lazy() -> Self {
-        Self::clean_with_mode(WafMode::Observe, 0)
+        Self::clean_with_mode(WafMode::Observe, 0, 0)
     }
 
     #[inline]
-    const fn clean_with_mode(mode: WafMode, score: u16) -> Self {
+    const fn clean_with_mode(mode: WafMode, score: u16, deny_score: u16) -> Self {
         Self {
             action: PolicyAction::Allow,
             status_code: 0,
@@ -1568,6 +1573,7 @@ impl Evaluation {
             category: Category::None,
             target_name: "",
             score,
+            deny_score,
             rule_id: FixedBytes::EMPTY,
             rule_ids: FixedBytes::EMPTY,
             matched_sample: FixedBytes::EMPTY,
@@ -1586,6 +1592,7 @@ impl Evaluation {
             category: Category::None,
             target_name: "",
             score: 0,
+            deny_score: 0,
             rule_id: FixedBytes::EMPTY,
             rule_ids: FixedBytes::EMPTY,
             matched_sample: FixedBytes::EMPTY,
@@ -1604,6 +1611,7 @@ impl Evaluation {
             category: Category::None,
             target_name: "",
             score: 0,
+            deny_score: 0,
             rule_id: FixedBytes::EMPTY,
             rule_ids: FixedBytes::EMPTY,
             matched_sample: FixedBytes::EMPTY,
@@ -1749,6 +1757,7 @@ struct PreparedViews<'a> {
 
 struct MatchAccumulator {
     total_score: u16,
+    deny_score: u16,
     hit_count: usize,
     any_deny_eligible: bool,
     primary_score: u16,
@@ -1767,6 +1776,7 @@ impl MatchAccumulator {
     const fn new() -> Self {
         Self {
             total_score: 0,
+            deny_score: 0,
             hit_count: 0,
             any_deny_eligible: false,
             primary_score: 0,
@@ -1794,6 +1804,7 @@ impl MatchAccumulator {
         self.total_score = self.total_score.saturating_add(score);
         if deny_eligible {
             self.any_deny_eligible = true;
+            self.deny_score = self.deny_score.saturating_add(score);
         }
         if self.hit_count < MAX_MATCHED_RULE_IDS {
             self.rule_ids.push_csv(rule_id);
@@ -2264,7 +2275,7 @@ impl<'a> WafEngine<'a> {
         ) {
             return Evaluation::visible_skip_lazy(policy.mode, DecisionReason::BodyWindowSkipped);
         }
-        Evaluation::clean_with_mode(policy.mode, acc.total_score)
+        Evaluation::clean_with_mode(policy.mode, acc.total_score, acc.deny_score)
     }
 
     /// Legacy v0.2.4 two-pass body evaluation (used by existing `lib.rs`).
@@ -2323,9 +2334,9 @@ impl<'a> WafEngine<'a> {
             }
         }
         if !matches!(body, BodyWindow::Complete(_)) {
-            return handle_truncated_body(&policy, acc.total_score);
+            return handle_truncated_body(&policy, acc.total_score, acc.deny_score);
         }
-        Evaluation::clean_with_mode(policy.mode, acc.total_score)
+        Evaluation::clean_with_mode(policy.mode, acc.total_score, acc.deny_score)
     }
 
     pub fn requires_body_for_request(
@@ -2489,7 +2500,11 @@ impl<'a> WafEngine<'a> {
                     RuleAction::AllowSkip => {
                         let skip_rid = arena.strings.get(rule.skip_rule_id);
                         if rule.skip_group_mask == 0 && skip_rid.is_empty() {
-                            return Some(Evaluation::clean_with_mode(policy.mode, acc.total_score));
+                            return Some(Evaluation::clean_with_mode(
+                                policy.mode,
+                                acc.total_score,
+                                0,
+                            ));
                         }
                         skips.add(rule.skip_group_mask, skip_rid);
                     }
@@ -3007,9 +3022,9 @@ impl<'a> WafEngine<'a> {
                 policy,
             )
         {
-            return handle_truncated_body(policy, acc.total_score);
+            return handle_truncated_body(policy, acc.total_score, acc.deny_score);
         }
-        Evaluation::clean_with_mode(policy.mode, acc.total_score)
+        Evaluation::clean_with_mode(policy.mode, acc.total_score, acc.deny_score)
     }
 }
 
@@ -3028,6 +3043,7 @@ fn build_matched_evaluation(policy: &EffectivePolicy<'_>, acc: &MatchAccumulator
         category: acc.primary_category,
         target_name: acc.primary_target,
         score: acc.total_score,
+        deny_score: acc.deny_score,
         rule_id: acc.primary_rule_id,
         rule_ids: acc.rule_ids,
         matched_sample: acc.primary_sample,
@@ -3052,6 +3068,7 @@ fn build_custom_observe_evaluation(
         category: Category::Custom,
         target_name: acc.custom_observe_target,
         score: acc.total_score,
+        deny_score: acc.deny_score,
         rule_id: acc.custom_observe_id,
         rule_ids: acc.rule_ids,
         matched_sample: acc.custom_observe_sample,
@@ -3059,14 +3076,17 @@ fn build_custom_observe_evaluation(
     }
 }
 
-fn handle_truncated_body(policy: &EffectivePolicy<'_>, score: u16) -> Evaluation {
+fn handle_truncated_body(policy: &EffectivePolicy<'_>, score: u16, deny_score: u16) -> Evaluation {
     match policy.truncated_action {
-        TruncatedBodyAction::AllowSilent => Evaluation::clean_with_mode(policy.mode, score),
+        TruncatedBodyAction::AllowSilent => {
+            Evaluation::clean_with_mode(policy.mode, score, deny_score)
+        }
         TruncatedBodyAction::ObserveSkip => {
             let mut ev =
                 Evaluation::visible_skip_lazy(policy.mode, DecisionReason::BodyWindowSkipped);
             ev.target_name = "body";
             ev.score = score;
+            ev.deny_score = deny_score;
             ev
         }
         TruncatedBodyAction::Deny => {
@@ -3086,6 +3106,7 @@ fn handle_truncated_body(policy: &EffectivePolicy<'_>, score: u16) -> Evaluation
                 category: Category::ProtocolAnomaly,
                 target_name: "body",
                 score,
+                deny_score,
                 rule_id: FixedBytes::from_truncated(b"waf-body-truncated"),
                 rule_ids: ids,
                 matched_sample: FixedBytes::EMPTY,

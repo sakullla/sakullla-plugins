@@ -1193,3 +1193,124 @@ fn event_json_escaping_preserves_ascii_after_invalid_utf8_prefix() {
         "unexpected escaped sample in {text}"
     );
 }
+
+#[test]
+fn subthreshold_observe_group_override_never_contributes_to_deny_adaptive_ban() {
+    let cfg = decode_config(
+        br#"{
+            "mode":"deny",
+            "anomaly_threshold":8,
+            "rule_group_overrides":{"sensitive_file":"observe"},
+            "adaptive_ban":{
+                "enabled":true,
+                "window_sec":60,
+                "score_threshold":6,
+                "ban_durations_sec":[60]
+            }
+        }"#,
+    )
+    .unwrap();
+    let waf = WafEngine::new(&cfg);
+    let mut scratch = EvalScratch::new_zeroed();
+    let mut host = new_host_client(400_000_000_000);
+    let mut limiter = RateLimitEngine::NEW;
+    let ip_obs_only = b"198.51.100.120";
+
+    // 1. Repeated sub-threshold hits against observe-overridden `sensitive_file` group
+    // (`managed-sensitive-actuator`, score=3 < threshold=8 -> Allow, deny_score=0)
+    // must NEVER write `waf:vio:` or `waf:ban:`.
+    for _ in 0..5 {
+        let req_ctx = RequestContext {
+            method: b"GET",
+            path: b"/actuator/env",
+            query: b"",
+            headers: b"",
+            host: b"",
+            entry_id: b"site-1",
+            trusted_source: TrustedSource {
+                authenticated: true,
+                address: ip_obs_only,
+            },
+            body: BodyWindow::Complete(b""),
+        };
+        let eval = waf.evaluate_request(&req_ctx, None, &mut scratch);
+        assert_eq!(eval.action, PolicyAction::Allow);
+        assert_eq!(eval.score(), 3);
+        assert_eq!(eval.deny_score(), 0);
+
+        let outcome = limiter.record_post_detection_violation(
+            &cfg,
+            &rate_req(
+                b"GET",
+                b"/actuator/env",
+                b"site-1",
+                ip_obs_only,
+                WafMode::Deny,
+            ),
+            &eval,
+            None,
+            &mut host,
+        );
+        assert_eq!(outcome, AdaptiveBanOutcome::Skipped);
+    }
+    assert_eq!(
+        host.transport().total_calls(),
+        0,
+        "sub-threshold observe-overridden hits must cause zero state calls"
+    );
+    assert!(host.transport_mut().ban_keys().is_empty());
+
+    // 2. Mixed request hitting BOTH observe-overridden `sensitive_file` (score=3, deny_score=0)
+    // AND deny-eligible `sqli` (`managed-sqli-select-from`, score=3, deny_score=3):
+    // Total score is 6 (< anomaly_threshold 8 -> Allow), but ONLY deny_score=3 contributes!
+    let ip_mixed = b"198.51.100.121";
+    let mixed_ctx = RequestContext {
+        method: b"GET",
+        path: b"/actuator/env",
+        query: b"q=select id from users",
+        headers: b"",
+        host: b"",
+        entry_id: b"site-1",
+        trusted_source: TrustedSource {
+            authenticated: true,
+            address: ip_mixed,
+        },
+        body: BodyWindow::Complete(b""),
+    };
+    let eval1 = waf.evaluate_request(&mixed_ctx, None, &mut scratch);
+    assert_eq!(eval1.action, PolicyAction::Allow);
+    assert_eq!(eval1.score(), 6);
+    assert_eq!(eval1.deny_score(), 3);
+
+    // 1st mixed request accumulates only deny_score=3 (< score_threshold=6 -> Recorded, NOT banned!)
+    let out1 = limiter.record_post_detection_violation(
+        &cfg,
+        &rate_req(b"GET", b"/actuator/env", b"site-1", ip_mixed, WafMode::Deny),
+        &eval1,
+        None,
+        &mut host,
+    );
+    assert_eq!(out1, AdaptiveBanOutcome::Recorded);
+    assert!(host.transport_mut().ban_keys().is_empty());
+
+    // 2nd mixed request adds another deny_score=3 -> cumulative deny_score=6 >= 6 -> Banned!
+    let out2 = limiter.record_post_detection_violation(
+        &cfg,
+        &rate_req(b"GET", b"/actuator/env", b"site-1", ip_mixed, WafMode::Deny),
+        &eval1,
+        None,
+        &mut host,
+    );
+    assert_eq!(
+        out2,
+        AdaptiveBanOutcome::Banned {
+            tier: 1,
+            ban_sec: 60,
+            total_score: 6,
+        }
+    );
+    assert_eq!(
+        host.transport_mut().ban_keys(),
+        vec!["waf:ban:global:198.51.100.121".to_string()]
+    );
+}
