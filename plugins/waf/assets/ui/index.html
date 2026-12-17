@@ -670,6 +670,14 @@
                     <option value="method">HTTP 方法</option>
                   </select>
                 </div>
+                <div class="ui-field waf-toolbar__filter">
+                  <label class="ui-sr-only" for="managed-enabled">状态筛选</label>
+                  <select class="ui-select" id="managed-enabled">
+                    <option value="">全部状态</option>
+                    <option value="true">已启用</option>
+                    <option value="false">已停用</option>
+                  </select>
+                </div>
                 <button class="ui-btn ui-btn--secondary" type="submit">筛选</button>
               </form>
               <div id="managed-list" class="waf-managed-list"></div>
@@ -1168,9 +1176,13 @@
               <input class="ui-input" id="custom-score" name="score" type="number" min="0" max="100" value="0" />
             </div>
             <div class="ui-field waf-form-grid__full" id="custom-skip-field" hidden>
-              <label class="ui-label" for="custom-skip-rule-id">跳过指定规则 ID（留空则跳过全部后续检查）</label>
-              <input class="ui-input" id="custom-skip-rule-id" name="skip_rule_id" maxlength="48" placeholder="例如 managed-xss-script（留空跳过全部）" />
+              <label class="ui-label" for="custom-skip-rule-id">跳过指定规则 ID（留空则按规则组或跳过全部）</label>
+              <input class="ui-input" id="custom-skip-rule-id" name="skip_rule_id" maxlength="48" placeholder="例如 managed-xss-script（可留空）" />
             </div>
+            <fieldset class="waf-fieldset waf-form-grid__full" id="custom-skip-groups-field" hidden>
+              <legend class="ui-label">跳过指定规则组（均留空时跳过全部后续检查）</legend>
+              <div id="custom-skip-groups" class="waf-checkbox-grid"></div>
+            </fieldset>
             <div class="ui-field waf-form-grid__full">
               <label class="ui-label" for="custom-description">备注说明（可选）</label>
               <input class="ui-input" id="custom-description" name="description" maxlength="256" placeholder="记录规则用途或关联工单" />

@@ -297,6 +297,12 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "优先级（数值越小越先执行）": "Priority (lower runs first)",
       "异常分值（1–100，可选）": "Anomaly Score (1–100, optional)",
       "跳过指定规则 ID（留空则跳过全部后续检查）": "Skip Specific Rule ID (blank skips all remaining checks)",
+      "跳过指定规则 ID（留空则按规则组或跳过全部）": "Skip Specific Rule ID (blank uses skip groups or skips all)",
+      "例如 managed-xss-script（可留空）": "e.g. managed-xss-script (optional)",
+      "跳过指定规则组（均留空时跳过全部后续检查）": "Skip Specific Rule Groups (leave both blank to skip all remaining checks)",
+      "原始视图": "Raw View",
+      "前缀匹配": "Prefix",
+      "精确匹配": "Exact",
       "例如 managed-xss-script（留空跳过全部）": "e.g. managed-xss-script (blank skips all)",
       "备注说明（可选）": "Description (optional)",
       "记录规则用途或关联工单": "Describe purpose or ticket reference",
@@ -1412,6 +1418,8 @@ const targetLabel = (target) =>
     host: "主机名",
     uri: "完整 URI",
     ip: "客户端 IP",
+    cookie: "Cookie",
+    user_agent: "User-Agent",
   })[target] || target;
 
 const categoryLabel = (cat) => {
@@ -1593,7 +1601,7 @@ const listState = {
     nextCursor: "",
     useServerEvents: false,
   },
-  managed: { page: 1, pageSize: 25, q: "", category: "", profile: "", target: "" },
+  managed: { page: 1, pageSize: 25, q: "", category: "", profile: "", target: "", enabled: "" },
   custom: { page: 1, pageSize: 20, q: "", action: "", enabled: "" },
   exclusion: { page: 1, pageSize: 20, q: "", rule_group: "" },
 };
@@ -1616,15 +1624,30 @@ let latestState = null;
 let latestEvents = null;
 let eventFailure = null;
 let detailEvent = null;
+let latestSimResult = null;
 let editingCustomRuleID = "";
 let editingExclusionID = "";
 let editingRateRuleID = "";
 let editingOverlayEntry = null;
 let importKind = "rules";
 
+const hasActiveEventFilters = () => {
+  const st = listState.event;
+  return Boolean(
+    st.query ||
+      st.path ||
+      st.category ||
+      st.rule_id ||
+      st.source ||
+      st.since ||
+      st.mode ||
+      st.cursorIndex > 0,
+  );
+};
+
 const ALL_TABS = ["overview", "events", "rules", "scope", "ratelimit", "simulator"];
 
-const switchTab = (tab) => {
+const switchTab = (tab, { skipFetch = false } = {}) => {
   if (!ALL_TABS.includes(tab)) return;
   activeTab = tab;
   ALL_TABS.forEach((name) => {
@@ -1635,7 +1658,9 @@ const switchTab = (tab) => {
     trigger.tabIndex = name === tab ? 0 : -1;
     view.hidden = name !== tab;
   });
-  if (tab === "rules" && selectedAgentID) {
+  if (tab === "events" && selectedAgentID && !skipFetch) {
+    void fetchServerEvents();
+  } else if (tab === "rules" && selectedAgentID) {
     void loadActiveRuleSubtab();
   } else if (tab === "ratelimit" && selectedAgentID) {
     void loadRateLimitTab();
@@ -1819,9 +1844,7 @@ const showEvents = (filters = {}) => {
     cursorStack: [""],
     cursorIndex: 0,
     nextCursor: "",
-    useServerEvents: Boolean(
-      filters.category || filters.rule_id || filters.source || listState.event.useServerEvents,
-    ),
+    useServerEvents: true,
   };
   if ($("#event-query")) $("#event-query").value = listState.event.query;
   if ($("#event-path")) $("#event-path").value = listState.event.path;
@@ -1830,12 +1853,8 @@ const showEvents = (filters = {}) => {
   if ($("#event-source")) $("#event-source").value = listState.event.source;
   if ($("#event-since")) $("#event-since").value = listState.event.since;
   if ($("#event-mode")) $("#event-mode").value = listState.event.mode;
-  switchTab("events");
-  if (listState.event.category || listState.event.rule_id || listState.event.source) {
-    void fetchServerEvents();
-  } else {
-    void refreshWorkspace("events");
-  }
+  switchTab("events", { skipFetch: true });
+  void fetchServerEvents();
 };
 
 document.querySelectorAll("[data-event-mode]").forEach((button) =>
@@ -2146,7 +2165,7 @@ const eventRow = (event) => {
   const siteCell = document.createElement("td");
   const site = document.createElement("strong");
   const methodPrefix = event.method ? `${event.method} ` : "";
-  site.textContent = `${methodPrefix}${event.site || "未标记站点"}`;
+  site.textContent = `${methodPrefix}${event.site || pickL("未标记站点", "Unlabeled Site")}`;
   siteCell.append(site);
   if (event.path) {
     const pathLine = document.createElement("small");
@@ -2264,6 +2283,7 @@ const fetchManagedRules = async () => {
   if (st.category) params.set("category", st.category);
   if (st.profile) params.set("profile", st.profile);
   if (st.target) params.set("target", st.target);
+  if (st.enabled) params.set("enabled", st.enabled);
   try {
     managedPageData = await panelJSON(`api/managed-rules?${params}`);
     renderManagedCatalog();
@@ -2861,13 +2881,22 @@ const createConditionRow = (cond = {}) => {
     ["host", "主机名"],
     ["uri", "完整 URI"],
     ["ip", "客户端 IP"],
+    ["cookie", "Cookie"],
+    ["user_agent", "User-Agent"],
   ].forEach(([val, txt]) => {
     const opt = document.createElement("option");
     opt.value = val;
     opt.textContent = txt;
     fieldSelect.append(opt);
   });
-  fieldSelect.value = cond.field || "path";
+  const initField = cond.field || "path";
+  if (!Array.from(fieldSelect.options).some((o) => o.value === initField)) {
+    const extraOpt = document.createElement("option");
+    extraOpt.value = initField;
+    extraOpt.textContent = initField;
+    fieldSelect.append(extraOpt);
+  }
+  fieldSelect.value = initField;
   fieldWrap.append(fieldLabel, fieldSelect);
 
   const headerWrap = document.createElement("div");
@@ -2908,7 +2937,14 @@ const createConditionRow = (cond = {}) => {
     opt.textContent = txt;
     opSelect.append(opt);
   });
-  opSelect.value = cond.operator === "exact" ? "equals" : cond.operator || "contains";
+  const initOp = cond.operator === "exact" ? "equals" : cond.operator || "contains";
+  if (!Array.from(opSelect.options).some((o) => o.value === initOp)) {
+    const extraOp = document.createElement("option");
+    extraOp.value = initOp;
+    extraOp.textContent = initOp;
+    opSelect.append(extraOp);
+  }
+  opSelect.value = initOp;
   opWrap.append(opLabel, opSelect);
 
   const valWrap = document.createElement("div");
@@ -2934,6 +2970,16 @@ const createConditionRow = (cond = {}) => {
   negText.textContent = "取反";
   negWrap.append(negInput, negText);
 
+  const rawWrap = document.createElement("label");
+  rawWrap.className = "waf-check-label";
+  const rawInput = document.createElement("input");
+  rawInput.type = "checkbox";
+  rawInput.dataset.condRaw = "true";
+  rawInput.checked = Boolean(cond.raw);
+  const rawText = document.createElement("span");
+  rawText.textContent = "原始视图";
+  rawWrap.append(rawInput, rawText);
+
   const removeBtn = document.createElement("button");
   removeBtn.type = "button";
   removeBtn.className = "ui-btn ui-btn--danger-soft ui-btn--sm";
@@ -2950,7 +2996,7 @@ const createConditionRow = (cond = {}) => {
     headerWrap.hidden = fieldSelect.value !== "header";
   });
 
-  row.append(fieldWrap, headerWrap, opWrap, valWrap, negWrap, removeBtn);
+  row.append(fieldWrap, headerWrap, opWrap, valWrap, negWrap, rawWrap, removeBtn);
   return row;
 };
 
@@ -2975,16 +3021,47 @@ const readConditionsFromBuilder = () => {
     const operator = row.querySelector("[data-cond-op]")?.value || "contains";
     const value = row.querySelector("[data-cond-value]")?.value || "";
     const negate = Boolean(row.querySelector("[data-cond-negate]")?.checked);
+    const raw = Boolean(row.querySelector("[data-cond-raw]")?.checked);
     const out = { field, operator, value };
     if (field === "header" && headerName) out.header_name = headerName;
     if (negate) out.negate = true;
+    if (raw) out.raw = true;
     return out;
+  });
+};
+
+const readSelectedSkipGroups = () =>
+  Array.from(document.querySelectorAll("#custom-skip-groups input:checked")).map((el) => el.value);
+
+const renderCustomSkipGroups = (selected = []) => {
+  const root = $("#custom-skip-groups");
+  if (!root) return;
+  root.replaceChildren();
+  const selSet = new Set(Array.isArray(selected) ? selected : []);
+  const keys = new Set(CANONICAL_CATEGORIES.map((c) => c.key));
+  const items = CANONICAL_CATEGORIES.slice();
+  selSet.forEach((k) => {
+    if (k && !keys.has(k)) items.push({ key: k, zh: k, en: k });
+  });
+  items.forEach((cat) => {
+    const lbl = document.createElement("label");
+    lbl.className = "waf-check-label";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.value = cat.key;
+    cb.checked = selSet.has(cat.key);
+    const sp = document.createElement("span");
+    sp.textContent = pickL(cat.zh, cat.en);
+    lbl.append(cb, sp);
+    root.append(lbl);
   });
 };
 
 const syncCustomActionVisibility = () => {
   const action = $("#custom-action")?.value || "deny";
-  if ($("#custom-skip-field")) $("#custom-skip-field").hidden = action !== "allow_skip";
+  const hideSkip = action !== "allow_skip";
+  if ($("#custom-skip-field")) $("#custom-skip-field").hidden = hideSkip;
+  if ($("#custom-skip-groups-field")) $("#custom-skip-groups-field").hidden = hideSkip;
 };
 $("#custom-action")?.addEventListener("change", syncCustomActionVisibility);
 
@@ -3132,6 +3209,7 @@ const openRuleDialog = (kind, prefill = null, editItem = null) => {
     if ($("#custom-priority")) $("#custom-priority").value = String(editItem?.priority || 0);
     if ($("#custom-score")) $("#custom-score").value = String(editItem?.score || 0);
     if ($("#custom-skip-rule-id")) $("#custom-skip-rule-id").value = editItem?.skip_rule_id || "";
+    renderCustomSkipGroups(editItem?.skip_groups || []);
     if ($("#custom-enabled")) $("#custom-enabled").checked = editItem ? editItem.enabled !== false : true;
     syncCustomActionVisibility();
 
@@ -3267,6 +3345,7 @@ const formSnapshot = (form) => {
   const entries = Array.from(new FormData(form).entries());
   if (form === customForm) {
     entries.push(["__conds", JSON.stringify(readConditionsFromBuilder())]);
+    entries.push(["__skip_groups", JSON.stringify(readSelectedSkipGroups())]);
   }
   return JSON.stringify(entries);
 };
@@ -3723,6 +3802,7 @@ const createOverlayRuleOverrideRow = (ruleID = "", mode = "off", score = 0) => {
 const createOverlayExclusionRow = (ex = {}) => {
   const row = document.createElement("div");
   row.className = "waf-condition-row";
+  row._origExcl = ex && typeof ex === "object" ? { ...ex } : null;
   const ruleInput = document.createElement("input");
   ruleInput.className = "ui-input";
   ruleInput.dataset.ovExRule = "true";
@@ -3742,23 +3822,37 @@ const createOverlayExclusionRow = (ex = {}) => {
     grpSel.append(o);
   });
   grpSel.value = ex.rule_group || "";
+  const pathModeSel = document.createElement("select");
+  pathModeSel.className = "ui-select";
+  pathModeSel.dataset.ovExPathMode = "true";
+  [
+    ["path_prefix", "前缀匹配"],
+    ["path", "精确匹配"],
+  ].forEach(([v, t]) => {
+    const o = document.createElement("option");
+    o.value = v;
+    o.textContent = t;
+    pathModeSel.append(o);
+  });
+  pathModeSel.value = ex.path ? "path" : "path_prefix";
   const pathInput = document.createElement("input");
   pathInput.className = "ui-input";
   pathInput.dataset.ovExPath = "true";
   pathInput.placeholder = "/api/upload";
-  pathInput.value = ex.path_prefix || ex.path || "";
+  pathInput.value = ex.path || ex.path_prefix || "";
   const rm = document.createElement("button");
   rm.type = "button";
   rm.className = "ui-btn ui-btn--danger-soft ui-btn--sm";
   rm.textContent = "移除";
   rm.addEventListener("click", () => row.remove());
-  row.append(ruleInput, grpSel, pathInput, rm);
+  row.append(ruleInput, grpSel, pathModeSel, pathInput, rm);
   return row;
 };
 
 const createOverlayRateRow = (rr = {}) => {
   const row = document.createElement("div");
   row.className = "waf-condition-row";
+  row._origRate = rr && typeof rr === "object" ? { ...rr } : null;
   const idInput = document.createElement("input");
   idInput.className = "ui-input";
   idInput.dataset.ovRrId = "true";
@@ -3772,23 +3866,36 @@ const createOverlayRateRow = (rr = {}) => {
   const qpsInput = document.createElement("input");
   qpsInput.className = "ui-input";
   qpsInput.type = "number";
-  qpsInput.min = "1";
+  qpsInput.min = "0";
   qpsInput.dataset.ovRrQps = "true";
   qpsInput.placeholder = "QPS";
-  qpsInput.value = String(rr.qps || 5);
+  qpsInput.value = String(rr.qps ?? 5);
   const burstInput = document.createElement("input");
   burstInput.className = "ui-input";
   burstInput.type = "number";
   burstInput.min = "0";
   burstInput.dataset.ovRrBurst = "true";
   burstInput.placeholder = "Burst";
-  burstInput.value = String(rr.burst || 10);
+  burstInput.value = String(rr.burst ?? 10);
+  const actionSel = document.createElement("select");
+  actionSel.className = "ui-select";
+  actionSel.dataset.ovRrAction = "true";
+  [
+    ["deny", "拦截"],
+    ["observe", "仅检测"],
+  ].forEach(([v, t]) => {
+    const o = document.createElement("option");
+    o.value = v;
+    o.textContent = t;
+    actionSel.append(o);
+  });
+  actionSel.value = rr.action === "observe" ? "observe" : "deny";
   const rm = document.createElement("button");
   rm.type = "button";
   rm.className = "ui-btn ui-btn--danger-soft ui-btn--sm";
   rm.textContent = "移除";
   rm.addEventListener("click", () => row.remove());
-  row.append(idInput, pathInput, qpsInput, burstInput, rm);
+  row.append(idInput, pathInput, qpsInput, burstInput, actionSel, rm);
   return row;
 };
 
@@ -3917,14 +4024,24 @@ $("#overlay-form")?.addEventListener("submit", async (e) => {
 
   const exclusions = [];
   document.querySelectorAll("#ov-exclusions-list .waf-condition-row").forEach((row) => {
+    const orig = row._origExcl || {};
     const ruleId = (row.querySelector("[data-ov-ex-rule]")?.value || "").trim();
     const ruleGroup = (row.querySelector("[data-ov-ex-group]")?.value || "").trim();
-    const pathPrefix = (row.querySelector("[data-ov-ex-path]")?.value || "").trim();
-    if (!ruleId && !ruleGroup && !pathPrefix) return;
+    const pathMode = row.querySelector("[data-ov-ex-path-mode]")?.value || "path_prefix";
+    const pathVal = (row.querySelector("[data-ov-ex-path]")?.value || "").trim();
     const ex = {};
+    if (orig.id) ex.id = orig.id;
     if (ruleId) ex.rule_id = ruleId;
     if (ruleGroup) ex.rule_group = ruleGroup;
-    if (pathPrefix) ex.path_prefix = pathPrefix;
+    if (pathVal) {
+      if (pathMode === "path") ex.path = pathVal;
+      else ex.path_prefix = pathVal;
+    }
+    if (orig.method) ex.method = orig.method;
+    if (orig.entry_id) ex.entry_id = orig.entry_id;
+    if (orig.host) ex.host = orig.host;
+    if (typeof orig.enabled === "boolean") ex.enabled = orig.enabled;
+    if (!ex.rule_id && !ex.rule_group && !ex.path && !ex.path_prefix && !ex.method && !ex.entry_id && !ex.host) return;
     exclusions.push(ex);
   });
 
@@ -3932,14 +4049,18 @@ $("#overlay-form")?.addEventListener("submit", async (e) => {
   document.querySelectorAll("#ov-rate-rules-list .waf-condition-row").forEach((row) => {
     const id = (row.querySelector("[data-ov-rr-id]")?.value || "").trim();
     if (!id) return;
-    const rr = {
-      id,
-      qps: Number(row.querySelector("[data-ov-rr-qps]")?.value) || 1,
-      burst: Number(row.querySelector("[data-ov-rr-burst]")?.value) || 0,
-      action: "deny",
-    };
+    const orig = row._origRate || {};
+    const rr = { ...orig };
+    rr.id = id;
+    const qpsRaw = Number(row.querySelector("[data-ov-rr-qps]")?.value);
+    rr.qps = Number.isFinite(qpsRaw) && qpsRaw >= 0 ? qpsRaw : (orig.qps ?? 1);
+    const burstRaw = Number(row.querySelector("[data-ov-rr-burst]")?.value);
+    rr.burst = Number.isFinite(burstRaw) && burstRaw >= 0 ? burstRaw : (orig.burst ?? 0);
+    rr.action = row.querySelector("[data-ov-rr-action]")?.value || orig.action || "deny";
     const pathPrefix = (row.querySelector("[data-ov-rr-path]")?.value || "").trim();
     if (pathPrefix) rr.path_prefix = pathPrefix;
+    else delete rr.path_prefix;
+    if (!rr.qps && !rr.global_qps) rr.qps = 1;
     rateRules.push(rr);
   });
 
@@ -4108,7 +4229,21 @@ const openRateRuleDialog = (rr = null) => {
   }
   if ($("#rr-action")) $("#rr-action").value = rr?.action || "deny";
   if ($("#rr-path-prefix")) $("#rr-path-prefix").value = rr?.path_prefix || "";
-  if ($("#rr-method")) $("#rr-method").value = rr?.method || "";
+  const methodSel = $("#rr-method");
+  if (methodSel) {
+    Array.from(methodSel.querySelectorAll("option[data-multi-methods='true']")).forEach((o) => o.remove());
+    if (Array.isArray(rr?.methods) && rr.methods.length > 0) {
+      const joined = rr.methods.join(",");
+      const opt = document.createElement("option");
+      opt.value = `__multi__:${joined}`;
+      opt.dataset.multiMethods = "true";
+      opt.textContent = rr.methods.join(", ");
+      methodSel.append(opt);
+      methodSel.value = opt.value;
+    } else {
+      methodSel.value = rr?.method || "";
+    }
+  }
   if ($("#rr-qps")) $("#rr-qps").value = String(rr?.qps ?? 5);
   if ($("#rr-burst")) $("#rr-burst").value = String(rr?.burst ?? 10);
   if ($("#rr-global-qps")) $("#rr-global-qps").value = String(rr?.global_qps ?? 0);
@@ -4158,7 +4293,16 @@ $("#rate-rule-form")?.addEventListener("submit", async (e) => {
   const pathPrefix = ($("#rr-path-prefix")?.value || "").trim();
   if (pathPrefix) payload.path_prefix = pathPrefix;
   const method = ($("#rr-method")?.value || "").trim();
-  if (method) payload.method = method;
+  if (method.startsWith("__multi__:")) {
+    const methods = method
+      .slice("__multi__:".length)
+      .split(",")
+      .map((m) => m.trim())
+      .filter(Boolean);
+    if (methods.length) payload.methods = methods;
+  } else if (method) {
+    payload.method = method;
+  }
   const entryId = ($("#rr-entry-id")?.value || "").trim();
   if (entryId) payload.entry_id = entryId;
   const durations = parseBanDurations($("#rr-ban-durations")?.value || "");
@@ -4189,11 +4333,11 @@ $("#rate-rule-form")?.addEventListener("submit", async (e) => {
 
 const syncAdaptiveBanForm = (ab) => {
   if ($("#ab-enabled")) $("#ab-enabled").checked = Boolean(ab && ab.enabled);
-  if ($("#ab-window-sec")) $("#ab-window-sec").value = String((ab && ab.window_sec) || 60);
-  if ($("#ab-score-threshold")) $("#ab-score-threshold").value = String((ab && ab.score_threshold) || 25);
+  if ($("#ab-window-sec")) $("#ab-window-sec").value = String(ab?.window_sec ?? 60);
+  if ($("#ab-score-threshold")) $("#ab-score-threshold").value = String(ab?.score_threshold ?? 25);
   if ($("#ab-violation-threshold"))
-    $("#ab-violation-threshold").value = String((ab && ab.violation_threshold) || 5);
-  if ($("#ab-slowdown-factor")) $("#ab-slowdown-factor").value = String((ab && ab.slowdown_factor) || 0);
+    $("#ab-violation-threshold").value = String(ab?.violation_threshold ?? 5);
+  if ($("#ab-slowdown-factor")) $("#ab-slowdown-factor").value = String(ab?.slowdown_factor ?? 0);
   if ($("#ab-ban-durations")) {
     $("#ab-ban-durations").value =
       ab && Array.isArray(ab.ban_durations_sec) ? ab.ban_durations_sec.join(", ") : "60, 300, 1800";
@@ -4355,6 +4499,7 @@ document.querySelectorAll("[data-sim-preset]").forEach((btn) => {
 });
 
 $("#sim-reset")?.addEventListener("click", () => {
+  latestSimResult = null;
   $("#simulator-form")?.reset();
   if ($("#sim-path")) $("#sim-path").value = "/";
   if ($("#sim-result")) $("#sim-result").hidden = true;
@@ -4362,6 +4507,7 @@ $("#sim-reset")?.addEventListener("click", () => {
 });
 
 const renderSimulationResult = (res) => {
+  latestSimResult = res;
   const empty = $("#sim-result-empty");
   const root = $("#sim-result");
   if (!root) return;
@@ -5009,13 +5155,22 @@ const renderWorkspace = async (requestedScope = "all") => {
       merged.recent_events = payload.recent_events || [];
       merged.event_summary = payload.event_summary || {};
       merged.event_aggregations = payload.event_aggregations || previous.event_aggregations || {};
-      listState.event.useServerEvents = false;
-      latestEvents = {
-        events: payload.events || [],
-        recent: payload.recent_events || [],
-        summary: payload.event_summary || {},
-        ...payload.events_page,
-      };
+      const preserveServerEvents =
+        listState.event.useServerEvents || activeTab === "events" || hasActiveEventFilters();
+      if (preserveServerEvents && latestEvents) {
+        latestEvents = {
+          ...latestEvents,
+          recent: payload.recent_events || [],
+          summary: payload.event_summary || latestEvents.summary || {},
+        };
+      } else {
+        latestEvents = {
+          events: payload.events || [],
+          recent: payload.recent_events || [],
+          summary: payload.event_summary || {},
+          ...payload.events_page,
+        };
+      }
       eventFailure = payload.events_available ? null : "宿主事件记录暂时不可用。";
     }
     latestState = merged;
@@ -5031,7 +5186,11 @@ const renderWorkspace = async (requestedScope = "all") => {
       renderPagination("entry", latestState.entries_page);
     }
     if (includeEvents) {
-      renderEvents();
+      if (activeTab === "events" || listState.event.useServerEvents || hasActiveEventFilters()) {
+        await fetchServerEvents();
+      } else {
+        renderEvents();
+      }
     }
     if (scope === "all" || scope === "rules" || includeManaged) {
       renderRules();
@@ -5104,11 +5263,7 @@ const applySearch = (kind) => {
     listState.event.source = ($("#event-source")?.value || "").trim();
     listState.event.since = $("#event-since")?.value || "";
     listState.event.mode = $("#event-mode")?.value || "";
-    if (listState.event.category || listState.event.rule_id || listState.event.source) {
-      void fetchServerEvents();
-    } else {
-      void refreshWorkspace("events");
-    }
+    void fetchServerEvents();
     return;
   }
   if (kind === "managed") {
@@ -5117,6 +5272,7 @@ const applySearch = (kind) => {
     listState.managed.category = $("#managed-category")?.value || "";
     listState.managed.profile = $("#managed-profile")?.value || "";
     listState.managed.target = $("#managed-target")?.value || "";
+    listState.managed.enabled = $("#managed-enabled")?.value || "";
     void fetchManagedRules();
     return;
   }
@@ -5170,7 +5326,7 @@ $("#managed-search-form")?.addEventListener("submit", (e) => {
   applySearch("managed");
 });
 $("#managed-query")?.addEventListener("input", () => scheduleSearch("managed"));
-["#managed-category", "#managed-profile", "#managed-target"].forEach((sel) =>
+["#managed-category", "#managed-profile", "#managed-target", "#managed-enabled"].forEach((sel) =>
   $(sel)?.addEventListener("change", () => applySearch("managed")),
 );
 
@@ -5218,6 +5374,7 @@ agentPicker.onChange = async (value) => {
   if (workspaceNode) workspaceNode.hidden = true;
   latestState = null;
   latestEvents = null;
+  latestSimResult = null;
   eventFailure = null;
   bansData = null;
   listState.entry = { page: 1, query: "", mode: "" };
@@ -5353,8 +5510,10 @@ customForm?.addEventListener("submit", async (event) => {
     const score = Number($("#custom-score")?.value) || 0;
     if (score > 0) payload.score = score;
     const skipRuleID = ($("#custom-skip-rule-id")?.value || "").trim();
-    if (payload.action === "allow_skip" && skipRuleID) {
-      payload.skip_rule_id = skipRuleID;
+    const skipGroups = readSelectedSkipGroups();
+    if (payload.action === "allow_skip") {
+      if (skipRuleID) payload.skip_rule_id = skipRuleID;
+      if (skipGroups.length) payload.skip_groups = skipGroups;
     }
 
     if (editingCustomRuleID) {
@@ -5471,6 +5630,9 @@ if (
       }
       if (eventDialog?.open && detailEvent) {
         renderEventDetailContent(detailEvent);
+      }
+      if (latestSimResult && !$("#sim-result")?.hidden) {
+        renderSimulationResult(latestSimResult);
       }
     }
   });

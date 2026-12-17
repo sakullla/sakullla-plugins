@@ -265,6 +265,8 @@ test("en-US composite phrases and Go control-plane errors translate with zero CJ
     ["排除此路径", "Exclude Path"],
     ["排除规则组", "Exclude Group"],
     ["排除此规则", "Exclude Rule"],
+    ["跳过指定规则组（均留空时跳过全部后续检查）", "Skip Specific Rule Groups (leave both blank to skip all remaining checks)"],
+    ["原始视图", "Raw View"],
     ["预校验通过：新增 2 · 更新 1 · 跳过 0 · 导入后总计 10", "Dry-run OK: +2 added · 1 updated · 0 skipped · 10 total after import"],
   ];
   for (const [src, expected] of cases) {

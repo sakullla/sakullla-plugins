@@ -499,19 +499,21 @@ const server = createServer(async (req, res) => {
       const cat = url.searchParams.get("category") || "";
       const prof = url.searchParams.get("profile") || "";
       const tgt = url.searchParams.get("target") || "";
+      const enabledF = url.searchParams.get("enabled") || "";
       const filtered = managed
+        .map((r) => ({
+          ...r,
+          override_mode: settings.rule_overrides[r.id]?.mode || "",
+          effective_enabled: settings.rule_overrides[r.id]?.mode !== "off",
+        }))
         .filter(
           (r) =>
             (!cat || r.category === cat) &&
             (!prof || r.min_profile === prof) &&
             (!tgt || r.targets.includes(tgt)) &&
+            (!enabledF || String(r.effective_enabled) === enabledF) &&
             (!q || JSON.stringify(r).toLowerCase().includes(q)),
-        )
-        .map((r) => ({
-          ...r,
-          override_mode: settings.rule_overrides[r.id]?.mode || "",
-          effective_enabled: settings.rule_overrides[r.id]?.mode !== "off",
-        }));
+        );
       const p = paginate(filtered, url.searchParams.get("page") || 1, Number(url.searchParams.get("page_size")) || 25);
       return json({ ready: true, ...p, group_overrides: settings.rule_group_overrides, profile: settings.profile });
     }
@@ -841,9 +843,49 @@ try {
   );
   console.log("PASS overview settings, presets, and top aggregations");
 
-  // 3. Events: Enriched event (event_id copy + sample + 3-way exclusion) & Legacy Event graceful UX!
+  // 3. Events: Server cursor pagination (/api/events), filter preservation across refresh, Enriched event & Legacy Event!
   await page.click("#tab-events");
+  await eventually(
+    () => calls.some((c) => c.path === "/api/events" && c.method === "GET"),
+    "events tab queries /api/events",
+  );
   await page.waitVisible("#event-list tr");
+
+  // Filter by path + mode -> must call GET /api/events and preserve filter across refresh
+  const callsBeforeFilter = calls.length;
+  await fill("#event-path", "/api/content/0");
+  await fill("#event-mode", "deny");
+  await eventually(
+    () =>
+      calls
+        .slice(callsBeforeFilter)
+        .some(
+          (c) =>
+            c.path === "/api/events" &&
+            c.query.path === "/api/content/0" &&
+            c.query.mode === "deny",
+        ),
+    "events path+mode filter calls /api/events",
+  );
+  await eventually(() => page.evaluate("document.querySelectorAll('#event-list tr').length === 1"), "filtered to 1 event");
+  const callsBeforeRefresh = calls.length;
+  await page.click("#refresh-state");
+  await loaded();
+  assert.ok(
+    calls
+      .slice(callsBeforeRefresh)
+      .some(
+        (c) =>
+          c.path === "/api/events" &&
+          c.query.path === "/api/content/0" &&
+          c.query.mode === "deny",
+      ),
+    "refresh must re-query /api/events with preserved filters",
+  );
+  assert.equal(await page.evaluate("document.querySelectorAll('#event-list tr').length"), 1);
+  await page.click("#event-filter-reset");
+  await eventually(() => page.evaluate("document.querySelectorAll('#event-list tr').length >= 2"), "event filters reset");
+
   await page.click("#event-list tr:nth-child(1) button");
   await page.waitVisible("#event-dialog");
   assert.ok(
@@ -875,25 +917,74 @@ try {
   await page.click("#exclusion-submit-btn");
   await eventually(() => page.evaluate("!document.querySelector('#rule-dialog').open && document.querySelector('#exclusion-count').textContent === '1'"), "legacy path exclusion saved");
   assert.equal(await page.evaluate("document.activeElement && document.activeElement.id"), "add-rule");
-  console.log("PASS enriched event detail and legacy-event graceful 3-way exclusion");
+  console.log("PASS /api/events cursor & filter preservation, enriched event detail, and legacy-event graceful 3-way exclusion");
 
-  // 4. Managed Rules catalog + Custom Rule multi-condition create/edit/bulk/import
+  // 4. Managed Rules catalog + enabled filter + Custom Rule allow_skip/skip_groups & cookie/user_agent/raw round-trip + bulk import
   await page.click("#managed-tab");
   await page.waitVisible("#managed-list .managed-group");
   assert.equal(await page.evaluate("document.querySelector('#managed-count').textContent"), String(managed.length));
+  // Disable first managed rule and filter by enabled=false
+  await page.evaluate(`(() => {
+    const sel = document.querySelector("#managed-list .waf-managed-row select");
+    sel.value = "off";
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  await eventually(() => Object.values(settings.rule_overrides).some((v) => v.mode === "off"), "managed rule override saved");
+  const callsBeforeManagedFilter = calls.length;
+  await fill("#managed-enabled", "false");
+  await eventually(
+    () =>
+      calls
+        .slice(callsBeforeManagedFilter)
+        .some((c) => c.path === "/api/managed-rules" && c.query.enabled === "false"),
+    "managed enabled=false filter queried",
+  );
+  await eventually(() => page.evaluate("document.querySelectorAll('#managed-list .waf-managed-row').length === 1"), "only 1 disabled managed rule shown");
+  await fill("#managed-enabled", "");
 
   await page.click("#custom-tab");
   await page.click("#add-rule");
   await page.waitVisible("#rule-dialog");
-  await fill("#custom-id", "block-api-regex");
-  await fill("#custom-name", "Block SQLi Regex");
-  await fill("#custom-conditions-list [data-cond-op]", "regex");
-  await fill("#custom-conditions-list [data-cond-value]", "(?i)union\\s+select");
+  await fill("#custom-id", "skip-trusted-bot");
+  await fill("#custom-name", "Skip Trusted Bot XSS");
+  await fill("#custom-action", "allow_skip");
+  await page.waitVisible("#custom-skip-groups-field");
+  await page.evaluate(`(() => {
+    const xssCb = document.querySelector('#custom-skip-groups input[value="xss"]');
+    const sqliCb = document.querySelector('#custom-skip-groups input[value="sqli"]');
+    xssCb.checked = true;
+    sqliCb.checked = true;
+  })()`);
+  await fill("#custom-conditions-list [data-cond-field]", "user_agent");
+  await fill("#custom-conditions-list [data-cond-op]", "contains");
+  await fill("#custom-conditions-list [data-cond-value]", "TrustedMonitor");
+  await page.evaluate("document.querySelector('#custom-conditions-list [data-cond-raw]').checked = true");
   await page.click("#add-condition-btn");
   assert.equal(await page.evaluate("document.querySelectorAll('#custom-conditions-list .waf-condition-row').length"), 2);
-  await page.evaluate("document.querySelectorAll('#custom-conditions-list .waf-condition-row')[1].querySelector('button').click()");
+  await page.evaluate(`(() => {
+    const row = document.querySelectorAll('#custom-conditions-list .waf-condition-row')[1];
+    row.querySelector('[data-cond-field]').value = 'cookie';
+    row.querySelector('[data-cond-op]').value = 'prefix';
+    row.querySelector('[data-cond-value]').value = 'session=';
+  })()`);
   await page.click("#custom-submit-btn");
-  await eventually(() => page.evaluate("!document.querySelector('#rule-dialog').open && document.querySelector('#custom-count').textContent === '1'"), "custom rule created");
+  await eventually(() => page.evaluate("!document.querySelector('#rule-dialog').open && document.querySelector('#custom-count').textContent === '1'"), "allow_skip custom rule created");
+  assert.deepEqual(custom[0].skip_groups, ["sqli", "xss"]);
+  assert.equal(custom[0].conditions[0].field, "user_agent");
+  assert.equal(custom[0].conditions[0].raw, true);
+  assert.equal(custom[0].conditions[1].field, "cookie");
+
+  // Re-open Edit dialog and save without changing skip_groups or conditions -> MUST preserve all fields!
+  await page.click("#custom-list li:first-child button.ui-btn--secondary");
+  await page.waitVisible("#rule-dialog");
+  await fill("#custom-name", "Skip Trusted Bot XSS v2");
+  await page.click("#custom-submit-btn");
+  await eventually(() => page.evaluate("!document.querySelector('#rule-dialog').open"), "allow_skip custom rule edited");
+  assert.equal(custom[0].name, "Skip Trusted Bot XSS v2");
+  assert.deepEqual(custom[0].skip_groups, ["sqli", "xss"], "editing allow_skip rule must preserve skip_groups");
+  assert.equal(custom[0].conditions[0].field, "user_agent", "editing rule must preserve user_agent field");
+  assert.equal(custom[0].conditions[0].raw, true, "editing rule must preserve raw flag");
+  assert.equal(custom[0].conditions[1].field, "cookie", "editing rule must preserve cookie field");
 
   // Bulk import dry-run + commit
   await page.click("#custom-import-btn");
@@ -904,10 +995,18 @@ try {
   assert.ok(await page.evaluate("document.querySelector('#import-preview-box').textContent.includes('预校验通过')"));
   await page.click("#import-commit-btn");
   await eventually(() => page.evaluate("!document.querySelector('#import-dialog').open && document.querySelector('#custom-count').textContent === '2'"), "bulk import committed");
-  console.log("PASS managed rules, multi-condition custom rule, and bulk import");
+  console.log("PASS managed rules enabled filter, allow_skip/skip_groups/cookie/user_agent/raw round-trip, and bulk import");
 
-  // 5. Scope & Advanced Overlay drawer (verify NO body_inspect_max_bytes sent!)
+  // 5. Scope & Advanced Overlay drawer (verify NO body_inspect_max_bytes sent & lossless round-trip!)
+  entries[1].overlay = {
+    mode: "observe",
+    profile: "balanced",
+    exclusions: [{ id: "ov-ex-1", rule_group: "xss", path: "/exact/article", method: "POST", host: "media1.example.com", enabled: false }],
+    rate_rules: [{ id: "ov-rr-1", path_prefix: "/api/pub", method: "POST", qps: 5, burst: 10, global_qps: 50, penalty_factor: 2, ban_durations_sec: [60], action: "observe" }],
+  };
   await page.click("#tab-scope");
+  await page.click("#refresh-state");
+  await loaded();
   await page.waitVisible("#entry-list tr");
   await page.click("#entry-list tr:nth-child(2) [data-overlay-edit]");
   await page.waitVisible("#overlay-dialog");
@@ -918,12 +1017,30 @@ try {
   assert.ok(lastOverlayRequest && lastOverlayRequest.overlay);
   assert.equal("body_inspect_max_bytes" in lastOverlayRequest.overlay, false, "overlay must NOT send body_inspect_max_bytes");
   assert.equal(lastOverlayRequest.overlay.profile, "strict");
-  console.log("PASS entry advanced overlay drawer");
+  assert.equal(lastOverlayRequest.overlay.exclusions[0].path, "/exact/article", "overlay exact path preserved");
+  assert.equal(lastOverlayRequest.overlay.exclusions[0].method, "POST", "overlay exclusion method preserved");
+  assert.equal(lastOverlayRequest.overlay.exclusions[0].host, "media1.example.com", "overlay exclusion host preserved");
+  assert.equal(lastOverlayRequest.overlay.exclusions[0].enabled, false, "overlay exclusion enabled preserved");
+  assert.equal(lastOverlayRequest.overlay.rate_rules[0].action, "observe", "overlay rate rule action preserved");
+  assert.equal(lastOverlayRequest.overlay.rate_rules[0].global_qps, 50, "overlay rate rule global_qps preserved");
+  assert.equal(lastOverlayRequest.overlay.rate_rules[0].penalty_factor, 2, "overlay rate rule penalty_factor preserved");
+  console.log("PASS entry advanced overlay drawer lossless round-trip");
 
-  // 6. Rate-Limiting & Active Bans tab (create rule, unban, offline degraded banner)
+  // 6. Rate-Limiting & Active Bans tab (adaptive ban 0 thresholds + multi-method rate rule round-trip + unban + offline banner)
+  settings.adaptive_ban = { enabled: true, window_sec: 120, score_threshold: 0, violation_threshold: 0, slowdown_factor: 0, ban_durations_sec: [60, 300] };
+  rateRules = [{ id: "multi-method-rl", path_prefix: "/api/write", methods: ["POST", "PUT"], qps: 3, burst: 6, action: "deny", enabled: true }];
   await page.click("#tab-ratelimit");
   await page.waitVisible("#ratelimit-local-notice");
   await page.waitVisible("#bans-list tr");
+  await eventually(() => page.evaluate("document.querySelector('#ab-score-threshold').value === '0' && document.querySelector('#ab-violation-threshold').value === '0'"), "adaptive ban zero thresholds preserved");
+  // Edit multi-method rate rule -> preserves methods array
+  await page.click("#rate-rules-list tr:first-child button.ui-btn--secondary");
+  await page.waitVisible("#rate-rule-dialog");
+  await fill("#rr-burst", "8");
+  await page.click("#rr-submit-btn");
+  await eventually(() => page.evaluate("!document.querySelector('#rate-rule-dialog').open"), "multi-method rate rule edited");
+  assert.deepEqual(rateRules[0].methods, ["POST", "PUT"], "editing multi-method rate rule must preserve methods array");
+
   await page.click("#add-rate-rule");
   await page.waitVisible("#rate-rule-dialog");
   await fill("#rr-id", "login-qps");
@@ -932,7 +1049,7 @@ try {
   await fill("#rr-burst", "4");
   await fill("#rr-ban-durations", "60, 300");
   await page.click("#rr-submit-btn");
-  await eventually(() => page.evaluate("!document.querySelector('#rate-rule-dialog').open && document.querySelector('#rate-rule-count').textContent === '1'"), "rate rule added");
+  await eventually(() => page.evaluate("!document.querySelector('#rate-rule-dialog').open && document.querySelector('#rate-rule-count').textContent === '2'"), "rate rule added");
 
   await page.click("#bans-list tr button");
   await page.waitVisible("#confirm-dialog");
@@ -943,9 +1060,9 @@ try {
   await page.click("#refresh-bans");
   await page.waitVisible("#bans-degraded-banner");
   bansOffline = false;
-  console.log("PASS rate-limit rules, active bans unban, and offline degraded banner");
+  console.log("PASS rate-limit rules, adaptive ban 0 thresholds, active bans unban, and offline degraded banner");
 
-  // 7. Dry-Run Simulator tab
+  // 7. Dry-Run Simulator tab + live en-US re-render check
   await page.click("#tab-simulator");
   await page.waitVisible("#sim-safety-banner");
   assert.ok(await page.evaluate("document.querySelector('#sim-safety-banner').textContent.includes('纯模拟测试')"));
@@ -954,21 +1071,25 @@ try {
   await page.waitVisible("#sim-result");
   const simText = await page.evaluate("document.querySelector('#sim-result').textContent");
   assert.ok(simText.includes("managed-sqli-union") && simText.includes("403"), "simulator renders matched rule trace and decision");
-  console.log("PASS dry-run simulator");
 
-  // 8. en-US locale check & mobile 390px 5-cell events grid + zero horizontal overflow
-  await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-  await page.click("#tab-events");
-  await page.waitVisible("#event-list tr");
-  assert.ok(await page.evaluate("document.documentElement.scrollWidth<=innerWidth"), "mobile events view must not overflow horizontally");
-
+  // Live switch to en-US while on simulator tab -> must re-render #sim-result with zero CJK!
   await page.evaluate(`(() => {
     localStorage.setItem("nre_locale", "en-US");
     window.dispatchEvent(new StorageEvent("storage", { key: "nre_locale", newValue: "en-US" }));
   })()`);
   await eventually(() => page.evaluate("document.documentElement.getAttribute('data-locale') === 'en-US'"), "locale switched to en-US");
-  const enTime = await page.evaluate("document.querySelector('#event-list tr td:first-child').textContent");
-  assert.equal(/[\u4e00-\u9fff]/.test(enTime), false, "en-US event timestamp must not contain CJK");
+  const enSimText = await page.evaluate("document.querySelector('#sim-result').textContent");
+  assert.equal(/[\u4e00-\u9fff]/.test(enSimText), false, "en-US simulator result must not leak CJK: " + enSimText);
+  console.log("PASS dry-run simulator and live en-US re-render");
+
+  // 8. Mobile 390px 5-cell events grid + zero horizontal overflow + en-US unlabeled site check
+  events[0].site = "";
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await page.click("#tab-events");
+  await page.waitVisible("#event-list tr");
+  assert.ok(await page.evaluate("document.documentElement.scrollWidth<=innerWidth"), "mobile events view must not overflow horizontally");
+  const enFirstRow = await page.evaluate("document.querySelector('#event-list tr').textContent");
+  assert.equal(/[\u4e00-\u9fff]/.test(enFirstRow), false, "en-US event row must not contain CJK: " + enFirstRow);
 
   assert.deepEqual(page.errors, []);
   console.log("PASS all WAF v0.3.0 UI E2E checks with zero page errors");

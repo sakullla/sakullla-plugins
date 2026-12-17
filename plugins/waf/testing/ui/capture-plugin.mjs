@@ -319,11 +319,13 @@ export async function startPreview({ root = moduleRoot } = {}) {
         const cat = url.searchParams.get("category") || "";
         const prof = url.searchParams.get("profile") || "";
         const tgt = url.searchParams.get("target") || "";
+        const enabled = url.searchParams.get("enabled") || "";
         const filtered = managed.filter(
           (r) =>
             (!cat || r.category === cat) &&
             (!prof || r.min_profile === prof) &&
             (!tgt || r.targets.includes(tgt)) &&
+            (!enabled || String(r.effective_enabled) === enabled) &&
             (!q || JSON.stringify(r).toLowerCase().includes(q)),
         );
         const p = paginate(filtered, url.searchParams.get("page") || 1, Number(url.searchParams.get("page_size")) || 25);
