@@ -17,7 +17,12 @@ const agents = [
   { id: "uninstalled", name: "未安装", online: true },
 ];
 
-async function load({ instances = [], requested = "", status = 200 } = {}) {
+async function load({
+  instances = [],
+  pluginOverrides = {},
+  requested = "",
+  status = 200,
+} = {}) {
   const requests = [];
   const context = createContext({
     URLSearchParams,
@@ -34,7 +39,8 @@ async function load({ instances = [], requested = "", status = 200 } = {}) {
       return {
         ok: code === 200,
         status: code,
-        json: async () => (isPlugin ? { instances } : { agents }),
+        json: async () =>
+          isPlugin ? { instances, ...pluginOverrides } : { agents },
       };
     },
   });
@@ -102,6 +108,44 @@ test("deployment lookup errors propagate instead of falling back to all nodes", 
   for (const status of [403, 503]) {
     await assert.rejects(load({ status }), (error) => error.status === status);
   }
+});
+
+test("automatic policy face exposes host nodes even when instance targets are empty", async () => {
+  const result = await load({
+    instances: [{ id: "waf-default", targets: [] }],
+    pluginOverrides: {
+      package: {
+        runtime: {
+          kind: "rpc-service",
+          host_scope: "control-plane",
+          policy: {
+            kind: "wasm-policy",
+            host_scope: "agent",
+          },
+        },
+      },
+      target_eligibility: {
+        agent_targets_allowed: false,
+      },
+    },
+    requested: "remote",
+  });
+  assert.deepEqual(result.ids, ["local", "remote", "uninstalled"]);
+  assert.equal(result.selected, "remote");
+});
+
+test("active agent_statuses and published_entries contribute selectable nodes", async () => {
+  const result = await load({
+    instances: [{ id: "waf-default", targets: [] }],
+    pluginOverrides: {
+      agent_statuses: [
+        { agent_id: "local", target_scope: "active" },
+        { agent_id: "uninstalled", target_scope: "inactive" },
+      ],
+      published_entries: [{ agent_id: "remote", rule_id: 1 }],
+    },
+  });
+  assert.deepEqual(result.ids, ["local", "remote"]);
 });
 
 test("formatEventTime follows active locale and failureCopy preserves informative non-CJK errors", async () => {

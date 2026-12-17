@@ -886,6 +886,31 @@ const loadAgents = async () => {
       if (id) deployed.add(id);
     });
   });
+  const agentStatuses = Array.isArray(plugin.agent_statuses)
+    ? plugin.agent_statuses
+    : [];
+  agentStatuses.forEach((status) => {
+    if (status && status.target_scope === "active") {
+      const id = String(status.agent_id || "").trim();
+      if (id) deployed.add(id);
+    }
+  });
+  const publishedEntries = Array.isArray(plugin.published_entries)
+    ? plugin.published_entries
+    : [];
+  publishedEntries.forEach((entry) => {
+    const id = String((entry && entry.agent_id) || "").trim();
+    if (id) deployed.add(id);
+  });
+  const automaticPolicyFace = Boolean(
+    plugin &&
+      plugin.package &&
+      plugin.package.runtime &&
+      plugin.package.runtime.policy,
+  );
+  if (automaticPolicyFace && instances.length > 0) {
+    agents.forEach((agent) => deployed.add(agent.id));
+  }
   agentsCache = agents.filter((agent) => deployed.has(agent.id));
   const requested =
     new URLSearchParams(window.location.search).get("agent_id") || "";
