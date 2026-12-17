@@ -27,7 +27,7 @@ pub use abi_generated::{
 };
 pub use budget::{BudgetDimension, PolicyResourceBudget, WireLimits};
 pub use dataset::{
-    DatasetClassification, DatasetMatch, DatasetQueryRequest, DatasetQueryResponse,
+    DatasetClassification, DatasetMatch, DatasetMatches, DatasetQueryRequest, DatasetQueryResponse,
     DatasetReference, DatasetResolveRequest, DatasetResolveResponse, RuntimeFailure,
 };
 pub use event::PolicySecurityEvent;

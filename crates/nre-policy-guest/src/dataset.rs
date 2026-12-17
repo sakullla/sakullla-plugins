@@ -149,14 +149,16 @@ impl DatasetQueryRequest<'_> {
             return Err(invalid_wire());
         }
         for (index, classification) in self.classifications.iter().enumerate() {
-            if classification.name.is_empty()
-                || self
-                    .classifications
-                    .iter()
-                    .take(index)
-                    .any(|seen| seen == classification)
-            {
+            if classification.name.is_empty() {
                 return Err(invalid_wire());
+            }
+            for seen in self.classifications.iter().take(index) {
+                if seen.kind == classification.kind
+                    && seen.name.len() == classification.name.len()
+                    && seen.name.as_bytes() == classification.name.as_bytes()
+                {
+                    return Err(invalid_wire());
+                }
             }
         }
 
@@ -202,23 +204,47 @@ pub struct DatasetMatch {
 pub struct DatasetQueryResponse<'a> {
     pub reference: DatasetReference<'a>,
     pub status: DatasetQueryStatus,
-    frame: &'a [u8],
-    limits: WireLimits,
+    matches: [u8; MAX_QUERY_CLASSIFICATIONS],
     match_count: u8,
 }
 
 impl<'a> DatasetQueryResponse<'a> {
     pub fn decode(frame: &'a [u8], limits: WireLimits) -> Result<Self, GuestError> {
+        let decoded = Self::decode_inner(frame, limits, true)?;
+        Ok(decoded)
+    }
+
+    pub(crate) fn decode_for_request(
+        frame: &'a [u8],
+        limits: WireLimits,
+        request: DatasetQueryRequest<'_>,
+    ) -> Result<Self, GuestError> {
+        // `request.reference` was already validated by `request.encode`, so
+        // equality against `request.reference` proves validity without
+        // re-scanning every byte of handle/identity/digest a second time.
+        Self::decode_inner(frame, limits, false)?.validate_for(request)
+    }
+
+    fn decode_inner(
+        frame: &'a [u8],
+        limits: WireLimits,
+        validate_reference: bool,
+    ) -> Result<Self, GuestError> {
         let mut cursor = WireCursor::new(frame, limits)?;
         let mut reference = None;
         let mut status = None;
+        let mut matches = [0_u8; MAX_QUERY_CLASSIFICATIONS];
         let mut match_count = 0usize;
         while let Some(field) = cursor.next_field()? {
             match field.number {
-                field::dataset_query_response::REFERENCE => set_once(
-                    &mut reference,
-                    decode_reference(as_bytes(field.value)?, limits)?,
-                )?,
+                field::dataset_query_response::REFERENCE => {
+                    let parsed = if validate_reference {
+                        decode_reference(as_bytes(field.value)?, limits)?
+                    } else {
+                        decode_reference_unchecked(as_bytes(field.value)?, limits)?
+                    };
+                    set_once(&mut reference, parsed)?;
+                }
                 field::dataset_query_response::STATUS => set_once(
                     &mut status,
                     DatasetQueryStatus::from_u32(
@@ -228,11 +254,12 @@ impl<'a> DatasetQueryResponse<'a> {
                     .ok_or_else(invalid_wire)?,
                 )?,
                 field::dataset_query_response::MATCHES => {
-                    decode_match(as_bytes(field.value)?, limits, match_count)?;
-                    match_count += 1;
-                    if match_count > MAX_QUERY_CLASSIFICATIONS {
+                    let Some(slot) = matches.get_mut(match_count) else {
                         return Err(invalid_wire());
-                    }
+                    };
+                    let decoded = decode_match(as_bytes(field.value)?, limits, match_count)?;
+                    *slot = pack_match(decoded);
+                    match_count += 1;
                 }
                 _ => return Err(invalid_wire()),
             }
@@ -245,8 +272,7 @@ impl<'a> DatasetQueryResponse<'a> {
         Ok(Self {
             reference,
             status,
-            frame,
-            limits,
+            matches,
             match_count: match_count as u8,
         })
     }
@@ -261,53 +287,73 @@ impl<'a> DatasetQueryResponse<'a> {
         Ok(self)
     }
 
+    pub const fn match_count(&self) -> usize {
+        self.match_count as usize
+    }
+
+    #[inline]
+    pub fn get_match(&self, index: usize) -> Option<DatasetMatch> {
+        if index >= self.match_count as usize {
+            return None;
+        }
+        let &packed = self.matches.get(index)?;
+        Some(unpack_match(index as u8, packed))
+    }
+
     pub fn matches(self) -> DatasetMatches<'a> {
         DatasetMatches {
-            cursor: WireCursor::new(self.frame, self.limits).ok(),
+            matches: self.matches,
             next_index: 0,
-            failed: false,
+            match_count: self.match_count,
+            _marker: core::marker::PhantomData,
         }
     }
 }
 
 pub struct DatasetMatches<'a> {
-    cursor: Option<WireCursor<'a>>,
-    next_index: usize,
-    failed: bool,
+    matches: [u8; MAX_QUERY_CLASSIFICATIONS],
+    next_index: u8,
+    match_count: u8,
+    _marker: core::marker::PhantomData<&'a [u8]>,
 }
 
 impl<'a> Iterator for DatasetMatches<'a> {
     type Item = Result<DatasetMatch, GuestError>;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if self.failed {
+        if self.next_index >= self.match_count {
             return None;
         }
-        let cursor = self.cursor.as_mut()?;
-        loop {
-            match cursor.next_field() {
-                Ok(Some(field)) if field.number == field::dataset_query_response::MATCHES => {
-                    let result = as_bytes(field.value)
-                        .and_then(|value| decode_match(value, cursor.limits(), self.next_index));
-                    match result {
-                        Ok(value) => {
-                            self.next_index += 1;
-                            return Some(Ok(value));
-                        }
-                        Err(error) => {
-                            self.failed = true;
-                            return Some(Err(error));
-                        }
-                    }
-                }
-                Ok(Some(_)) => {}
-                Ok(None) => return None,
-                Err(error) => {
-                    self.failed = true;
-                    return Some(Err(error));
-                }
-            }
-        }
+        let index = self.next_index;
+        let &packed = self.matches.get(index as usize)?;
+        self.next_index += 1;
+        Some(Ok(unpack_match(index, packed)))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = (self.match_count - self.next_index) as usize;
+        (remaining, Some(remaining))
+    }
+}
+
+#[inline]
+const fn pack_match(value: DatasetMatch) -> u8 {
+    (value.coverage as u8) | if value.matched { 0x80 } else { 0 }
+}
+
+#[inline]
+const fn unpack_match(index: u8, packed: u8) -> DatasetMatch {
+    let coverage = match packed & 0x03 {
+        1 => DatasetMatchCoverage::Covered,
+        2 => DatasetMatchCoverage::Unknown,
+        3 => DatasetMatchCoverage::UnsupportedFamily,
+        _ => DatasetMatchCoverage::Unspecified,
+    };
+    DatasetMatch {
+        index: index as u32,
+        matched: (packed & 0x80) != 0,
+        coverage,
     }
 }
 
@@ -348,6 +394,15 @@ impl<'a> RuntimeFailure<'a> {
 }
 
 fn decode_reference(frame: &[u8], limits: WireLimits) -> Result<DatasetReference<'_>, GuestError> {
+    let reference = decode_reference_unchecked(frame, limits)?;
+    reference.validate()?;
+    Ok(reference)
+}
+
+fn decode_reference_unchecked(
+    frame: &[u8],
+    limits: WireLimits,
+) -> Result<DatasetReference<'_>, GuestError> {
     let mut cursor = WireCursor::new(frame, limits)?;
     let mut fields = [None; 5];
     while let Some(field) = cursor.next_field()? {
@@ -361,15 +416,13 @@ fn decode_reference(frame: &[u8], limits: WireLimits) -> Result<DatasetReference
         let slot = fields.get_mut(index).ok_or_else(invalid_wire)?;
         set_once(slot, as_str(field.value)?)?;
     }
-    let reference = DatasetReference {
+    Ok(DatasetReference {
         handle: fields.first().copied().flatten().ok_or_else(invalid_wire)?,
         instance_id: fields.get(1).copied().flatten().ok_or_else(invalid_wire)?,
         generation: fields.get(2).copied().flatten().ok_or_else(invalid_wire)?,
         source_id: fields.get(3).copied().flatten().ok_or_else(invalid_wire)?,
         version_digest: fields.get(4).copied().flatten().ok_or_else(invalid_wire)?,
-    };
-    reference.validate()?;
-    Ok(reference)
+    })
 }
 
 fn write_reference(

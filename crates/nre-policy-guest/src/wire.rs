@@ -95,13 +95,20 @@ impl<'a> WireCursor<'a> {
         Ok(Some(Field { number, value }))
     }
 
-    pub(crate) const fn limits(&self) -> WireLimits {
-        self.limits
+    #[inline]
+    fn read_varint(&mut self) -> Result<u64, GuestError> {
+        let first = *self.frame.get(self.offset).ok_or_else(invalid_wire)?;
+        self.offset += 1;
+        if first & 0x80 == 0 {
+            return Ok(u64::from(first));
+        }
+        self.read_varint_slow(first)
     }
 
-    fn read_varint(&mut self) -> Result<u64, GuestError> {
-        let mut value = 0_u64;
-        for index in 0..10 {
+    #[cold]
+    fn read_varint_slow(&mut self, first: u8) -> Result<u64, GuestError> {
+        let mut value = u64::from(first & 0x7f);
+        for index in 1..10 {
             let byte = *self.frame.get(self.offset).ok_or_else(invalid_wire)?;
             self.offset += 1;
             if index == 9 && byte > 1 {
@@ -109,7 +116,7 @@ impl<'a> WireCursor<'a> {
             }
             value |= u64::from(byte & 0x7f) << (index * 7);
             if byte & 0x80 == 0 {
-                if index > 0 && byte == 0 {
+                if byte == 0 {
                     return Err(GuestError::new(
                         AbiStatus::InvalidArgument,
                         ReasonCode::NonCanonicalWire,
@@ -193,7 +200,16 @@ impl<'a> FrameWriter<'a> {
         self.write_varint((u64::from(number) << 3) | wire_type as u64)
     }
 
-    fn write_varint(&mut self, mut value: u64) -> Result<(), GuestError> {
+    #[inline]
+    fn write_varint(&mut self, value: u64) -> Result<(), GuestError> {
+        if value < 0x80 {
+            return self.write_byte(value as u8);
+        }
+        self.write_varint_slow(value)
+    }
+
+    #[cold]
+    fn write_varint_slow(&mut self, mut value: u64) -> Result<(), GuestError> {
         loop {
             let mut byte = (value & 0x7f) as u8;
             value >>= 7;

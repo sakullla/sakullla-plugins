@@ -1,12 +1,13 @@
 use nre_policy_guest::{
     ABI_MAJOR_VERSION, AbiStatus, CANONICAL_DESCRIPTOR_SET_SHA256, DatasetClassification,
-    DatasetClassificationKind, DatasetMatchCoverage, DatasetQueryRequest, DatasetQueryStatus,
-    DatasetReference, DatasetResolveRequest, EvaluateRequest, FrameWriter, HostClient, HostImport,
-    HostLimits, HostTransport, InitRequest, NormalizedHttpResponse, POLICY_ABI_V1, PolicyAction,
-    PolicyResourceBudget, ReasonCode, RuntimeErrorCode, SecurityEventAction, SecurityEventCode,
-    SecurityEventReason, StateCompareAndSwapRequest, TrustedSourceAuthority, WireCursor,
-    WireLimits, encode_evaluate_error, encode_evaluate_success, pack_host_result,
-    pack_policy_buffer, unpack_policy_buffer,
+    DatasetClassificationKind, DatasetMatch, DatasetMatchCoverage, DatasetQueryRequest,
+    DatasetQueryResponse, DatasetQueryStatus, DatasetReference, DatasetResolveRequest,
+    EvaluateRequest, FrameWriter, HostClient, HostImport, HostLimits, HostTransport, InitRequest,
+    NormalizedHttpResponse, POLICY_ABI_V1, PolicyAction, PolicyResourceBudget, ReasonCode,
+    RuntimeErrorCode, SecurityEventAction, SecurityEventCode, SecurityEventReason,
+    StateCompareAndSwapRequest, TrustedSourceAuthority, WireCursor, WireLimits,
+    encode_evaluate_error, encode_evaluate_success, pack_host_result, pack_policy_buffer,
+    unpack_policy_buffer,
 };
 
 #[test]
@@ -446,4 +447,305 @@ fn monotonic_now_and_state_cas_round_trip_typed_bounded_frames() {
     assert!(cas.swapped);
     assert!(cas.current_present);
     assert_eq!(cas.current_value, b"next-val");
+}
+
+#[test]
+fn host_client_new_zeroed_fails_closed_until_reset_limits_and_reuses_buffers() {
+    // Verify const initialization compiles and starts inert (fail-closed).
+    const INITIAL: HostClient<SecurityHost, 256, 256> = HostClient::new_zeroed(SecurityHost);
+    let mut client = INITIAL;
+    assert_eq!(client.limits(), HostLimits::ZERO);
+    assert_eq!(client.calls_used(), 0);
+    assert_eq!(
+        client.monotonic_now().unwrap_err().reason,
+        ReasonCode::HostCallBudgetExceeded
+    );
+
+    // Configure per-request budget and exhaust it.
+    client.reset_limits(HostLimits::new(1, 128)).unwrap();
+    assert_eq!(client.monotonic_now().unwrap(), 987_654_321);
+    assert_eq!(client.calls_used(), 1);
+    assert_eq!(
+        client.monotonic_now().unwrap_err().reason,
+        ReasonCode::HostCallBudgetExceeded
+    );
+
+    // Reusing the same client on the next request resets calls cleanly.
+    client.reset_limits(HostLimits::new(2, 256)).unwrap();
+    assert_eq!(client.calls_used(), 0);
+    assert_eq!(client.monotonic_now().unwrap(), 987_654_321);
+    assert_eq!(client.calls_used(), 1);
+
+    // Invalid reset_limits fails closed instead of preserving stale limits.
+    assert_eq!(
+        client
+            .reset_limits(HostLimits::new(0, 64))
+            .unwrap_err()
+            .reason,
+        ReasonCode::InvalidResourceBudget
+    );
+    assert_eq!(client.limits(), HostLimits::ZERO);
+    assert_eq!(client.calls_used(), 0);
+    assert_eq!(
+        client.monotonic_now().unwrap_err().reason,
+        ReasonCode::HostCallBudgetExceeded
+    );
+
+    assert_eq!(
+        client
+            .reset_limits(HostLimits::new(2, 257))
+            .unwrap_err()
+            .reason,
+        ReasonCode::InvalidResourceBudget
+    );
+    assert_eq!(
+        client
+            .reset_limits(HostLimits::new(2, 0))
+            .unwrap_err()
+            .reason,
+        ReasonCode::InvalidResourceBudget
+    );
+
+    // Transport accessor and replacement work across requests.
+    let _prev = client.replace_transport(SecurityHost);
+    let _ref = client.transport();
+    let _mut_ref = client.transport_mut();
+}
+
+struct MultiMatchDatasetHost {
+    mismatched_handle: bool,
+}
+
+impl HostTransport for MultiMatchDatasetHost {
+    fn call(&mut self, import: HostImport, _: &[u8], response: &mut [u8]) -> u64 {
+        assert_eq!(import, HostImport::DatasetQuery);
+        let mut ref_buf = [0_u8; 512];
+        let mut ref_writer = FrameWriter::new(&mut ref_buf);
+        if self.mismatched_handle {
+            ref_writer
+                .write_string_field(1, "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ")
+                .unwrap();
+        } else {
+            ref_writer.write_string_field(1, TEST_HANDLE).unwrap();
+        }
+        ref_writer.write_string_field(2, "instance-1").unwrap();
+        ref_writer.write_string_field(3, "generation-1").unwrap();
+        ref_writer.write_string_field(4, "geoip").unwrap();
+        ref_writer.write_string_field(5, TEST_DIGEST).unwrap();
+        let ref_len = ref_writer.len();
+
+        let mut writer = FrameWriter::new(response);
+        writer.write_bytes_field(1, &ref_buf[..ref_len]).unwrap();
+        writer
+            .write_varint_field(2, DatasetQueryStatus::Ok as u64)
+            .unwrap();
+
+        let entries = [
+            (0_u64, 1_u64, DatasetMatchCoverage::Covered as u64),
+            (1_u64, 0_u64, DatasetMatchCoverage::Covered as u64),
+            (2_u64, 0_u64, DatasetMatchCoverage::Unknown as u64),
+            (3_u64, 0_u64, DatasetMatchCoverage::UnsupportedFamily as u64),
+        ];
+        for (idx, matched, coverage) in entries {
+            let mut m_buf = [0_u8; 16];
+            let mut mw = FrameWriter::new(&mut m_buf);
+            mw.write_varint_field(1, idx).unwrap();
+            mw.write_varint_field(2, matched).unwrap();
+            mw.write_varint_field(3, coverage).unwrap();
+            writer.write_bytes_field(3, mw.finish()).unwrap();
+        }
+        pack_host_result(AbiStatus::Ok, writer.len() as u32)
+    }
+}
+
+#[test]
+fn dataset_query_decodes_packed_matches_once_and_rejects_mismatches() {
+    let reference = DatasetReference {
+        handle: TEST_HANDLE,
+        instance_id: "instance-1",
+        generation: "generation-1",
+        source_id: "geoip",
+        version_digest: TEST_DIGEST,
+    };
+    let classifications = [
+        DatasetClassification {
+            name: "cn-44",
+            kind: DatasetClassificationKind::Region,
+        },
+        DatasetClassification {
+            name: "cn-32",
+            kind: DatasetClassificationKind::Region,
+        },
+        DatasetClassification {
+            name: "cn-11",
+            kind: DatasetClassificationKind::Region,
+        },
+        DatasetClassification {
+            name: "cn",
+            kind: DatasetClassificationKind::Country,
+        },
+    ];
+    let mut host = HostClient::<_, 4096, 4096>::new_zeroed(MultiMatchDatasetHost {
+        mismatched_handle: false,
+    });
+    host.reset_limits(HostLimits::new(4, 4096)).unwrap();
+
+    let response = host
+        .dataset_query(DatasetQueryRequest {
+            reference,
+            classifications: &classifications,
+            max_duration_micros: 1000,
+            max_response_bytes: 4096,
+        })
+        .unwrap();
+    assert_eq!(response.status, DatasetQueryStatus::Ok);
+    assert_eq!(response.match_count(), 4);
+    assert_eq!(
+        response.get_match(0),
+        Some(DatasetMatch {
+            index: 0,
+            matched: true,
+            coverage: DatasetMatchCoverage::Covered,
+        })
+    );
+    assert_eq!(
+        response.get_match(1),
+        Some(DatasetMatch {
+            index: 1,
+            matched: false,
+            coverage: DatasetMatchCoverage::Covered,
+        })
+    );
+    assert_eq!(
+        response.get_match(2),
+        Some(DatasetMatch {
+            index: 2,
+            matched: false,
+            coverage: DatasetMatchCoverage::Unknown,
+        })
+    );
+    assert_eq!(
+        response.get_match(3),
+        Some(DatasetMatch {
+            index: 3,
+            matched: false,
+            coverage: DatasetMatchCoverage::UnsupportedFamily,
+        })
+    );
+    assert_eq!(response.get_match(4), None);
+
+    let mut iter = response.matches();
+    assert_eq!(iter.size_hint(), (4, Some(4)));
+    assert_eq!(
+        iter.next().unwrap().unwrap(),
+        response.get_match(0).unwrap()
+    );
+    assert_eq!(
+        iter.next().unwrap().unwrap(),
+        response.get_match(1).unwrap()
+    );
+    assert_eq!(
+        iter.next().unwrap().unwrap(),
+        response.get_match(2).unwrap()
+    );
+    assert_eq!(
+        iter.next().unwrap().unwrap(),
+        response.get_match(3).unwrap()
+    );
+    assert!(iter.next().is_none());
+
+    // Duplicate classification in request is rejected.
+    let duplicates = [classifications[0], classifications[0]];
+    let mut buf = [0_u8; 1024];
+    assert_eq!(
+        DatasetQueryRequest {
+            reference,
+            classifications: &duplicates,
+            max_duration_micros: 1000,
+            max_response_bytes: 4096,
+        }
+        .encode(&mut buf)
+        .unwrap_err()
+        .reason,
+        ReasonCode::InvalidWire
+    );
+
+    // Mismatched reference in Host response is rejected.
+    host.replace_transport(MultiMatchDatasetHost {
+        mismatched_handle: true,
+    });
+    assert_eq!(
+        host.dataset_query(DatasetQueryRequest {
+            reference,
+            classifications: &classifications,
+            max_duration_micros: 1000,
+            max_response_bytes: 4096,
+        })
+        .unwrap_err()
+        .reason,
+        ReasonCode::InvalidWire
+    );
+
+    // Standalone DatasetQueryResponse::decode still rejects malformed reference bytes.
+    let mut bad_frame = [0_u8; 256];
+    let mut bad_ref = [0_u8; 128];
+    let mut rw = FrameWriter::new(&mut bad_ref);
+    rw.write_string_field(1, "short").unwrap();
+    rw.write_string_field(2, "instance-1").unwrap();
+    rw.write_string_field(3, "generation-1").unwrap();
+    rw.write_string_field(4, "geoip").unwrap();
+    rw.write_string_field(5, TEST_DIGEST).unwrap();
+    let mut fw = FrameWriter::new(&mut bad_frame);
+    fw.write_bytes_field(1, rw.finish()).unwrap();
+    fw.write_varint_field(2, DatasetQueryStatus::Unavailable as u64)
+        .unwrap();
+    assert_eq!(
+        DatasetQueryResponse::decode(fw.finish(), WireLimits::POLICY_OUTPUT)
+            .unwrap_err()
+            .reason,
+        ReasonCode::InvalidWire
+    );
+}
+
+#[test]
+fn multibyte_varint_roundtrip_and_noncanonical_rejection() {
+    let mut buf = [0_u8; 64];
+    let mut writer = FrameWriter::new(&mut buf);
+    writer.write_varint_field(1, 0).unwrap();
+    writer.write_varint_field(2, 127).unwrap();
+    writer.write_varint_field(3, 128).unwrap();
+    writer.write_varint_field(4, u64::MAX).unwrap();
+    let frame = writer.finish();
+
+    let mut cursor = WireCursor::new(frame, WireLimits::new(frame.len(), 4)).unwrap();
+    assert_eq!(
+        cursor.next_field().unwrap().unwrap().value,
+        nre_policy_guest::FieldValue::Varint(0)
+    );
+    assert_eq!(
+        cursor.next_field().unwrap().unwrap().value,
+        nre_policy_guest::FieldValue::Varint(127)
+    );
+    assert_eq!(
+        cursor.next_field().unwrap().unwrap().value,
+        nre_policy_guest::FieldValue::Varint(128)
+    );
+    assert_eq!(
+        cursor.next_field().unwrap().unwrap().value,
+        nre_policy_guest::FieldValue::Varint(u64::MAX)
+    );
+    assert!(cursor.next_field().unwrap().is_none());
+
+    // Overflowing 10th byte (byte > 1) must be rejected.
+    let overflow = [
+        0x08, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02,
+    ];
+    assert_eq!(
+        WireCursor::new(&overflow, WireLimits::new(overflow.len(), 1))
+            .unwrap()
+            .next_field()
+            .unwrap_err()
+            .reason,
+        ReasonCode::InvalidWire
+    );
 }

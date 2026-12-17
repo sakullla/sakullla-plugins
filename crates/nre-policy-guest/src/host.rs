@@ -66,7 +66,7 @@ pub trait HostTransport {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct WasmHost;
 
 #[cfg(target_arch = "wasm32")]
@@ -167,6 +167,15 @@ pub struct HostLimits {
 }
 
 impl HostLimits {
+    /// All-zero inert limits for `.bss` static initialization of [`HostClient`].
+    /// Any Host call attempted before [`HostClient::reset_limits`] fails closed
+    /// with [`ReasonCode::HostCallBudgetExceeded`].
+    pub const ZERO: Self = Self {
+        max_calls: 0,
+        initial_response_bytes: 0,
+        response_wire: WireLimits::new(0, 0),
+    };
+
     pub const fn new(max_calls: u16, initial_response_bytes: usize) -> Self {
         Self {
             max_calls,
@@ -187,24 +196,72 @@ pub struct HostClient<H, const REQUEST_BYTES: usize, const RESPONSE_BYTES: usize
 
 impl<H, const REQUEST_BYTES: usize, const RESPONSE_BYTES: usize>
     HostClient<H, REQUEST_BYTES, RESPONSE_BYTES>
+{
+    /// Construct an all-zero `HostClient` suitable for `static` `.bss` storage
+    /// in WASM guests (0 bytes in the `.wasm` data section and zero per-request
+    /// stack buffer clearing).
+    ///
+    /// The returned client starts with [`HostLimits::ZERO`] and fails closed on
+    /// every Host call until [`Self::reset_limits`] configures valid per-request
+    /// limits.
+    pub const fn new_zeroed(transport: H) -> Self {
+        Self {
+            transport,
+            request: [0; REQUEST_BYTES],
+            response: [0; RESPONSE_BYTES],
+            limits: HostLimits::ZERO,
+            calls: 0,
+        }
+    }
+
+    pub const fn calls_used(&self) -> u16 {
+        self.calls
+    }
+
+    pub const fn limits(&self) -> HostLimits {
+        self.limits
+    }
+
+    pub const fn transport(&self) -> &H {
+        &self.transport
+    }
+
+    pub fn transport_mut(&mut self) -> &mut H {
+        &mut self.transport
+    }
+
+    pub fn replace_transport(&mut self, transport: H) -> H {
+        core::mem::replace(&mut self.transport, transport)
+    }
+
+    pub fn into_transport(self) -> H {
+        self.transport
+    }
+
+    /// Reconfigure per-request Host limits and reset the call counter without
+    /// clearing the underlying request/response buffers.
+    ///
+    /// If `limits` or buffer capacities are invalid, the client fails closed
+    /// with [`HostLimits::ZERO`] and returns [`ReasonCode::InvalidResourceBudget`].
+    #[inline]
+    pub fn reset_limits(&mut self, limits: HostLimits) -> Result<(), GuestError> {
+        self.calls = 0;
+        if let Err(error) = validate_host_limits::<REQUEST_BYTES, RESPONSE_BYTES>(limits) {
+            self.limits = HostLimits::ZERO;
+            return Err(error);
+        }
+        self.limits = limits;
+        Ok(())
+    }
+}
+
+impl<H, const REQUEST_BYTES: usize, const RESPONSE_BYTES: usize>
+    HostClient<H, REQUEST_BYTES, RESPONSE_BYTES>
 where
     H: HostTransport,
 {
     pub fn new(transport: H, limits: HostLimits) -> Result<Self, GuestError> {
-        if REQUEST_BYTES == 0
-            || RESPONSE_BYTES == 0
-            || REQUEST_BYTES > abi_generated::MAX_INPUT_FRAME_BYTES
-            || RESPONSE_BYTES > abi_generated::MAX_OUTPUT_FRAME_BYTES
-            || limits.max_calls == 0
-            || limits.initial_response_bytes == 0
-            || limits.initial_response_bytes > RESPONSE_BYTES
-            || RESPONSE_BYTES > limits.response_wire.max_frame_bytes
-        {
-            return Err(GuestError::new(
-                AbiStatus::InvalidArgument,
-                ReasonCode::InvalidResourceBudget,
-            ));
-        }
+        validate_host_limits::<REQUEST_BYTES, RESPONSE_BYTES>(limits)?;
         Ok(Self {
             transport,
             request: [0; REQUEST_BYTES],
@@ -212,14 +269,6 @@ where
             limits,
             calls: 0,
         })
-    }
-
-    pub const fn calls_used(&self) -> u16 {
-        self.calls
-    }
-
-    pub fn into_transport(self) -> H {
-        self.transport
     }
 
     pub fn read_field(&mut self, name: &str) -> Result<BytesResponse<'_>, GuestError> {
@@ -283,7 +332,7 @@ where
             .response
             .get(..response_length)
             .ok_or_else(response_exhausted)?;
-        DatasetQueryResponse::decode(response, self.limits.response_wire)?.validate_for(request)
+        DatasetQueryResponse::decode_for_request(response, self.limits.response_wire, request)
     }
 
     pub fn read_body_window(
@@ -449,6 +498,27 @@ where
         }
         Ok((status, length))
     }
+}
+
+#[inline]
+const fn validate_host_limits<const REQUEST_BYTES: usize, const RESPONSE_BYTES: usize>(
+    limits: HostLimits,
+) -> Result<(), GuestError> {
+    if REQUEST_BYTES == 0
+        || RESPONSE_BYTES == 0
+        || REQUEST_BYTES > abi_generated::MAX_INPUT_FRAME_BYTES
+        || RESPONSE_BYTES > abi_generated::MAX_OUTPUT_FRAME_BYTES
+        || limits.max_calls == 0
+        || limits.initial_response_bytes == 0
+        || limits.initial_response_bytes > RESPONSE_BYTES
+        || RESPONSE_BYTES > limits.response_wire.max_frame_bytes
+    {
+        return Err(GuestError::new(
+            AbiStatus::InvalidArgument,
+            ReasonCode::InvalidResourceBudget,
+        ));
+    }
+    Ok(())
 }
 
 fn encode_one_string(buffer: &mut [u8], field: u32, value: &str) -> Result<usize, GuestError> {
