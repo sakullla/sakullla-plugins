@@ -1890,20 +1890,36 @@ const loadAgents = async ({ force = false } = {}) => {
   ]);
   if (signal.aborted) return;
   state.plugin = plugin;
-  const ids = new Set((plugin.instances || []).flatMap((i) => i.targets || []));
+  const instances = Array.isArray(plugin.instances) ? plugin.instances : [];
+  const ids = new Set(
+    instances.flatMap((i) => (Array.isArray(i?.targets) ? i.targets : [])),
+  );
   for (const a of plugin.agent_statuses || [])
-    if (a.target_scope === "active") ids.add(a.agent_id);
-  // Automatic policy faces publish to Host-authorized entries rather than
-  // management-process targets. Fetch entries once only when needed.
+    if (a?.target_scope === "active" && a.agent_id) ids.add(a.agent_id);
+  for (const entry of plugin.published_entries || [])
+    if (entry?.agent_id) ids.add(entry.agent_id);
+  // Automatic policy faces (declared via package.runtime.policy) apply across
+  // Host-authorized nodes rather than per-node instance.targets selections.
   if (plugin.package?.runtime?.policy) {
+    if (instances.length > 0) {
+      for (const a of all.agents || []) {
+        if (a?.id) ids.add(a.id);
+      }
+    }
     const entryPayload = await api(
       "api/state?include_entries=true&include_datasets=false&include_events=false",
       { signal },
-    );
+    ).catch(() => null);
     if (signal.aborted) return;
-    const entries = Array.isArray(entryPayload.entries) ? entryPayload.entries : [];
-    state.entries = entries;
-    for (const item of entries) ids.add(item.entry.node_id);
+    if (entryPayload) {
+      const entries = Array.isArray(entryPayload.entries)
+        ? entryPayload.entries
+        : [];
+      state.entries = entries;
+      for (const item of entries) {
+        if (item?.entry?.node_id) ids.add(item.entry.node_id);
+      }
+    }
   }
   state.agents = (all.agents || []).filter((a) => ids.has(a.id));
   const requested =
