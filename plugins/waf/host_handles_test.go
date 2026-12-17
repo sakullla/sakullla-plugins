@@ -467,4 +467,18 @@ func TestHostRuntimeStructuredOverlayQueryEventsAndPolicyStateManage(t *testing.
 	if _, err := runtime.DeleteBan(context.Background(), "agent-1", "waf:ban:global:1.2.3.4"); !errors.Is(err, ErrNodeOffline) {
 		t.Fatalf("offline DeleteBan error = %v, want ErrNodeOffline", err)
 	}
+
+	// 5. Oversize StoreConfig maps cleanly to ErrBoundExceeded (HTTP 400) rather than ErrUnavailable.
+	huge := Configuration{Mode: ModeDeny}
+	bigVal := strings.Repeat("z", 500)
+	for i := 0; i < 2000; i++ {
+		huge.CustomRules = append(huge.CustomRules, CustomRule{
+			ID:          "r-big",
+			Description: strings.Repeat("d", 250),
+			Conditions:  []RuleCondition{{Field: "path", Operator: "contains", Value: bigVal}},
+		})
+	}
+	if err := runtime.StoreConfig(context.Background(), huge); !errors.Is(err, ErrBoundExceeded) {
+		t.Fatalf("oversize StoreConfig error = %v, want ErrBoundExceeded", err)
+	}
 }

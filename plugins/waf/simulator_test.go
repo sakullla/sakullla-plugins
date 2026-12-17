@@ -477,3 +477,108 @@ func TestSimulateEndpointHasZeroSideEffects(t *testing.T) {
 		t.Fatalf("simulate must have zero side effects: events=%d store=%+v", len(catalog.events), store.snapshot())
 	}
 }
+
+func TestSimulatorBodyCapAutoTruncationAndParityEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	// 1. Body exceeding body_inspect_max_bytes triggers truncated_body_action even when BodyTruncated == false.
+	res := SimulateEvaluation(Configuration{
+		Mode:                ModeDeny,
+		BodyInspectMaxBytes: 4096,
+		BodyTruncatedAction: TruncatedBodyDeny,
+	}, SimulateRequest{
+		Method:        "POST",
+		Path:          "/upload",
+		Body:          strings.Repeat("a", 8192),
+		BodyTruncated: false,
+	})
+	if res.Action != ModeDeny || res.RuleID != "waf-body-truncated" || res.Reason != "body_truncated_denied" {
+		t.Fatalf("body exceeding body_inspect_max_bytes must trigger truncated action: %+v", res)
+	}
+
+	// 2. simRequiresBody filters custom body rules by exact-method AND predicate.
+	allGroupsOff := map[string]GroupOverride{}
+	for _, cat := range canonicalCategoriesList {
+		allGroupsOff[cat] = GroupOverride{Mode: "off"}
+	}
+	methodBodyCfg := Configuration{
+		Mode:                ModeDeny,
+		RuleGroupOverrides:  allGroupsOff,
+		BodyTruncatedAction: TruncatedBodyDeny,
+		CustomRules: []CustomRule{{
+			ID:     "post-only-body",
+			Logic:  "all",
+			Action: "deny",
+			Conditions: []RuleCondition{
+				{Field: "method", Operator: "equals", Value: "POST"},
+				{Field: "body", Operator: "contains", Value: "secret"},
+			},
+		}},
+	}
+	getTrunc := SimulateEvaluation(methodBodyCfg, SimulateRequest{
+		Method:        "GET",
+		Path:          "/items",
+		Body:          "clean",
+		BodyTruncated: true,
+	})
+	if getTrunc.Action != "allow" || getTrunc.Reason != "clean" {
+		t.Fatalf("GET must not require body when only POST custom body rule is active: %+v", getTrunc)
+	}
+	postTrunc := SimulateEvaluation(methodBodyCfg, SimulateRequest{
+		Method:        "POST",
+		Path:          "/items",
+		Body:          "clean",
+		BodyTruncated: true,
+	})
+	if postTrunc.Action != ModeDeny || postTrunc.RuleID != "waf-body-truncated" {
+		t.Fatalf("POST must require body when POST custom body rule is active: %+v", postTrunc)
+	}
+
+	// 3. parseNumericOrLen rejects leading '+' (falls back to byte length 4, matching Rust parse_i64_ascii).
+	plusCfg := Configuration{
+		Mode: ModeDeny,
+		CustomRules: []CustomRule{{
+			ID:     "gt-ten",
+			Action: "deny",
+			Conditions: []RuleCondition{
+				{Field: "header", HeaderName: "x-num", Operator: "gt", Value: "10"},
+			},
+		}},
+	}
+	plusRes := SimulateEvaluation(plusCfg, SimulateRequest{
+		Method:  "GET",
+		Path:    "/",
+		Headers: "X-Num: +123",
+	})
+	if plusRes.Action != "allow" {
+		t.Fatalf("+123 must fall back to length 4 (<= 10) matching Rust parse_i64_ascii: %+v", plusRes)
+	}
+	plainRes := SimulateEvaluation(plusCfg, SimulateRequest{
+		Method:  "GET",
+		Path:    "/",
+		Headers: "X-Num: 123",
+	})
+	if plainRes.Action != ModeDeny || plainRes.RuleID != "gt-ten" {
+		t.Fatalf("123 must parse as 123 (> 10): %+v", plainRes)
+	}
+
+	// 4. Scoped allow_skip records one group-level excluded_by entry instead of dumping all group rules.
+	skipCfg := Configuration{
+		Mode: ModeDeny,
+		CustomRules: []CustomRule{{
+			ID:         "skip-xss-blog",
+			Action:     "allow_skip",
+			SkipGroups: []string{"xss"},
+			Conditions: []RuleCondition{
+				{Field: "path", Operator: "prefix", Value: "/blog/"},
+			},
+		}},
+	}
+	cleanSkip := SimulateEvaluation(skipCfg, SimulateRequest{
+		Method: "GET",
+		Path:   "/blog/hello",
+	})
+	if cleanSkip.Action != "allow" || len(cleanSkip.ExcludedBy) != 1 || cleanSkip.ExcludedBy[0].RuleGroup != "xss" || cleanSkip.ExcludedBy[0].ExclusionID != "skip-xss-blog" {
+		t.Fatalf("expected single concise group allow_skip excluded_by entry, got %+v", cleanSkip.ExcludedBy)
+	}
+}

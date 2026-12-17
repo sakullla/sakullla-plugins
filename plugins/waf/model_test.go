@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -337,6 +338,130 @@ func TestStructuredEntryOverlaySDKCompatibility(t *testing.T) {
 	}
 	if parsed.RuleOverrides["managed-git-config"].Mode != overrideOff {
 		t.Fatalf("disabled_rules must merge into rule_overrides: %+v", parsed.RuleOverrides)
+	}
+
+	// Inherit-only RuleOverride must be filtered out so host JSON never emits `{}`.
+	inheritOv := EntryOverlay{
+		Mode: ModeDeny,
+		RuleOverrides: map[string]RuleOverride{
+			"managed-git-config": {Mode: overrideInherit, Score: 0},
+		},
+	}
+	inheritWire, err := inheritOv.MarshalHostJSON()
+	if err != nil {
+		t.Fatalf("inherit overlay MarshalHostJSON error=%v", err)
+	}
+	if strings.Contains(string(inheritWire), "rule_overrides") || strings.Contains(string(inheritWire), "{}") {
+		t.Fatalf("inherit-only rule_override leaked into host JSON: %s", inheritWire)
+	}
+
+	// Non-zero body_inspect_max_bytes is allowed for simulation Validate() but rejected by MarshalHostJSON().
+	bodyMaxOv := EntryOverlay{Mode: ModeDeny, BodyInspectMaxBytes: 16384}
+	if err := bodyMaxOv.Validate(nil); err != nil {
+		t.Fatalf("overlay Validate should allow body_inspect_max_bytes for simulator: %v", err)
+	}
+	if _, err := bodyMaxOv.MarshalHostJSON(); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("MarshalHostJSON must reject body_inspect_max_bytes with ErrInvalidConfig, got %v", err)
+	}
+
+	// Exceeding Rust's 8 KiB OVERLAY_POOL_BYTES string pool must return ErrBoundExceeded.
+	bigOverlay := EntryOverlay{Mode: ModeDeny}
+	for i := 0; i < 40; i++ {
+		bigOverlay.Exclusions = append(bigOverlay.Exclusions, Exclusion{
+			RuleGroup:  "xss",
+			PathPrefix: "/" + strings.Repeat("a", 240),
+		})
+	}
+	if err := bigOverlay.Validate(nil); !errors.Is(err, ErrBoundExceeded) {
+		t.Fatalf("oversized overlay string pool Validate error=%v, want ErrBoundExceeded", err)
+	}
+	if _, err := bigOverlay.MarshalHostJSON(); !errors.Is(err, ErrBoundExceeded) {
+		t.Fatalf("oversized overlay string pool MarshalHostJSON error=%v, want ErrBoundExceeded", err)
+	}
+}
+
+func TestConfigRustDecodeParityValidation(t *testing.T) {
+	t.Parallel()
+
+	// 1. gt/lt canonicalizes "+100" and " 100 " to "100", and rejects math.MinInt64.
+	cfg, err := ParseConfiguration([]byte(`{
+		"mode": "deny",
+		"custom_rules": [{
+			"id": "num-rule",
+			"conditions": [
+				{"field": "body", "operator": "gt", "value": "+100"},
+				{"field": "query", "operator": "lt", "value": " 200 "}
+			]
+		}]
+	}`))
+	if err != nil {
+		t.Fatalf("valid signed/padded numeric conditions rejected: %v", err)
+	}
+	wire := cfg.canonicalizeForWire()
+	if wire.CustomRules[0].Conditions[0].Value != "100" || wire.CustomRules[0].Conditions[1].Value != "200" {
+		t.Fatalf("canonicalized numeric values = %+v", wire.CustomRules[0].Conditions)
+	}
+	if _, err := ParseConfiguration([]byte(`{
+		"mode": "deny",
+		"custom_rules": [{"id": "min-i64", "conditions": [{"field": "body", "operator": "gt", "value": "-9223372036854775808"}]}]
+	}`)); err == nil {
+		t.Fatal("math.MinInt64 must be rejected to match Rust parse_i64_ascii")
+	}
+
+	// 2. IPv6 zone ID rejected in CIDR condition.
+	if _, err := ParseConfiguration([]byte(`{
+		"mode": "deny",
+		"custom_rules": [{"id": "zone-ip", "conditions": [{"field": "ip", "operator": "cidr", "value": "fe80::1%eth0"}]}]
+	}`)); err == nil {
+		t.Fatal("IPv6 zone ID must be rejected in CIDR condition")
+	}
+
+	// 3. Exceeding Rust's 512 KiB STRING_POOL_BYTES returns ErrBoundExceeded.
+	poolCfg := Configuration{Mode: ModeDeny}
+	bigVal := strings.Repeat("x", 500)
+	for i := 0; i < 600; i++ {
+		poolCfg.CustomRules = append(poolCfg.CustomRules, CustomRule{
+			ID: fmt.Sprintf("pool-rule-%04d", i),
+			Conditions: []RuleCondition{
+				{Field: "path", Operator: "contains", Value: bigVal},
+				{Field: "query", Operator: "contains", Value: bigVal},
+			},
+		})
+	}
+	if err := poolCfg.Validate(); !errors.Is(err, ErrBoundExceeded) {
+		t.Fatalf("string pool overflow error=%v, want ErrBoundExceeded", err)
+	}
+
+	// 4. Exceeding PolicyV1MaxInitFrameBytes - 4096 wire JSON returns ErrBoundExceeded
+	// even while staying under 512 KiB string pool (using long descriptions/names/reasons which are not pooled in Rust).
+	jsonCfg := Configuration{Mode: ModeDeny}
+	longDesc := strings.Repeat("d", 250)
+	longName := strings.Repeat("n", 120)
+	for i := 0; i < 1024; i++ {
+		jsonCfg.CustomRules = append(jsonCfg.CustomRules, CustomRule{
+			ID:          fmt.Sprintf("frame-rule-%04d", i),
+			Name:        longName,
+			Description: longDesc,
+			Conditions: []RuleCondition{
+				{Field: "path", Operator: "contains", Value: strings.Repeat("a", 210)},
+				{Field: "query", Operator: "contains", Value: strings.Repeat("b", 210)},
+			},
+		})
+	}
+	for i := 0; i < 1024; i++ {
+		jsonCfg.Exclusions = append(jsonCfg.Exclusions, Exclusion{
+			ID:         fmt.Sprintf("excl-frame-%04d", i),
+			RuleGroup:  "xss",
+			PathPrefix: "/p",
+			Method:     "POST",
+		})
+	}
+	encoded2, _ := json.Marshal(jsonCfg.canonicalizeForWire())
+	if len(encoded2) <= maxConfigJSONBytes {
+		t.Fatalf("test setup error: expected wire JSON > %d, got %d", maxConfigJSONBytes, len(encoded2))
+	}
+	if err := jsonCfg.Validate(); !errors.Is(err, ErrBoundExceeded) {
+		t.Fatalf("oversized init frame JSON error=%v, want ErrBoundExceeded", err)
 	}
 }
 

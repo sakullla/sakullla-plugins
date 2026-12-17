@@ -1580,16 +1580,25 @@ func parseCIDRPrefix(raw string) (netip.Prefix, error) {
 	if trimmed == "" {
 		return netip.Prefix{}, errors.New("empty CIDR")
 	}
+	if strings.Contains(trimmed, "%") {
+		return netip.Prefix{}, errors.New("IPv6 zone IDs are not supported")
+	}
 	if strings.Contains(trimmed, "/") {
 		p, err := netip.ParsePrefix(trimmed)
 		if err != nil {
 			return netip.Prefix{}, err
+		}
+		if p.Addr().Zone() != "" {
+			return netip.Prefix{}, errors.New("IPv6 zone IDs are not supported")
 		}
 		return p.Masked(), nil
 	}
 	addr, err := netip.ParseAddr(trimmed)
 	if err != nil {
 		return netip.Prefix{}, err
+	}
+	if addr.Zone() != "" {
+		return netip.Prefix{}, errors.New("IPv6 zone IDs are not supported")
 	}
 	return netip.PrefixFrom(addr, addr.BitLen()), nil
 }
@@ -1600,8 +1609,11 @@ func matchCIDR(cidrStr, ipRaw string) bool {
 		return false
 	}
 	stripped := stripIPPort(strings.TrimSpace(ipRaw))
+	if strings.Contains(stripped, "%") {
+		return false
+	}
 	addr, err := netip.ParseAddr(stripped)
-	if err != nil {
+	if err != nil || addr.Zone() != "" {
 		return false
 	}
 	if prefix.Addr().Is4() && addr.Is4In6() {
@@ -2446,10 +2458,12 @@ func SimulateEvaluation(cfg Configuration, req SimulateRequest) SimulateResponse
 	rawPath := []byte(req.Path)
 	rawQuery := []byte(req.Query)
 	rawHeaders := []byte(req.Headers)
+	effectiveBodyTruncated := req.BodyTruncated
 	var inspectedBody []byte
 	if !req.BodyUnavailable {
 		bodyBytes := []byte(req.Body)
 		if len(bodyBytes) > policy.bodyInspectMax {
+			effectiveBodyTruncated = true
 			bodyBytes = bodyBytes[:policy.bodyInspectMax]
 		}
 		inspectedBody = bodyBytes
@@ -2596,6 +2610,23 @@ func SimulateEvaluation(cfg Configuration, req SimulateRequest) SimulateResponse
 				return resp
 			}
 			skips.add(rule.SkipGroups, rule.SkipRuleID)
+			for _, g := range rule.SkipGroups {
+				if norm, ok := normalizeCategory(g); ok {
+					resp.ExcludedBy = append(resp.ExcludedBy, SimulatedExclusionHit{
+						ExclusionID: rule.ID,
+						Scope:       "allow_skip",
+						RuleGroup:   norm,
+					})
+				}
+			}
+			if rule.SkipRuleID != "" {
+				resp.ExcludedBy = append(resp.ExcludedBy, SimulatedExclusionHit{
+					ExclusionID:   rule.ID,
+					Scope:         "allow_skip",
+					RuleID:        rule.SkipRuleID,
+					MatchedRuleID: rule.SkipRuleID,
+				})
+			}
 			resp.MatchedRules = append(resp.MatchedRules, SimulatedRuleMatch{
 				RuleID:        rule.ID,
 				Source:        "custom",
@@ -2684,12 +2715,6 @@ func SimulateEvaluation(cfg Configuration, req SimulateRequest) SimulateResponse
 			continue
 		}
 		if skips.isSkipped(cr.rule.ID, cr.rule.Category) {
-			resp.ExcludedBy = append(resp.ExcludedBy, SimulatedExclusionHit{
-				Scope:         "allow_skip",
-				RuleID:        cr.rule.ID,
-				RuleGroup:     cr.rule.Category,
-				MatchedRuleID: cr.rule.ID,
-			})
 			continue
 		}
 		targetName, sample, matched := matchCompiledManagedRule(cr, &views)
@@ -2764,7 +2789,7 @@ func SimulateEvaluation(cfg Configuration, req SimulateRequest) SimulateResponse
 		return resp
 	}
 
-	if (req.BodyTruncated || req.BodyUnavailable) && simRequiresBody(cfg, &policy, &views) {
+	if (effectiveBodyTruncated || req.BodyUnavailable) && simRequiresBody(cfg, &policy, &views) {
 		switch policy.truncatedAction {
 		case TruncatedBodyAllowSilent:
 			resp.Action = "allow"
@@ -2822,22 +2847,30 @@ func simRequiresBody(cfg Configuration, policy *simPolicy, views *simViews) bool
 			return true
 		}
 	}
+	reqMethodBucket := methodBucketIndex(views.method)
 	for _, r := range cfg.CustomRules {
 		if !r.IsEnabled() {
 			continue
 		}
 		usesBody := false
+		methodAllowed := true
 		if len(r.Conditions) == 0 {
-			usesBody = r.Target == "body"
+			usesBody = normalizeCondField(r.Target) == "body"
 		} else {
+			logicAll := r.EffectiveLogic() == "all"
 			for _, c := range r.Conditions {
-				if normalizeCondField(c.Field) == "body" {
+				f := normalizeCondField(c.Field)
+				if f == "body" {
 					usesBody = true
-					break
+				}
+				if logicAll && f == "method" && normalizeCondOp(c.Operator) == "equals" && !c.Negate && c.Value != "" {
+					if methodBucketIndex(c.Value) != reqMethodBucket {
+						methodAllowed = false
+					}
 				}
 			}
 		}
-		if !usesBody {
+		if !usesBody || !methodAllowed {
 			continue
 		}
 		if _, excluded := findMatchingExclusion(cfg, policy.overlay, r.ID, "custom", views); !excluded {
@@ -3016,7 +3049,7 @@ func evalSimCondition(cond RuleCondition, views *simViews) (string, bool) {
 }
 
 func evalSimOp(op, value string, haystack []byte, lowered bool) (int, int, bool) {
-	expected := []byte(strings.ToLower(value))
+	expected := asciiLowerBytes([]byte(value))
 	switch op {
 	case "contains":
 		if len(expected) == 0 || len(expected) > len(haystack) {
@@ -3466,12 +3499,51 @@ func extractHeaderValueBytes(headers, name []byte) []byte {
 	return nil
 }
 
+func asciiLowerBytes(src []byte) []byte {
+	out := make([]byte, len(src))
+	for i, b := range src {
+		out[i] = asciiLowerByte(b)
+	}
+	return out
+}
+
+func parseI64ASCII(b []byte) (int64, bool) {
+	if len(b) == 0 {
+		return 0, false
+	}
+	neg := false
+	digits := b
+	if b[0] == '-' {
+		neg = true
+		digits = b[1:]
+	}
+	if len(digits) == 0 {
+		return 0, false
+	}
+	const maxInt64 = int64(^uint64(0) >> 1)
+	var acc int64
+	for _, c := range digits {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		d := int64(c - '0')
+		if acc > (maxInt64-d)/10 {
+			return 0, false
+		}
+		acc = acc*10 + d
+	}
+	if neg {
+		return -acc, true
+	}
+	return acc, true
+}
+
 func parseNumericOrLen(b []byte) (int64, bool) {
 	trimmed := trimHWSBytes(b)
 	if len(trimmed) == 0 {
 		return 0, false
 	}
-	if n, err := strconv.ParseInt(string(trimmed), 10, 64); err == nil {
+	if n, ok := parseI64ASCII(trimmed); ok {
 		return n, true
 	}
 	return int64(len(trimmed)), true

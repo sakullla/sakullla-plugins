@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,6 +30,9 @@ const (
 	MaxOverlayExclusions = 64
 	MaxOverlayRateRules  = 16
 	MaxOverlayJSONBytes  = pluginsdk.PolicyStageOverlayMaxBytes // 32 KiB
+	maxStringPoolBytes   = 524288                               // Rust index.rs STRING_POOL_BYTES (512 KiB)
+	overlayPoolBytes     = 8192                                 // Rust engine.rs OVERLAY_POOL_BYTES (8 KiB)
+	maxConfigJSONBytes   = int(pluginsdk.PolicyV1MaxInitFrameBytes) - 4096
 
 	DefaultBodyInspectMaxBytes = 8192
 	MinBodyInspectMaxBytes     = 4096
@@ -474,6 +478,11 @@ func (r CustomRule) canonicalize() CustomRule {
 			if c.HeaderName != "" {
 				c.HeaderName = strings.ToLower(strings.TrimSpace(c.HeaderName))
 			}
+			if c.Operator == "gt" || c.Operator == "lt" {
+				if n, err := strconv.ParseInt(strings.TrimSpace(c.Value), 10, 64); err == nil && n != math.MinInt64 {
+					c.Value = strconv.FormatInt(n, 10)
+				}
+			}
 			conds[i] = c
 		}
 		out.Conditions = conds
@@ -718,9 +727,64 @@ func (o EntryOverlay) mergedRuleOverrides() map[string]RuleOverride {
 		merged[id] = RuleOverride{Mode: overrideOff}
 	}
 	for id, ov := range o.RuleOverrides {
+		if ov.EffectiveMode() == overrideInherit && ov.Score == 0 {
+			delete(merged, id)
+			continue
+		}
 		merged[id] = ov
 	}
+	if len(merged) == 0 {
+		return nil
+	}
 	return merged
+}
+
+func (o EntryOverlay) hasStructuredFields() bool {
+	return o.Profile != "" ||
+		o.AnomalyThreshold != 0 ||
+		o.BodyInspectMaxBytes != 0 ||
+		o.EffectiveTruncatedBodyAction() != "" ||
+		len(o.DisabledGroups) > 0 ||
+		len(o.DisabledRules) > 0 ||
+		len(o.mergedRuleOverrides()) > 0 ||
+		len(o.EffectiveExclusions()) > 0 ||
+		len(o.RateRules) > 0 ||
+		o.BlockResponse != nil
+}
+
+func exclusionPooledBytes(ex Exclusion) int {
+	n := 0
+	if ex.RuleID != "" && ex.RuleID != "*" {
+		n += len(ex.RuleID)
+	}
+	rawPath := ex.Path
+	if rawPath == "" {
+		rawPath = ex.PathPrefix
+	}
+	if rawPath != "" {
+		n += len(normalizeBytes([]byte(rawPath), 256, normOptPathCanonical).bytes)
+	}
+	n += len(ex.EntryID)
+	n += len(ex.Host)
+	return n
+}
+
+func rateRulePooledBytes(rr RateRule) int {
+	return len(rr.ID) + len(rr.PathPrefix) + len(rr.EntryID)
+}
+
+func (o EntryOverlay) stringPoolUsage() int {
+	used := 0
+	if o.BlockResponse != nil {
+		used += len(o.BlockResponse.Message)
+	}
+	for _, ex := range o.EffectiveExclusions() {
+		used += exclusionPooledBytes(ex)
+	}
+	for _, rr := range o.RateRules {
+		used += rateRulePooledBytes(rr)
+	}
+	return used
 }
 
 func (o EntryOverlay) IsEmpty() bool {
@@ -816,6 +880,9 @@ func (o EntryOverlay) Validate(cfg *Configuration) error {
 			return err
 		}
 	}
+	if o.stringPoolUsage() > overlayPoolBytes {
+		return ErrBoundExceeded
+	}
 	return nil
 }
 
@@ -824,6 +891,12 @@ func (o EntryOverlay) Validate(cfg *Configuration) error {
 func (o EntryOverlay) MarshalHostJSON() (json.RawMessage, error) {
 	if o.Mode == ModeOff {
 		return nil, ErrInvalidMode
+	}
+	if o.BodyInspectMaxBytes != 0 {
+		return nil, fmt.Errorf("%w: body_inspect_max_bytes is not supported in host entry overlays", ErrInvalidConfig)
+	}
+	if o.stringPoolUsage() > overlayPoolBytes {
+		return nil, ErrBoundExceeded
 	}
 	type hostWire struct {
 		Mode                string                  `json:"mode,omitempty"`
@@ -1089,6 +1162,7 @@ func (config Configuration) Validate() error {
 		totalRegexInsts int
 		totalRegexCls   int
 		totalCIDRs      int
+		stringPoolUsed  int
 	)
 	if len(config.CustomRules) > 0 {
 		seenCustom = make(map[string]struct{}, len(config.CustomRules))
@@ -1100,12 +1174,14 @@ func (config Configuration) Validate() error {
 				return ErrDuplicateRule
 			}
 			seenCustom[rule.ID] = struct{}{}
+			stringPoolUsed += len(rule.ID) + len(rule.SkipRuleID)
 			conds := rule.EffectiveConditions()
 			totalConditions += len(conds)
 			if totalConditions > MaxConditions {
 				return ErrBoundExceeded
 			}
 			for _, cond := range conds {
+				stringPoolUsed += len(cond.HeaderName)
 				op := normalizeCondOp(cond.Operator)
 				switch op {
 				case "regex":
@@ -1124,6 +1200,8 @@ func (config Configuration) Validate() error {
 					if totalCIDRs > maxCIDRs {
 						return ErrBoundExceeded
 					}
+				case "contains", "equals", "prefix", "suffix", "glob":
+					stringPoolUsed += len(cond.Value)
 				}
 			}
 		}
@@ -1141,6 +1219,7 @@ func (config Configuration) Validate() error {
 		if exclusion.RuleID != "" && exclusion.RuleID != "*" && !knownRule(seenCustom, exclusion.RuleID) {
 			return ErrInvalidExclusion
 		}
+		stringPoolUsed += exclusionPooledBytes(exclusion)
 	}
 
 	if len(config.RateRules) > 0 {
@@ -1153,6 +1232,7 @@ func (config Configuration) Validate() error {
 				return fmt.Errorf("%w: duplicate rate rule id %q", ErrInvalidRateRule, rr.ID)
 			}
 			seenRates[rr.ID] = struct{}{}
+			stringPoolUsed += rateRulePooledBytes(rr)
 		}
 	}
 
@@ -1165,6 +1245,18 @@ func (config Configuration) Validate() error {
 		if err := config.BlockResponse.Validate(); err != nil {
 			return err
 		}
+		stringPoolUsed += len(config.BlockResponse.Message)
+	}
+
+	if stringPoolUsed > maxStringPoolBytes {
+		return ErrBoundExceeded
+	}
+	wireJSON, err := json.Marshal(config.canonicalizeForWire())
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+	}
+	if len(wireJSON) > maxConfigJSONBytes {
+		return ErrBoundExceeded
 	}
 
 	return nil
@@ -1255,7 +1347,8 @@ func (cond RuleCondition) Validate() error {
 	}
 	switch op {
 	case "gt", "lt":
-		if _, err := strconv.ParseInt(strings.TrimSpace(cond.Value), 10, 64); err != nil {
+		n, err := strconv.ParseInt(strings.TrimSpace(cond.Value), 10, 64)
+		if err != nil || n == math.MinInt64 {
 			return fmt.Errorf("%w: numeric operator %s requires integer value", ErrInvalidRule, op)
 		}
 	case "cidr":

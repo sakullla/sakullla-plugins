@@ -313,7 +313,7 @@ func (controller *Controller) serveEntryModes(writer http.ResponseWriter, reques
 			if !entry.Enabled || !entry.Attached || entry.OverlayInvalid || entry.RuleRef == "" {
 				continue
 			}
-			if err = controller.overlaysW.SetMode(request.Context(), body.AgentID, entry.RuleRef, body.Mode); err != nil {
+			if err = controller.writeEntryMode(request.Context(), body.AgentID, entry, body.Mode); err != nil {
 				break
 			}
 		}
@@ -326,49 +326,55 @@ func (controller *Controller) serveEntryModes(writer http.ResponseWriter, reques
 }
 
 func (controller *Controller) removeCustomRule(ctx context.Context, id string) error {
-	config := controller.currentConfig()
-	found := false
-	for i, rule := range config.CustomRules {
-		if rule.ID == id {
-			config.CustomRules = append(config.CustomRules[:i], config.CustomRules[i+1:]...)
-			found = true
-			break
+	_, err := controller.mutateConfig(ctx, func(config *Configuration) error {
+		found := false
+		for i, rule := range config.CustomRules {
+			if rule.ID == id {
+				config.CustomRules = append(config.CustomRules[:i], config.CustomRules[i+1:]...)
+				found = true
+				break
+			}
 		}
-	}
-	if !found {
-		return ErrInvalidRule
-	}
-	// Removing a custom rule also removes its now-unused exclusions atomically.
-	kept := config.Exclusions[:0]
-	for _, rule := range config.Exclusions {
-		if rule.RuleID != id {
-			kept = append(kept, rule)
+		if !found {
+			return ErrInvalidRule
 		}
-	}
-	config.Exclusions = kept
-	return controller.replaceConfig(ctx, config)
+		// Removing a custom rule also removes its now-unused exclusions atomically.
+		kept := config.Exclusions[:0]
+		for _, rule := range config.Exclusions {
+			if rule.RuleID != id {
+				kept = append(kept, rule)
+			}
+		}
+		config.Exclusions = kept
+		return nil
+	})
+	return err
 }
 
 func (controller *Controller) removeExclusion(ctx context.Context, id, path string) error {
-	config := controller.currentConfig()
-	for i, rule := range config.Exclusions {
-		if (rule.ID != "" && rule.ID == id && path == "") || (rule.RuleID == id && rule.PathPrefix == path) {
-			config.Exclusions = append(config.Exclusions[:i], config.Exclusions[i+1:]...)
-			return controller.replaceConfig(ctx, config)
+	_, err := controller.mutateConfig(ctx, func(config *Configuration) error {
+		for i, rule := range config.Exclusions {
+			if (rule.ID != "" && rule.ID == id && path == "") || (rule.RuleID == id && rule.PathPrefix == path) {
+				config.Exclusions = append(config.Exclusions[:i], config.Exclusions[i+1:]...)
+				return nil
+			}
 		}
-	}
-	return ErrInvalidExclusion
+		return ErrInvalidExclusion
+	})
+	return err
 }
 
 func (controller *Controller) removeExclusionByID(ctx context.Context, id string) error {
-	config := controller.currentConfig()
-	for i, rule := range config.Exclusions {
-		if rule.ID == id {
-			config.Exclusions = append(config.Exclusions[:i], config.Exclusions[i+1:]...)
-			return controller.replaceConfig(ctx, config)
+	_, err := controller.mutateConfig(ctx, func(config *Configuration) error {
+		for i, rule := range config.Exclusions {
+			if rule.ID == id {
+				config.Exclusions = append(config.Exclusions[:i], config.Exclusions[i+1:]...)
+				return nil
+			}
 		}
-	}
-	return ErrInvalidExclusion
+		return ErrInvalidExclusion
+	})
+	return err
 }
 
 func nextExclusionID(existing []Exclusion) string {
@@ -575,53 +581,54 @@ func (controller *Controller) serveSettings(writer http.ResponseWriter, request 
 			writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("%s: %v", ErrInvalidConfig.Error(), err)})
 			return
 		}
-		cfg := controller.currentConfig()
-		if req.DefaultMode != nil {
-			cfg.Mode = strings.TrimSpace(*req.DefaultMode)
-			cfg.DefaultMode = ""
-		} else if req.Mode != nil {
-			cfg.Mode = strings.TrimSpace(*req.Mode)
-			cfg.DefaultMode = ""
-		}
-		if req.Profile != nil {
-			cfg.Profile = strings.TrimSpace(*req.Profile)
-		}
-		if req.AnomalyThreshold != nil {
-			cfg.AnomalyThreshold = *req.AnomalyThreshold
-		}
-		if req.BodyInspectMaxBytes != nil {
-			cfg.BodyInspectMaxBytes = *req.BodyInspectMaxBytes
-		}
 		if req.BodyTruncatedAction != nil && req.TruncatedBodyAction != nil {
 			writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrInvalidConfig.Error()})
 			return
 		}
-		if req.BodyTruncatedAction != nil {
-			cfg.BodyTruncatedAction = strings.TrimSpace(*req.BodyTruncatedAction)
-			cfg.TruncatedBodyAction = ""
-		} else if req.TruncatedBodyAction != nil {
-			cfg.BodyTruncatedAction = strings.TrimSpace(*req.TruncatedBodyAction)
-			cfg.TruncatedBodyAction = ""
-		}
-		if req.AdaptiveBan != nil {
-			ab := *req.AdaptiveBan
-			cfg.AdaptiveBan = &ab
-		}
-		if req.BlockResponse != nil {
-			br := *req.BlockResponse
-			cfg.BlockResponse = &br
-		}
-		if req.RuleGroupOverrides != nil {
-			cfg.RuleGroupOverrides = req.RuleGroupOverrides
-		}
-		if req.RuleOverrides != nil {
-			cfg.RuleOverrides = req.RuleOverrides
-		}
-		if err := controller.replaceConfig(request.Context(), cfg); err != nil {
+		saved, err := controller.mutateConfig(request.Context(), func(cfg *Configuration) error {
+			if req.DefaultMode != nil {
+				cfg.Mode = strings.TrimSpace(*req.DefaultMode)
+				cfg.DefaultMode = ""
+			} else if req.Mode != nil {
+				cfg.Mode = strings.TrimSpace(*req.Mode)
+				cfg.DefaultMode = ""
+			}
+			if req.Profile != nil {
+				cfg.Profile = strings.TrimSpace(*req.Profile)
+			}
+			if req.AnomalyThreshold != nil {
+				cfg.AnomalyThreshold = *req.AnomalyThreshold
+			}
+			if req.BodyInspectMaxBytes != nil {
+				cfg.BodyInspectMaxBytes = *req.BodyInspectMaxBytes
+			}
+			if req.BodyTruncatedAction != nil {
+				cfg.BodyTruncatedAction = strings.TrimSpace(*req.BodyTruncatedAction)
+				cfg.TruncatedBodyAction = ""
+			} else if req.TruncatedBodyAction != nil {
+				cfg.BodyTruncatedAction = strings.TrimSpace(*req.TruncatedBodyAction)
+				cfg.TruncatedBodyAction = ""
+			}
+			if req.AdaptiveBan != nil {
+				ab := *req.AdaptiveBan
+				cfg.AdaptiveBan = &ab
+			}
+			if req.BlockResponse != nil {
+				br := *req.BlockResponse
+				cfg.BlockResponse = &br
+			}
+			if req.RuleGroupOverrides != nil {
+				cfg.RuleGroupOverrides = req.RuleGroupOverrides
+			}
+			if req.RuleOverrides != nil {
+				cfg.RuleOverrides = req.RuleOverrides
+			}
+			return nil
+		})
+		if err != nil {
 			writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
 			return
 		}
-		saved := controller.currentConfig()
 		writeJSONAny(writer, http.StatusOK, map[string]any{
 			"ready":                       true,
 			"default_mode":                saved.EffectiveDefaultMode(),
@@ -684,13 +691,13 @@ func (controller *Controller) servePresetApply(writer http.ResponseWriter, reque
 		writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrPresetNotFound.Error()})
 		return
 	}
-	current := controller.currentConfig()
-	next := applyPresetToConfig(current, preset)
-	if err := next.Validate(); err != nil {
-		writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": publicWAFError(err)})
-		return
-	}
 	if req.DryRun {
+		current := controller.currentConfig()
+		next := applyPresetToConfig(current, preset)
+		if err := next.Validate(); err != nil {
+			writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": publicWAFError(err)})
+			return
+		}
 		writeJSONAny(writer, http.StatusOK, map[string]any{
 			"ready":   true,
 			"dry_run": true,
@@ -707,11 +714,14 @@ func (controller *Controller) servePresetApply(writer http.ResponseWriter, reque
 		})
 		return
 	}
-	if err := controller.replaceConfig(request.Context(), next); err != nil {
+	saved, err := controller.mutateConfig(request.Context(), func(cfg *Configuration) error {
+		*cfg = applyPresetToConfig(*cfg, preset)
+		return nil
+	})
+	if err != nil {
 		writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
 		return
 	}
-	saved := controller.currentConfig()
 	writeJSONAny(writer, http.StatusOK, map[string]any{
 		"ready":                  true,
 		"preset":                 preset,
@@ -901,19 +911,21 @@ func (controller *Controller) serveManagedRuleGroupOverride(writer http.Response
 		if !*req.Enabled {
 			mode = overrideOff
 		} else if req.Mode == nil {
-			mode = overrideInherit
+			mode = overrideDeny
 		}
 	}
-	cfg := controller.currentConfig()
-	if cfg.RuleGroupOverrides == nil {
-		cfg.RuleGroupOverrides = map[string]GroupOverride{}
-	}
-	if mode == overrideInherit {
-		delete(cfg.RuleGroupOverrides, normGroup)
-	} else {
-		cfg.RuleGroupOverrides[normGroup] = GroupOverride{Mode: mode}
-	}
-	if err := controller.replaceConfig(request.Context(), cfg); err != nil {
+	saved, err := controller.mutateConfig(request.Context(), func(cfg *Configuration) error {
+		if cfg.RuleGroupOverrides == nil {
+			cfg.RuleGroupOverrides = map[string]GroupOverride{}
+		}
+		if mode == overrideInherit {
+			delete(cfg.RuleGroupOverrides, normGroup)
+		} else {
+			cfg.RuleGroupOverrides[normGroup] = GroupOverride{Mode: mode}
+		}
+		return nil
+	})
+	if err != nil {
 		writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
 		return
 	}
@@ -921,7 +933,7 @@ func (controller *Controller) serveManagedRuleGroupOverride(writer http.Response
 		"ready":           true,
 		"group":           normGroup,
 		"mode":            mode,
-		"group_overrides": controller.currentConfig().RuleGroupOverrides,
+		"group_overrides": saved.RuleGroupOverrides,
 	})
 }
 
@@ -948,48 +960,54 @@ func (controller *Controller) serveManagedRuleOverride(writer http.ResponseWrite
 		writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrInvalidConfig.Error()})
 		return
 	}
-	cfg := controller.currentConfig()
-	cur := cfg.RuleOverrides[ruleID]
-	mode := cur.EffectiveMode()
-	score := cur.Score
+	var explicitMode *string
 	if req.Mode != nil {
 		m, ok := normalizeOverrideMode(*req.Mode)
 		if !ok {
 			writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrInvalidConfig.Error()})
 			return
 		}
-		mode = m
+		explicitMode = &m
 	}
-	if req.Enabled != nil {
-		if !*req.Enabled {
-			mode = overrideOff
-		} else if req.Mode == nil {
-			mode = overrideInherit
+	if req.Score != nil && (*req.Score < 0 || *req.Score > 10) {
+		writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrInvalidConfig.Error()})
+		return
+	}
+	saved, err := controller.mutateConfig(request.Context(), func(cfg *Configuration) error {
+		cur := cfg.RuleOverrides[ruleID]
+		mode := cur.EffectiveMode()
+		score := cur.Score
+		if explicitMode != nil {
+			mode = *explicitMode
 		}
-	}
-	if req.Score != nil {
-		if *req.Score < 0 || *req.Score > 10 {
-			writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrInvalidConfig.Error()})
-			return
+		if req.Enabled != nil {
+			if !*req.Enabled {
+				mode = overrideOff
+			} else if explicitMode == nil {
+				mode = overrideDeny
+			}
 		}
-		score = *req.Score
-	}
-	if cfg.RuleOverrides == nil {
-		cfg.RuleOverrides = map[string]RuleOverride{}
-	}
-	if mode == overrideInherit && score == 0 {
-		delete(cfg.RuleOverrides, ruleID)
-	} else {
-		cfg.RuleOverrides[ruleID] = RuleOverride{Mode: mode, Score: score}
-	}
-	if err := controller.replaceConfig(request.Context(), cfg); err != nil {
+		if req.Score != nil {
+			score = *req.Score
+		}
+		if cfg.RuleOverrides == nil {
+			cfg.RuleOverrides = map[string]RuleOverride{}
+		}
+		if mode == overrideInherit && score == 0 {
+			delete(cfg.RuleOverrides, ruleID)
+		} else {
+			cfg.RuleOverrides[ruleID] = RuleOverride{Mode: mode, Score: score}
+		}
+		return nil
+	})
+	if err != nil {
 		writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
 		return
 	}
 	writeJSONAny(writer, http.StatusOK, map[string]any{
 		"ready":    true,
 		"rule_id":  ruleID,
-		"override": controller.currentConfig().RuleOverrides[ruleID],
+		"override": saved.RuleOverrides[ruleID],
 	})
 }
 
@@ -1110,21 +1128,23 @@ func (controller *Controller) serveRuleItem(writer http.ResponseWriter, request 
 			writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": publicWAFError(err)})
 			return
 		}
-		cfg := controller.currentConfig()
 		found := false
-		for i, existing := range cfg.CustomRules {
-			if existing.ID == ruleID {
-				cfg.CustomRules[i] = updated.canonicalize()
-				found = true
-				break
+		_, err := controller.mutateConfig(request.Context(), func(cfg *Configuration) error {
+			for i, existing := range cfg.CustomRules {
+				if existing.ID == ruleID {
+					cfg.CustomRules[i] = updated.canonicalize()
+					found = true
+					return nil
+				}
 			}
-		}
-		if !found {
-			writeJSONAny(writer, http.StatusNotFound, map[string]any{"error": ErrInvalidRule.Error()})
-			return
-		}
-		if err := controller.replaceConfig(request.Context(), cfg); err != nil {
-			writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
+			return ErrInvalidRule
+		})
+		if err != nil {
+			status := wafStatus(err)
+			if !found && errors.Is(err, ErrInvalidRule) {
+				status = http.StatusNotFound
+			}
+			writeJSONAny(writer, status, map[string]any{"error": publicWAFError(err)})
 			return
 		}
 		writeJSONAny(writer, http.StatusOK, map[string]any{
@@ -1174,63 +1194,68 @@ func (controller *Controller) serveRulesBulk(writer http.ResponseWriter, request
 	for _, id := range req.IDs {
 		idSet[id] = struct{}{}
 	}
-	cfg := controller.currentConfig()
-	affected := 0
-	switch req.Action {
-	case "enable", "disable":
-		flag := req.Action == "enable"
-		for i := range cfg.CustomRules {
-			if _, ok := idSet[cfg.CustomRules[i].ID]; ok {
-				v := flag
-				cfg.CustomRules[i].Enabled = &v
-				affected++
-			}
-		}
-	case "set_action":
+	if req.Action == "set_action" {
 		switch strings.ToLower(strings.TrimSpace(req.RuleAction)) {
 		case "deny", "observe", "allow_skip", "allow", "score":
 		default:
 			writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrInvalidRule.Error()})
 			return
 		}
-		for i := range cfg.CustomRules {
-			if _, ok := idSet[cfg.CustomRules[i].ID]; ok {
-				cfg.CustomRules[i].Action = req.RuleAction
-				affected++
-			}
-		}
-	case "delete":
-		kept := make([]CustomRule, 0, len(cfg.CustomRules))
-		for _, r := range cfg.CustomRules {
-			if _, ok := idSet[r.ID]; ok {
-				affected++
-				continue
-			}
-			kept = append(kept, r)
-		}
-		cfg.CustomRules = kept
-		keptExcl := make([]Exclusion, 0, len(cfg.Exclusions))
-		for _, ex := range cfg.Exclusions {
-			if ex.RuleID != "" {
-				if _, deleted := idSet[ex.RuleID]; deleted {
-					continue
-				}
-			}
-			keptExcl = append(keptExcl, ex)
-		}
-		cfg.Exclusions = keptExcl
-	default:
+	} else if req.Action != "enable" && req.Action != "disable" && req.Action != "delete" {
 		writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrInvalidConfig.Error()})
 		return
 	}
-	if err := controller.replaceConfig(request.Context(), cfg); err != nil {
+	affected := 0
+	saved, err := controller.mutateConfig(request.Context(), func(cfg *Configuration) error {
+		affected = 0
+		switch req.Action {
+		case "enable", "disable":
+			flag := req.Action == "enable"
+			for i := range cfg.CustomRules {
+				if _, ok := idSet[cfg.CustomRules[i].ID]; ok {
+					v := flag
+					cfg.CustomRules[i].Enabled = &v
+					affected++
+				}
+			}
+		case "set_action":
+			for i := range cfg.CustomRules {
+				if _, ok := idSet[cfg.CustomRules[i].ID]; ok {
+					cfg.CustomRules[i].Action = req.RuleAction
+					affected++
+				}
+			}
+		case "delete":
+			kept := make([]CustomRule, 0, len(cfg.CustomRules))
+			for _, r := range cfg.CustomRules {
+				if _, ok := idSet[r.ID]; ok {
+					affected++
+					continue
+				}
+				kept = append(kept, r)
+			}
+			cfg.CustomRules = kept
+			keptExcl := make([]Exclusion, 0, len(cfg.Exclusions))
+			for _, ex := range cfg.Exclusions {
+				if ex.RuleID != "" {
+					if _, deleted := idSet[ex.RuleID]; deleted {
+						continue
+					}
+				}
+				keptExcl = append(keptExcl, ex)
+			}
+			cfg.Exclusions = keptExcl
+		}
+		return nil
+	})
+	if err != nil {
 		writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
 		return
 	}
 	writeJSONAny(writer, http.StatusOK, map[string]any{
 		"ready":    true,
 		"affected": affected,
-		"total":    len(controller.currentConfig().CustomRules),
+		"total":    len(saved.CustomRules),
 	})
 }
 
@@ -1298,63 +1323,68 @@ func (controller *Controller) serveRulesImport(writer http.ResponseWriter, reque
 		return
 	}
 
-	next := controller.currentConfig()
-	added, updated, skipped := 0, 0, 0
-	switch mode {
-	case "replace":
-		next.CustomRules = parsed
-		added = len(parsed)
-		// Drop exclusions pointing to custom rules that no longer exist.
-		newIDs := make(map[string]struct{}, len(parsed))
-		for _, r := range parsed {
-			newIDs[r.ID] = struct{}{}
-		}
-		keptExcl := make([]Exclusion, 0, len(next.Exclusions))
-		for _, ex := range next.Exclusions {
-			if ex.RuleID == "" || ex.RuleID == "*" || knownRule(newIDs, ex.RuleID) {
-				keptExcl = append(keptExcl, ex)
+	applyImport := func(next *Configuration) (int, int, int, []importValidationError) {
+		var dupErrs []importValidationError
+		added, updated, skipped := 0, 0, 0
+		switch mode {
+		case "replace":
+			next.CustomRules = parsed
+			added = len(parsed)
+			newIDs := make(map[string]struct{}, len(parsed))
+			for _, r := range parsed {
+				newIDs[r.ID] = struct{}{}
 			}
-		}
-		next.Exclusions = keptExcl
-	case "merge", "append", "skip":
-		idxByID := make(map[string]int, len(next.CustomRules))
-		for i, r := range next.CustomRules {
-			idxByID[r.ID] = i
-		}
-		for i, r := range parsed {
-			if idx, exists := idxByID[r.ID]; exists {
-				switch mode {
-				case "merge":
-					next.CustomRules[idx] = r
-					updated++
-				case "skip":
-					skipped++
-				case "append":
-					itemErrs = append(itemErrs, importValidationError{Index: i, ID: r.ID, Error: ErrDuplicateRule.Error()})
+			keptExcl := make([]Exclusion, 0, len(next.Exclusions))
+			for _, ex := range next.Exclusions {
+				if ex.RuleID == "" || ex.RuleID == "*" || knownRule(newIDs, ex.RuleID) {
+					keptExcl = append(keptExcl, ex)
 				}
-			} else {
-				idxByID[r.ID] = len(next.CustomRules)
-				next.CustomRules = append(next.CustomRules, r)
-				added++
+			}
+			next.Exclusions = keptExcl
+		case "merge", "append", "skip":
+			idxByID := make(map[string]int, len(next.CustomRules))
+			for i, r := range next.CustomRules {
+				idxByID[r.ID] = i
+			}
+			for i, r := range parsed {
+				if idx, exists := idxByID[r.ID]; exists {
+					switch mode {
+					case "merge":
+						next.CustomRules[idx] = r
+						updated++
+					case "skip":
+						skipped++
+					case "append":
+						dupErrs = append(dupErrs, importValidationError{Index: i, ID: r.ID, Error: ErrDuplicateRule.Error()})
+					}
+				} else {
+					idxByID[r.ID] = len(next.CustomRules)
+					next.CustomRules = append(next.CustomRules, r)
+					added++
+				}
 			}
 		}
+		return added, updated, skipped, dupErrs
 	}
-	if len(itemErrs) > 0 {
-		writeJSONAny(writer, http.StatusBadRequest, map[string]any{
-			"ready":  false,
-			"error":  ErrDuplicateRule.Error(),
-			"errors": itemErrs,
-		})
-		return
-	}
-	if err := next.Validate(); err != nil {
-		writeJSONAny(writer, http.StatusBadRequest, map[string]any{
-			"ready": false,
-			"error": publicWAFError(err),
-		})
-		return
-	}
+
 	if req.DryRun {
+		next := controller.currentConfig()
+		added, updated, skipped, dupErrs := applyImport(&next)
+		if len(dupErrs) > 0 {
+			writeJSONAny(writer, http.StatusBadRequest, map[string]any{
+				"ready":  false,
+				"error":  ErrDuplicateRule.Error(),
+				"errors": dupErrs,
+			})
+			return
+		}
+		if err := next.Validate(); err != nil {
+			writeJSONAny(writer, http.StatusBadRequest, map[string]any{
+				"ready": false,
+				"error": publicWAFError(err),
+			})
+			return
+		}
 		writeJSONAny(writer, http.StatusOK, map[string]any{
 			"ready":       true,
 			"dry_run":     true,
@@ -1365,8 +1395,26 @@ func (controller *Controller) serveRulesImport(writer http.ResponseWriter, reque
 		})
 		return
 	}
-	if err := controller.replaceConfig(request.Context(), next); err != nil {
-		writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
+
+	var added, updated, skipped int
+	var dupErrs []importValidationError
+	saved, err := controller.mutateConfig(request.Context(), func(next *Configuration) error {
+		added, updated, skipped, dupErrs = applyImport(next)
+		if len(dupErrs) > 0 {
+			return ErrDuplicateRule
+		}
+		return nil
+	})
+	if len(dupErrs) > 0 {
+		writeJSONAny(writer, http.StatusBadRequest, map[string]any{
+			"ready":  false,
+			"error":  ErrDuplicateRule.Error(),
+			"errors": dupErrs,
+		})
+		return
+	}
+	if err != nil {
+		writeJSONAny(writer, wafStatus(err), map[string]any{"ready": false, "error": publicWAFError(err)})
 		return
 	}
 	writeJSONAny(writer, http.StatusOK, map[string]any{
@@ -1374,7 +1422,7 @@ func (controller *Controller) serveRulesImport(writer http.ResponseWriter, reque
 		"added":       added,
 		"updated":     updated,
 		"skipped":     skipped,
-		"total_after": len(controller.currentConfig().CustomRules),
+		"total_after": len(saved.CustomRules),
 	})
 }
 
@@ -1483,21 +1531,23 @@ func (controller *Controller) serveExclusionItem(writer http.ResponseWriter, req
 			writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": publicWAFError(err)})
 			return
 		}
-		cfg := controller.currentConfig()
 		found := false
-		for i, ex := range cfg.Exclusions {
-			if ex.ID == exclID {
-				cfg.Exclusions[i] = updated.canonicalize()
-				found = true
-				break
+		_, err := controller.mutateConfig(request.Context(), func(cfg *Configuration) error {
+			for i, ex := range cfg.Exclusions {
+				if ex.ID == exclID {
+					cfg.Exclusions[i] = updated.canonicalize()
+					found = true
+					return nil
+				}
 			}
-		}
-		if !found {
-			writeJSONAny(writer, http.StatusNotFound, map[string]any{"error": ErrInvalidExclusion.Error()})
-			return
-		}
-		if err := controller.replaceConfig(request.Context(), cfg); err != nil {
-			writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
+			return ErrInvalidExclusion
+		})
+		if err != nil {
+			status := wafStatus(err)
+			if !found && errors.Is(err, ErrInvalidExclusion) {
+				status = http.StatusNotFound
+			}
+			writeJSONAny(writer, status, map[string]any{"error": publicWAFError(err)})
 			return
 		}
 		writeJSONAny(writer, http.StatusOK, map[string]any{"ready": true, "item": updated.canonicalize()})
@@ -1543,40 +1593,44 @@ func (controller *Controller) serveExclusionsBulk(writer http.ResponseWriter, re
 	for _, id := range req.IDs {
 		idSet[id] = struct{}{}
 	}
-	cfg := controller.currentConfig()
-	affected := 0
-	switch req.Action {
-	case "enable", "disable":
-		flag := req.Action == "enable"
-		for i := range cfg.Exclusions {
-			if _, ok := idSet[cfg.Exclusions[i].ID]; ok {
-				v := flag
-				cfg.Exclusions[i].Enabled = &v
-				affected++
-			}
-		}
-	case "delete":
-		kept := make([]Exclusion, 0, len(cfg.Exclusions))
-		for _, ex := range cfg.Exclusions {
-			if _, ok := idSet[ex.ID]; ok {
-				affected++
-				continue
-			}
-			kept = append(kept, ex)
-		}
-		cfg.Exclusions = kept
-	default:
+	if req.Action != "enable" && req.Action != "disable" && req.Action != "delete" {
 		writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrInvalidConfig.Error()})
 		return
 	}
-	if err := controller.replaceConfig(request.Context(), cfg); err != nil {
+	affected := 0
+	saved, err := controller.mutateConfig(request.Context(), func(cfg *Configuration) error {
+		affected = 0
+		switch req.Action {
+		case "enable", "disable":
+			flag := req.Action == "enable"
+			for i := range cfg.Exclusions {
+				if _, ok := idSet[cfg.Exclusions[i].ID]; ok {
+					v := flag
+					cfg.Exclusions[i].Enabled = &v
+					affected++
+				}
+			}
+		case "delete":
+			kept := make([]Exclusion, 0, len(cfg.Exclusions))
+			for _, ex := range cfg.Exclusions {
+				if _, ok := idSet[ex.ID]; ok {
+					affected++
+					continue
+				}
+				kept = append(kept, ex)
+			}
+			cfg.Exclusions = kept
+		}
+		return nil
+	})
+	if err != nil {
 		writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
 		return
 	}
 	writeJSONAny(writer, http.StatusOK, map[string]any{
 		"ready":    true,
 		"affected": affected,
-		"total":    len(controller.currentConfig().Exclusions),
+		"total":    len(saved.Exclusions),
 	})
 }
 
@@ -1640,63 +1694,69 @@ func (controller *Controller) serveExclusionsImport(writer http.ResponseWriter, 
 		return
 	}
 
-	next := controller.currentConfig()
-	added, updated, skipped := 0, 0, 0
-	switch mode {
-	case "replace":
-		next.Exclusions = nil
-		for _, ex := range parsed {
-			if ex.ID == "" {
-				ex.ID = nextExclusionID(next.Exclusions)
-			}
-			next.Exclusions = append(next.Exclusions, ex)
-			added++
-		}
-	case "merge", "append", "skip":
-		idxByID := make(map[string]int, len(next.Exclusions))
-		for i, ex := range next.Exclusions {
-			if ex.ID != "" {
-				idxByID[ex.ID] = i
-			}
-		}
-		for i, ex := range parsed {
-			if ex.ID != "" {
-				if idx, exists := idxByID[ex.ID]; exists {
-					switch mode {
-					case "merge":
-						next.Exclusions[idx] = ex
-						updated++
-					case "skip":
-						skipped++
-					case "append":
-						itemErrs = append(itemErrs, importValidationError{Index: i, ID: ex.ID, Error: "duplicate exclusion id"})
-					}
-					continue
+	applyImport := func(next *Configuration) (int, int, int, []importValidationError) {
+		var dupErrs []importValidationError
+		added, updated, skipped := 0, 0, 0
+		switch mode {
+		case "replace":
+			next.Exclusions = nil
+			for _, ex := range parsed {
+				if ex.ID == "" {
+					ex.ID = nextExclusionID(next.Exclusions)
 				}
-			} else {
-				ex.ID = nextExclusionID(next.Exclusions)
+				next.Exclusions = append(next.Exclusions, ex)
+				added++
 			}
-			idxByID[ex.ID] = len(next.Exclusions)
-			next.Exclusions = append(next.Exclusions, ex)
-			added++
+		case "merge", "append", "skip":
+			idxByID := make(map[string]int, len(next.Exclusions))
+			for i, ex := range next.Exclusions {
+				if ex.ID != "" {
+					idxByID[ex.ID] = i
+				}
+			}
+			for i, ex := range parsed {
+				if ex.ID != "" {
+					if idx, exists := idxByID[ex.ID]; exists {
+						switch mode {
+						case "merge":
+							next.Exclusions[idx] = ex
+							updated++
+						case "skip":
+							skipped++
+						case "append":
+							dupErrs = append(dupErrs, importValidationError{Index: i, ID: ex.ID, Error: "duplicate exclusion id"})
+						}
+						continue
+					}
+				} else {
+					ex.ID = nextExclusionID(next.Exclusions)
+				}
+				idxByID[ex.ID] = len(next.Exclusions)
+				next.Exclusions = append(next.Exclusions, ex)
+				added++
+			}
 		}
+		return added, updated, skipped, dupErrs
 	}
-	if len(itemErrs) > 0 {
-		writeJSONAny(writer, http.StatusBadRequest, map[string]any{
-			"ready":  false,
-			"error":  ErrInvalidExclusion.Error(),
-			"errors": itemErrs,
-		})
-		return
-	}
-	if err := next.Validate(); err != nil {
-		writeJSONAny(writer, http.StatusBadRequest, map[string]any{
-			"ready": false,
-			"error": publicWAFError(err),
-		})
-		return
-	}
+
 	if req.DryRun {
+		next := controller.currentConfig()
+		added, updated, skipped, dupErrs := applyImport(&next)
+		if len(dupErrs) > 0 {
+			writeJSONAny(writer, http.StatusBadRequest, map[string]any{
+				"ready":  false,
+				"error":  ErrInvalidExclusion.Error(),
+				"errors": dupErrs,
+			})
+			return
+		}
+		if err := next.Validate(); err != nil {
+			writeJSONAny(writer, http.StatusBadRequest, map[string]any{
+				"ready": false,
+				"error": publicWAFError(err),
+			})
+			return
+		}
 		writeJSONAny(writer, http.StatusOK, map[string]any{
 			"ready":       true,
 			"dry_run":     true,
@@ -1707,8 +1767,26 @@ func (controller *Controller) serveExclusionsImport(writer http.ResponseWriter, 
 		})
 		return
 	}
-	if err := controller.replaceConfig(request.Context(), next); err != nil {
-		writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
+
+	var added, updated, skipped int
+	var dupErrs []importValidationError
+	saved, err := controller.mutateConfig(request.Context(), func(next *Configuration) error {
+		added, updated, skipped, dupErrs = applyImport(next)
+		if len(dupErrs) > 0 {
+			return ErrInvalidExclusion
+		}
+		return nil
+	})
+	if len(dupErrs) > 0 {
+		writeJSONAny(writer, http.StatusBadRequest, map[string]any{
+			"ready":  false,
+			"error":  ErrInvalidExclusion.Error(),
+			"errors": dupErrs,
+		})
+		return
+	}
+	if err != nil {
+		writeJSONAny(writer, wafStatus(err), map[string]any{"ready": false, "error": publicWAFError(err)})
 		return
 	}
 	writeJSONAny(writer, http.StatusOK, map[string]any{
@@ -1716,7 +1794,7 @@ func (controller *Controller) serveExclusionsImport(writer http.ResponseWriter, 
 		"added":       added,
 		"updated":     updated,
 		"skipped":     skipped,
-		"total_after": len(controller.currentConfig().Exclusions),
+		"total_after": len(saved.Exclusions),
 	})
 }
 
@@ -1961,26 +2039,26 @@ func (controller *Controller) serveRateRulesCollection(writer http.ResponseWrite
 			writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": publicWAFError(err)})
 			return
 		}
-		cfg := controller.currentConfig()
-		if len(cfg.RateRules) >= MaxRateRules {
-			writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrBoundExceeded.Error()})
-			return
-		}
-		for _, existing := range cfg.RateRules {
-			if existing.ID == rr.ID {
-				writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrInvalidRateRule.Error()})
-				return
+		saved, err := controller.mutateConfig(request.Context(), func(cfg *Configuration) error {
+			if len(cfg.RateRules) >= MaxRateRules {
+				return ErrBoundExceeded
 			}
-		}
-		cfg.RateRules = append(cfg.RateRules, rr.canonicalize())
-		if err := controller.replaceConfig(request.Context(), cfg); err != nil {
+			for _, existing := range cfg.RateRules {
+				if existing.ID == rr.ID {
+					return ErrInvalidRateRule
+				}
+			}
+			cfg.RateRules = append(cfg.RateRules, rr.canonicalize())
+			return nil
+		})
+		if err != nil {
 			writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
 			return
 		}
 		writeJSONAny(writer, http.StatusCreated, map[string]any{
 			"ready": true,
 			"item":  rr.canonicalize(),
-			"total": len(controller.currentConfig().RateRules),
+			"total": len(saved.RateRules),
 		})
 	default:
 		writer.Header().Set("Allow", "GET, POST")
@@ -2011,40 +2089,44 @@ func (controller *Controller) serveRateRuleItem(writer http.ResponseWriter, requ
 			writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": publicWAFError(err)})
 			return
 		}
-		cfg := controller.currentConfig()
 		found := false
-		for i, existing := range cfg.RateRules {
-			if existing.ID == ruleID {
-				cfg.RateRules[i] = updated.canonicalize()
-				found = true
-				break
+		_, err := controller.mutateConfig(request.Context(), func(cfg *Configuration) error {
+			for i, existing := range cfg.RateRules {
+				if existing.ID == ruleID {
+					cfg.RateRules[i] = updated.canonicalize()
+					found = true
+					return nil
+				}
 			}
-		}
-		if !found {
-			writeJSONAny(writer, http.StatusNotFound, map[string]any{"error": ErrInvalidRateRule.Error()})
-			return
-		}
-		if err := controller.replaceConfig(request.Context(), cfg); err != nil {
-			writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
+			return ErrInvalidRateRule
+		})
+		if err != nil {
+			status := wafStatus(err)
+			if !found && errors.Is(err, ErrInvalidRateRule) {
+				status = http.StatusNotFound
+			}
+			writeJSONAny(writer, status, map[string]any{"error": publicWAFError(err)})
 			return
 		}
 		writeJSONAny(writer, http.StatusOK, map[string]any{"ready": true, "item": updated.canonicalize()})
 	case http.MethodDelete:
-		cfg := controller.currentConfig()
 		found := false
-		for i, existing := range cfg.RateRules {
-			if existing.ID == ruleID {
-				cfg.RateRules = append(cfg.RateRules[:i], cfg.RateRules[i+1:]...)
-				found = true
-				break
+		_, err := controller.mutateConfig(request.Context(), func(cfg *Configuration) error {
+			for i, existing := range cfg.RateRules {
+				if existing.ID == ruleID {
+					cfg.RateRules = append(cfg.RateRules[:i], cfg.RateRules[i+1:]...)
+					found = true
+					return nil
+				}
 			}
-		}
-		if !found {
-			writeJSONAny(writer, http.StatusNotFound, map[string]any{"error": ErrInvalidRateRule.Error()})
-			return
-		}
-		if err := controller.replaceConfig(request.Context(), cfg); err != nil {
-			writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
+			return ErrInvalidRateRule
+		})
+		if err != nil {
+			status := wafStatus(err)
+			if !found && errors.Is(err, ErrInvalidRateRule) {
+				status = http.StatusNotFound
+			}
+			writeJSONAny(writer, status, map[string]any{"error": publicWAFError(err)})
 			return
 		}
 		writeJSONAny(writer, http.StatusOK, map[string]any{"ready": true, "deleted": ruleID})
@@ -2077,15 +2159,18 @@ func (controller *Controller) serveAdaptiveBan(writer http.ResponseWriter, reque
 			writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": publicWAFError(err)})
 			return
 		}
-		cfg := controller.currentConfig()
-		cfg.AdaptiveBan = &ab
-		if err := controller.replaceConfig(request.Context(), cfg); err != nil {
+		saved, err := controller.mutateConfig(request.Context(), func(cfg *Configuration) error {
+			abCopy := ab
+			cfg.AdaptiveBan = &abCopy
+			return nil
+		})
+		if err != nil {
 			writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
 			return
 		}
 		writeJSONAny(writer, http.StatusOK, map[string]any{
 			"ready":        true,
-			"adaptive_ban": controller.currentConfig().AdaptiveBan,
+			"adaptive_ban": saved.AdaptiveBan,
 		})
 	default:
 		writer.Header().Set("Allow", "GET, PUT")

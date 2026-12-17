@@ -54,6 +54,7 @@ type ControllerConfig struct {
 type Controller struct {
 	*rpcplugin.Adapter
 	mu          sync.RWMutex
+	writeMu     sync.Mutex
 	config      Configuration
 	epoch       *commitEpoch
 	commit      *rpcplugin.Handle[*commitEpoch]
@@ -137,6 +138,9 @@ func (controller *Controller) activate(context.Context, *rpcplugin.Generation) e
 
 func (controller *Controller) stop(context.Context, *rpcplugin.Generation) error {
 	controller.mu.Lock()
+	if controller.epoch != nil {
+		controller.epoch.live.Store(false)
+	}
 	controller.config = Configuration{}
 	controller.commit = nil
 	controller.epoch = nil
@@ -162,19 +166,48 @@ func (controller *Controller) currentMode() string {
 	return controller.config.EffectiveDefaultMode()
 }
 
-func (controller *Controller) replaceConfig(ctx context.Context, next Configuration) error {
+func (controller *Controller) mutateConfig(ctx context.Context, mutate func(*Configuration) error) (Configuration, error) {
+	controller.writeMu.Lock()
+	defer controller.writeMu.Unlock()
+
+	controller.mu.RLock()
+	epoch := controller.epoch
+	live := epoch != nil && epoch.live.Load()
+	next := cloneConfiguration(controller.config)
+	controller.mu.RUnlock()
+	if !live {
+		return Configuration{}, ErrUnavailable
+	}
+
+	if mutate != nil {
+		if err := mutate(&next); err != nil {
+			return Configuration{}, err
+		}
+	}
 	if err := next.Validate(); err != nil {
-		return err
+		return Configuration{}, err
 	}
 	wire := next.canonicalizeForWire()
 	if controller.configs == nil {
-		return ErrUnavailable
+		return Configuration{}, ErrUnavailable
 	}
 	if err := controller.configs.StoreConfig(ctx, wire); err != nil {
-		return err
+		return Configuration{}, err
 	}
+
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
+	if controller.epoch != epoch || !epoch.live.Load() {
+		return Configuration{}, ErrUnavailable
+	}
 	controller.config = cloneConfiguration(wire)
-	return nil
+	return cloneConfiguration(wire), nil
+}
+
+func (controller *Controller) replaceConfig(ctx context.Context, next Configuration) error {
+	_, err := controller.mutateConfig(ctx, func(cfg *Configuration) error {
+		*cfg = cloneConfiguration(next)
+		return nil
+	})
+	return err
 }

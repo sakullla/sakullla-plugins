@@ -712,6 +712,20 @@ func (controller *Controller) listEntries(ctx context.Context, agentID string) (
 	return entries, nil
 }
 
+func (controller *Controller) writeEntryMode(ctx context.Context, agentID string, entry HTTPEntry, mode string) error {
+	if controller.overlaysW == nil {
+		return ErrUnavailable
+	}
+	if entry.Overlay != nil && entry.Overlay.hasStructuredFields() {
+		if writer, ok := controller.overlaysW.(StructuredOverlayWriter); ok {
+			next := cloneEntryOverlay(entry.Overlay)
+			next.Mode = mode
+			return writer.SetOverlay(ctx, agentID, entry.RuleRef, *next)
+		}
+	}
+	return controller.overlaysW.SetMode(ctx, agentID, entry.RuleRef, mode)
+}
+
 func (controller *Controller) setEntryMode(ctx context.Context, agentID, ruleRef, mode string) error {
 	if !validAgentID(agentID) {
 		return ErrAgentRequired
@@ -726,6 +740,7 @@ func (controller *Controller) setEntryMode(ctx context.Context, agentID, ruleRef
 	if err != nil {
 		return err
 	}
+	var matched HTTPEntry
 	found := false
 	for _, entry := range entries {
 		if entry.RuleRef == ruleRef {
@@ -733,16 +748,14 @@ func (controller *Controller) setEntryMode(ctx context.Context, agentID, ruleRef
 			if entry.OverlayInvalid {
 				return ErrInvalidConfig
 			}
+			matched = entry
 			break
 		}
 	}
 	if !found {
 		return ErrUnknownEntry
 	}
-	if controller.overlaysW == nil {
-		return ErrUnavailable
-	}
-	return controller.overlaysW.SetMode(ctx, agentID, ruleRef, mode)
+	return controller.writeEntryMode(ctx, agentID, matched, mode)
 }
 
 func (controller *Controller) setGlobalMode(ctx context.Context, agentID, mode string) error {
@@ -761,48 +774,54 @@ func (controller *Controller) setGlobalMode(ctx context.Context, agentID, mode s
 			if entry.OverlayInvalid || !entry.Attached || strings.TrimSpace(entry.RuleRef) == "" {
 				continue
 			}
-			if err := controller.overlaysW.SetMode(ctx, agentID, entry.RuleRef, mode); err != nil {
+			if err := controller.writeEntryMode(ctx, agentID, entry, mode); err != nil {
 				return err
 			}
 		}
 	}
-	config := controller.currentConfig()
-	config.Mode = mode
-	config.DefaultMode = ""
-	return controller.replaceConfig(ctx, config)
+	_, err := controller.mutateConfig(ctx, func(config *Configuration) error {
+		config.Mode = mode
+		config.DefaultMode = ""
+		return nil
+	})
+	return err
 }
 
 func (controller *Controller) addCustomRule(ctx context.Context, rule CustomRule) error {
 	if err := rule.Validate(); err != nil {
 		return err
 	}
-	config := controller.currentConfig()
-	if len(config.CustomRules) >= MaxRules {
-		return ErrBoundExceeded
-	}
-	for _, existing := range config.CustomRules {
-		if existing.ID == rule.ID {
-			return ErrDuplicateRule
+	_, err := controller.mutateConfig(ctx, func(config *Configuration) error {
+		if len(config.CustomRules) >= MaxRules {
+			return ErrBoundExceeded
 		}
-	}
-	config.CustomRules = append(config.CustomRules, rule.canonicalize())
-	return controller.replaceConfig(ctx, config)
+		for _, existing := range config.CustomRules {
+			if existing.ID == rule.ID {
+				return ErrDuplicateRule
+			}
+		}
+		config.CustomRules = append(config.CustomRules, rule.canonicalize())
+		return nil
+	})
+	return err
 }
 
 func (controller *Controller) addExclusion(ctx context.Context, exclusion Exclusion) error {
 	if err := exclusion.Validate(); err != nil {
 		return err
 	}
-	config := controller.currentConfig()
-	if len(config.Exclusions) >= MaxExclusions {
-		return ErrBoundExceeded
-	}
-	canonical := exclusion.canonicalize()
-	if canonical.ID == "" {
-		canonical.ID = nextExclusionID(config.Exclusions)
-	}
-	config.Exclusions = append(config.Exclusions, canonical)
-	return controller.replaceConfig(ctx, config)
+	_, err := controller.mutateConfig(ctx, func(config *Configuration) error {
+		if len(config.Exclusions) >= MaxExclusions {
+			return ErrBoundExceeded
+		}
+		canonical := exclusion.canonicalize()
+		if canonical.ID == "" {
+			canonical.ID = nextExclusionID(config.Exclusions)
+		}
+		config.Exclusions = append(config.Exclusions, canonical)
+		return nil
+	})
+	return err
 }
 
 func (controller *Controller) uiIdentity(request *http.Request) (string, error) {

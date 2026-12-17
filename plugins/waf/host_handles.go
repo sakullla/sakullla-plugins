@@ -200,9 +200,15 @@ func (runtime *hostCapabilityRuntime) StoreConfig(ctx context.Context, config Co
 	if err != nil {
 		return ErrUnavailable
 	}
+	if len(encoded) > maxConfigJSONBytes {
+		return ErrBoundExceeded
+	}
 	request := pluginsdk.InstanceConfigRequest{Config: encoded}
 	if err := request.Validate(); err != nil {
-		return ErrUnavailable
+		if len(encoded) >= pluginsdk.PluginHostPayloadMaxBytes || len(encoded) > maxConfigJSONBytes {
+			return ErrBoundExceeded
+		}
+		return ErrInvalidConfig
 	}
 	var response pluginsdk.InstanceConfigResponse
 	if err := callHost(ctx, runtime.client, configOperationID(ctx), hostInstanceConfigOp, request, &response); err != nil {

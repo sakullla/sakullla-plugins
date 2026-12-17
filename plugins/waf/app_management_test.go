@@ -1,12 +1,14 @@
 package waf
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
@@ -427,5 +429,184 @@ func TestExclusionsRateRulesOverlaysAndBansEndpoints(t *testing.T) {
 	controller.ServeHTTP(offlineUnban, uiJSONRequest(http.MethodDelete, "/api/bans?agent_id=agent-1&key=waf:ban:global:1.2.3.4", ""))
 	if offlineUnban.Code != http.StatusServiceUnavailable {
 		t.Fatalf("offline unban code=%d body=%s", offlineUnban.Code, offlineUnban.Body.String())
+	}
+
+	// 5. PUT /api/entries/{id}/overlay rejects unsupported body_inspect_max_bytes with HTTP 400.
+	badBodyMax := httptest.NewRecorder()
+	controller.ServeHTTP(badBodyMax, uiJSONRequest(http.MethodPut, "/api/entries/12/overlay", `{
+		"agent_id": "agent-1",
+		"mode": "deny",
+		"body_inspect_max_bytes": 16384
+	}`))
+	if badBodyMax.Code != http.StatusBadRequest {
+		t.Fatalf("body_inspect_max_bytes on host overlay must return 400, got %d body=%s", badBodyMax.Code, badBodyMax.Body.String())
+	}
+}
+
+func TestQuickModeTogglesPreserveStructuredOverlays(t *testing.T) {
+	t.Parallel()
+	host := newFakeHostRuntime()
+	host.rules["agent-1"] = []pluginsdk.HTTPRuleListItem{{
+		RuleRef: "12", FrontendURL: "https://site.example.com", Enabled: true,
+		PolicyRef: &pluginsdk.PolicyRef{ID: "waf-1", Overlay: json.RawMessage(`{"mode":"observe"}`)},
+	}}
+	rt := newHostCapabilityRuntime(host)
+	controller := newUIController(t, uiControllerOptions{
+		catalog: rt, overlays: rt, events: rt, configs: rt,
+	})
+
+	// Seed rich structured overlay on entry 12.
+	rec := httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPut, "/api/entries/12/overlay", `{
+		"agent_id": "agent-1",
+		"mode": "observe",
+		"profile": "strict",
+		"anomaly_threshold": 4,
+		"truncated_body_action": "allow_silent",
+		"disabled_groups": ["scanner_ua"],
+		"disabled_rules": ["managed-git-config"],
+		"exclusions": [{"rule_group": "xss", "path_prefix": "/rich/"}],
+		"rate_rules": [{"id": "login-rl", "path_prefix": "/login", "qps": 5, "burst": 10}]
+	}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("seed overlay code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	assertStructuredIntact := func(wantMode string) {
+		t.Helper()
+		entries, err := rt.List(t.Context(), "agent-1")
+		if err != nil || len(entries) != 1 || entries[0].Overlay == nil {
+			t.Fatalf("entries=%+v err=%v", entries, err)
+		}
+		ov := entries[0].Overlay
+		if ov.Mode != wantMode || ov.Profile != ProfileStrict || ov.AnomalyThreshold != 4 ||
+			ov.EffectiveTruncatedBodyAction() != TruncatedBodyAllowSilent ||
+			len(ov.DisabledGroups) != 1 || ov.RuleOverrides["managed-git-config"].Mode != overrideOff ||
+			len(ov.EffectiveExclusions()) != 1 || len(ov.RateRules) != 1 {
+			t.Fatalf("structured overlay wiped on mode=%s toggle: %+v", wantMode, ov)
+		}
+	}
+
+	// 1. Per-entry mode toggle preserves structured overlay.
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/entries/mode", `{"agent_id":"agent-1","rule_ref":"12","mode":"deny"}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("entry mode code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	assertStructuredIntact(ModeDeny)
+
+	// 2. Node bulk mode-all toggle preserves structured overlay.
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/entries/mode-all", `{"agent_id":"agent-1","mode":"observe"}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mode-all code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	assertStructuredIntact(ModeObserve)
+
+	// 3. Global mode toggle preserves structured overlay.
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/mode", `{"agent_id":"agent-1","mode":"deny"}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("global mode code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	assertStructuredIntact(ModeDeny)
+}
+
+func TestManagedRuleEnabledTrueActivatesStrictRuleUnderBalanced(t *testing.T) {
+	t.Parallel()
+	controller := newUIController(t, uiControllerOptions{
+		catalog: newMemoryCatalog(),
+		config:  `{"mode":"deny","profile":"balanced"}`,
+	})
+	// Find a strict-only managed rule (e.g. managed-xss-expression).
+	strictRuleID := "managed-xss-expression"
+	if r, ok := managedRuleByID[strictRuleID]; !ok || r.MinProfile != ProfileStrict {
+		t.Fatalf("expected %s to be strict-only", strictRuleID)
+	}
+	before := SimulateEvaluation(controller.currentConfig(), SimulateRequest{
+		Method: "GET", Path: "/", Query: "q=expression(alert(1))",
+	})
+	if before.Action != "allow" {
+		t.Fatalf("strict rule should be inactive under balanced before override: %+v", before)
+	}
+
+	// PUT {"enabled": true} activates it with mode=deny.
+	rec := httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPut, "/api/managed-rules/"+strictRuleID, `{"enabled":true}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("enable strict rule code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := controller.currentConfig().RuleOverrides[strictRuleID].Mode; got != overrideDeny {
+		t.Fatalf("enabled:true override mode = %q, want deny", got)
+	}
+
+	// PUT {"mode": "inherit"} reverts/deletes the override.
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPut, "/api/managed-rules/"+strictRuleID, `{"mode":"inherit"}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("inherit strict rule code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if _, exists := controller.currentConfig().RuleOverrides[strictRuleID]; exists {
+		t.Fatalf("mode:inherit should remove override: %+v", controller.currentConfig().RuleOverrides)
+	}
+}
+
+type blockingConfigStore struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (s *blockingConfigStore) StoreConfig(_ context.Context, _ Configuration) error {
+	close(s.started)
+	<-s.release
+	return nil
+}
+
+func TestConcurrentConfigMutationsAndPostStopResurrectionGuard(t *testing.T) {
+	t.Parallel()
+
+	// 1. Concurrent rule additions must serialize without losing any updates.
+	controller := newUIController(t, uiControllerOptions{catalog: newMemoryCatalog()})
+	const workers = 20
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			body := fmt.Sprintf(`{"id":"conc-rule-%02d","conditions":[{"field":"path","operator":"prefix","value":"/c/%02d"}]}`, idx, idx)
+			controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/rules", body))
+			if rec.Code != http.StatusCreated {
+				errs <- fmt.Errorf("worker %d code=%d body=%s", idx, rec.Code, rec.Body.String())
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	if got := len(controller.currentConfig().CustomRules); got != workers {
+		t.Fatalf("concurrent mutations lost updates: got %d rules, want %d", got, workers)
+	}
+
+	// 2. Post-stop resurrection guard: in-flight StoreConfig completing after stop() must NOT repopulate c.config.
+	store := &blockingConfigStore{started: make(chan struct{}), release: make(chan struct{})}
+	stoppedCtrl := newUIController(t, uiControllerOptions{catalog: newMemoryCatalog(), configs: store})
+	done := make(chan error, 1)
+	go func() {
+		done <- stoppedCtrl.addCustomRule(context.Background(), CustomRule{ID: "late-rule", Target: "path", Needle: "/late"})
+	}()
+	<-store.started
+	if err := stoppedCtrl.stop(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	close(store.release)
+	if err := <-done; err != ErrUnavailable {
+		t.Fatalf("in-flight mutation across stop() error = %v, want ErrUnavailable", err)
+	}
+	if stoppedCtrl.uiReady() || len(stoppedCtrl.currentConfig().CustomRules) != 0 {
+		t.Fatalf("stopped controller resurrected config: ready=%v cfg=%+v", stoppedCtrl.uiReady(), stoppedCtrl.currentConfig())
 	}
 }
