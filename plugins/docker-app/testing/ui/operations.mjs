@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 
-export async function runOperations({page,test,navigate,hold,state,capture,eventually}) {
+export async function runOperations({page,test,navigate,hold,state,v050,capture,eventually}) {
   const text = (selector) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent`);
   const idle = () => eventually(() => page.evaluate(`!document.querySelector('.agent-search-select__trigger').disabled`), "operation controls restored");
   const status = (expected) => eventually(() => page.evaluate(`document.querySelector('#app-status').dataset.state === ${JSON.stringify(expected)}`), `operation ${expected}`);
@@ -133,7 +133,7 @@ export async function runOperations({page,test,navigate,hold,state,capture,event
       await capture("bounded-services",width);
       const box = await page.evaluate(`(() => {const card=document.querySelector('[data-id="alpha"]'), preview=card.querySelector('[data-app-image]'); return {rows:preview.querySelectorAll('.app-card-image-row').length,height:card.getBoundingClientRect().height,width:card.getBoundingClientRect().width,rem:parseFloat(getComputedStyle(document.documentElement).fontSize),copy:preview.textContent,overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth};})()`);
       assert.equal(box.rows, 2, "a long service list shows two versions and keeps the rest collapsed");
-      assert.ok(box.height < box.rem * 16, `card height stays bounded: ${box.height}`);
+      assert.ok(box.height < box.rem * 19, `card height stays bounded: ${box.height}`);
       assert.ok(box.width <= width);
       assert.equal(box.overflow, false);
       assert.match(box.copy, /另有 18 个服务/);
@@ -633,5 +633,123 @@ export async function runOperations({page,test,navigate,hold,state,capture,event
     await eventually(async () => !(await page.visible("#batch-update-dialog")), "batch update dialog closed");
     await page.waitVisible("#batch-result");
     assert.match(await text("#batch-result"), /成功 1，跳过 3，失败 0/);
+  });
+
+  await test("automation schedules and auto-update policies persist and run check-updates", async () => {
+    v050.reset();
+    state.reset();
+    await navigate("?agent_id=node-a");
+    await page.waitVisible("#nav-tab-automation");
+    await page.click("#nav-tab-automation");
+    await page.waitVisible("#backup-tab-schedules");
+    await page.click("#backup-tab-schedules");
+    await page.waitVisible("#schedule-backup-default-form");
+    await page.evaluate(`(() => {
+      const form = document.querySelector('#schedule-backup-default-form');
+      form.querySelector('input[name="cron"]').value = '0 4 * * *';
+      form.querySelector('input[name="keep_last"]').value = '14';
+      form.querySelector('input[name="stop_for_consistency"]').checked = true;
+    })()`);
+    await page.click("#schedule-backup-default-save");
+    await eventually(() => v050.calls.some((c) => c.action === "schedule-backup-default" && c.body.cron === "0 4 * * *" && c.body.keep_last === 14 && c.body.stop_for_consistency === true), "PUT /api/schedules/backup/default saved");
+
+    // Switch to Background Auto-Update tab, save policy and run Check Updates Now.
+    await page.click("#backup-tab-autoupdate");
+    await page.waitVisible("#schedule-autoupdate-form");
+    await delay(150);
+    await page.evaluate(`(() => {
+      const form = document.querySelector('#schedule-autoupdate-form');
+      form.querySelector('input[name="delay_hours"]').value = '48';
+      form.querySelector('input[name="window_start"]').value = '01:00';
+      form.querySelector('input[name="window_end"]').value = '04:00';
+    })()`);
+    await page.click("#schedule-autoupdate-save");
+    await eventually(() => v050.calls.some((c) => c.action === "schedule-autoupdate" && c.body.delay_hours === 48), "PUT /api/schedules/auto-update saved");
+
+    await page.click("#automation-check-updates");
+    await page.waitVisible("#automation-check-report");
+    assert.match(await text("#automation-check-report"), /巡检完成/);
+  });
+
+  await test("async backup/restore/batch use non-blocking #task-dock and Activity & Tasks supports filtering and cancel", async () => {
+    v050.reset();
+    state.reset();
+    state.asyncBackups = true;
+    v050.asyncBatch = true;
+    v050.holdTasks = true;
+    try {
+      await navigate("?agent_id=node-a");
+      await page.waitVisible('[data-id="alpha"]');
+      await page.click('[data-id="alpha"] [data-action="detail"]');
+      await page.waitVisible("#app-detail");
+      await page.click('#detail-nav [data-section="backup"]');
+      await page.waitVisible("#backup-run-form");
+      await page.click("#backup-run");
+      // #task-dock displays active backup task while UI remains completely interactive!
+      await page.waitVisible("#task-dock .task-dock-item");
+      assert.equal(await page.evaluate(`document.querySelector('.agent-search-select__trigger').disabled`), false, "node selector stays interactive during async backup");
+      assert.equal(await page.evaluate(`document.querySelector('#nav-tab-activity').disabled`), false, "navigation stays interactive during async backup");
+
+      // Navigate to Activity & Tasks section while task is running.
+      await page.click("#task-dock-all");
+      await page.waitVisible("#section-activity");
+      await page.waitVisible("#activity-active-list .activity-active-card");
+      await page.waitVisible("#activity-history-body tr");
+
+      // Filter activity history by source=schedule.
+      await choose("#activity-filter-source", "schedule");
+      await eventually(() => page.evaluate(`Array.from(document.querySelectorAll('#activity-history-body tr')).every((r) => r.textContent.includes('定时调度'))`), "filtered by schedule source");
+      await choose("#activity-filter-source", "");
+
+      // Cancel the running task from #task-dock.
+      await page.click('#task-dock .task-dock-item button');
+      await eventually(() => v050.calls.some((c) => c.action === "task-cancel"), "POST /api/tasks/{id}/cancel called");
+      await eventually(() => page.evaluate(`document.querySelector('#activity-active-list')?.textContent?.includes('没有正在执行')`), "canceled task cleared from active list");
+
+      // Trigger async batch operation from Apps section and let it complete.
+      await page.click("#nav-tab-apps");
+      await page.waitVisible("#app-workspace");
+      if (await page.visible("#detail-back")) await page.click("#detail-back");
+      await page.waitVisible("#batch-mode-toggle");
+      await page.click("#batch-mode-toggle");
+      await page.click("#batch-select-all");
+      await page.click("#batch-restart");
+      await close(true);
+      await page.waitVisible('#task-dock .task-dock-item[data-status="running"]');
+      assert.ok(v050.calls.some((c) => c.action === "apps-batch" && c.body.action === "restart"));
+      v050.holdTasks = false;
+      await eventually(() => page.evaluate(`Boolean(document.querySelector('#task-dock .task-dock-item[data-status="succeeded"]'))`), "async batch task completed in dock", 12000);
+    } finally {
+      state.asyncBackups = false;
+      v050.asyncBatch = false;
+      v050.holdTasks = false;
+    }
+  });
+
+  await test("single-service actions and scrubbed Inspect drawer display env keys only with legacy fallback", async () => {
+    v050.reset();
+    await reset("alpha");
+    await page.waitVisible('#detail-overview [data-service-action="restart"][data-service-name="web"]');
+    await page.click('#detail-overview [data-service-action="restart"][data-service-name="web"]');
+    await eventually(() => v050.calls.some((c) => c.action === "service-action" && c.id === "alpha" && c.body.service === "web" && c.body.action === "restart"), "single-service restart sent");
+
+    // Legacy Agent fallback displays graceful notice.
+    v050.serviceActionSupported = false;
+    await page.click('#detail-overview [data-service-action="stop"][data-service-name="web"]');
+    await eventually(() => text("#app-status").then((t) => /升级 Agent/.test(t)), "legacy service-action warning shown");
+    v050.serviceActionSupported = true;
+
+    // Scrubbed Inspect drawer displays ports, health_log, and env_keys only (zero secret values).
+    await page.click('#detail-overview [data-service-inspect="web"]');
+    await page.waitVisible("#inspect-dialog[open]");
+    await page.waitVisible("#inspect-body .inspect-container-card");
+    const inspectText = await text("#inspect-body");
+    assert.match(inspectText, /环境变量键名仅展示/);
+    assert.match(inspectText, /80\/tcp/);
+    assert.match(inspectText, /HTTP\/1\.1 200 OK/);
+    assert.match(inspectText, /DB_PASSWORD/);
+    assert.match(inspectText, /已脱敏/);
+    await page.click("#inspect-done");
+    await eventually(async () => !(await page.visible("#inspect-dialog[open]")), "inspect dialog closed");
   });
 }

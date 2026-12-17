@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -4724,10 +4725,10 @@ func TestAppUIListDetailFilesLogsAndConfirm(t *testing.T) {
 	if !strings.Contains(js, "自动刷新失败，已保留上次快照") {
 		t.Fatal("log refresh failure no longer keeps the previous snapshot copy")
 	}
-	if !strings.Contains(js, "LOG_REFRESH_MS = 4000") || !strings.Contains(js, "setInterval(fetchLogs, LOG_REFRESH_MS)") {
-		t.Fatal("logs do not auto-refresh a snapshot every 4 seconds")
+	if !strings.Contains(js, "LOG_REFRESH_MS = 4000") || !strings.Contains(js, "scheduleNextLogPoll") || !strings.Contains(js, "setTimeout(") {
+		t.Fatal("logs do not auto-refresh with non-overlapping 4s polling")
 	}
-	if !strings.Contains(js, `addEventListener("visibilitychange"`) || !strings.Contains(js, "clearInterval(logsTimer)") {
+	if !strings.Contains(js, `addEventListener("visibilitychange"`) || !strings.Contains(js, "clearTimeout(logsTimer)") {
 		t.Fatal("log polling is not stopped on hide or leave")
 	}
 	resetStart := strings.Index(js, "const resetLogsTerminal = () => {")
@@ -4816,7 +4817,7 @@ func TestAppUIListDetailFilesLogsAndConfirm(t *testing.T) {
 	bodyStart := strings.Index(js, "const formatDiskCleanupBody = (cleanup) => {")
 	previewStart := strings.Index(js, "const loadDiskCleanupPreview = async (agentID) => {")
 	applyStart := strings.Index(js, "const applyDiskCleanup = async () => {")
-	diskRunStart := strings.Index(js, "const runDiskCleanup = async () => {")
+	diskRunStart := strings.Index(js, `const runDiskCleanup = async (preferredAgentID = "") => {`)
 	cleanupEnd := strings.Index(js, "if (diskCleanup) {")
 	if cleanupStart < 0 || bodyStart < cleanupStart || previewStart < bodyStart || applyStart < previewStart || diskRunStart < applyStart || cleanupEnd <= diskRunStart {
 		t.Fatal("structured disk cleanup drawer handlers are missing")
@@ -5643,24 +5644,24 @@ func newUIControllerWithSource(t *testing.T, source AgentEngineSource, config st
 }
 
 type uiControllerOptions struct {
-	source        AgentEngineSource
-	config        string
-	engineVersion string
-	workDirRoot   *string
+	source          AgentEngineSource
+	config          string
+	engineVersion   string
+	workDirRoot     *string
 	observer        ImageUpdateObserver
 	runtimeObserver AppRuntimeObserver
 	logs            ServiceLogReader
 	rollout         RolloutExecutor
-	httpRule      HTTPRuleCreateHandle
-	httpRuleList  HTTPRuleListHandle
-	httpOffers    HTTPBackendOfferReplaceHandle
-	appState      AppStateStore
-	deployments   DeploymentStateStore
-	files         AppFilesHandle
-	remove        AppRemoveExecutor
-	diskCleanup   DiskCleanupHandle
-	backup        BackupRuntime
-	backupSecrets ScopedSecretSource
+	httpRule        HTTPRuleCreateHandle
+	httpRuleList    HTTPRuleListHandle
+	httpOffers      HTTPBackendOfferReplaceHandle
+	appState        AppStateStore
+	deployments     DeploymentStateStore
+	files           AppFilesHandle
+	remove          AppRemoveExecutor
+	diskCleanup     DiskCleanupHandle
+	backup          BackupRuntime
+	backupSecrets   ScopedSecretSource
 }
 
 func newUIControllerWithOptions(t *testing.T, opts uiControllerOptions) *Controller {
@@ -6401,17 +6402,26 @@ func TestAppUIPageUsesSharedKitHostThemeAndDeployDrawer(t *testing.T) {
 
 // recordingBackupRuntime stands in for the control-plane backup handle.
 type recordingBackupRuntime struct {
-	mu           sync.Mutex
-	records      []BackupRecord
-	fail         error
-	failConfig   error
-	testErr      error
-	syncRes      BackupSyncResult
-	runCalls     []struct{ AppID, RepoID, Note string }
-	restores     []struct{ Record, Target, Confirm, Generation string }
-	deletes      []struct{ Record, Confirm, Agent string; LocalOnly bool }
-	testCalls    []struct{ AgentID string; Repo BackupS3Repository }
-	syncCalls    []struct{ AgentID string; Repo BackupS3Repository }
+	mu         sync.Mutex
+	records    []BackupRecord
+	fail       error
+	failConfig error
+	testErr    error
+	syncRes    BackupSyncResult
+	runCalls   []struct{ AppID, RepoID, Note string }
+	restores   []struct{ Record, Target, Confirm, Generation string }
+	deletes    []struct {
+		Record, Confirm, Agent string
+		LocalOnly              bool
+	}
+	testCalls []struct {
+		AgentID string
+		Repo    BackupS3Repository
+	}
+	syncCalls []struct {
+		AgentID string
+		Repo    BackupS3Repository
+	}
 	configs      []json.RawMessage
 	requireConf  bool
 	restoredApps map[string]App
@@ -6489,14 +6499,20 @@ func (fake *recordingBackupRuntime) DeleteBackup(_ context.Context, recordID, co
 	if fake.fail != nil {
 		return fake.fail
 	}
-	fake.deletes = append(fake.deletes, struct{ Record, Confirm, Agent string; LocalOnly bool }{recordID, confirm, agentID, localOnly})
+	fake.deletes = append(fake.deletes, struct {
+		Record, Confirm, Agent string
+		LocalOnly              bool
+	}{recordID, confirm, agentID, localOnly})
 	return nil
 }
 
 func (fake *recordingBackupRuntime) TestS3Repository(_ context.Context, agentID string, repo BackupS3Repository) error {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	fake.testCalls = append(fake.testCalls, struct{ AgentID string; Repo BackupS3Repository }{agentID, repo})
+	fake.testCalls = append(fake.testCalls, struct {
+		AgentID string
+		Repo    BackupS3Repository
+	}{agentID, repo})
 	if fake.testErr != nil {
 		return fake.testErr
 	}
@@ -6506,7 +6522,10 @@ func (fake *recordingBackupRuntime) TestS3Repository(_ context.Context, agentID 
 func (fake *recordingBackupRuntime) SyncS3Repository(_ context.Context, agentID string, repo BackupS3Repository) (BackupSyncResult, error) {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	fake.syncCalls = append(fake.syncCalls, struct{ AgentID string; Repo BackupS3Repository }{agentID, repo})
+	fake.syncCalls = append(fake.syncCalls, struct {
+		AgentID string
+		Repo    BackupS3Repository
+	}{agentID, repo})
 	if fake.fail != nil {
 		return BackupSyncResult{}, fake.fail
 	}
@@ -6839,32 +6858,54 @@ func TestAppUIBackupRunRestoreDeletedAppAndDelete(t *testing.T) {
 	uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27\n    ports:\n      - \"8080:80\"\n")
 	controller.setBackupSettings(backupRunTestSettings())
 
-	// 1. Run backup via top-level /api/backup/run with note.
+	// 1. Run backup via top-level /api/backup/run with note (async 202 + task).
 	recorder := httptest.NewRecorder()
 	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/run", `{"app_id":"media","repository_id":"primary","note":"发布前"}`))
-	if recorder.Code != http.StatusOK {
+	if recorder.Code != http.StatusAccepted {
 		t.Fatalf("backup run status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var runResp appAPIResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &runResp); err != nil || runResp.Task == nil || runResp.Task.ID == "" {
+		t.Fatalf("backup run task response invalid: err=%v body=%s", err, recorder.Body.String())
+	}
+	runResult, waitErr := controller.asyncJobs.WaitForTask(context.Background(), runResp.Task.ID)
+	if waitErr != nil || runResult.Record.Status != ActivityStatusSucceeded {
+		t.Fatalf("backup run task failed: err=%v result=%#v", waitErr, runResult)
 	}
 	if len(backup.runCalls) != 1 || backup.runCalls[0].RepoID != "primary" || backup.runCalls[0].Note != "发布前" {
 		t.Fatalf("run calls = %#v", backup.runCalls)
 	}
+	// Polling GET /api/tasks/{id} returns the finished task and backup_record.
+	taskRec := httptest.NewRecorder()
+	controller.ServeHTTP(taskRec, uiRequest(http.MethodGet, "/api/tasks/"+runResp.Task.ID, ""))
+	if taskRec.Code != http.StatusOK || !strings.Contains(taskRec.Body.String(), `"backup_record"`) {
+		t.Fatalf("task poll status = %d body=%s", taskRec.Code, taskRec.Body.String())
+	}
 
-	// 2. Overwrite restore without confirm is rejected.
+	// 2. Overwrite restore without confirm is rejected synchronously before queuing.
 	recorder = httptest.NewRecorder()
 	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/restore", `{"record_id":"media-20261022T080910Z.tar.zst","target_agent_id":"agent-1"}`))
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("unconfirmed restore status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
 
-	// 3. Restore deleted app onto a zero-app ready agent succeeds and updates controller.Apps().
+	// 3. Restore deleted app onto a zero-app ready agent succeeds asynchronously and updates controller.Apps().
 	backup.requireConf = false
 	backup.restoredApps = map[string]App{
 		"deleted-app-20261022T080910Z.tar.zst": {ID: "deleted-app", Compose: backupRunTestCompose},
 	}
 	recorder = httptest.NewRecorder()
 	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/restore", `{"record_id":"deleted-app-20261022T080910Z.tar.zst","target_agent_id":"agent-2"}`))
-	if recorder.Code != http.StatusOK {
+	if recorder.Code != http.StatusAccepted {
 		t.Fatalf("deleted-app restore status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var restoreResp appAPIResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &restoreResp); err != nil || restoreResp.Task == nil || restoreResp.Task.ID == "" {
+		t.Fatalf("restore task response invalid: err=%v body=%s", err, recorder.Body.String())
+	}
+	restoreResult, waitErr := controller.asyncJobs.WaitForTask(context.Background(), restoreResp.Task.ID)
+	if waitErr != nil || restoreResult.Record.Status != ActivityStatusSucceeded {
+		t.Fatalf("restore task failed: err=%v result=%#v", waitErr, restoreResult)
 	}
 	if restored, ok := controller.appByID("deleted-app"); !ok || restored.AgentID != "agent-2" {
 		t.Fatalf("controller did not adopt restored deleted-app: ok=%v app=%#v", ok, restored)
@@ -7626,11 +7667,11 @@ func TestAppUIComposeAuthoringLogsDiagnosticsAndUIKitContract(t *testing.T) {
 func TestPendingImageObservationQueueSettlesAllAppsWithoutHanging(t *testing.T) {
 	observer := &uiTestObserver{
 		tagsByImage: map[string][]string{
-			"nginx:1.27.0":                    {"1.27.0", "1.27.1"},
-			"postgres:16.1":                   {"16.1", "16.2"},
-			"redis:7.2.0":                     {"7.2.0"},
-			"docker.gitea.com/gitea:1.23.0":   {"1.23.0", "1.23.1"},
-			"ghcr.io/example/worker:2.0.0":    {"2.0.0"},
+			"nginx:1.27.0":                  {"1.27.0", "1.27.1"},
+			"postgres:16.1":                 {"16.1", "16.2"},
+			"redis:7.2.0":                   {"7.2.0"},
+			"docker.gitea.com/gitea:1.23.0": {"1.23.0", "1.23.1"},
+			"ghcr.io/example/worker:2.0.0":  {"2.0.0"},
 		},
 		listErrByImage: map[string]error{
 			"broken.example/app:1.0.0": errors.New("registry unavailable"),
@@ -7714,8 +7755,8 @@ func TestPendingImageObservationQueueSettlesAllAppsWithoutHanging(t *testing.T) 
 func TestDrainNextPendingImageObservationSkipsAlreadyCachedApps(t *testing.T) {
 	observer := &uiTestObserver{
 		tagsByImage: map[string][]string{
-			"nginx:1.27.0":  {"1.27.0", "1.27.1"},
-			"redis:7.2.0":   {"7.2.0", "7.2.1"},
+			"nginx:1.27.0": {"1.27.0", "1.27.1"},
+			"redis:7.2.0":  {"7.2.0", "7.2.1"},
 		},
 	}
 	config := `{"apps":[` +
@@ -7746,4 +7787,1798 @@ func TestDrainNextPendingImageObservationSkipsAlreadyCachedApps(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatal("drainNextPendingImageObservation exited after skipping already-cached app without launching app-queued")
+}
+
+type uiStubContainerInspector struct {
+	serviceRes ContainerInspectResult
+	byIDRes    ContainerInspectResult
+}
+
+func (s *uiStubContainerInspector) InspectServiceContainers(context.Context, App, string) (ContainerInspectResult, error) {
+	return s.serviceRes, nil
+}
+
+func (s *uiStubContainerInspector) InspectContainersByID(context.Context, string, []string) (ContainerInspectResult, error) {
+	return s.byIDRes, nil
+}
+
+type uiStubNodeResourcesHandle struct {
+	snap    NodeResourcesSnapshot
+	rmRes   NodeImageRemoveResult
+	removed []string
+}
+
+func (s *uiStubNodeResourcesHandle) ObserveNodeResources(context.Context, string) (NodeResourcesSnapshot, error) {
+	return s.snap, nil
+}
+
+func (s *uiStubNodeResourcesHandle) RemoveUnusedImage(_ context.Context, _ string, imageRef string) (NodeImageRemoveResult, error) {
+	s.removed = append(s.removed, imageRef)
+	return s.rmRes, nil
+}
+
+type uiStubUnmanagedHandle struct {
+	disc    UnmanagedDiscoveryResult
+	stopRes ContainerStopResult
+	stopped [][]string
+}
+
+func (s *uiStubUnmanagedHandle) DiscoverUnmanagedContainers(context.Context, string, []string) (UnmanagedDiscoveryResult, error) {
+	return s.disc, nil
+}
+
+func (s *uiStubUnmanagedHandle) StopContainers(_ context.Context, _ string, ids []string) (ContainerStopResult, error) {
+	s.stopped = append(s.stopped, append([]string(nil), ids...))
+	return s.stopRes, nil
+}
+
+func TestAppUIV050ControlPlaneEndpointsEndToEnd(t *testing.T) {
+	t.Parallel()
+	catalog := NewReportedEngineCatalog()
+	catalog.Replace(AgentEngineReport{AgentID: "agent-1", Online: true, Installed: true, Version: "test"})
+
+	var gotLogOpts LogReadOptions
+	var serviceActionCalls []string
+	var batchStarted []string
+	var batchMu sync.Mutex
+
+	inspector := &uiStubContainerInspector{
+		serviceRes: ContainerInspectResult{
+			Supported: true,
+			Containers: []ScrubbedContainerInspect{
+				{ID: "abcdef1234567890", Name: "media-web-1", Image: "nginx:1.27.0", State: "running", EnvKeys: []string{"TZ", "APP_MODE"}},
+			},
+		},
+		byIDRes: ContainerInspectResult{
+			Supported: true,
+			Containers: []ScrubbedContainerInspect{
+				{
+					ID:      "abcdef1234567890",
+					Name:    "legacy-web",
+					Image:   "nginx:1.27.0",
+					State:   "running",
+					EnvKeys: []string{"TZ", "DB_HOST"},
+					Ports:   []ScrubbedContainerPort{{HostPort: "8090", ContainerPort: "80", Protocol: "tcp"}},
+				},
+			},
+		},
+	}
+	nodeRes := &uiStubNodeResourcesHandle{
+		snap: NodeResourcesSnapshot{
+			AgentID:          "agent-1",
+			Supported:        true,
+			DetailsSupported: true,
+			Images:           []NodeImageItem{{ID: "sha256:1111", Repository: "nginx", Tag: "1.27.0", InUse: false}},
+			Volumes:          []NodeVolumeItem{{Name: "appdata", Driver: "local", InUse: true}},
+			Networks:         []NodeNetworkItem{{ID: "net1", Name: "bridge", Driver: "bridge"}},
+		},
+		rmRes: NodeImageRemoveResult{Accepted: true, Supported: true, Image: "nginx:1.27.0"},
+	}
+	unmanaged := &uiStubUnmanagedHandle{
+		disc: UnmanagedDiscoveryResult{
+			AgentID:   "agent-1",
+			Supported: true,
+			Groups: []UnmanagedGroup{
+				{Key: "container:abcdef1234567890", Kind: UnmanagedGroupKindStandalone, Name: "legacy-web", SuggestedAppID: "legacy-web", TotalCount: 1, RunningCount: 1},
+			},
+		},
+		stopRes: ContainerStopResult{Accepted: true, Supported: true, Stopped: []string{"abcdef1234567890"}},
+	}
+
+	controller := newSchedulerTestController(t, ControllerConfig{
+		UIEngineSource: catalog,
+		UIApply:        AppApplyExecutorFunc(func(context.Context, App) error { return nil }),
+		UIStart: StartExecutorFunc(func(_ context.Context, app App) error {
+			batchMu.Lock()
+			batchStarted = append(batchStarted, app.ID)
+			batchMu.Unlock()
+			return nil
+		}),
+		UIStop:    StopExecutorFunc(func(context.Context, App) error { return nil }),
+		UIRestart: RestartExecutorFunc(func(context.Context, App) error { return nil }),
+		UIRemove:  AppRemoveExecutorFunc(func(context.Context, App) error { return nil }),
+		UIServiceAction: ServiceActionExecutorFunc(func(_ context.Context, _ App, service, action string) (ServiceActionResult, error) {
+			serviceActionCalls = append(serviceActionCalls, service+":"+action)
+			return ServiceActionResult{Accepted: true, Supported: true, Action: action, Service: service}, nil
+		}),
+		UILogOptions: AppLogOptionsReaderFunc(func(_ context.Context, _ App, opts LogReadOptions) (LogReadResult, error) {
+			gotLogOpts = opts
+			return LogReadResult{Logs: "2026-12-17 line1\n", OptionsSupported: true, Tail: opts.Tail, Since: opts.Since, Timestamps: opts.Timestamps, Color: opts.Color}, nil
+		}),
+		UINodeStats: NodeStatsObserverFunc(func(_ context.Context, agentID string, _ []App) (NodeStatsSnapshot, error) {
+			return NodeStatsSnapshot{
+				AgentID:   agentID,
+				Supported: true,
+				Available: true,
+				Apps: map[string]AppStatsSnapshot{
+					"media": {AppID: "media", Services: []ContainerResourceStat{{Service: "web", CPUPercent: 12.5, MemUsageBytes: 64 << 20}}},
+				},
+			}, nil
+		}),
+		UIContainerInspect: inspector,
+		UINodeResources:    nodeRes,
+		UIUnmanaged:        unmanaged,
+		UIImageObserver: &fakeSchedulerImageObserver{
+			tagsByImage: map[string][]string{"nginx:1.27.0": {"1.27.0", "1.27.1"}},
+		},
+	})
+	uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27.0\n")
+	uiDeployCompose(t, controller, "blog", "agent-1", "services:\n  web:\n    image: nginx:1.27.0\n")
+
+	// 1. Single-service action.
+	rec := httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/apps/media/service-action", `{"service":"web","action":"restart"}`))
+	if rec.Code != http.StatusOK || len(serviceActionCalls) != 1 || serviceActionCalls[0] != "web:restart" {
+		t.Fatalf("service-action status=%d calls=%v body=%s", rec.Code, serviceActionCalls, rec.Body.String())
+	}
+
+	// 2. Container inspect (scrubbed).
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/apps/media/inspect?service=web", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"env_keys":["APP_MODE","TZ"]`) {
+		t.Fatalf("inspect status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Stats (single node & fleet).
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/apps/stats?agent_id=agent-1", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"cpu_percent":12.5`) {
+		t.Fatalf("stats status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/apps/stats", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"agent-1"`) {
+		t.Fatalf("fleet stats status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Upgraded logs with tail, since, timestamps, color + invalid tail rejected.
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/apps/media/logs", `{"service":"web","tail":500,"since":"15m","timestamps":true,"color":true}`))
+	if rec.Code != http.StatusOK || gotLogOpts.Tail != 500 || gotLogOpts.Since != "15m" || !gotLogOpts.Timestamps || !gotLogOpts.Color {
+		t.Fatalf("logs status=%d opts=%#v body=%s", rec.Code, gotLogOpts, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/apps/media/logs", `{"service":"web","tail":99999}`))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid tail status=%d want 400", rec.Code)
+	}
+
+	// 5. Async batch action (202 + items completion).
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/apps/batch", `{"action":"start","app_ids":["media","blog"]}`))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("batch status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var batchResp appAPIResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &batchResp); err != nil || batchResp.Task == nil {
+		t.Fatalf("batch task invalid: %s", rec.Body.String())
+	}
+	batchDone, waitErr := controller.asyncJobs.WaitForTask(context.Background(), batchResp.Task.ID)
+	if waitErr != nil || batchDone.Record.Status != ActivityStatusSucceeded || len(batchDone.Record.Items) != 2 {
+		t.Fatalf("batch task done = (%#v, %v)", batchDone, waitErr)
+	}
+
+	// 6. App metadata GET/PUT + embedded on /api/apps.
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPut, "/api/apps/media/meta", `{"display_name":"Media Stack","group":"prod","tags":["core","web"],"note":"primary","pinned":true}`))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"display_name":"Media Stack"`) {
+		t.Fatalf("put meta status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/apps?agent_id=agent-1", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"Media Stack"`) {
+		t.Fatalf("list apps missing meta: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 7. Node resources + safe image removal (and in-use 409).
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/nodes/resources?agent_id=agent-1", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"appdata"`) {
+		t.Fatalf("node resources status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/nodes/images/remove", `{"agent_id":"agent-1","image":"nginx:1.27.0"}`))
+	if rec.Code != http.StatusOK || len(nodeRes.removed) != 1 {
+		t.Fatalf("image remove status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	nodeRes.rmRes = NodeImageRemoveResult{Accepted: false, Supported: true, Image: "nginx:1.27.0", InUse: true}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/nodes/images/remove", `{"agent_id":"agent-1","image":"nginx:1.27.0"}`))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("in-use image remove status=%d want 409", rec.Code)
+	}
+
+	// 8. Unmanaged discover, draft, and confirmed stop.
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/nodes/unmanaged?agent_id=agent-1", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"legacy-web"`) {
+		t.Fatalf("unmanaged discover status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/nodes/unmanaged/draft", `{"agent_id":"agent-1","container_ids":["abcdef1234567890"],"project_name":"legacy-web"}`))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"suggested_app_id":"legacy-web"`) {
+		t.Fatalf("unmanaged draft status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/nodes/unmanaged/stop", `{"agent_id":"agent-1","container_ids":["abcdef1234567890"],"confirm":false}`))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unconfirmed unmanaged stop status=%d want 400", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/nodes/unmanaged/stop", `{"agent_id":"agent-1","container_ids":["abcdef1234567890"],"confirm":true}`))
+	if rec.Code != http.StatusOK || len(unmanaged.stopped) != 1 {
+		t.Fatalf("confirmed unmanaged stop status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 9. Custom templates CRUD (env values stripped to env_keys).
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/templates", `{"id":"my-tpl","name":"My Template","compose":"services:\n  app:\n    image: nginx:1.27\n","env":"APP_PORT=8080\nSAMPLE_KEY=placeholder-val\n"}`))
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "placeholder-val") || !strings.Contains(rec.Body.String(), `"SAMPLE_KEY"`) {
+		t.Fatalf("create template status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/templates", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"my-tpl"`) {
+		t.Fatalf("list templates status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodDelete, "/api/templates/my-tpl", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete template status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 10. Schedules & Check-Updates.
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPut, "/api/schedules/backup/default", `{"enabled":true,"cron":"0 3 * * *","keep_last":5,"stop_for_consistency":true}`))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"keep_last":5`) {
+		t.Fatalf("put backup default schedule status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPut, "/api/schedules/auto-update", `{"enabled":true,"interval_hours":6,"window_start":"02:00","window_end":"04:00","delay_hours":12}`))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"delay_hours":12`) {
+		t.Fatalf("put auto-update schedule status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/schedules", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"0 3 * * *"`) {
+		t.Fatalf("get schedules status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/automation/check-updates", `{"app_id":"media","apply":false}`))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"checked_apps":1`) {
+		t.Fatalf("check-updates status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 11. Activities listing.
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/activities", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"apps.batch"`) || !strings.Contains(rec.Body.String(), `"service.action"`) {
+		t.Fatalf("activities status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+type stubAsyncDeploySupervisor struct {
+	mu          sync.Mutex
+	startPhase  string
+	statusPhase string
+	statusErr   string
+}
+
+func (s *stubAsyncDeploySupervisor) StartDeploy(_ context.Context, app App) (DeployProgress, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	phase := s.startPhase
+	if phase == "" {
+		phase = deployPhasePulling
+	}
+	return DeployProgress{AppID: app.ID, Phase: phase, Message: deployPhaseMessage(phase)}, nil
+}
+
+func (s *stubAsyncDeploySupervisor) DeployStatus(_ context.Context, app App) (DeployProgress, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	phase := s.statusPhase
+	if phase == "" {
+		phase = deployPhasePulling
+	}
+	return DeployProgress{AppID: app.ID, Phase: phase, Message: deployPhaseMessage(phase), Error: s.statusErr}, nil
+}
+
+func (s *stubAsyncDeploySupervisor) CancelDeploy(context.Context, App) error {
+	return nil
+}
+
+type failingAppStateStore struct {
+	mu           sync.Mutex
+	apps         []App
+	runtime      map[string]bool
+	failStoreApp error
+}
+
+func (s *failingAppStateStore) LoadApps(context.Context) ([]App, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.apps == nil {
+		return nil, false, nil
+	}
+	return cloneApps(s.apps), true, nil
+}
+
+func (s *failingAppStateStore) StoreApps(_ context.Context, apps []App) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failStoreApp != nil {
+		return s.failStoreApp
+	}
+	s.apps = cloneApps(apps)
+	return nil
+}
+
+func (s *failingAppStateStore) LoadRuntime(context.Context) (map[string]bool, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.runtime == nil {
+		return nil, false, nil
+	}
+	return cloneAppRuntime(s.runtime), true, nil
+}
+
+func (s *failingAppStateStore) StoreRuntime(_ context.Context, runtime map[string]bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runtime = cloneAppRuntime(runtime)
+	return nil
+}
+
+func TestAsyncDeployConcurrencyGateAndTerminalCleanup(t *testing.T) {
+	t.Parallel()
+	catalog := NewReportedEngineCatalog()
+	catalog.Replace(AgentEngineReport{AgentID: "agent-1", Online: true, Installed: true, Version: "27.1.1"})
+	deployStub := &stubAsyncDeploySupervisor{startPhase: deployPhasePulling, statusPhase: deployPhasePulling}
+	appState := &failingAppStateStore{}
+
+	controller := newSchedulerTestController(t, ControllerConfig{
+		UIEngineSource: catalog,
+		UIApply:        AppApplyExecutorFunc(func(context.Context, App) error { return nil }),
+		UIStart:        StartExecutorFunc(func(context.Context, App) error { return nil }),
+		UIStop:         StopExecutorFunc(func(context.Context, App) error { return nil }),
+		UIRestart:      RestartExecutorFunc(func(context.Context, App) error { return nil }),
+		UIRemove:       AppRemoveExecutorFunc(func(context.Context, App) error { return nil }),
+		UIDeploy:       deployStub,
+		UIAppState:     appState,
+		UIServiceAction: ServiceActionExecutorFunc(func(_ context.Context, _ App, svc, act string) (ServiceActionResult, error) {
+			return ServiceActionResult{Accepted: true, Supported: true, Service: svc, Action: act}, nil
+		}),
+	})
+	// Seed existing app "media".
+	uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27.0\n")
+
+	// Start async re-deploy of "media" -> stays in pulling phase.
+	startRec := httptest.NewRecorder()
+	controller.ServeHTTP(startRec, uiJSONRequest(http.MethodPost, "/api/deploy-jobs", `{"id":"media","agent_id":"agent-1","compose":"services:\n  web:\n    image: nginx:1.27.1\n"}`))
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("deploy start status=%d body=%s", startRec.Code, startRec.Body.String())
+	}
+	var startPayload appAPIResponse
+	if err := json.Unmarshal(startRec.Body.Bytes(), &startPayload); err != nil || startPayload.Task == nil {
+		t.Fatalf("missing deploy task: %s", startRec.Body.String())
+	}
+	taskID := startPayload.Task.ID
+
+	// While async deploy is pending, all mutating endpoints and duplicate deploys MUST return 409 Conflict.
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/api/apps/media/service-action", `{"service":"web","action":"restart"}`},
+		{"/api/apps/media/start", `{}`},
+		{"/api/apps/media/stop", `{}`},
+		{"/api/apps/media/restart", `{}`},
+		{"/api/apps/media/delete", `{"confirm":"media"}`},
+		{"/api/apps/media/update", `{"services":[{"name":"web","tag":"1.27.2"}]}`},
+		{"/api/apps/media/rollback", `{}`},
+		{"/api/apps", `{"id":"media","agent_id":"agent-1","compose":"services:\n  web:\n    image: nginx:1.27.2\n"}`},
+		{"/api/deploy-jobs", `{"id":"media","agent_id":"agent-1","compose":"services:\n  web:\n    image: nginx:1.27.2\n"}`},
+	} {
+		rec := httptest.NewRecorder()
+		controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, tc.path, tc.body))
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("%s during pending deploy got status=%d want=409 body=%s", tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Read-only GET must still succeed while deploy is pending.
+	getRec := httptest.NewRecorder()
+	controller.ServeHTTP(getRec, uiRequest(http.MethodGet, "/api/apps/media", ""))
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/apps/media during pending deploy got %d", getRec.Code)
+	}
+
+	// Poll status returning deployPhaseFailed -> must clean up pendingDeploys/pendingDeployTasks & finish external task!
+	deployStub.mu.Lock()
+	deployStub.statusPhase = deployPhaseFailed
+	deployStub.statusErr = "pull rate limit exceeded"
+	deployStub.mu.Unlock()
+
+	pollRec := httptest.NewRecorder()
+	controller.ServeHTTP(pollRec, uiJSONRequest(http.MethodPost, "/api/deploy-jobs", `{"action":"status","id":"media","agent_id":"agent-1"}`))
+	if pollRec.Code != http.StatusOK {
+		t.Fatalf("deploy status failed poll got %d body=%s", pollRec.Code, pollRec.Body.String())
+	}
+	if controller.isAppBusy("media") {
+		t.Fatal("media remained busy after failed async deploy")
+	}
+	res, found, err := controller.asyncJobs.GetTask(context.Background(), taskID)
+	if err != nil || !found || res.Record.Status != ActivityStatusFailed || !strings.Contains(res.Record.Error, "pull rate limit exceeded") {
+		t.Fatalf("failed deploy task = (%+v, %v, %v)", res.Record, found, err)
+	}
+
+	// Subsequent mutation must now succeed.
+	restartRec := httptest.NewRecorder()
+	controller.ServeHTTP(restartRec, uiJSONRequest(http.MethodPost, "/api/apps/media/restart", `{}`))
+	if restartRec.Code != http.StatusOK {
+		t.Fatalf("restart after failed deploy got %d body=%s", restartRec.Code, restartRec.Body.String())
+	}
+
+	// Poll status returning deployPhaseCancelled -> cleans up and marks task canceled.
+	deployStub.mu.Lock()
+	deployStub.startPhase = deployPhasePulling
+	deployStub.statusPhase = deployPhaseCancelled
+	deployStub.statusErr = ""
+	deployStub.mu.Unlock()
+
+	startRec2 := httptest.NewRecorder()
+	controller.ServeHTTP(startRec2, uiJSONRequest(http.MethodPost, "/api/deploy-jobs", `{"id":"media","agent_id":"agent-1","compose":"services:\n  web:\n    image: nginx:1.27.2\n"}`))
+	var startPayload2 appAPIResponse
+	_ = json.Unmarshal(startRec2.Body.Bytes(), &startPayload2)
+	pollCancel := httptest.NewRecorder()
+	controller.ServeHTTP(pollCancel, uiJSONRequest(http.MethodPost, "/api/deploy-jobs", `{"action":"status","id":"media","agent_id":"agent-1"}`))
+	if controller.isAppBusy("media") {
+		t.Fatal("media remained busy after canceled async deploy status")
+	}
+	res2, found2, _ := controller.asyncJobs.GetTask(context.Background(), startPayload2.Task.ID)
+	if !found2 || res2.Record.Status != ActivityStatusCanceled {
+		t.Fatalf("canceled deploy task = (%+v, %v)", res2.Record, found2)
+	}
+
+	// Persist failure in completePendingDeploy -> must clean up pendingDeploys/pendingDeployTasks and finish failed.
+	deployStub.mu.Lock()
+	deployStub.startPhase = deployPhasePulling
+	deployStub.statusPhase = deployPhaseSucceeded
+	deployStub.mu.Unlock()
+	appState.mu.Lock()
+	appState.failStoreApp = errors.New("state store write failed")
+	appState.mu.Unlock()
+
+	startRec3 := httptest.NewRecorder()
+	controller.ServeHTTP(startRec3, uiJSONRequest(http.MethodPost, "/api/deploy-jobs", `{"id":"media","agent_id":"agent-1","compose":"services:\n  web:\n    image: nginx:1.27.3\n"}`))
+	var startPayload3 appAPIResponse
+	_ = json.Unmarshal(startRec3.Body.Bytes(), &startPayload3)
+	pollPersistFail := httptest.NewRecorder()
+	controller.ServeHTTP(pollPersistFail, uiJSONRequest(http.MethodPost, "/api/deploy-jobs", `{"action":"status","id":"media","agent_id":"agent-1"}`))
+	if controller.isAppBusy("media") {
+		t.Fatal("media remained busy after completePendingDeploy persist error")
+	}
+	res3, found3, _ := controller.asyncJobs.GetTask(context.Background(), startPayload3.Task.ID)
+	if !found3 || res3.Record.Status != ActivityStatusFailed {
+		t.Fatalf("persist-failed deploy task = (%+v, %v)", res3.Record, found3)
+	}
+
+	// Controller Stop while deploy is pending -> clears pendingDeploys and cancels orphaned deploy task.
+	appState.mu.Lock()
+	appState.failStoreApp = nil
+	appState.mu.Unlock()
+	deployStub.mu.Lock()
+	deployStub.startPhase = deployPhasePulling
+	deployStub.mu.Unlock()
+	startRec4 := httptest.NewRecorder()
+	controller.ServeHTTP(startRec4, uiJSONRequest(http.MethodPost, "/api/deploy-jobs", `{"id":"media","agent_id":"agent-1","compose":"services:\n  web:\n    image: nginx:1.27.4\n"}`))
+	var startPayload4 appAPIResponse
+	_ = json.Unmarshal(startRec4.Body.Bytes(), &startPayload4)
+	if resp := controller.Stop(context.Background(), pluginsdk.LifecycleRequest{Generation: "g1"}); resp.Error != nil {
+		t.Fatal(resp.Error)
+	}
+	if controller.hasPendingDeploy("media") {
+		t.Fatal("pending deploy was not cleared on controller stop")
+	}
+	res4, found4, _ := controller.asyncJobs.GetTask(context.Background(), startPayload4.Task.ID)
+	if !found4 || res4.Record.Status != ActivityStatusCanceled {
+		t.Fatalf("orphaned deploy task on stop = (%+v, %v)", res4.Record, found4)
+	}
+}
+
+func TestSyncOperationsRecordActivitiesInLedger(t *testing.T) {
+	t.Parallel()
+	catalog := NewReportedEngineCatalog()
+	catalog.Replace(AgentEngineReport{AgentID: "agent-1", Online: true, Installed: true, Version: "27.1.1"})
+	var failStart, failCleanup atomic.Bool
+	var cleanupCalls atomic.Int32
+
+	controller := newSchedulerTestController(t, ControllerConfig{
+		UIEngineSource: catalog,
+		UIApply:        AppApplyExecutorFunc(func(context.Context, App) error { return nil }),
+		UIStart: StartExecutorFunc(func(context.Context, App) error {
+			if failStart.Load() {
+				return errors.New("start failed password=secret-start")
+			}
+			return nil
+		}),
+		UIStop:            StopExecutorFunc(func(context.Context, App) error { return nil }),
+		UIRestart:         RestartExecutorFunc(func(context.Context, App) error { return nil }),
+		UIRemove:          AppRemoveExecutorFunc(func(context.Context, App) error { return nil }),
+		UIRolloutExecutor: &uiTestRollout{},
+		UIDiskCleanup: &funcDiskCleanupHandle{
+			applyFn: func(_ context.Context, _ string, confirm bool) (DiskCleanupReport, error) {
+				cleanupCalls.Add(1)
+				if failCleanup.Load() {
+					return DiskCleanupReport{}, errors.New("prune failed")
+				}
+				return DiskCleanupReport{Accepted: confirm, Status: "succeeded"}, nil
+			},
+		},
+	})
+
+	// 1. POST /api/apps (sync deploy) -> app.deploy succeeded.
+	uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27.0\n")
+
+	// 2. Whole-app start (success + failure), stop, restart.
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/api/apps/media/start", http.StatusOK},
+		{"/api/apps/media/stop", http.StatusOK},
+		{"/api/apps/media/restart", http.StatusOK},
+	} {
+		rec := httptest.NewRecorder()
+		controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, tc.path, `{}`))
+		if rec.Code != tc.want {
+			t.Fatalf("%s status=%d body=%s", tc.path, rec.Code, rec.Body.String())
+		}
+	}
+	failStart.Store(true)
+	failStartRec := httptest.NewRecorder()
+	controller.ServeHTTP(failStartRec, uiJSONRequest(http.MethodPost, "/api/apps/media/start", `{}`))
+	if failStartRec.Code != http.StatusInternalServerError {
+		t.Fatalf("failing start status=%d body=%s", failStartRec.Code, failStartRec.Body.String())
+	}
+	failStart.Store(false)
+
+	// 3. Sync update (success) & sync rollback (failure -> no active rollout, still recorded!).
+	updRec := httptest.NewRecorder()
+	controller.ServeHTTP(updRec, uiJSONRequest(http.MethodPost, "/api/apps/media/update", `{"services":[{"name":"web","tag":"1.27.1"}]}`))
+	if updRec.Code != http.StatusOK {
+		t.Fatalf("sync update status=%d body=%s", updRec.Code, updRec.Body.String())
+	}
+	rbRec := httptest.NewRecorder()
+	controller.ServeHTTP(rbRec, uiJSONRequest(http.MethodPost, "/api/apps/media/rollback", `{}`))
+	if rbRec.Code < 400 {
+		t.Fatalf("expected rollback failure without prior deployment, got %d", rbRec.Code)
+	}
+
+	// 4. POST /api/disk-cleanup (success + failure).
+	cleanRec := httptest.NewRecorder()
+	controller.ServeHTTP(cleanRec, uiJSONRequest(http.MethodPost, "/api/disk-cleanup", `{"agent_id":"agent-1","confirm":true}`))
+	if cleanRec.Code != http.StatusOK {
+		t.Fatalf("disk-cleanup status=%d body=%s", cleanRec.Code, cleanRec.Body.String())
+	}
+	failCleanup.Store(true)
+	cleanFailRec := httptest.NewRecorder()
+	controller.ServeHTTP(cleanFailRec, uiJSONRequest(http.MethodPost, "/api/disk-cleanup", `{"agent_id":"agent-1","confirm":true}`))
+	if cleanFailRec.Code < 400 {
+		t.Fatalf("expected disk-cleanup error, got %d", cleanFailRec.Code)
+	}
+
+	// 5. Whole-app delete.
+	delRec := httptest.NewRecorder()
+	controller.ServeHTTP(delRec, uiJSONRequest(http.MethodPost, "/api/apps/media/delete", `{"confirm":"media"}`))
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("delete status=%d body=%s", delRec.Code, delRec.Body.String())
+	}
+
+	// Verify all required kinds & statuses exist in /api/activities and no secret leaked.
+	acts, _, err := controller.asyncJobs.ListActivities(context.Background(), ActivityFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, a := range acts {
+		seen[a.Kind+":"+a.Status] = true
+		if strings.Contains(a.Error, "secret-start") || strings.Contains(a.Summary, "secret-start") {
+			t.Fatalf("secret leaked in activity record: %+v", a)
+		}
+	}
+	for _, want := range []string{
+		TaskKindAppDeploy + ":" + ActivityStatusSucceeded,
+		TaskKindAppStart + ":" + ActivityStatusSucceeded,
+		TaskKindAppStart + ":" + ActivityStatusFailed,
+		TaskKindAppStop + ":" + ActivityStatusSucceeded,
+		TaskKindAppRestart + ":" + ActivityStatusSucceeded,
+		TaskKindAppUpdate + ":" + ActivityStatusSucceeded,
+		TaskKindAppRollback + ":" + ActivityStatusFailed,
+		TaskKindDiskCleanup + ":" + ActivityStatusSucceeded,
+		TaskKindDiskCleanup + ":" + ActivityStatusFailed,
+		TaskKindAppDelete + ":" + ActivityStatusSucceeded,
+	} {
+		if !seen[want] {
+			t.Fatalf("missing expected activity %q in %#v", want, seen)
+		}
+	}
+}
+
+type funcDiskCleanupHandle struct {
+	previewFn func(context.Context, string) (DiskCleanupReport, error)
+	applyFn   func(context.Context, string, bool) (DiskCleanupReport, error)
+}
+
+func (f *funcDiskCleanupHandle) PreviewDiskCleanup(ctx context.Context, agentID string) (DiskCleanupReport, error) {
+	if f.previewFn != nil {
+		return f.previewFn(ctx, agentID)
+	}
+	return DiskCleanupReport{Preview: true}, nil
+}
+
+func (f *funcDiskCleanupHandle) ApplyDiskCleanup(ctx context.Context, agentID string, confirm bool) (DiskCleanupReport, error) {
+	if f.applyFn != nil {
+		return f.applyFn(ctx, agentID, confirm)
+	}
+	return DiskCleanupReport{Accepted: confirm}, nil
+}
+
+type stubUnmanagedPreviewHandle struct {
+	mu     sync.Mutex
+	result UnmanagedDiscoveryResult
+	err    error
+}
+
+func (s *stubUnmanagedPreviewHandle) DiscoverUnmanagedContainers(context.Context, string, []string) (UnmanagedDiscoveryResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return UnmanagedDiscoveryResult{}, s.err
+	}
+	return s.result, nil
+}
+
+func (s *stubUnmanagedPreviewHandle) StopContainers(context.Context, string, []string) (ContainerStopResult, error) {
+	return ContainerStopResult{Accepted: true, Supported: true}, nil
+}
+
+func TestPreviewDetectsUnmanagedContainerPortConflictsAndFailsOpen(t *testing.T) {
+	t.Parallel()
+	catalog := NewReportedEngineCatalog()
+	catalog.Replace(AgentEngineReport{AgentID: "agent-1", Online: true, Installed: true, Version: "27.1.1"})
+	unmanaged := &stubUnmanagedPreviewHandle{
+		result: UnmanagedDiscoveryResult{
+			AgentID:   "agent-1",
+			Supported: true,
+			Groups: []UnmanagedGroup{
+				{
+					Key:          "container:abc123456789",
+					Kind:         UnmanagedGroupKindStandalone,
+					Name:         "legacy-proxy",
+					TotalCount:   1,
+					RunningCount: 1,
+					Containers: []UnmanagedContainerSummary{
+						{
+							ID:    "abc123456789",
+							Name:  "legacy-proxy",
+							State: RuntimeStateRunning,
+							Ports: []UnmanagedPublishedPort{
+								{HostIP: "0.0.0.0", HostPort: 8088, ContainerPort: "80", Protocol: "tcp"},
+								{HostIP: "::", HostPort: 8088, ContainerPort: "80", Protocol: "tcp"},
+							},
+						},
+					},
+				},
+				{
+					Key:          "container:def123456789",
+					Kind:         UnmanagedGroupKindStandalone,
+					Name:         "stopped-old",
+					TotalCount:   1,
+					RunningCount: 0,
+					Containers: []UnmanagedContainerSummary{
+						{
+							ID:    "def123456789",
+							Name:  "stopped-old",
+							State: RuntimeStateExited,
+							Ports: []UnmanagedPublishedPort{{HostPort: 8089, ContainerPort: "80", Protocol: "tcp"}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	controller := newSchedulerTestController(t, ControllerConfig{
+		UIEngineSource: catalog,
+		UIApply:        AppApplyExecutorFunc(func(context.Context, App) error { return nil }),
+		UIUnmanaged:    unmanaged,
+	})
+	uiDeployCompose(t, controller, "managed-web", "agent-1", "services:\n  web:\n    image: nginx:1.27.0\n    ports:\n      - \"8080:80\"\n")
+
+	// Preview checks both managed apps (8080) and active unmanaged containers (8088), skipping exited (8089).
+	rec := httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/apps/preview", `{"id":"new-app","agent_id":"agent-1","compose":"services:\n  web:\n    image: nginx:1.27.0\n    ports:\n      - \"8080:80\"\n      - \"8088:8088\"\n      - \"8089:8089\"\n"}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var payload appAPIResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.PortConflicts) != 2 {
+		t.Fatalf("port_conflicts = %+v, want 2 (8080 managed + 8088 unmanaged)", payload.PortConflicts)
+	}
+	if payload.PortConflicts[0].Port != 8080 || payload.PortConflicts[0].AppID != "managed-web" || payload.PortConflicts[0].Unmanaged {
+		t.Fatalf("conflict[0] = %+v", payload.PortConflicts[0])
+	}
+	if payload.PortConflicts[1].Port != 8088 || payload.PortConflicts[1].AppID != "legacy-proxy" || !payload.PortConflicts[1].Unmanaged || !payload.PortConflicts[1].Running {
+		t.Fatalf("conflict[1] = %+v", payload.PortConflicts[1])
+	}
+
+	// Unmanaged discovery errors must fail open without breaking preview or managed conflicts.
+	controller.InvalidateUnmanagedCache("agent-1")
+	unmanaged.mu.Lock()
+	unmanaged.err = errors.New("agent rpc timeout")
+	unmanaged.mu.Unlock()
+	rec2 := httptest.NewRecorder()
+	controller.ServeHTTP(rec2, uiJSONRequest(http.MethodPost, "/api/apps/preview", `{"id":"new-app","agent_id":"agent-1","compose":"services:\n  web:\n    image: nginx:1.27.0\n    ports:\n      - \"8080:80\"\n      - \"8088:8088\"\n"}`))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("preview fail-open status=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+	var payload2 appAPIResponse
+	if err := json.Unmarshal(rec2.Body.Bytes(), &payload2); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload2.PortConflicts) != 1 || payload2.PortConflicts[0].Port != 8080 {
+		t.Fatalf("fail-open port_conflicts = %+v, want [8080]", payload2.PortConflicts)
+	}
+}
+
+func TestLogsNegativeTailValidationAndAppStatusMapping(t *testing.T) {
+	t.Parallel()
+	if got := appStatus(ErrInvalidLogOptions); got != http.StatusBadRequest {
+		t.Fatalf("appStatus(ErrInvalidLogOptions) = %d, want 400", got)
+	}
+	if got := appStatus(ErrInvalidServiceAction); got != http.StatusBadRequest {
+		t.Fatalf("appStatus(ErrInvalidServiceAction) = %d, want 400", got)
+	}
+
+	catalog := NewReportedEngineCatalog()
+	catalog.Replace(AgentEngineReport{AgentID: "agent-1", Online: true, Installed: true, Version: "27.1.1"})
+
+	// Test both uiLogOptions == nil and uiLogOptions != nil.
+	for _, withOptionsReader := range []bool{false, true} {
+		cfg := ControllerConfig{
+			UIEngineSource: catalog,
+			UIApply:        AppApplyExecutorFunc(func(context.Context, App) error { return nil }),
+			UILogs: ServiceLogReaderFunc(func(context.Context, App, string) (string, error) {
+				return "ok\n", nil
+			}),
+		}
+		if withOptionsReader {
+			cfg.UILogOptions = AppLogOptionsReaderFunc(func(_ context.Context, _ App, opts LogReadOptions) (LogReadResult, error) {
+				if _, err := validateLogReadOptions(opts); err != nil {
+					return LogReadResult{}, err
+				}
+				return LogReadResult{Logs: "ok\n", OptionsSupported: true}, nil
+			})
+		}
+		controller := newSchedulerTestController(t, cfg)
+		uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27.0\n")
+
+		for _, tc := range []struct {
+			name string
+			path string
+			body string
+		}{
+			{"json negative tail", "/api/apps/media/logs", `{"service":"web","tail":-5}`},
+			{"query negative tail", "/api/apps/media/logs?tail=-5", `{"service":"web"}`},
+			{"tail over max", "/api/apps/media/logs", `{"service":"web","tail":99999}`},
+		} {
+			rec := httptest.NewRecorder()
+			controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, tc.path, tc.body))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("withOptionsReader=%v %s status=%d want=400 body=%s", withOptionsReader, tc.name, rec.Code, rec.Body.String())
+			}
+		}
+	}
+}
+
+func TestOperationalPolishBatchCheckUpdatesDiskCleanupCacheAndConcurrency(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC)
+	catalog := NewReportedEngineCatalog()
+	for _, id := range []string{"agent-1", "agent-2", "agent-3", "agent-4"} {
+		catalog.Replace(AgentEngineReport{AgentID: id, Online: true, Installed: true, Version: "27.1.1"})
+	}
+	eventHost := &recordingEventHostCaller{}
+	var resourceCalls atomic.Int32
+	var applyFail atomic.Bool
+	imgObserver := &fakeSchedulerImageObserver{
+		tagsByImage: map[string][]string{"nginx:1.27.0": {"1.27.0", "1.27.1"}},
+	}
+
+	// Barrier to prove multi-node batch restart executes concurrently across nodes.
+	var inFlight atomic.Int32
+	var maxConcurrent atomic.Int32
+	bothRunning := make(chan struct{})
+	var closeOnce sync.Once
+
+	controller := newSchedulerTestController(t, ControllerConfig{
+		UIEngineSource:  catalog,
+		UIImageObserver: imgObserver,
+		UIEventEmitter:  NewHostEventEmitter(eventHost),
+		UIApply: AppApplyExecutorFunc(func(context.Context, App) error {
+			if applyFail.Load() {
+				return errors.New("apply failed")
+			}
+			return nil
+		}),
+		UIRestart: RestartExecutorFunc(func(ctx context.Context, _ App) error {
+			cur := inFlight.Add(1)
+			defer inFlight.Add(-1)
+			for {
+				prev := maxConcurrent.Load()
+				if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			if cur >= 2 {
+				closeOnce.Do(func() { close(bothRunning) })
+			}
+			select {
+			case <-bothRunning:
+			case <-time.After(300 * time.Millisecond):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return nil
+		}),
+		UINodeResources: &funcNodeResourcesHandle{
+			observeFn: func(_ context.Context, agentID string) (NodeResourcesSnapshot, error) {
+				resourceCalls.Add(1)
+				return NodeResourcesSnapshot{AgentID: agentID, Supported: true, DetailsSupported: true}, nil
+			},
+		},
+		UIDiskCleanup: &funcDiskCleanupHandle{
+			applyFn: func(_ context.Context, _ string, confirm bool) (DiskCleanupReport, error) {
+				return DiskCleanupReport{Accepted: confirm, Status: "succeeded"}, nil
+			},
+		},
+		SchedulerNow: func() time.Time { return now },
+	})
+	controller.runtimeNow = func() time.Time { return now }
+
+	uiDeployCompose(t, controller, "app-1", "agent-1", "services:\n  web:\n    image: nginx:1.27.0\n")
+	uiDeployCompose(t, controller, "app-2", "agent-2", "services:\n  web:\n    image: nginx:1.27.0\n")
+	uiDeployCompose(t, controller, "app-3", "agent-3", "services:\n  web:\n    image: nginx:1.27.0\n")
+
+	// (a) Manual batch update failure must NOT create duplicate auto.update activity,
+	// must NOT mutate scheduleStore, and must NOT emit EventActionAutoUpdateFailed.
+	applyFail.Store(true)
+	batchUpdRec := httptest.NewRecorder()
+	controller.ServeHTTP(batchUpdRec, uiJSONRequest(http.MethodPost, "/api/apps/batch", `{"action":"update","app_ids":["app-1"]}`))
+	if batchUpdRec.Code != http.StatusAccepted {
+		t.Fatalf("batch update status=%d body=%s", batchUpdRec.Code, batchUpdRec.Body.String())
+	}
+	var batchUpdWrap appAPIResponse
+	_ = json.Unmarshal(batchUpdRec.Body.Bytes(), &batchUpdWrap)
+	if _, err := controller.asyncJobs.WaitForTask(context.Background(), batchUpdWrap.Task.ID); err != nil {
+		t.Fatal(err)
+	}
+	applyFail.Store(false)
+
+	autoActs, _, _ := controller.asyncJobs.ListActivities(context.Background(), ActivityFilter{Kind: TaskKindAutoUpdate})
+	if len(autoActs) != 0 {
+		t.Fatalf("manual batch update created duplicate auto.update activities: %#v", autoActs)
+	}
+	if len(eventHost.events()) != 0 {
+		t.Fatalf("manual batch update emitted host event: %#v", eventHost.events())
+	}
+	schedState, _ := controller.scheduleStore.Load(context.Background())
+	if schedState.AutoUpdate.LastCheckAt != "" || len(schedState.AutoUpdateApps) != 0 {
+		t.Fatalf("manual batch update mutated scheduleStore: %+v", schedState)
+	}
+
+	// (b) POST /api/automation/check-updates?async=1 must record exactly 1 automation.check activity.
+	checkRec := httptest.NewRecorder()
+	controller.ServeHTTP(checkRec, uiJSONRequest(http.MethodPost, "/api/automation/check-updates?async=1", `{"app_id":"app-1","apply":false}`))
+	if checkRec.Code != http.StatusAccepted {
+		t.Fatalf("async check-updates status=%d body=%s", checkRec.Code, checkRec.Body.String())
+	}
+	var checkWrap appAPIResponse
+	_ = json.Unmarshal(checkRec.Body.Bytes(), &checkWrap)
+	if _, err := controller.asyncJobs.WaitForTask(context.Background(), checkWrap.Task.ID); err != nil {
+		t.Fatal(err)
+	}
+	checkActs, _, _ := controller.asyncJobs.ListActivities(context.Background(), ActivityFilter{Kind: TaskKindAutomationCheck})
+	if len(checkActs) != 1 {
+		t.Fatalf("async check-updates recorded %d automation.check activities, want 1: %#v", len(checkActs), checkActs)
+	}
+
+	// (c) POST /api/disk-cleanup must invalidate NodeResourcesCache for agent-1.
+	resRec1 := httptest.NewRecorder()
+	controller.ServeHTTP(resRec1, uiRequest(http.MethodGet, "/api/nodes/resources?agent_id=agent-1", ""))
+	if resRec1.Code != http.StatusOK || resourceCalls.Load() != 1 {
+		t.Fatalf("initial resources status=%d calls=%d", resRec1.Code, resourceCalls.Load())
+	}
+	cleanRec := httptest.NewRecorder()
+	controller.ServeHTTP(cleanRec, uiJSONRequest(http.MethodPost, "/api/disk-cleanup", `{"agent_id":"agent-1","confirm":true}`))
+	if cleanRec.Code != http.StatusOK {
+		t.Fatalf("disk-cleanup status=%d body=%s", cleanRec.Code, cleanRec.Body.String())
+	}
+	resRec2 := httptest.NewRecorder()
+	controller.ServeHTTP(resRec2, uiRequest(http.MethodGet, "/api/nodes/resources?agent_id=agent-1", ""))
+	if resRec2.Code != http.StatusOK || resourceCalls.Load() != 2 {
+		t.Fatalf("resources cache not invalidated after disk-cleanup: status=%d calls=%d", resRec2.Code, resourceCalls.Load())
+	}
+
+	// (d) POST /api/apps/batch restart across multiple nodes runs with bounded concurrency.
+	batchRec := httptest.NewRecorder()
+	controller.ServeHTTP(batchRec, uiJSONRequest(http.MethodPost, "/api/apps/batch", `{"action":"restart","app_ids":["app-1","app-2","app-3"]}`))
+	if batchRec.Code != http.StatusAccepted {
+		t.Fatalf("batch restart status=%d body=%s", batchRec.Code, batchRec.Body.String())
+	}
+	var batchWrap appAPIResponse
+	_ = json.Unmarshal(batchRec.Body.Bytes(), &batchWrap)
+	doneRes, err := controller.asyncJobs.WaitForTask(context.Background(), batchWrap.Task.ID)
+	if err != nil || doneRes.Record.Status != ActivityStatusSucceeded {
+		t.Fatalf("batch restart result = (%+v, %v)", doneRes.Record, err)
+	}
+	if maxConcurrent.Load() < 2 {
+		t.Fatalf("expected multi-node batch restart to execute concurrently, maxConcurrent=%d", maxConcurrent.Load())
+	}
+}
+
+type funcNodeResourcesHandle struct {
+	observeFn func(context.Context, string) (NodeResourcesSnapshot, error)
+	removeFn  func(context.Context, string, string) (NodeImageRemoveResult, error)
+}
+
+func (f *funcNodeResourcesHandle) ObserveNodeResources(ctx context.Context, agentID string) (NodeResourcesSnapshot, error) {
+	if f.observeFn != nil {
+		return f.observeFn(ctx, agentID)
+	}
+	return NodeResourcesSnapshot{AgentID: agentID, Supported: true}, nil
+}
+
+func (f *funcNodeResourcesHandle) RemoveUnusedImage(ctx context.Context, agentID, ref string) (NodeImageRemoveResult, error) {
+	if f.removeFn != nil {
+		return f.removeFn(ctx, agentID, ref)
+	}
+	return NodeImageRemoveResult{Accepted: true, Supported: true, Image: ref}, nil
+}
+
+type concurrentMemoryAppState struct {
+	mu                        sync.Mutex
+	apps                      []App
+	runtime                   map[string]bool
+	deployments               deploymentSnapshot
+	found                     bool
+	deployFound               bool
+	storeAppsDelay            time.Duration
+	storeRuntimeDelay         time.Duration
+	inFlightStoreApps         atomic.Int32
+	maxConcurrentStoreApps    atomic.Int32
+	inFlightStoreRuntime      atomic.Int32
+	maxConcurrentStoreRuntime atomic.Int32
+}
+
+func recordMaxAtomic(maxCounter *atomic.Int32, cur int32) {
+	for {
+		prev := maxCounter.Load()
+		if cur <= prev || maxCounter.CompareAndSwap(prev, cur) {
+			return
+		}
+	}
+}
+
+func (s *concurrentMemoryAppState) LoadApps(context.Context) ([]App, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cloneApps(s.apps), s.found, nil
+}
+
+func (s *concurrentMemoryAppState) StoreApps(_ context.Context, apps []App) error {
+	cur := s.inFlightStoreApps.Add(1)
+	defer s.inFlightStoreApps.Add(-1)
+	recordMaxAtomic(&s.maxConcurrentStoreApps, cur)
+	if s.storeAppsDelay > 0 {
+		time.Sleep(s.storeAppsDelay)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.apps = cloneApps(apps)
+	s.found = true
+	return nil
+}
+
+func (s *concurrentMemoryAppState) LoadRuntime(context.Context) (map[string]bool, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cloneAppRuntime(s.runtime), s.found, nil
+}
+
+func (s *concurrentMemoryAppState) StoreRuntime(_ context.Context, values map[string]bool) error {
+	cur := s.inFlightStoreRuntime.Add(1)
+	defer s.inFlightStoreRuntime.Add(-1)
+	recordMaxAtomic(&s.maxConcurrentStoreRuntime, cur)
+	if s.storeRuntimeDelay > 0 {
+		time.Sleep(s.storeRuntimeDelay)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runtime = cloneAppRuntime(values)
+	s.found = true
+	return nil
+}
+
+func (s *concurrentMemoryAppState) LoadDeployments(context.Context) (deploymentSnapshot, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cloneDeploymentSnapshot(s.deployments), s.deployFound, nil
+}
+
+func (s *concurrentMemoryAppState) StoreDeployments(_ context.Context, snapshot deploymentSnapshot) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deployments = cloneDeploymentSnapshot(snapshot)
+	s.deployFound = true
+	return nil
+}
+
+func TestConcurrentBatchUpdatePreservesAllAppStateAndFinalActivityItems(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 4, 0, 0, 0, time.UTC)
+	catalog := NewReportedEngineCatalog()
+	for _, id := range []string{"agent-1", "agent-2", "agent-3", "agent-4"} {
+		catalog.Replace(AgentEngineReport{AgentID: id, Online: true, Installed: true, Version: "27.1.1"})
+	}
+	appState := &concurrentMemoryAppState{
+		storeAppsDelay:    10 * time.Millisecond,
+		storeRuntimeDelay: 10 * time.Millisecond,
+	}
+	imgObserver := &fakeSchedulerImageObserver{
+		tagsByImage: map[string][]string{
+			"nginx:1.27.0":    {"1.27.0", "1.27.1"},
+			"redis:7.2.0":     {"7.2.0", "7.2.1"},
+			"caddy:2.8.0":     {"2.8.0", "2.8.1"},
+			"postgres:16.1.0": {"16.1.0", "16.1.1"},
+		},
+	}
+
+	var batchPhase atomic.Bool
+	var applyEntered atomic.Int32
+	allEntered := make(chan struct{})
+	var closeBarrier sync.Once
+
+	controller := newSchedulerTestController(t, ControllerConfig{
+		UIEngineSource:  catalog,
+		UIImageObserver: imgObserver,
+		UIAppState:      appState,
+		UIApply: AppApplyExecutorFunc(func(ctx context.Context, app App) error {
+			if !batchPhase.Load() {
+				return nil
+			}
+			// Wait until all 4 batch update goroutines have taken their pre-I/O snapshots and entered remote apply I/O.
+			if applyEntered.Add(1) == 4 {
+				closeBarrier.Do(func() { close(allEntered) })
+			}
+			select {
+			case <-allEntered:
+			case <-time.After(3 * time.Second):
+				return errors.New("timed out waiting for concurrent batch apply barrier")
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			// Stagger exit order so later finishers would overwrite earlier finishers if full-slice replacement occurred.
+			switch app.ID {
+			case "app-2":
+				time.Sleep(15 * time.Millisecond)
+			case "app-3":
+				time.Sleep(30 * time.Millisecond)
+			case "app-4":
+				time.Sleep(20 * time.Millisecond)
+				return errors.New("simulated remote apply failure for app-4")
+			}
+			return nil
+		}),
+		SchedulerNow: func() time.Time { return now },
+	})
+
+	uiDeployCompose(t, controller, "app-1", "agent-1", "services:\n  web:\n    image: nginx:1.27.0\n")
+	uiDeployCompose(t, controller, "app-2", "agent-2", "services:\n  web:\n    image: redis:7.2.0\n")
+	uiDeployCompose(t, controller, "app-3", "agent-3", "services:\n  web:\n    image: caddy:2.8.0\n")
+	uiDeployCompose(t, controller, "app-4", "agent-4", "services:\n  web:\n    image: postgres:16.1.0\n")
+
+	// Start with app-1..app-3 marked stopped so we also verify runtime flags survive concurrent updates.
+	for _, id := range []string{"app-1", "app-2", "app-3", "app-4"} {
+		if err := controller.setAppRunning(context.Background(), id, false); err != nil {
+			t.Fatalf("setAppRunning(%s, false): %v", id, err)
+		}
+	}
+
+	batchPhase.Store(true)
+	rec := httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/apps/batch", `{"action":"update","app_ids":["app-1","app-2","app-3","app-4"]}`))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("batch update status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp appAPIResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Task == nil || resp.Task.ID == "" {
+		t.Fatalf("batch update response invalid: err=%v body=%s", err, rec.Body.String())
+	}
+
+	done, err := controller.asyncJobs.WaitForTask(context.Background(), resp.Task.ID)
+	if err != nil {
+		t.Fatalf("WaitForTask: %v", err)
+	}
+	if done.Record.Status != ActivityStatusFailed {
+		t.Fatalf("batch update status=%s want=%s", done.Record.Status, ActivityStatusFailed)
+	}
+	if applyEntered.Load() != 4 {
+		t.Fatalf("expected all 4 apps to enter apply concurrently, entered=%d", applyEntered.Load())
+	}
+	if got := appState.maxConcurrentStoreApps.Load(); got != 1 {
+		t.Fatalf("StoreApps was entered concurrently: max=%d want=1", got)
+	}
+	if got := appState.maxConcurrentStoreRuntime.Load(); got != 1 {
+		t.Fatalf("StoreRuntime was entered concurrently: max=%d want=1", got)
+	}
+
+	wantImages := map[string]string{
+		"app-1": "nginx:1.27.1",
+		"app-2": "redis:7.2.1",
+		"app-3": "caddy:2.8.1",
+		"app-4": "postgres:16.1.0",
+	}
+	assertAppsImages := func(label string, apps []App) {
+		t.Helper()
+		if len(apps) != 4 {
+			t.Fatalf("%s len(apps)=%d want=4", label, len(apps))
+		}
+		for _, app := range apps {
+			want, ok := wantImages[app.ID]
+			if !ok {
+				t.Fatalf("%s unexpected app %s", label, app.ID)
+			}
+			if !strings.Contains(app.Compose, want) || app.Image != want {
+				t.Fatalf("%s app %s lost update: image=%q compose=%q want=%q", label, app.ID, app.Image, app.Compose, want)
+			}
+		}
+	}
+	assertAppsImages("controller.Apps()", controller.Apps())
+	storedApps, found, loadErr := appState.LoadApps(context.Background())
+	if loadErr != nil || !found {
+		t.Fatalf("appState.LoadApps: found=%v err=%v", found, loadErr)
+	}
+	assertAppsImages("appState.LoadApps()", storedApps)
+
+	wantRuntime := map[string]bool{
+		"app-1": true,
+		"app-2": true,
+		"app-3": true,
+		"app-4": false,
+	}
+	controller.mu.Lock()
+	memRuntime := cloneAppRuntime(controller.appRuntime)
+	controller.mu.Unlock()
+	storedRuntime, _, _ := appState.LoadRuntime(context.Background())
+	for id, want := range wantRuntime {
+		if memRuntime[id] != want {
+			t.Fatalf("controller.appRuntime[%s]=%v want=%v (all=%v)", id, memRuntime[id], want, memRuntime)
+		}
+		if storedRuntime[id] != want {
+			t.Fatalf("appState.runtime[%s]=%v want=%v (all=%v)", id, storedRuntime[id], want, storedRuntime)
+		}
+	}
+
+	assertFinalBatchItems := func(label string, items []ActivityItem) {
+		t.Helper()
+		if len(items) != 4 {
+			t.Fatalf("%s len(items)=%d want=4 items=%+v", label, len(items), items)
+		}
+		byID := make(map[string]ActivityItem, len(items))
+		for _, item := range items {
+			if item.Status == ActivityStatusRunning || item.Status == ActivityStatusQueued {
+				t.Fatalf("%s retained stale non-terminal item: %+v", label, item)
+			}
+			byID[item.AppID] = item
+		}
+		for _, id := range []string{"app-1", "app-2", "app-3"} {
+			if byID[id].Status != ActivityStatusSucceeded {
+				t.Fatalf("%s item %s status=%s want=succeeded (item=%+v)", label, id, byID[id].Status, byID[id])
+			}
+		}
+		if byID["app-4"].Status != ActivityStatusFailed || strings.TrimSpace(byID["app-4"].Error) == "" {
+			t.Fatalf("%s item app-4=%+v want failed with non-empty error", label, byID["app-4"])
+		}
+	}
+	assertFinalBatchItems("WaitForTask", done.Record.Items)
+
+	taskRec := httptest.NewRecorder()
+	controller.ServeHTTP(taskRec, uiRequest(http.MethodGet, "/api/tasks/"+resp.Task.ID, ""))
+	if taskRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/tasks status=%d body=%s", taskRec.Code, taskRec.Body.String())
+	}
+	var taskResp appAPIResponse
+	if err := json.Unmarshal(taskRec.Body.Bytes(), &taskResp); err != nil || taskResp.Task == nil {
+		t.Fatalf("GET /api/tasks decode failed: err=%v body=%s", err, taskRec.Body.String())
+	}
+	assertFinalBatchItems("GET /api/tasks/{id}", taskResp.Task.Items)
+
+	acts, _, listErr := controller.asyncJobs.ListActivities(context.Background(), ActivityFilter{Kind: TaskKindAppsBatch})
+	if listErr != nil || len(acts) == 0 {
+		t.Fatalf("ListActivities: len=%d err=%v", len(acts), listErr)
+	}
+	assertFinalBatchItems("persisted activityStore", acts[0].Items)
+}
+
+func TestConcurrentBatchStartStopPreservesRuntimeStateAndFinalItems(t *testing.T) {
+	t.Parallel()
+	catalog := NewReportedEngineCatalog()
+	for _, id := range []string{"agent-1", "agent-2", "agent-3", "agent-4"} {
+		catalog.Replace(AgentEngineReport{AgentID: id, Online: true, Installed: true, Version: "27.1.1"})
+	}
+	appState := &concurrentMemoryAppState{
+		storeRuntimeDelay: 15 * time.Millisecond,
+	}
+
+	var startEntered atomic.Int32
+	startBarrier := make(chan struct{})
+	var closeStart sync.Once
+
+	var stopEntered atomic.Int32
+	stopBarrier := make(chan struct{})
+	var closeStop sync.Once
+
+	controller := newSchedulerTestController(t, ControllerConfig{
+		UIEngineSource: catalog,
+		UIAppState:     appState,
+		UIApply:        AppApplyExecutorFunc(func(context.Context, App) error { return nil }),
+		UIStart: StartExecutorFunc(func(ctx context.Context, app App) error {
+			if startEntered.Add(1) == 4 {
+				closeStart.Do(func() { close(startBarrier) })
+			}
+			select {
+			case <-startBarrier:
+			case <-time.After(3 * time.Second):
+				return errors.New("timed out waiting for concurrent batch start barrier")
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			return nil
+		}),
+		UIStop: StopExecutorFunc(func(ctx context.Context, app App) error {
+			if stopEntered.Add(1) == 4 {
+				closeStop.Do(func() { close(stopBarrier) })
+			}
+			select {
+			case <-stopBarrier:
+			case <-time.After(3 * time.Second):
+				return errors.New("timed out waiting for concurrent batch stop barrier")
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			if app.ID == "app-4" {
+				time.Sleep(15 * time.Millisecond)
+				return errors.New("simulated remote stop failure for app-4")
+			}
+			return nil
+		}),
+	})
+
+	for i, id := range []string{"app-1", "app-2", "app-3", "app-4"} {
+		agentID := fmt.Sprintf("agent-%d", i+1)
+		uiDeployCompose(t, controller, id, agentID, "services:\n  web:\n    image: nginx:1.27.0\n")
+		if err := controller.setAppRunning(context.Background(), id, false); err != nil {
+			t.Fatalf("init setAppRunning(%s, false): %v", id, err)
+		}
+	}
+
+	// Phase 1: Concurrent batch start of all 4 apps.
+	startRec := httptest.NewRecorder()
+	controller.ServeHTTP(startRec, uiJSONRequest(http.MethodPost, "/api/apps/batch", `{"action":"start","app_ids":["app-1","app-2","app-3","app-4"]}`))
+	if startRec.Code != http.StatusAccepted {
+		t.Fatalf("batch start status=%d body=%s", startRec.Code, startRec.Body.String())
+	}
+	var startResp appAPIResponse
+	if err := json.Unmarshal(startRec.Body.Bytes(), &startResp); err != nil || startResp.Task == nil {
+		t.Fatalf("batch start decode: err=%v body=%s", err, startRec.Body.String())
+	}
+	startDone, err := controller.asyncJobs.WaitForTask(context.Background(), startResp.Task.ID)
+	if err != nil || startDone.Record.Status != ActivityStatusSucceeded {
+		t.Fatalf("batch start WaitForTask: err=%v record=%+v", err, startDone.Record)
+	}
+	if startEntered.Load() != 4 {
+		t.Fatalf("expected 4 concurrent starts, got %d", startEntered.Load())
+	}
+	if got := appState.maxConcurrentStoreRuntime.Load(); got != 1 {
+		t.Fatalf("StoreRuntime was entered concurrently during batch start: max=%d want=1", got)
+	}
+
+	controller.mu.Lock()
+	memRuntime := cloneAppRuntime(controller.appRuntime)
+	controller.mu.Unlock()
+	storedRuntime, _, _ := appState.LoadRuntime(context.Background())
+	for _, id := range []string{"app-1", "app-2", "app-3", "app-4"} {
+		if !memRuntime[id] {
+			t.Fatalf("after batch start controller.appRuntime[%s]=false (all=%v)", id, memRuntime)
+		}
+		if !storedRuntime[id] {
+			t.Fatalf("after batch start appState.runtime[%s]=false (all=%v)", id, storedRuntime)
+		}
+	}
+	if len(startDone.Record.Items) != 4 {
+		t.Fatalf("batch start items=%+v want 4", startDone.Record.Items)
+	}
+	for _, item := range startDone.Record.Items {
+		if item.Status != ActivityStatusSucceeded {
+			t.Fatalf("batch start item %+v want succeeded", item)
+		}
+	}
+
+	// Phase 2: Concurrent batch stop of all 4 apps where app-4 fails.
+	stopRec := httptest.NewRecorder()
+	controller.ServeHTTP(stopRec, uiJSONRequest(http.MethodPost, "/api/apps/batch", `{"action":"stop","app_ids":["app-1","app-2","app-3","app-4"]}`))
+	if stopRec.Code != http.StatusAccepted {
+		t.Fatalf("batch stop status=%d body=%s", stopRec.Code, stopRec.Body.String())
+	}
+	var stopResp appAPIResponse
+	if err := json.Unmarshal(stopRec.Body.Bytes(), &stopResp); err != nil || stopResp.Task == nil {
+		t.Fatalf("batch stop decode: err=%v body=%s", err, stopRec.Body.String())
+	}
+	stopDone, err := controller.asyncJobs.WaitForTask(context.Background(), stopResp.Task.ID)
+	if err != nil || stopDone.Record.Status != ActivityStatusFailed {
+		t.Fatalf("batch stop WaitForTask: err=%v record=%+v", err, stopDone.Record)
+	}
+	if stopEntered.Load() != 4 {
+		t.Fatalf("expected 4 concurrent stops, got %d", stopEntered.Load())
+	}
+	if got := appState.maxConcurrentStoreRuntime.Load(); got != 1 {
+		t.Fatalf("StoreRuntime was entered concurrently during batch stop: max=%d want=1", got)
+	}
+
+	controller.mu.Lock()
+	memRuntime = cloneAppRuntime(controller.appRuntime)
+	controller.mu.Unlock()
+	storedRuntime, _, _ = appState.LoadRuntime(context.Background())
+	for _, id := range []string{"app-1", "app-2", "app-3"} {
+		if memRuntime[id] {
+			t.Fatalf("after batch stop controller.appRuntime[%s]=true want=false (all=%v)", id, memRuntime)
+		}
+		if storedRuntime[id] {
+			t.Fatalf("after batch stop appState.runtime[%s]=true want=false (all=%v)", id, storedRuntime)
+		}
+	}
+	if !memRuntime["app-4"] || !storedRuntime["app-4"] {
+		t.Fatalf("after failed stop app-4 should remain running: mem=%v stored=%v", memRuntime, storedRuntime)
+	}
+
+	checkStopItems := func(label string, items []ActivityItem) {
+		t.Helper()
+		if len(items) != 4 {
+			t.Fatalf("%s len(items)=%d want=4 items=%+v", label, len(items), items)
+		}
+		byID := make(map[string]ActivityItem, len(items))
+		for _, item := range items {
+			if item.Status == ActivityStatusRunning || item.Status == ActivityStatusQueued {
+				t.Fatalf("%s retained stale non-terminal item: %+v", label, item)
+			}
+			byID[item.AppID] = item
+		}
+		for _, id := range []string{"app-1", "app-2", "app-3"} {
+			if byID[id].Status != ActivityStatusSucceeded {
+				t.Fatalf("%s item %s status=%s want=succeeded", label, id, byID[id].Status)
+			}
+		}
+		if byID["app-4"].Status != ActivityStatusFailed || strings.TrimSpace(byID["app-4"].Error) == "" {
+			t.Fatalf("%s item app-4=%+v want failed with non-empty error", label, byID["app-4"])
+		}
+	}
+	checkStopItems("WaitForTask", stopDone.Record.Items)
+
+	taskRec := httptest.NewRecorder()
+	controller.ServeHTTP(taskRec, uiRequest(http.MethodGet, "/api/tasks/"+stopResp.Task.ID, ""))
+	if taskRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/tasks status=%d body=%s", taskRec.Code, taskRec.Body.String())
+	}
+	var taskResp appAPIResponse
+	if err := json.Unmarshal(taskRec.Body.Bytes(), &taskResp); err != nil || taskResp.Task == nil {
+		t.Fatalf("GET /api/tasks decode failed: err=%v body=%s", err, taskRec.Body.String())
+	}
+	checkStopItems("GET /api/tasks/{id}", taskResp.Task.Items)
+}
+
+func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
+	t.Parallel()
+	if PluginVersion != "0.5.0" {
+		t.Fatalf("PluginVersion = %q, want 0.5.0", PluginVersion)
+	}
+	manifestBytes, err := os.ReadFile("plugin.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := string(manifestBytes)
+	if !strings.Contains(manifest, "version: 0.5.0") {
+		t.Fatalf("plugin.yaml missing version: 0.5.0")
+	}
+
+	modularAssets := []string{
+		"index.html",
+		"i18n-dict.js",
+		"editor.js",
+		"compose-form.js",
+		"views-resources.js",
+		"views-automation.js",
+		"views-activity.js",
+		"app.js",
+		"style.css",
+		"style-views.css",
+	}
+	controller := newUIController(t)
+	for _, name := range modularAssets {
+		t.Run(name, func(t *testing.T) {
+			if !strings.Contains(manifest, "- assets/ui/"+name) {
+				t.Fatalf("plugin.yaml missing modular asset assets/ui/%s", name)
+			}
+			want, readErr := appUIAssets.ReadFile("assets/ui/" + name)
+			if readErr != nil {
+				t.Fatalf("embedded asset assets/ui/%s missing: %v", name, readErr)
+			}
+			if len(want) == 0 || len(want) >= 1<<20 {
+				t.Fatalf("assets/ui/%s size=%d out of valid (0, 1MiB) range", name, len(want))
+			}
+			reqPath := "/" + name
+			if name == "index.html" {
+				reqPath = "/"
+			}
+			rec := httptest.NewRecorder()
+			controller.ServeHTTP(rec, uiRequest(http.MethodGet, reqPath, ""))
+			if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), want) {
+				t.Fatalf("GET %s status=%d bytes=%d want=%d", reqPath, rec.Code, rec.Body.Len(), len(want))
+			}
+			ct := strings.ToLower(rec.Header().Get("Content-Type"))
+			if strings.HasSuffix(name, ".js") && !strings.Contains(ct, "javascript") {
+				t.Fatalf("GET /%s unexpected Content-Type %q", name, ct)
+			}
+			if strings.HasSuffix(name, ".css") && !strings.Contains(ct, "text/css") {
+				t.Fatalf("GET /%s unexpected Content-Type %q", name, ct)
+			}
+		})
+	}
+
+	readAsset := func(name string) string {
+		t.Helper()
+		b, readErr := appUIAssets.ReadFile("assets/ui/" + name)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		return string(b)
+	}
+
+	html := readAsset("index.html")
+	appJS := readAsset("app.js")
+	i18nJS := readAsset("i18n-dict.js")
+	editorJS := readAsset("editor.js")
+	formJS := readAsset("compose-form.js")
+	resJS := readAsset("views-resources.js")
+	autoJS := readAsset("views-automation.js")
+	actJS := readAsset("views-activity.js")
+	viewsCSS := readAsset("style-views.css")
+
+	for _, want := range []string{
+		`href="style-views.css"`,
+		`src="i18n-dict.js"`,
+		`src="editor.js"`,
+		`src="compose-form.js"`,
+		`src="views-resources.js"`,
+		`src="views-automation.js"`,
+		`src="views-activity.js"`,
+		`id="primary-nav"`,
+		`data-primary-nav="apps"`,
+		`data-primary-nav="resources"`,
+		`data-primary-nav="automation"`,
+		`data-primary-nav="activity"`,
+		`id="view-mode-switch"`,
+		`id="app-table-wrap"`,
+		`id="app-group-filter"`,
+		`id="app-sort"`,
+		`id="logs-tail"`,
+		`id="logs-since"`,
+		`id="logs-timestamps"`,
+		`id="logs-color"`,
+		`id="logs-legacy-banner"`,
+		`id="inspect-dialog"`,
+		`id="app-meta-dialog"`,
+		`id="save-template-dialog"`,
+		`id="create-mode-switch"`,
+		`id="create-ingress-panel"`,
+		`id="ingress-retry-banner"`,
+		`id="create-unmanaged-banner"`,
+		`id="section-resources"`,
+		`id="section-activity"`,
+		`id="task-dock"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html missing v0.5.0 workbench hook %q", want)
+		}
+	}
+	for _, forbidden := range []string{"onclick=", "onchange=", "onsubmit=", ` style="`} {
+		if strings.Contains(html, forbidden) {
+			t.Fatalf("index.html violates strict CSP with %q", forbidden)
+		}
+	}
+
+	if strings.Contains(viewsCSS, "[data-theme=") || strings.Contains(viewsCSS, "--color-") {
+		t.Fatal("style-views.css must use canonical --ui-* tokens without duplicating theme selectors")
+	}
+	for _, want := range []string{".primary-nav", ".task-dock", ".code-editor--gutter", ".code-editor__findbar", ".micro-stats", ".inspect-dialog"} {
+		if !strings.Contains(viewsCSS, want) {
+			t.Fatalf("style-views.css missing rule %q", want)
+		}
+	}
+
+	if !strings.Contains(appJS, "NREUI.i18n.registerPhrases") || !strings.Contains(i18nJS, "window.DockerAppI18n") {
+		t.Fatal("modular i18n registration contract broken")
+	}
+	for _, check := range []struct {
+		name string
+		src  string
+		want []string
+	}{
+		{"editor.js", editorJS, []string{"code-editor__gutter", "setEditorErrorLine", "code-editor__findbar", "openFindBar", "tok-interp", `tok("keyword"`, "textarea.offsetHeight"}},
+		{"compose-form.js", formJS, []string{"formToYaml", "yamlToForm", "stripEnvValuesToKeys", "mountCreateFormWizard"}},
+		{"views-resources.js", resJS, []string{"api/nodes/resources", "api/nodes/images/remove", "api/nodes/unmanaged", "api/nodes/unmanaged/draft", "resourcesAbort", "unmanagedAbort", "btn.tabIndex"}},
+		{"views-automation.js", autoJS, []string{"api/schedules", "api/schedules/backup/default", "api/schedules/auto-update", "api/automation/check-updates"}},
+		{"views-activity.js", actJS, []string{"api/activities", "api/tasks/", "/cancel", "task-dock-item", "visibilitychange", "reconcileMissingTasks"}},
+		{"app.js", appJS, []string{"api/apps/stats", "service-action", "/inspect", "/meta", "api/apps/batch", "api/templates", "api/nodes/unmanaged/stop", "isTransientTransferError", "c.ports", "c.health_log", "api/backup/repositories", "openDiskCleanup: (agentID) => runDiskCleanup(agentID)", "nodeStatsStatus"}},
+		{"i18n-dict.js", i18nJS, []string{"单服务操作", "使用默认 S3 仓库", "后台任务 · 进行中", "健康检查记录", "端口映射"}},
+	} {
+		for _, token := range check.want {
+			if !strings.Contains(check.src, token) {
+				t.Fatalf("%s missing v0.5.0 token %q", check.name, token)
+			}
+		}
+	}
+	for _, want := range []string{
+		`id="primary-nav" class="ui-tabs primary-nav" role="tablist" data-ui-tabs`,
+		`id="resources-tabs" class="ui-tabs" role="tablist" data-ui-tabs`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html missing data-ui-tabs hook %q", want)
+		}
+	}
+	for _, want := range []string{"line-height: 1.7;", "max-height: 22rem;", "max-height: 14rem;", "max-height: 40rem;", ".inspect-health-log__output"} {
+		if !strings.Contains(viewsCSS, want) {
+			t.Fatalf("style-views.css missing editor/inspect rule %q", want)
+		}
+	}
+
+	// Regression checks for T5-A3 P2 fixes:
+	// 1. leaveDetail preserves view === "backup-center", backupCenterToggle routes via setPrimarySection,
+	//    and openBackupCenter deactivates Resources/Activity views.
+	leaveIdx := strings.Index(appJS, "const leaveDetail = async ({ force } = {}) => {")
+	if leaveIdx < 0 {
+		t.Fatal("leaveDetail not found in app.js")
+	}
+	leaveSnippet := appJS[leaveIdx:min(len(appJS), leaveIdx+220)]
+	if !strings.Contains(leaveSnippet, `view === "backup-center" || primarySection === "automation"`) {
+		t.Fatal("leaveDetail must guard view === \"backup-center\" || primarySection === \"automation\"")
+	}
+	if !strings.Contains(appJS, `setPrimarySection("automation", { tab: "snapshots" })`) {
+		t.Fatal("backupCenterToggle must route open branch through setPrimarySection(\"automation\", ...)")
+	}
+	openBackupIdx := strings.Index(appJS, "const openBackupCenter = async (tab = \"snapshots\") => {")
+	if openBackupIdx < 0 {
+		t.Fatal("openBackupCenter not found in app.js")
+	}
+	openBackupSnippet := appJS[openBackupIdx:min(len(appJS), openBackupIdx+420)]
+	if !strings.Contains(openBackupSnippet, "resourcesView?.deactivate") || !strings.Contains(openBackupSnippet, "activityView?.deactivate") {
+		t.Fatal("openBackupCenter must deactivate resourcesView and activityView when leaving those sections")
+	}
+	onChangeIdx := strings.Index(appJS, "agentPicker.onChange = async (value) => {")
+	if onChangeIdx < 0 {
+		t.Fatal("agentPicker.onChange not found in app.js")
+	}
+	onChangeSnippet := appJS[onChangeIdx:min(len(appJS), onChangeIdx+420)]
+	if !strings.Contains(onChangeSnippet, `if (view === "detail") leaveDetail({ force: true });`) {
+		t.Fatal("agentPicker.onChange must only call leaveDetail when view === \"detail\"")
+	}
+
+	// 2. askServiceUpdate hydrates api/backup/repositories and selects default_repository_id.
+	askIdx := strings.Index(appJS, "const askServiceUpdate = async (app, options = {}) => {")
+	if askIdx < 0 {
+		t.Fatal("askServiceUpdate not found in app.js")
+	}
+	askEnd := strings.Index(appJS[askIdx:], "const renderServiceLockSelect")
+	if askEnd < 0 {
+		t.Fatal("renderServiceLockSelect marker not found after askServiceUpdate")
+	}
+	askBody := appJS[askIdx : askIdx+askEnd]
+	for _, want := range []string{`panelJSON("api/backup/repositories")`, "default_repository_id", "updateBackupRepo.value = defaultRepoID"} {
+		if !strings.Contains(askBody, want) {
+			t.Fatalf("askServiceUpdate missing pre-update backup repo hydration token %q", want)
+		}
+	}
+
+	// Regression checks for T7: #inspect-dialog hidden lifecycle and deploy progress UX/weak-WAN resilience.
+	inspectOpenIdx := strings.Index(appJS, "async function openInspectDrawer(app, serviceName) {")
+	if inspectOpenIdx < 0 {
+		t.Fatal("openInspectDrawer not found in app.js")
+	}
+	inspectOpenEnd := strings.Index(appJS[inspectOpenIdx:], "try {")
+	if inspectOpenEnd < 0 {
+		t.Fatal("openInspectDrawer try block not found in app.js")
+	}
+	inspectOpenHead := appJS[inspectOpenIdx : inspectOpenIdx+inspectOpenEnd]
+	unhidePos := strings.Index(inspectOpenHead, "inspectDialog.hidden = false;")
+	openPos := strings.Index(inspectOpenHead, "openDialog(inspectDialog, inspectClose || inspectDone);")
+	if unhidePos < 0 || openPos < 0 || unhidePos > openPos {
+		t.Fatalf("openInspectDrawer must set inspectDialog.hidden = false before openDialog: %s", inspectOpenHead)
+	}
+	if !strings.Contains(appJS, `inspectDialog?.addEventListener("close", () => { inspectDialog.hidden = true; });`) {
+		t.Fatal("app.js must restore inspectDialog.hidden = true on close event")
+	}
+
+	hideDeployIdx := strings.Index(appJS, "const hideDeployDialog = () => {")
+	if hideDeployIdx < 0 {
+		t.Fatal("hideDeployDialog not found in app.js")
+	}
+	hideDeployEnd := strings.Index(appJS[hideDeployIdx:], "const finishDeployWatch = async")
+	if hideDeployEnd < 0 {
+		t.Fatal("finishDeployWatch marker not found after hideDeployDialog")
+	}
+	hideDeploySnippet := appJS[hideDeployIdx : hideDeployIdx+hideDeployEnd]
+	for _, want := range []string{"deployMinimized = true;", "syncDeployDockItem({ expand: true });", "releaseDeployBusy(deployWatch);"} {
+		if !strings.Contains(hideDeploySnippet, want) {
+			t.Fatalf("hideDeployDialog missing %q: %s", want, hideDeploySnippet)
+		}
+	}
+	if strings.Contains(hideDeploySnippet, "setBusy(false)") {
+		t.Fatalf("hideDeployDialog must release busy via releaseDeployBusy, not unconditional setBusy(false): %s", hideDeploySnippet)
+	}
+
+	// Regression checks for T7-A2: ownsBusy single-release guard, #task-dock coordination,
+	// single-watch lifecycle guards, and guarded finishDeployWatch form/draft updates.
+	releaseBusyIdx := strings.Index(appJS, "const releaseDeployBusy = (watch) => {")
+	if releaseBusyIdx < 0 {
+		t.Fatal("releaseDeployBusy helper not found in app.js")
+	}
+	releaseBusySnippet := appJS[releaseBusyIdx:min(len(appJS), releaseBusyIdx+180)]
+	for _, want := range []string{"watch && watch.ownsBusy", "watch.ownsBusy = false;", "setBusy(false);"} {
+		if !strings.Contains(releaseBusySnippet, want) {
+			t.Fatalf("releaseDeployBusy missing %q: %s", want, releaseBusySnippet)
+		}
+	}
+
+	finishDeployIdx := strings.Index(appJS, "const finishDeployWatch = async (deploy, updating, watch = deployWatch) => {")
+	if finishDeployIdx < 0 {
+		t.Fatal("finishDeployWatch not found in app.js")
+	}
+	finishDeployEnd := strings.Index(appJS[finishDeployIdx:], "const pollDeploy = async () => {")
+	if finishDeployEnd < 0 {
+		t.Fatal("pollDeploy marker not found after finishDeployWatch")
+	}
+	finishDeployBody := appJS[finishDeployIdx : finishDeployIdx+finishDeployEnd]
+	for _, want := range []string{
+		"if (watch && deployWatch !== watch) return;",
+		"releaseDeployBusy(activeWatch);",
+		"detailApp?.id === deployedID &&",
+		"composeFilledFor === deployedID || composeDraftOwner === `${detailApp.agent_id}/${deployedID}`",
+		"createPanel && !createPanel.hidden && createForm?.elements?.id?.value?.trim() === deployedID",
+		"if (sameFormContext) {\n      draft.capture();\n      updateDraftIndicators();",
+		"else closeCreate();",
+	} {
+		if !strings.Contains(finishDeployBody, want) {
+			t.Fatalf("finishDeployWatch missing T7-A2 guard %q", want)
+		}
+	}
+	if strings.Contains(finishDeployBody, "setBusy(false)") {
+		t.Fatal("finishDeployWatch must release busy via releaseDeployBusy(activeWatch), not unconditional setBusy(false)")
+	}
+
+	pollDeployIdx := strings.Index(appJS, "const pollDeploy = async () => {")
+	if pollDeployIdx < 0 {
+		t.Fatal("pollDeploy not found in app.js")
+	}
+	pollDeployEnd := strings.Index(appJS[pollDeployIdx:], "if (deployProgress) {")
+	if pollDeployEnd < 0 {
+		t.Fatal("pollDeploy end marker not found in app.js")
+	}
+	pollDeployBody := appJS[pollDeployIdx : pollDeployIdx+pollDeployEnd]
+	for _, want := range []string{"deployPollInFlight", "scheduleDeployPoll()", "deployProgressClose.hidden = false", "releaseDeployBusy(watch);"} {
+		if !strings.Contains(pollDeployBody, want) {
+			t.Fatalf("pollDeploy missing weak-WAN resilience token %q", want)
+		}
+	}
+	if strings.Contains(pollDeployBody, "setBusy(false)") {
+		t.Fatal("pollDeploy must release busy via releaseDeployBusy(watch) once, not unconditional setBusy(false)")
+	}
+	if strings.Contains(pollDeployBody, "if (deployFailures >= 3) {\n      if (deployProgressClose) deployProgressClose.hidden = false;\n      releaseDeployBusy(watch);\n      return;") {
+		t.Fatal("pollDeploy must not permanently abandon polling after 3 transient errors")
+	}
+
+	dockCoordIdx := strings.Index(appJS, "const clearStaleActivityDock = (dockRoot) => {")
+	if dockCoordIdx < 0 {
+		t.Fatal("clearStaleActivityDock helper not found in app.js")
+	}
+	dockCoordEnd := strings.Index(appJS[dockCoordIdx:], "const scheduleDeployPoll = ")
+	if dockCoordEnd < 0 {
+		t.Fatal("scheduleDeployPoll marker not found after deploy dock helpers")
+	}
+	dockCoordBody := appJS[dockCoordIdx : dockCoordIdx+dockCoordEnd]
+	for _, want := range []string{
+		`dockRoot?.querySelector("#task-dock-list")`,
+		`dockRoot?.querySelector("#task-dock-clear")`,
+		"dockList.replaceChildren()",
+		"dockClear.hidden = true",
+		"dockBody.hidden = !expanded",
+		`dockToggle.setAttribute("aria-expanded"`,
+		`dockRoot.querySelector("#task-dock-toggle")`,
+		"clearStaleActivityDock(dockRoot);",
+		"syncDeployDockExpanded(dockRoot, true);",
+	} {
+		if !strings.Contains(dockCoordBody, want) {
+			t.Fatalf("deploy #task-dock coordination missing %q", want)
+		}
+	}
+
+	submitIdx := strings.Index(appJS, "const submitCompose = async (form, updating) => {")
+	if submitIdx < 0 {
+		t.Fatal("submitCompose not found in app.js")
+	}
+	submitEnd := strings.Index(appJS[submitIdx:], "[ [composeForm, true], [createForm, false] ]")
+	if submitEnd < 0 {
+		t.Fatal("submitCompose end marker not found in app.js")
+	}
+	submitBody := appJS[submitIdx : submitIdx+submitEnd]
+	for _, want := range []string{
+		"if (deployWatch && !deployTerminalPhase(deployWatch.phase)) {",
+		"nextApp.id === deployWatch.id && nextApp.agent_id === deployWatch.agent_id",
+		"ownsBusy: true",
+		"if (deployWatch !== currentWatch) return;",
+		"releaseDeployBusy(currentWatch);",
+	} {
+		if !strings.Contains(submitBody, want) {
+			t.Fatalf("submitCompose missing T7-A2 guard %q", want)
+		}
+	}
+
+	for _, want := range []string{
+		"const deployPollDelayMs = (failures) => {",
+		"Math.min(10000, 1500 * Math.pow(2, Math.min(failures, 3)))",
+		"const startDeployTick = () => {",
+		"const stopDeployTick = () => {",
+		"clearInterval(deployTickTimer);",
+		"task-dock-deploy",
+		"deployProgressHide.hidden = terminal || !deployWatch?.accepted;",
+		`document.addEventListener("visibilitychange"`,
+	} {
+		if !strings.Contains(appJS, want) {
+			t.Fatalf("app.js missing T7 deploy UX token %q", want)
+		}
+	}
 }

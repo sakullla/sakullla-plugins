@@ -8,6 +8,7 @@
   <script src="ui-kit.js"></script>
   <link rel="stylesheet" href="ui-kit.css">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style-views.css">
 </head>
 <body>
   <svg class="ui-sprite" aria-hidden="true" focusable="false">
@@ -226,6 +227,34 @@
       </button>
     </div>
 
+    <div id="primary-nav-bar" class="primary-nav-bar" hidden>
+      <nav id="primary-nav" class="ui-tabs primary-nav" role="tablist" data-ui-tabs aria-label="主导航工作区">
+        <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-apps" data-primary-nav="apps" aria-selected="true" aria-controls="app-workspace">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-container"></use></svg><span>应用</span>
+        </button>
+        <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-resources" data-primary-nav="resources" aria-selected="false" aria-controls="section-resources">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-server"></use></svg><span>节点与资源</span>
+        </button>
+        <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-automation" data-primary-nav="automation" aria-selected="false" aria-controls="backup-center-view">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-database"></use></svg><span>自动化与备份</span>
+        </button>
+        <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-activity" data-primary-nav="activity" aria-selected="false" aria-controls="section-activity">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-pulse"></use></svg><span>活动与任务</span>
+          <span id="primary-nav-activity-badge" class="ui-badge ui-badge--primary primary-nav__badge" hidden>0</span>
+        </button>
+      </nav>
+      <span id="workspace-freshness" class="freshness-pill" role="status" hidden></span>
+    </div>
+
+    <div id="ingress-retry-banner" class="ingress-retry-banner" role="alert" hidden>
+      <p id="ingress-retry-copy"></p>
+      <div class="ingress-retry-banner__actions">
+        <button type="button" id="ingress-retry-btn" class="ui-btn ui-btn--secondary ui-btn--sm">重试创建 HTTP 入口</button>
+        <button type="button" id="ingress-open-tab" class="ui-btn ui-btn--ghost ui-btn--sm">前往 HTTP 入口</button>
+        <button type="button" id="ingress-retry-dismiss" class="ui-btn ui-btn--ghost ui-btn--sm">关闭</button>
+      </div>
+    </div>
+
     <section id="app-context" class="context-region" hidden>
       <section class="state-panel ui-empty" id="app-detection-failed" hidden>
         <div class="setup-hero">
@@ -370,6 +399,22 @@
               <select class="ui-select" id="app-filter" tabindex="-1" aria-label="应用状态"><option value="all">全部状态</option><option value="running">运行中</option><option value="updates">有更新</option><option value="stopped">已停止</option></select>
             </label>
           </div>
+          <div id="inventory-controls-row" class="inventory-controls-row">
+            <select id="app-group-filter" class="ui-select" aria-label="按分组筛选">
+              <option value="all">全部分组</option>
+            </select>
+            <select id="app-sort" class="ui-select" aria-label="排序方式">
+              <option value="attention">需关注优先</option>
+              <option value="name">按名称排序</option>
+              <option value="status">按状态排序</option>
+              <option value="cpu">按 CPU 占用</option>
+              <option value="mem">按内存占用</option>
+            </select>
+            <div id="view-mode-switch" class="ui-segmented view-mode-switch" role="group" aria-label="视图切换">
+              <button type="button" class="ui-segmented__btn" data-view-mode="cards" aria-pressed="true">卡片视图</button>
+              <button type="button" class="ui-segmented__btn" data-view-mode="table" aria-pressed="false">表格视图</button>
+            </div>
+          </div>
           <div class="inventory-meta" hidden></div>
           <div id="batch-bar" class="batch-bar" role="region" aria-label="批量操作栏" hidden>
             <div class="batch-bar__left">
@@ -392,6 +437,21 @@
           </div>
           <section id="batch-result" class="batch-result" role="status" aria-live="polite" hidden></section>
           <div id="app-list" class="app-list" data-card-wall="apps"></div>
+          <div id="app-table-wrap" class="app-table-wrap" hidden>
+            <table id="app-table" class="ui-table app-table">
+              <thead>
+                <tr>
+                  <th class="resources-col-check"><span class="ui-sr-only">选择应用</span></th>
+                  <th>应用</th>
+                  <th>状态</th>
+                  <th>CPU / 内存</th>
+                  <th>端口与入口</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="app-table-body"></tbody>
+            </table>
+          </div>
           <p id="app-no-results" class="inventory-no-results" role="status" hidden>没有匹配的应用，试试其他名称或状态。</p>
           <div id="app-empty" class="ui-empty app-empty" hidden>
             <span class="ui-empty__icon" aria-hidden="true"><svg class="ui-icon ui-icon--lg"><use href="#i-container"></use></svg></span>
@@ -459,6 +519,9 @@
                 </div>
                 <div class="compose-section-actions">
                   <p id="compose-dirty" class="draft-marker" hidden><span aria-hidden="true"></span>有未保存的输入</p>
+                  <button id="compose-save-template" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+                    <svg class="ui-icon" aria-hidden="true"><use href="#i-tag"></use></svg><span>保存为模板</span>
+                  </button>
                   <button id="compose-clone-app" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
                     <svg class="ui-icon" aria-hidden="true"><use href="#i-copy"></use></svg><span>克隆应用</span>
                   </button>
@@ -477,6 +540,9 @@
                     <span class="editor-card__dot" aria-hidden="true"></span>
                     <span class="editor-card__name">compose.yaml</span>
                     <span class="editor-card__hint">Ctrl / ⌘ + S 保存</span>
+                    <button id="compose-find-btn" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" title="查找与替换">
+                      <svg class="ui-icon" aria-hidden="true"><use href="#i-search"></use></svg><span>查找</span>
+                    </button>
                     <button id="compose-import-compose" class="ui-btn ui-btn--ghost ui-btn--sm editor-card__action" type="button">
                       <svg class="ui-icon" aria-hidden="true"><use href="#i-upload"></use></svg><span>导入 YAML</span>
                     </button>
@@ -562,6 +628,24 @@
                 </div>
                 <div class="logs-toolbar">
                   <label>服务 <select id="logs-service" class="ui-select" name="service"></select></label>
+                  <div class="logs-options-group">
+                    <select id="logs-tail" class="ui-select" aria-label="尾部行数">
+                      <option value="100">最近 100 行</option>
+                      <option value="200" selected>最近 200 行</option>
+                      <option value="500">最近 500 行</option>
+                      <option value="1000">最近 1000 行</option>
+                      <option value="2000">最近 2000 行</option>
+                    </select>
+                    <select id="logs-since" class="ui-select" aria-label="时间范围">
+                      <option value="">全部时间</option>
+                      <option value="15m">最近 15 分钟</option>
+                      <option value="1h">最近 1 小时</option>
+                      <option value="6h">最近 6 小时</option>
+                      <option value="24h">最近 24 小时</option>
+                    </select>
+                    <button id="logs-timestamps" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">时间戳</button>
+                    <button id="logs-color" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">ANSI 彩色</button>
+                  </div>
                   <button id="logs-refresh" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">刷新快照</button>
                   <button id="logs-pause" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">暂停</button>
                   <button id="logs-follow" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="true">跟随最新</button>
@@ -590,6 +674,10 @@
                       <span class="ui-segmented__dot ui-segmented__dot--warning" aria-hidden="true"></span><span>警告</span><span class="ui-segmented__count" data-logs-level-count="warn">0</span>
                     </button>
                   </div>
+                </div>
+                <div id="logs-legacy-banner" class="logs-legacy-banner" role="status" hidden>
+                  <svg class="ui-icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+                  <span>目标节点 Agent 较旧，已自动回退到基础日志模式（不支持行数/时间范围/时间戳/彩色参数）。</span>
                 </div>
                 <div id="logs-truncated-banner" class="logs-truncated-banner" role="status" hidden>
                   <svg class="ui-icon" aria-hidden="true"><use href="#i-alert"></use></svg>
@@ -648,9 +736,126 @@
         <button type="button" class="ui-tab" role="tab" id="backup-tab-repos" data-backup-tab="repos" aria-selected="false" aria-controls="backup-center-repos">
           <svg class="ui-icon" aria-hidden="true"><use href="#i-cloud"></use></svg><span>S3 仓库</span>
         </button>
+        <button type="button" class="ui-tab" role="tab" id="backup-tab-schedules" data-backup-tab="schedules" aria-selected="false" aria-controls="backup-center-schedules">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-pulse"></use></svg><span>定时备份</span>
+        </button>
+        <button type="button" class="ui-tab" role="tab" id="backup-tab-autoupdate" data-backup-tab="autoupdate" aria-selected="false" aria-controls="backup-center-autoupdate">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-download"></use></svg><span>后台自动更新</span>
+        </button>
       </nav>
       <section id="backup-center-snapshots" class="backup-center-panel" role="tabpanel" aria-labelledby="backup-tab-snapshots"></section>
       <section id="backup-center-repos" class="backup-center-panel" role="tabpanel" aria-labelledby="backup-tab-repos" hidden></section>
+      <section id="backup-center-schedules" class="backup-center-panel" role="tabpanel" aria-labelledby="backup-tab-schedules" hidden></section>
+      <section id="backup-center-autoupdate" class="backup-center-panel" role="tabpanel" aria-labelledby="backup-tab-autoupdate" hidden></section>
+    </section>
+
+    <section id="section-resources" class="section-region" aria-labelledby="resources-title" hidden>
+      <header class="section-header-bar">
+        <div>
+          <h2 id="resources-title" class="ui-title">节点与资源</h2>
+          <p class="hint">查看节点引擎状态、磁盘 4 分类占用、镜像/卷/网络只读明细与未纳管容器安全导入</p>
+        </div>
+        <div class="section-header-bar__actions">
+          <label id="resources-agent-wrap" class="backup-center-agent" hidden>
+            <span class="backup-center-agent__label">节点</span>
+            <select id="resources-agent" class="ui-select" aria-label="目标节点"></select>
+          </label>
+          <span id="resources-freshness" class="freshness-pill" hidden></span>
+          <button id="resources-refresh" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-refresh"></use></svg><span>刷新</span>
+          </button>
+          <button id="resources-disk-cleanup" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-trash"></use></svg><span>清理磁盘</span>
+          </button>
+        </div>
+      </header>
+      <div id="resources-loading" class="hint" role="status" hidden>加载中…</div>
+      <p id="resources-error" class="form-feedback" role="alert" hidden></p>
+      <div id="resources-disk-metrics" class="ui-metric-grid" aria-label="磁盘占用分类" hidden></div>
+      <div id="resources-legacy-banner" class="overview-runtime-notice" data-tone="warning" role="status" hidden>
+        <p>目标节点 Agent 版本较旧，暂不支持资源明细列表；您仍可使用上方磁盘概览与一键安全清理。</p>
+      </div>
+      <nav id="resources-tabs" class="ui-tabs" role="tablist" data-ui-tabs aria-label="资源子分区">
+        <button type="button" class="ui-tab" role="tab" id="res-tab-images" data-resources-tab="images" aria-selected="true" aria-controls="resources-panel-images">镜像列表</button>
+        <button type="button" class="ui-tab" role="tab" id="res-tab-volumes" data-resources-tab="volumes" aria-selected="false" aria-controls="resources-panel-volumes">命名卷列表</button>
+        <button type="button" class="ui-tab" role="tab" id="res-tab-networks" data-resources-tab="networks" aria-selected="false" aria-controls="resources-panel-networks">网络列表</button>
+        <button type="button" class="ui-tab" role="tab" id="res-tab-unmanaged" data-resources-tab="unmanaged" aria-selected="false" aria-controls="resources-panel-unmanaged">发现未纳管容器</button>
+      </nav>
+      <div class="resources-toolbar">
+        <input id="resources-search" class="ui-input" type="search" placeholder="筛选镜像、卷或网络…" aria-label="筛选镜像、卷或网络…" autocomplete="off">
+        <select id="resources-image-filter" class="ui-select" aria-label="应用状态">
+          <option value="all">全部</option>
+          <option value="in_use">使用中</option>
+          <option value="unused">未使用</option>
+        </select>
+        <button id="resources-remove-selected" type="button" class="ui-btn ui-btn--danger-soft ui-btn--sm" hidden>移除选中未使用镜像</button>
+      </div>
+      <section id="resources-panel-images" role="tabpanel" aria-labelledby="res-tab-images"></section>
+      <section id="resources-panel-volumes" role="tabpanel" aria-labelledby="res-tab-volumes" hidden></section>
+      <section id="resources-panel-networks" role="tabpanel" aria-labelledby="res-tab-networks" hidden></section>
+      <section id="resources-panel-unmanaged" role="tabpanel" aria-labelledby="res-tab-unmanaged" hidden></section>
+    </section>
+
+    <section id="section-activity" class="section-region" aria-labelledby="activity-title" hidden>
+      <header class="section-header-bar">
+        <div>
+          <h2 id="activity-title" class="ui-title">活动与任务</h2>
+          <p class="hint">查看实时进行中的异步任务（可取消）与持久化运维活动历史</p>
+        </div>
+        <div class="section-header-bar__actions activity-filters">
+          <select id="activity-filter-status" class="ui-select" aria-label="按状态筛选">
+            <option value="">全部状态</option>
+            <option value="running">进行中</option>
+            <option value="succeeded">成功</option>
+            <option value="failed">失败</option>
+            <option value="skipped">已跳过</option>
+            <option value="canceled">已取消</option>
+          </select>
+          <select id="activity-filter-source" class="ui-select" aria-label="按来源筛选">
+            <option value="">全部来源</option>
+            <option value="manual">手动</option>
+            <option value="schedule">定时调度</option>
+            <option value="system">系统</option>
+          </select>
+          <select id="activity-filter-kind" class="ui-select" aria-label="按类型筛选">
+            <option value="">全部类型</option>
+            <option value="app.deploy">部署</option>
+            <option value="backup.run">备份</option>
+            <option value="backup.restore">恢复</option>
+            <option value="apps.batch">批量操作</option>
+            <option value="service.action">单服务操作</option>
+            <option value="auto.update">自动更新</option>
+            <option value="scheduled.backup">定时备份</option>
+          </select>
+          <button id="activity-refresh" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-refresh"></use></svg><span>刷新</span>
+          </button>
+        </div>
+      </header>
+      <section class="ui-card auto-card">
+        <div class="auto-card__head"><h3>进行中的任务</h3></div>
+        <div id="activity-active-list" class="activity-active-grid"></div>
+      </section>
+      <section class="ui-card auto-card">
+        <div class="auto-card__head"><h3>任务与活动历史</h3></div>
+        <div class="ui-table-wrap">
+          <table class="ui-table">
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>类型</th>
+                <th>来源</th>
+                <th>目标</th>
+                <th>状态</th>
+                <th>摘要</th>
+                <th>耗时</th>
+              </tr>
+            </thead>
+            <tbody id="activity-history-body"></tbody>
+          </table>
+        </div>
+        <p id="activity-empty" class="hint" hidden>暂无活动记录。</p>
+      </section>
     </section>
 
     <template id="app-card-template">
@@ -671,7 +876,10 @@
           </div>
         </div>
         <div class="app-card-body">
+          <div class="app-card-meta-strip" data-app-meta hidden></div>
+          <p class="app-card-note" data-app-note hidden></p>
           <div class="app-card-images" data-app-image></div>
+          <div class="micro-stats" data-app-stats hidden></div>
           <p class="app-card-runtime" data-app-runtime hidden></p>
           <p class="app-card-url" data-app-url hidden></p>
         </div>
@@ -859,6 +1067,15 @@
       <div class="ui-dialog__body create-body">
         <p id="create-dirty" class="draft-marker" hidden><span aria-hidden="true"></span>有未保存的输入</p>
         <p id="create-feedback" class="form-feedback" data-form-feedback role="alert" hidden></p>
+        <div id="create-unmanaged-banner" class="unmanaged-import-banner" role="status" hidden>
+          <strong id="create-unmanaged-title">未纳管容器导入提示</strong>
+          <p id="create-unmanaged-desc">草案基于只读容器元数据生成，已剥离所有环境变量明文值；请补齐必填敏感变量并确认端口冲突。</p>
+          <div id="create-unmanaged-warnings"></div>
+          <div class="unmanaged-import-banner__actions">
+            <button type="button" id="create-unmanaged-stop" class="ui-btn ui-btn--danger-soft ui-btn--sm" hidden>停止原容器并切换</button>
+            <span id="create-unmanaged-stop-status" class="hint" hidden></span>
+          </div>
+        </div>
         <label id="create-agent-wrap" class="ui-field" hidden>目标节点（在线就绪）
           <select id="create-agent" class="ui-select" name="agent_id"></select>
         </label>
@@ -891,6 +1108,7 @@
             <button type="button" class="ui-segmented__btn" data-template-category="media" aria-pressed="false">媒体与文件</button>
             <button type="button" class="ui-segmented__btn" data-template-category="data" aria-pressed="false">数据库与缓存</button>
             <button type="button" class="ui-segmented__btn" data-template-category="tools" aria-pressed="false">实用工具</button>
+            <button type="button" class="ui-segmented__btn" data-template-category="custom" aria-pressed="false">自定义</button>
           </div>
           <div id="create-template-list" class="create-template-list" role="group" aria-label="起步模板">
             <button type="button" class="template-card" data-template="site" aria-pressed="false">
@@ -931,11 +1149,62 @@
             </button>
           </div>
         </div>
-        <div class="editor-card">
+        <div class="create-mode-row">
+          <div id="create-mode-switch" class="ui-segmented" role="group" aria-label="编辑模式">
+            <button type="button" class="ui-segmented__btn" data-create-mode="yaml" aria-pressed="true">Compose YAML</button>
+            <button type="button" class="ui-segmented__btn" data-create-mode="form" aria-pressed="false">可视化表单</button>
+          </div>
+          <button id="create-save-template" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-tag"></use></svg><span>保存为模板</span>
+          </button>
+        </div>
+        <div id="create-form-warning" class="wizard-warning-box" role="alert" hidden>
+          <p>当前 YAML 包含高级字段或多服务配置，表单向导仅覆盖基础单服务项。为避免丢失配置，请保留 YAML 模式编辑。</p>
+          <div class="wizard-warning-box__actions">
+            <button type="button" id="create-form-back-yaml" class="ui-btn ui-btn--secondary ui-btn--sm">返回 YAML 模式</button>
+            <button type="button" id="create-form-force-reset" class="ui-btn ui-btn--danger-soft ui-btn--sm">仍要重置为表单</button>
+          </div>
+        </div>
+        <div id="create-wizard-pane" class="wizard-form-pane" hidden>
+          <div class="ui-form-grid">
+            <label class="ui-field">服务名称
+              <input id="wizard-service-name" class="ui-input" type="text" value="web" placeholder="web" autocomplete="off" spellcheck="false">
+            </label>
+            <label class="ui-field">重启策略
+              <select id="wizard-restart" class="ui-select">
+                <option value="unless-stopped">unless-stopped</option>
+                <option value="always">always</option>
+                <option value="on-failure">on-failure</option>
+                <option value="no">no</option>
+              </select>
+            </label>
+            <label class="ui-field ui-field--full">容器镜像
+              <input id="wizard-image" class="ui-input" type="text" placeholder="nginx:1.27" autocomplete="off" spellcheck="false">
+            </label>
+          </div>
+          <div class="wizard-section">
+            <div class="wizard-section__head">
+              <strong>端口映射</strong>
+              <button type="button" id="wizard-add-port" class="ui-btn ui-btn--secondary ui-btn--sm">添加端口</button>
+            </div>
+            <div id="wizard-ports-list" class="wizard-pair-list"></div>
+          </div>
+          <div class="wizard-section">
+            <div class="wizard-section__head">
+              <strong>相对路径挂载</strong>
+              <button type="button" id="wizard-add-volume" class="ui-btn ui-btn--secondary ui-btn--sm">添加挂载</button>
+            </div>
+            <div id="wizard-volumes-list" class="wizard-pair-list"></div>
+          </div>
+        </div>
+        <div id="create-yaml-pane" class="editor-card">
           <div class="editor-card__bar">
             <span class="editor-card__dot" aria-hidden="true"></span>
             <span class="editor-card__name">compose.yaml</span>
             <span class="editor-card__hint">YAML</span>
+            <button id="create-find-btn" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" title="查找与替换">
+              <svg class="ui-icon" aria-hidden="true"><use href="#i-search"></use></svg><span>查找</span>
+            </button>
             <button id="create-import-compose" class="ui-btn ui-btn--ghost ui-btn--sm editor-card__action" type="button">
               <svg class="ui-icon" aria-hidden="true"><use href="#i-upload"></use></svg><span>导入 YAML</span>
             </button>
@@ -982,6 +1251,25 @@
           </div>
         </div>
         <div id="create-env-vars" class="env-vars-strip" role="status" aria-live="polite" hidden></div>
+        <details id="create-ingress-panel" class="create-ingress-panel">
+          <summary>同时配置 HTTP 入口（可选）</summary>
+          <div class="create-ingress-body">
+            <p class="hint">部署完成后自动创建反代入口；若入口创建失败，不会回滚已成功部署的应用。</p>
+            <label class="ui-switch">
+              <input id="create-ingress-enabled" class="ui-switch__input" type="checkbox" role="switch">
+              <span class="ui-switch__track" aria-hidden="true"></span>
+              <span class="ui-switch__label">启用一站式 HTTP 入口</span>
+            </label>
+            <div class="ui-form-grid">
+              <label class="ui-field">选择发布端口
+                <select id="create-ingress-port" class="ui-select"></select>
+              </label>
+              <label class="ui-field">入口域名（例如 app.example.com）
+                <input id="create-ingress-domain" class="ui-input" type="text" placeholder="app.example.com" autocomplete="off" spellcheck="false">
+              </label>
+            </div>
+          </div>
+        </details>
         <p class="hint">.env 会保存在应用配置和目标 Agent，并在编辑时回显；已有应用留空保存会复用当前值。</p>
         <p class="hint hint-footnote">相对路径映射到应用工作目录。未点更新不会换镜像。</p>
       </div>
@@ -1030,6 +1318,15 @@
       </div>
       <div class="ui-dialog__body">
         <div id="update-services" class="update-services"></div>
+        <div id="update-backup-box" class="pre-update-backup-box" hidden>
+          <label class="ui-switch">
+            <input id="update-backup-before" class="ui-switch__input" type="checkbox" role="switch">
+            <span class="ui-switch__track" aria-hidden="true"></span>
+            <span class="ui-switch__label">更新前自动创建备份快照</span>
+          </label>
+          <select id="update-backup-repo" class="ui-select" aria-label="目标 S3 仓库" hidden></select>
+          <p class="hint">前置备份失败时将中止本次更新，保障数据安全。</p>
+        </div>
       </div>
       <div class="ui-dialog__footer dialog-actions">
         <button type="submit" value="cancel" class="ui-btn ui-btn--secondary" id="update-cancel">取消</button>
@@ -1189,6 +1486,15 @@
           </div>
           <div id="batch-update-skipped-list" class="batch-update-list"></div>
         </section>
+        <div id="batch-update-backup-box" class="pre-update-backup-box" hidden>
+          <label class="ui-switch">
+            <input id="batch-update-backup-before" class="ui-switch__input" type="checkbox" role="switch">
+            <span class="ui-switch__track" aria-hidden="true"></span>
+            <span class="ui-switch__label">更新前自动创建备份快照</span>
+          </label>
+          <select id="batch-update-backup-repo" class="ui-select" aria-label="目标 S3 仓库" hidden></select>
+          <p class="hint">前置备份失败时将中止本次更新，保障数据安全。</p>
+        </div>
         <div id="batch-update-progress" class="batch-update-progress" role="status" aria-live="polite" hidden></div>
       </div>
       <div class="ui-dialog__footer dialog-actions">
@@ -1308,6 +1614,124 @@
     </form>
   </dialog>
 
+  <dialog id="inspect-dialog" class="ui-dialog ui-dialog--drawer inspect-dialog" aria-labelledby="inspect-title" hidden>
+    <div class="ui-dialog__head create-head">
+      <div class="create-head__copy">
+        <p class="section-kicker">CONTAINER INSPECT</p>
+        <h2 id="inspect-title" class="ui-dialog__title">容器详情（已脱敏）</h2>
+        <p id="inspect-context" class="ui-dialog__desc"></p>
+      </div>
+      <button id="inspect-close" class="ui-btn ui-btn--ghost ui-btn--icon" type="button" aria-label="关闭容器详情">
+        <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
+      </button>
+    </div>
+    <div id="inspect-body" class="ui-dialog__body inspect-body"></div>
+    <div class="ui-dialog__footer dialog-actions">
+      <button type="button" class="ui-btn ui-btn--secondary" id="inspect-done">关闭</button>
+    </div>
+  </dialog>
+
+  <dialog id="app-meta-dialog" class="ui-dialog" aria-labelledby="app-meta-title">
+    <form id="app-meta-form" class="files-dialog-form" novalidate>
+      <div class="ui-dialog__head">
+        <div>
+          <p class="section-kicker">APP METADATA</p>
+          <h3 id="app-meta-title" class="ui-dialog__title">编辑元信息</h3>
+        </div>
+        <button id="app-meta-close" class="ui-btn ui-btn--ghost ui-btn--icon" type="button" aria-label="关闭元信息编辑">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+      <div class="ui-dialog__body">
+        <p id="app-meta-feedback" class="form-feedback" role="alert" hidden></p>
+        <div class="ui-form-grid">
+          <label class="ui-field">展示别名
+            <input id="app-meta-display-name" class="ui-input" name="display_name" maxlength="64" autocomplete="off">
+          </label>
+          <label class="ui-field">所属分组
+            <input id="app-meta-group" class="ui-input" name="group" maxlength="32" autocomplete="off" placeholder="media / infra">
+          </label>
+          <label class="ui-field ui-field--full">标签（逗号分隔，最多 8 个）
+            <input id="app-meta-tags" class="ui-input" name="tags" autocomplete="off" placeholder="web, public">
+          </label>
+          <label class="ui-field ui-field--full">应用备注
+            <textarea id="app-meta-note" class="ui-textarea" name="note" rows="3" maxlength="200"></textarea>
+          </label>
+          <label class="ui-switch ui-field--full">
+            <input id="app-meta-pinned" class="ui-switch__input" name="pinned" type="checkbox" role="switch">
+            <span class="ui-switch__track" aria-hidden="true"></span>
+            <span class="ui-switch__label">置顶此应用</span>
+          </label>
+        </div>
+      </div>
+      <div class="ui-dialog__footer dialog-actions">
+        <button type="button" class="ui-btn ui-btn--secondary" id="app-meta-cancel">取消</button>
+        <button type="submit" class="ui-btn" id="app-meta-submit">保存元信息</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="save-template-dialog" class="ui-dialog" aria-labelledby="save-template-title">
+    <form id="save-template-form" class="files-dialog-form" novalidate>
+      <div class="ui-dialog__head">
+        <div>
+          <p class="section-kicker">CUSTOM TEMPLATE</p>
+          <h3 id="save-template-title" class="ui-dialog__title">保存自定义模板</h3>
+          <p class="ui-dialog__desc">保存时自动剥离 .env 中的明文密钥，仅保留变量键名占位。</p>
+        </div>
+        <button id="save-template-close" class="ui-btn ui-btn--ghost ui-btn--icon" type="button" aria-label="关闭模板保存">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+      <div class="ui-dialog__body">
+        <p id="save-template-feedback" class="form-feedback" role="alert" hidden></p>
+        <div class="ui-form-grid">
+          <label class="ui-field">模板名称
+            <input id="save-template-name" class="ui-input" name="name" required maxlength="64" autocomplete="off" placeholder="my-web-stack">
+          </label>
+          <label class="ui-field">模板分类
+            <select id="save-template-category" class="ui-select" name="category">
+              <option value="custom">自定义</option>
+              <option value="web">Web</option>
+              <option value="media">媒体与文件</option>
+              <option value="data">数据库与缓存</option>
+              <option value="tools">实用工具</option>
+            </select>
+          </label>
+          <label class="ui-field ui-field--full">模板描述（可选）
+            <input id="save-template-desc" class="ui-input" name="description" maxlength="240" autocomplete="off">
+          </label>
+        </div>
+      </div>
+      <div class="ui-dialog__footer dialog-actions">
+        <button type="button" class="ui-btn ui-btn--secondary" id="save-template-cancel">取消</button>
+        <button type="submit" class="ui-btn" id="save-template-submit">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <aside id="task-dock" class="task-dock" role="region" aria-label="后台任务" hidden>
+    <div class="task-dock__head">
+      <button type="button" id="task-dock-toggle" class="task-dock__toggle" aria-expanded="true" aria-label="收起任务浮层">
+        <svg class="ui-icon" aria-hidden="true"><use href="#i-pulse"></use></svg>
+        <span id="task-dock-title">后台任务</span>
+      </button>
+      <div class="task-dock__head-actions">
+        <button type="button" id="task-dock-clear" class="ui-btn ui-btn--ghost ui-btn--sm" hidden>清除已完成</button>
+        <button type="button" id="task-dock-all" class="ui-btn ui-btn--ghost ui-btn--sm">查看全部活动</button>
+      </div>
+    </div>
+    <div id="task-dock-body" class="task-dock__body">
+      <div id="task-dock-list"></div>
+    </div>
+  </aside>
+
+  <script src="i18n-dict.js" defer></script>
+  <script src="editor.js" defer></script>
+  <script src="compose-form.js" defer></script>
+  <script src="views-resources.js" defer></script>
+  <script src="views-automation.js" defer></script>
+  <script src="views-activity.js" defer></script>
   <script src="app.js" defer></script>
   <script src="companion.js" type="module"></script>
 </body>

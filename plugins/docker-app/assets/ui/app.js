@@ -1,531 +1,7 @@
 // Theme resolution is owned by ui-kit.js: host mode follows localStorage.theme,
 // migrates legacy host values, and writes data-theme/data-theme-family before paint.
 if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrases === "function") {
-  window.NREUI.i18n.registerPhrases({
-    exact: {
-      "Docker 应用": "Docker Apps",
-      "节点上的 Compose 应用": "Compose apps on your nodes",
-      "· 应用镜像版本": "· Image Versions",
-      "目标节点": "Target Node",
-      "节点": "Node",
-      "备份中心": "Backup Center",
-      "部署应用": "Deploy App",
-      "正在连接节点并读取应用…": "Connecting to nodes and loading apps...",
-      "暂时无法管理 Docker 应用": "Docker Apps temporarily unavailable",
-      "请稍后刷新；如果持续失败，请检查宿主连接。": "Please refresh later; if the issue persists, check host connectivity.",
-      "无权管理 Docker 应用": "Access denied to Docker Apps",
-      "请使用具备该节点管理权限的账号后重试。": "Sign in with an account that has permission to manage this node.",
-      "重试": "Retry",
-      "无法检测节点状态": "Unable to probe node status",
-      "本次检测未完成，无法确认 Docker 状态。请重试或检查节点上的插件状态。": "Probe did not complete; Docker status could not be confirmed. Retry or check plugin status on the node.",
-      "无权管理该节点": "No permission for this node",
-      "还没有可操作的节点": "No manageable nodes yet",
-      "请先到插件详情页部署执行面，再回到本页部署或改动 Compose。": "Deploy the execution plane on the plugin detail page first, then return to deploy or edit Compose apps.",
-      "未选择节点": "No node selected",
-      "请先选择一台在线节点，再照看这台上的应用。": "Select an online node to manage its apps.",
-      "节点离线": "Node Offline",
-      "该节点离线，不能部署或改动 compose 应用。": "This node is offline; Compose apps cannot be deployed or modified.",
-      "该节点暂时无法执行应用": "Node cannot run apps right now",
-      "该节点在线，但暂时不能执行应用操作。请刷新节点状态，或检查该节点上的 docker-app 插件状态。": "This node is online but cannot run app actions right now. Refresh node status or check docker-app on the node.",
-      "该节点还没有 Docker": "Docker is not installed on this node",
-      "在节点本机执行官方安装命令。面板不会代为安装。装好后刷新本页再部署。": "Run the official Docker install command directly on the node, then refresh this page to deploy.",
-      "复制命令，在节点 SSH 里执行": "Copy command and run over SSH on the node",
-      "复制命令": "Copy Command",
-      "写入镜像加速": "Configure Registry Mirror",
-      "已配置镜像加速，把下面内容写入 /etc/docker/daemon.json：": "Registry mirror configured. Write the following into /etc/docker/daemon.json:",
-      "复制 daemon.json": "Copy daemon.json",
-      "应用": "Apps",
-      "需要处理的应用排在最前，点开卡片查看详情": "Apps needing attention are listed first. Click a card for details.",
-      "批量更新": "Batch Update",
-      "批量操作": "Bulk Actions",
-      "清理磁盘": "Clean Disk",
-      "实时状态暂不可用（显示上次已知状态）。": "Live status unavailable (showing last known state).",
-      "重试探测": "Retry Probe",
-      "应用状态": "App status",
-      "全部状态": "All",
-      "运行中": "Running",
-      "有更新": "Updates",
-      "已停止": "Stopped",
-      "已选 0 项": "0 selected",
-      "全选当前筛选": "Select Filtered",
-      "清空": "Clear",
-      "批量启动": "Start Selected",
-      "批量重启": "Restart Selected",
-      "批量停止": "Stop Selected",
-      "退出批量": "Exit Bulk Mode",
-      "没有匹配的应用，试试其他名称或状态。": "No matching apps. Try another name or status filter.",
-      "还没有应用": "No apps yet",
-      "写一份 Compose，把这台节点变成你的应用底座。": "Write a Compose file to turn this node into your app host.",
-      "部署第一个应用": "Deploy First App",
-      "返回列表": "Back to List",
-      "应用详情": "App Details",
-      "停止": "Stop",
-      "重启": "Restart",
-      "启动": "Start",
-      "打开": "Open",
-      "概览": "Overview",
-      "文件": "Files",
-      "日志": "Logs",
-      "HTTP 入口": "HTTP Routes",
-      "备份": "Backups",
-      "Compose 配置": "Compose Config",
-      "修改后会重新部署当前应用。留空 .env 会复用节点上的已有文件。": "Saving redeploys this app. Leaving .env blank reuses the existing file on the node.",
-      "有未保存的输入": "Unsaved changes",
-      "克隆应用": "Clone App",
-      "导出 compose.yaml": "Export compose.yaml",
-      "导出 .env": "Export .env",
-      "Ctrl / ⌘ + S 保存": "Ctrl / ⌘ + S to save",
-      "导入 YAML": "Import YAML",
-      "原始文本": "Raw Text",
-      "键值表格": "Key-Value Table",
-      "导入 .env": "Import .env",
-      "新增变量": "Add Variable",
-      "敏感变量默认掩码展示，点击右侧按钮可单行显隐。": "Sensitive variables are masked by default; click the right button to reveal per row.",
-      ".env 会保存在应用配置和目标 Agent，并在编辑时回显；已有应用留空保存会复用当前值。": ".env is stored in app config and on the target node; leaving it empty on update reuses the existing values.",
-      "自动更新（默认关闭）": "Auto-update (off by default)",
-      "保存 Compose": "Save Compose",
-      "服务日志": "Service Logs",
-      "容器日志": "Container Logs",
-      "实时": "Live",
-      "复制": "Copy",
-      "复制完整": "Copy All",
-      "下载": "Download",
-      "下载完整": "Download All",
-      "自动换行": "Wrap Lines",
-      "全屏": "Fullscreen",
-      "服务": "Service",
-      "刷新快照": "Refresh Snapshot",
-      "暂停": "Pause",
-      "跟随最新": "Follow Latest",
-      "自动刷新": "Auto Refresh",
-      "上一条": "Previous",
-      "下一条": "Next",
-      "仅看匹配": "Matches Only",
-      "正则表达式无效": "Invalid regex",
-      "全部": "All",
-      "错误": "Errors",
-      "警告": "Warnings",
-      "日志较长，当前展示尾部片段（已按 512 KiB 预算截断）。": "Log output is large; showing the trailing 512 KiB slice.",
-      "清除筛选": "Clear Filter",
-      "当前服务的快照没有日志。": "No logs in the current service snapshot.",
-      "入口域名": "Entry Domains",
-      "统一管理 S3 备份仓库、同步远端元数据并向任意就绪节点恢复快照": "Manage S3 backup repositories, sync remote metadata, and restore snapshots to any ready node.",
-      "执行节点": "Execution Node",
-      "刷新": "Refresh",
-      "添加 S3 仓库": "Add S3 Repository",
-      "当前没有在线节点。请选择或等待在线节点后，再执行 S3 同步或连接测试。": "No online nodes available. Select or wait for an online node before syncing or testing S3.",
-      "快照列表": "Snapshots",
-      "S3 仓库": "S3 Repositories",
-      "详情": "Details",
-      "应用工作区": "App Workspace",
-      "单击目录进入，单击文件直接打开；文本在线编辑上限 1MiB，支持拖拽多文件与二进制分片传输（单文件最大 32MiB）。": "Click a folder to open it or a file to view/edit (text up to 1 MiB). Drag & drop supports multi-file and chunked binary uploads up to 32 MiB.",
-      "松开即可上传到当前目录": "Drop files to upload to this folder",
-      "支持任意文件类型，单文件最大 32MiB": "Any file type supported, up to 32 MiB per file",
-      "新建目录": "New Folder",
-      "新建文件": "New File",
-      "上传": "Upload",
-      "这个目录还没有文件或子目录，可新建或拖拽文件到此上传。": "This folder is empty. Create a file/folder or drag files here to upload.",
-      "当前目录没有匹配筛选条件的项目。": "No items match the current filter in this folder.",
-      "在当前路径下创建一个目录。": "Create a subfolder in the current path.",
-      "目录名称": "Folder Name",
-      "取消": "Cancel",
-      "创建": "Create",
-      "新建文本文件": "New Text File",
-      "在当前路径新建文本文件，保存后写入工作区。": "Create a new text file in the current path and write it on save.",
-      "文本文件名": "File Name",
-      "重命名 / 移动": "Rename / Move",
-      "输入工作区内的目标相对路径（修改目录前缀可移动到其他子目录）。": "Enter the target relative path inside the workspace (change directory prefix to move).",
-      "目标相对路径": "Target Relative Path",
-      "确认": "Confirm",
-      "未保存": "Unsaved",
-      "关闭": "Close",
-      "Ctrl / ⌘ + S 保存 · UTF-8 文本上限 1MiB": "Ctrl / ⌘ + S to save · UTF-8 text up to 1 MiB",
-      "保存": "Save",
-      "二进制文件": "Binary File",
-      "该文件不适合在浏览器内直接文本编辑，可无损下载到本地或上传替换。": "This file is not suitable for in-browser text editing. Download it losslessly or upload a replacement.",
-      "下载文件": "Download File",
-      "上传替换": "Upload Replacement",
-      "重命名": "Rename",
-      "删除": "Delete",
-      "目标节点（在线就绪）": "Target Node (Online & Ready)",
-      "应用 ID": "App ID",
-      "从 docker run 命令快速转换": "Convert from docker run command",
-      "docker run 命令": "docker run command",
-      "支持多行 \\ 续行、sudo 与敏感变量自动拆离到 .env": "Supports multiline \\ continuations, sudo, and auto-extracting secrets into .env",
-      "转换为 Compose": "Convert to Compose",
-      "清空命令": "Clear Command",
-      "选择起步模板": "Starter Templates",
-      "内置离线模板仅填入可编辑 YAML，之后仍可自由修改。": "Built-in offline templates populate editable YAML you can freely customize.",
-      "常用": "Popular",
-      "媒体与文件": "Media & Files",
-      "数据库与缓存": "Databases & Cache",
-      "实用工具": "Utilities",
-      "静态站点": "Static Site",
-      "Nginx 页面": "Nginx Page",
-      "反向代理": "Reverse Proxy",
-      "Caddy 服务": "Caddy Server",
-      "媒体库": "Media Server",
-      "文件站点": "File Station",
-      "文件浏览": "File Browser",
-      "关系数据库": "SQL Database",
-      "内存缓存": "In-Memory Cache",
-      "服务探活": "Uptime Monitor",
-      "空白": "Blank",
-      "手写 YAML": "Custom YAML",
-      "相对路径映射到应用工作目录。未点更新不会换镜像。": "Relative paths map to the app workspace. Images stay pinned until you trigger an update.",
-      "部署": "Deploy",
-      "应用小助手": "App Assistant",
-      "看板娘": "App Assistant",
-      "应用的日常管理，交给这里就好。": "Quick shortcuts for everyday app management.",
-      "刷新状态": "Refresh Status",
-      "收起看板娘": "Minimize Assistant",
-      "暂停动作": "Pause Motion",
-      "关闭助手": "Hide Assistant",
-      "放大立绘": "Zoom Portrait",
-      "高清立绘": "Full Portrait",
-      "服务版本与策略": "Service Versions & Policy",
-      "按服务选择要写入 compose 的目标版本。取消不会改 compose 或运行镜像。": "Select target versions to write into compose per service. Cancelling makes no changes.",
-      "确认应用": "Apply Changes",
-      "添加 S3 备份仓库": "Add S3 Backup Repository",
-      "支持 AWS S3、Cloudflare R2、MinIO 及内网 HTTP S3 存储；凭证通过宿主受管 Secret 存储。": "Supports AWS S3, Cloudflare R2, MinIO, and private HTTP S3 storage; credentials are stored in Host Secret Vault.",
-      "仓库名称": "Repository Name",
-      "仓库标识（ID）": "Repository ID",
-      "S3 端点 URL": "S3 Endpoint URL",
-      "当前使用": "Currently using",
-      "明文连接，备份归档与请求将不经 TLS 加密传输，仅建议在可信内网环境使用。": "Plaintext connection without TLS encryption; recommended only on trusted private networks.",
-      "Region（可选）": "Region (Optional)",
-      "对象前缀（可选）": "Object Prefix (Optional)",
-      "凭证写入宿主受管 Secret 存储，绝不明文落盘或回显。": "Credentials are saved in Host Secret Vault and never written in plaintext or echoed.",
-      "测试连接节点": "Connection Test Node",
-      "当前没有在线节点。请选择或等待在线节点后，再测试 S3 连接（仍可直接保存仓库配置）。": "No online nodes available. Wait for an online node to test S3 connectivity (you can still save the config).",
-      "设为默认备份仓库": "Set as Default Repository",
-      "测试连接": "Test Connection",
-      "保存仓库": "Save Repository",
-      "恢复备份": "Restore Backup",
-      "目标节点（在线就绪节点，支持空节点跨节点恢复）": "Target Node (online & ready, supports cross-node restore)",
-      "该应用当前不存在，将直接在目标节点上重建工作区、恢复命名卷并启动应用。": "This app does not exist on the target node yet; its workspace and named volumes will be restored and started.",
-      "覆盖现有同名应用": "Overwrite existing app with same ID",
-      "输入应用 ID 确认覆盖": "Type app ID to confirm overwrite",
-      "开始恢复": "Start Restore",
-      "正在部署": "Deploying",
-      "等待部署日志…": "Waiting for deployment logs...",
-      "收起，后台继续": "Minimize & Continue in Background",
-      "停止部署": "Stop Deployment",
-      "批量安全更新": "Batch Safe Update",
-      "仅自动执行在线就绪节点上非跨主版本且无需高风险确认的更新；其余项跳过并留给人工处理。": "Automatically applies only non-major, low-risk updates on online ready nodes; others are skipped for manual review.",
-      "安全可更新": "Safe to Update",
-      "需人工处理（跳过）": "Needs Manual Review (Skipped)",
-      "开始批量更新": "Start Batch Update",
-      "清理节点磁盘": "Clean Node Disk",
-      "正在读取节点磁盘占用…": "Reading node disk usage...",
-      "本次安全清理范围": "Safe Cleanup Scope",
-      "以下为估算值。只会清理无标签且未被容器使用的闲置镜像，以及超出 2GB 保留额度的构建缓存。": "Estimates only. Removes only dangling unused images and build cache exceeding the 2 GB retention budget.",
-      "仅展示，不自动删除": "Display only; never auto-deleted",
-      "容器与本地数据卷不受影响，不会自动删除。取消关闭不会更改节点。": "Containers and local volumes are untouched. Closing makes no changes.",
-      "没有可清理的闲置镜像或构建缓存。关闭不会更改节点。": "No unused images or build cache to clean. Closing makes no changes.",
-      "重新读取": "Refresh",
-      "开始清理": "Start Cleanup",
-      "确认高风险配置": "Confirm High-Risk Configuration",
-      "以下配置会扩大容器对宿主机的访问范围，请逐项核对后再确认继续。": "These settings expand container access to the host. Review each item before continuing.",
-      "取消将保留当前输入，不会修改目标节点上的应用。": "Cancelling keeps your current edits without modifying the app on the node.",
-      "确认风险并继续": "Confirm Risk & Continue",
-      "确认配置变更": "Confirm Configuration Changes",
-      "核对 Compose 与 .env 差异后再重新部署；敏感环境变量值已自动脱敏。": "Review Compose and .env diffs before redeploying; sensitive values are redacted.",
-      "返回修改": "Back to Edit",
-      "确认并重新部署": "Confirm & Redeploy",
-      "确定": "Confirm",
-      "刷新节点状态": "Refresh node status",
-      "多节点总览": "Fleet overview",
-      "应用状态概览": "App status overview",
-      "搜索应用、服务、镜像或域名": "Search apps, services, images, or domains",
-      "清空搜索": "Clear search",
-      "批量操作栏": "Bulk actions bar",
-      "返回应用列表": "Back to app list",
-      "应用操作": "App actions",
-      "应用分区": "App sections",
-      ".env 编辑模式": ".env edit mode",
-      "留空表示复用已有文件": "Leave blank to reuse existing file",
-      "全屏查看日志": "Fullscreen logs",
-      "搜索日志关键词或正则…": "Search log keywords or regex...",
-      "搜索日志": "Search logs",
-      "切换正则表达式模式": "Toggle regex mode",
-      "上一条匹配": "Previous match",
-      "下一条匹配": "Next match",
-      "日志级别过滤": "Log level filter",
-      "S3 操作执行节点": "S3 execution node",
-      "备份中心分区": "Backup center tabs",
-      "选择应用": "Select app",
-      "Compose 挂载快捷区": "Compose mounts",
-      "工作区路径": "Workspace path",
-      "上一级目录": "Parent folder",
-      "筛选当前目录…": "Filter current folder...",
-      "筛选当前目录": "Filter current folder",
-      "展开或收起编辑区": "Toggle editor pane",
-      "展开/收起编辑区": "Toggle editor",
-      "起步模板分类": "Template categories",
-      "起步模板": "Starter templates",
-      "可选：VARIABLE=value": "Optional: VARIABLE=value",
-      "看板娘快捷帮助": "Assistant quick help",
-      "关闭快捷帮助": "Close quick help",
-      "看板娘设置与快捷操作": "Assistant settings & shortcuts",
-      "展开看板娘": "Expand assistant",
-      "关闭仓库配置": "Close repository dialog",
-      "主存储 MinIO": "Primary MinIO",
-      "留空自动 / us-east-1": "Auto / us-east-1 if blank",
-      "填写 Access Key": "Enter Access Key",
-      "填写 Secret Key": "Enter Secret Key",
-      "输入应用 ID": "Enter app ID",
-      "关闭批量更新": "Close batch update",
-      "关闭磁盘清理": "Close disk cleanup",
-      "磁盘占用分类": "Disk usage breakdown",
-      "安全清理范围说明": "Safe cleanup scope details",
-      "关闭风险确认": "Close risk confirmation",
-      "关闭变更对比": "Close diff review",
-      "在线": "Online",
-      "离线": "Offline",
-      "全部节点": "All Nodes",
-      "搜索节点...": "Search nodes...",
-      "搜索节点": "Search nodes",
-      "排序:": "Sort:",
-      "最近活跃": "Last Seen",
-      "名称": "Name",
-      "没有匹配的节点": "No matching nodes",
-      "选择节点": "Select Node",
-      "引擎就绪": "Docker Ready",
-      "引擎未就绪": "Docker Not Ready",
-      "检测失败": "Probe Failed",
-      "不健康": "Unhealthy",
-      "启动中": "Starting",
-      "重启中": "Restarting",
-      "已退出": "Exited",
-      "已故障": "Failed",
-      "已暂停": "Paused",
-      "已创建": "Created",
-      "未创建": "Not Created",
-      "健康": "Healthy",
-      "健康检查异常": "Unhealthy",
-      "健康检查中": "Health Checking",
-      "未解析镜像": "Image Unresolved",
-      "有新版本": "Update Available",
-      "无发布端口": "No Published Ports",
-      "管理版本策略": "Manage Version Policy",
-      "版本策略": "Version Policy",
-      "更新服务镜像": "Update Service Images",
-      "保存策略": "Save Policy",
-      "回滚": "Rollback",
-      "回滚应用": "Rollback App",
-      "删除应用": "Delete App",
-      "工作区": "Workspace",
-      "命名卷": "Named Volume",
-      "宿主机路径": "Host Path",
-      "Compose 挂载": "Compose Mounts",
-      "路径": "Path",
-      "大小": "Size",
-      "未知": "Unknown",
-      "修改时间": "Modified",
-      "刚刚": "just now",
-      "无变更": "No Changes",
-      "复用已有": "Reuse Existing",
-      "已关闭": "Off",
-      "已开启": "On",
-      "策略变更": "Policy Change",
-      "改动尚未保存": "Unsaved Changes",
-      "丢弃": "Discard",
-      "高风险": "High Risk",
-      "宿主机访问": "Host Access",
-      "权限扩展": "Elevated Caps",
-      "网络范围": "Host Network",
-      "存储": "Storage",
-      "规则": "Rule",
-      "需确认": "Confirm Required",
-      "继续": "Continue",
-      "已复制。": "Copied.",
-      "加载中…": "Loading...",
-      "查看详情": "Details",
-      "检查更新": "Check Updates",
-      "有更新可用": "Update Available",
-      "已是最新": "Up to Date",
-      "状态待更新": "Status Pending",
-      "探测超时": "Probe Timed Out",
-      "可更新": "Updatable",
-      "更新": "Update",
-      "需要关注": "Needs Attention",
-      "个需要处理": "Need Attention",
-      "引擎": "Engine",
-      "快速开始": "Quick Start",
-      "更新、停止、异常和发布中的应用排在左侧最上面。点一条就开始处理。": "Updatable, stopped, unhealthy, and deploying apps appear at the top left. Select one to take action.",
-      "没有需要处理的应用。从左侧点开任意一个，或部署新的 Compose。": "No apps need attention. Select any app on the left or deploy a new Compose stack.",
-      "部署一个应用后，停止、更新和异常会集中出现在这里。": "Once you deploy an app, stopped, updatable, and unhealthy items will appear here.",
-      "部署新的 Compose 应用，或清理节点上不再使用的镜像。": "Deploy a new Compose app or clean up unused images on nodes.",
-      "有可用新版本": "New version available",
-      "镜像有新 digest": "New image digest available",
-      "已是最新版本": "Up to date",
-      "跟随浮动标签": "Tracking floating tag",
-      "有允许候选": "Allowed candidate available",
-      "实时状态暂不可用（显示上次已知状态）": "Live status unavailable (showing last known state)",
-      "暂时无法连接目标节点探测容器状态，请稍后重试。": "Unable to reach the target node to probe container status. Please retry later.",
-      "部分容器异常": "Some Containers Unhealthy",
-      "容器运行异常": "Container Error",
-      "待更新": "Pending Update",
-      "部分异常": "Degraded",
-      "异常": "Unhealthy",
-      "发布中": "Deploying",
-      "在线节点": "Online Nodes",
-      "托管应用": "Managed Apps",
-      "需关注应用": "Apps Needing Attention",
-      "离线 / 异常节点": "Offline / Unhealthy Nodes",
-      "全部节点状态正常": "All nodes healthy",
-      "按节点筛选": "Filter by node",
-      "镜像": "Images",
-      "构建缓存": "Build Cache",
-      "容器": "Containers",
-      "本地卷": "Local Volumes",
-      "全部 S3 仓库": "All S3 Repositories",
-      "全部应用": "All Apps",
-      "同步远端备份": "Sync Remote Backups",
-      "备注": "Note",
-      "时间": "Time",
-      "来源节点": "Source Node",
-      "操作": "Actions",
-      "恢复": "Restore",
-      "已删除": "Deleted",
-      "默认仓库": "Default Repository",
-      "凭证已配置": "Credentials configured",
-      "端点": "Endpoint",
-      "存储路径": "Storage Path",
-      "快照数": "Snapshots",
-      "编辑": "Edit",
-      "内网 HTTP 明文": "Internal plaintext HTTP",
-      "自动 / 留空": "Auto / Empty",
-      "设为默认": "Set as Default",
-      "搜索应用 ID、备注、仓库或节点…": "Search app ID, note, repository, or node...",
-      "搜索备份快照": "Search backup snapshots",
-      "按仓库筛选": "Filter by repository",
-      "按应用筛选": "Filter by app",
-      "状态": "Status",
-      "发布端口": "Published Ports",
-      "服务镜像": "Service Images",
-      "更新镜像": "Update Images",
-      "候选：": "Candidate:",
-      "查看日志": "View Logs",
-      "更新此服务": "Update Service",
-      "运行参数": "Runtime Specs",
-      "端口": "Ports",
-      "自动更新": "Auto-Update",
-      "默认关闭": "Off by default",
-      "域名": "Domains",
-      "数据卷": "Volumes",
-      "宿主机": "Host",
-      "备份摘要": "Backup Summary",
-      "仓库池": "Repository Pool",
-      "快照": "Snapshots",
-      "最近": "Latest",
-      "管理备份": "Manage Backups",
-      "危险区": "Danger Zone",
-      "删除会先清理关联 HTTP 入口，再停止容器并删除应用工作区，且无法撤销。": "Deleting first removes linked HTTP routes, then stops containers and permanently deletes the app workspace.",
-      "全部服务": "All Services",
-      "每个域名绑定一个已发布端口，规则可以单独打开、复制或删除。": "Each domain binds to a published port and can be opened, copied, or deleted individually.",
-      "刷新入口": "Refresh Routes",
-      "已启用": "Enabled",
-      "添加入口": "Add Route",
-      "把域名绑定到一个已发布端口。保存后会创建宿主 HTTP 规则。": "Bind a domain to a published port. Saving creates a host HTTP route.",
-      "应用备份": "App Backups",
-      "使用全局 S3 备份仓库打包工作区、Compose 与命名卷；运行中的应用无需停机。": "Back up workspace, Compose files, and named volumes to a global S3 repository with zero downtime.",
-      "管理 S3 仓库": "Manage S3 Repositories",
-      "刷新备份": "Refresh Backups",
-      "本次备份范围": "Backup Scope",
-      "工作区与配置": "Workspace & Config",
-      "包含": "Included",
-      "相对挂载": "Relative Mounts",
-      "已跳过宿主机挂载": "Skipped Host Mounts",
-      "立即备份": "Back Up Now",
-      "目标 S3 仓库": "Target S3 Repository",
-      "备份备注（可选）": "Backup Note (Optional)",
-      "备份上传成功后会自动清理节点临时归档，释放磁盘空间。": "Temporary node archives are automatically removed after a successful upload to free disk space.",
-      "本应用快照": "App Snapshots",
-      "复制入口域名": "Copy entry domain",
-      "例如：版本升级前快照": "e.g. Pre-upgrade snapshot",
-      "等待部署日志…": "Waiting for deployment logs..."
-    },
-    patterns: [
-      [/^(\d+) 分钟前$/, "$1m ago"],
-      [/^(\d+) 小时前$/, "$1h ago"],
-      [/^(\d+) 天前$/, "$1d ago"],
-      [/（离线）$/, " (Offline)"],
-      [/^全部节点（(\d+)\/(\d+) 在线）$/, "All Nodes ($1/$2 online)"],
-      [/^全部节点（(\d+) 台）$/, "All Nodes ($1)"],
-      [/^(\d+)\/(\d+) 台节点就绪$/, "$1/$2 nodes ready"],
-      [/^(\d+) 台 Docker 已就绪$/, "$1 Docker ready"],
-      [/^(\d+)\/(\d+) 已就绪$/, "$1/$2 ready"],
-      [/^(\d+)\/(\d+) 在线$/, "$1/$2 online"],
-      [/^(\d+)\/(\d+) 运行中$/, "$1/$2 running"],
-      [/^(\d+)\/(\d+) 服务运行中$/, "$1/$2 services running"],
-      [/^(\d+) 运行中$/, "$1 running"],
-      [/^(\d+) 可更新 · (\d+) 异常\/已停$/, "$1 updatable · $2 unhealthy/stopped"],
-      [/^Docker 引擎 (.+) 已就绪$/, "Docker Engine $1 ready"],
-      [/^已选 (\d+) 项$/, "$1 selected"],
-      [/^共 (\d+) 个应用$/, "$1 apps"],
-      [/^共 (\d+) 项$/, "$1 items"],
-      [/^共 (\d+) 条 · 前往备份中心$/, "$1 total · Open Backup Center"],
-      [/^(\d+) 个 S3 仓库（默认：(.+)）$/, "$1 S3 repo(s) (Default: $2)"],
-      [/^(\d+) 个需要关注$/, "$1 need attention"],
-      [/^(\d+) 个应用$/, "$1 app(s)"],
-      [/^(\d+) 个服务$/, "$1 service(s)"],
-      [/^另有 (\d+) 个服务$/, "+$1 more service(s)"],
-      [/^(\d+) 个$/, "$1"],
-      [/^(\d+) 条$/, "$1 items"],
-      [/^包含 (\d+) 项$/, "Includes $1 item(s)"],
-      [/^(全部|运行中|可更新|有更新|已停止|异常|部分异常)：(\d+) 个应用$/, (_, label, n) => {
-        const map = { "全部": "All", "运行中": "Running", "可更新": "Updatable", "有更新": "Updatable", "已停止": "Stopped", "异常": "Unhealthy", "部分异常": "Degraded" };
-        return `${map[label] || label}: ${n} app(s)`;
-      }],
-      [/^可升级到 (.+)$/, "Upgrade to $1"],
-      [/^已是最新 (.+)$/, "Up to date ($1)"],
-      [/^当前 (.+)$/, "Current $1"],
-      [/^已发布端口 (.+)$/, "Published port $1"],
-      [/^发布端口 (.+)$/, "Published port $1"],
-      [/^选择 (.+)$/, "Select $1"],
-      [/^所属节点：(.+)$/, "Node: $1"],
-      [/^节点：(.+) · 应用：(.+)$/, "Node: $1 · App: $2"],
-      [/^忽略：(.+)$/, "Ignored: $1"],
-      [/^锁定：(.+)$/, "Pinned: $1"],
-      [/^访问目标：(.+)$/, "Target URL: $1"],
-      [/^复制镜像 (.+)$/, "Copy image $1"],
-      [/^重命名 (.+)$/, "Rename $1"],
-      [/^下载 (.+)$/, "Download $1"],
-      [/^删除 (.+)$/, "Delete $1"],
-      [/^(.+)（已删除）$/, "$1 (Deleted)"],
-      [/^(.+)（默认）$/, "$1 (Default)"],
-      [/^(.+)（HTTP）$/, "$1 (HTTP)"],
-      [/^共 (\d+) 个（活跃 (\d+)）· 可回收 (.+)$/, "$1 total ($2 active) · Reclaimable $3"],
-      [/^共 (\d+) 项（活跃 (\d+)）· 可回收 (.+)$/, "$1 total ($2 active) · Reclaimable $3"],
-      [/^共 (\d+) 个（运行 (\d+)）· 仅展示不删除$/, "$1 total ($2 running) · View only"],
-      [/^共 (\d+) 个（使用中 (\d+)）· 仅展示不删除$/, "$1 total ($2 in use) · View only"],
-      [/^(.+) 实时状态暂不可用（显示上次已知状态）。(.*)$/, (_, appName, rest) => `${appName} live status unavailable (showing last known state).${rest ? " " + rest : ""}`],
-      [/^(\d+) 个应用的实时状态暂不可用（显示上次已知状态），可重试探测。$/, "Live status unavailable for $1 app(s) (showing last known state). Retry probing to refresh."],
-      [/^异常退出\((\d+)\)$/, "Exited ($1)"],
-      [/^克隆应用 · (.+)$/, "Clone App · $1"],
-      [/^目标节点：(.+)$/, "Target Node: $1"],
-      [/^克隆自 (.+) · 目标节点：(.+)$/, "Cloned from $1 · Target: $2"],
-      [/^Compose 变量引用（(\d+)）$/, "Compose Variables ($1)"],
-      [/^已定义 (\d+)$/, "Defined $1"],
-      [/^默认值 (\d+)$/, "Defaulted $1"],
-      [/^缺失必填 (\d+)$/, "Missing Required $1"],
-      [/^未定义 (\d+)$/, "Undefined $1"],
-      [/^目录已读取 · (\d+) 项$/, "Directory loaded · $1 items"],
-      [/^更新于 (.+)$/, "Updated $1"],
-      [/^正在读取 (.+) 的详情…$/, "Loading details for $1..."],
-      [/^正在读取文件 (.+)…$/, "Reading file $1..."],
-      [/^正在读取目录 (.+)…$/, "Loading directory $1..."],
-      [/^节点 (.+?) · 应用 (.+?) · 服务 (.+?) · 最近 (\d+) 行 · 每 (\d+) 秒读取快照$/, "Node $1 · App $2 · Service $3 · Last $4 lines · Refresh every $5s"],
-      [/^自动刷新 · 最近读取 (.+)$/, "Auto-refresh · Last fetched $1"],
-      [/^服务 (.+?) · (.+?)（点击直达工作区路径）$/, "Service $1 · $2 (click to open in workspace)"],
-      [/^服务 (.+?) · Docker 命名卷 (.+?)：不支持单文件浏览，会随应用整卷备份$/, "Service $1 · Docker named volume $2: single-file browse unsupported, backed up with app"],
-      [/^服务 (.+?) · 宿主机挂载 (.+?)：位于工作区边界外，不在工作区浏览与备份范围内$/, "Service $1 · Host mount $2: outside workspace boundary, excluded from browsing & backups"],
-      [/^服务 ([^·]+) · /, "Service $1 · "],
-      [/^(https?:\/\/\S+) 或 (https?:\/\/\S+)$/, "$1 or $2"]
-    ]
-  });
+  window.NREUI.i18n.registerPhrases(window.DockerAppI18n || { exact: {}, patterns: [] });
 }
 
 const statusNode = document.querySelector("#app-status");
@@ -637,6 +113,11 @@ const logsService = document.querySelector("#logs-service");
 const logsRefresh = document.querySelector("#logs-refresh");
 const logsPause = document.querySelector("#logs-pause");
 const logsFollow = document.querySelector("#logs-follow");
+const logsTailSelect = document.querySelector("#logs-tail");
+const logsSinceSelect = document.querySelector("#logs-since");
+const logsTimestampsBtn = document.querySelector("#logs-timestamps");
+const logsColorBtn = document.querySelector("#logs-color");
+const logsLegacyBanner = document.querySelector("#logs-legacy-banner");
 const logsCopy = document.querySelector("#logs-copy");
 const logsCopyFull = document.querySelector("#logs-copy-full");
 const logsDownload = document.querySelector("#logs-download");
@@ -903,6 +384,14 @@ let logsPaused = false;
 let logsFollowing = true;
 let logsScrollingByReader = false;
 let logsTimer = null;
+let logsTail = 200;
+let logsSince = "";
+let logsTimestamps = false;
+let logsColor = false;
+let logsInFlight = false;
+let logsFailures = 0;
+let logsAbortController = null;
+let trackAsyncTask = () => {};
 let logsLoaded = false;
 let logsSnapshotKey = "";
 let logsSeq = 0;
@@ -2456,6 +1945,10 @@ const highlighterFor = (lang) => {
 };
 
 const paintCodeEditor = (textarea) => {
+  if (window.DockerAppEditor) {
+    window.DockerAppEditor.paintCodeEditor(textarea);
+    return;
+  }
   const wrap = textarea && textarea.closest(".code-editor");
   const layer = wrap ? wrap.querySelector(".code-editor__highlight") : null;
   if (!textarea || !layer) return;
@@ -2465,9 +1958,21 @@ const paintCodeEditor = (textarea) => {
   layer.scrollLeft = textarea.scrollLeft;
 };
 
+const setEditorErrorLine = (textarea, lineNumber) => {
+  if (window.DockerAppEditor) window.DockerAppEditor.setEditorErrorLine(textarea, lineNumber);
+};
+
+const openEditorFindBar = (textarea) => {
+  if (window.DockerAppEditor) window.DockerAppEditor.openFindBar(textarea);
+};
+
 const CODE_INDENT = "  ";
 
 const indentCodeEditor = (textarea, unindent) => {
+  if (window.DockerAppEditor) {
+    window.DockerAppEditor.indentCodeEditor(textarea, unindent);
+    return;
+  }
   const value = textarea.value;
   const start = textarea.selectionStart;
   const end = textarea.selectionEnd;
@@ -2501,6 +2006,10 @@ const indentCodeEditor = (textarea, unindent) => {
 };
 
 const mountCodeEditor = (textarea) => {
+  if (window.DockerAppEditor) {
+    window.DockerAppEditor.mountCodeEditor(textarea);
+    return;
+  }
   if (!textarea) return;
   const wrap = textarea.closest(".code-editor");
   if (!wrap) return;
@@ -2526,6 +2035,8 @@ mountCodeEditor(composeInput);
 mountCodeEditor(envInput);
 mountCodeEditor(detailComposeInput);
 mountCodeEditor(detailEnvInput);
+document.querySelector("#create-find-btn")?.addEventListener("click", () => openEditorFindBar(composeInput));
+document.querySelector("#compose-find-btn")?.addEventListener("click", () => openEditorFindBar(detailComposeInput));
 if (createForm) {
   createForm.addEventListener("reset", () => {
     requestAnimationFrame(() => {
@@ -2603,6 +2114,7 @@ const clearPreflight = (scope) => {
     state.seq += 1;
     if (state.controller) { state.controller.abort(); state.controller = null; }
   }
+  setEditorErrorLine(scope === "create" ? composeInput : detailComposeInput, 0);
   const node = preflightNodeFor(scope);
   if (node) {
     node.replaceChildren();
@@ -2611,6 +2123,8 @@ const clearPreflight = (scope) => {
 };
 
 const renderPreflight = (scope, { yamlError = null, portConflicts = null } = {}) => {
+  const targetField = scope === "create" ? composeInput : detailComposeInput;
+  setEditorErrorLine(targetField, yamlError && yamlError.line > 0 ? yamlError.line : 0);
   const node = preflightNodeFor(scope);
   if (!node) return;
   node.replaceChildren();
@@ -3063,15 +2577,21 @@ const markCreateTemplate = (name) => {
 };
 
 const renderCreateTemplates = (category = activeTemplateCategory) => {
-  activeTemplateCategory = TEMPLATE_CATEGORY_ORDER[category] ? category : "all";
+  activeTemplateCategory = (category === "custom" || TEMPLATE_CATEGORY_ORDER[category]) ? category : "all";
   if (createTemplateCategories) {
     createTemplateCategories.querySelectorAll("[data-template-category]").forEach((button) => {
       button.setAttribute("aria-pressed", String(button.dataset.templateCategory === activeTemplateCategory));
     });
   }
   if (!createTemplateList) return;
-  const ids = TEMPLATE_CATEGORY_ORDER[activeTemplateCategory] || TEMPLATE_CATEGORY_ORDER.all;
   createTemplateList.replaceChildren();
+  if (activeTemplateCategory === "custom") {
+    if (typeof renderCustomTemplatesInto === "function") {
+      renderCustomTemplatesInto(createTemplateList);
+    }
+    return;
+  }
+  const ids = TEMPLATE_CATEGORY_ORDER[activeTemplateCategory] || TEMPLATE_CATEGORY_ORDER.all;
   ids.forEach((id) => {
     const template = COMPOSE_TEMPLATES[id];
     if (!template) return;
@@ -3430,6 +2950,8 @@ const closeCreate = () => {
 const syncListPanel = () => {
   const hasApps = listNode && listNode.children.length > 0;
   const inDetail = view === "detail";
+  const inApps = primarySection === "apps";
+  if (!inApps && workspaceNode) workspaceNode.hidden = true;
   if (emptyNode) emptyNode.hidden = inDetail || !selectedAgentID || (!isFleetMode() && !engineReady) || hasApps;
   // The home page is the card list. The idle board only covers an empty node,
   // and opening an application replaces the cards instead of sitting beside them.
@@ -3440,9 +2962,10 @@ const syncListPanel = () => {
   if (workspaceHead) workspaceHead.hidden = false;
   if (inventoryChipsNode) inventoryChipsNode.hidden = !hasApps;
   const canOperate = isFleetMode() ? readyAgents().length > 0 : Boolean(selectedAgentID && engineReady && agentOnline);
-  if (deployToggle) deployToggle.hidden = !canOperate;
+  if (deployToggle) deployToggle.hidden = !inApps || !canOperate;
   if (diskCleanup) diskCleanup.hidden = !canOperate;
   syncBatchUI();
+  if (typeof syncAppsViewMode === "function") syncAppsViewMode(hasApps && document.querySelector("#app-no-results")?.hidden !== false);
 };
 
 const parsePublishedPorts = (compose) => {
@@ -3759,21 +3282,57 @@ const makeAbortError = () => {
   return error;
 };
 
+const sleepWithAbort = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal?.aborted) { reject(makeAbortError()); return; }
+  const timer = setTimeout(() => {
+    if (signal) signal.removeEventListener("abort", onAbort);
+    resolve();
+  }, ms);
+  const onAbort = () => {
+    clearTimeout(timer);
+    reject(makeAbortError());
+  };
+  if (signal) signal.addEventListener("abort", onAbort, { once: true });
+});
+
+const isTransientTransferError = (err) => {
+  if (!err || err.name === "AbortError" || err.cancelled) return false;
+  const status = Number(err.status || 0);
+  return status === 0 || status === 408 || status === 429 || status >= 500;
+};
+
 const downloadWorkspaceFile = async (app, path, filename, onProgress, options = {}) => {
   const relative = relativeWorkspacePath(path);
   if (!relative || relative === ".") throw new Error(workspacePathError);
   const { signal } = options;
   if (signal?.aborted) throw makeAbortError();
-  const response = await fetch(`api/apps/${encodeURIComponent(app.id)}/files/download`, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: {
-      ...panelAuthHeaders(),
-      "X-NRE-Operation-Key": newOperationKey(),
-    },
-    body: JSON.stringify({ path: relative }),
-    ...(signal ? { signal } : {}),
-  });
+  let response = null;
+  let lastErr = null;
+  for (let attempt = 0; attempt <= 2; attempt += 1) {
+    try {
+      response = await fetch(`api/apps/${encodeURIComponent(app.id)}/files/download`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          ...panelAuthHeaders(),
+          "X-NRE-Operation-Key": newOperationKey(),
+        },
+        body: JSON.stringify({ path: relative }),
+        ...(signal ? { signal } : {}),
+      });
+      if (response.ok || (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429)) {
+        break;
+      }
+      lastErr = Object.assign(new Error("下载文件失败"), { status: response.status });
+      if (attempt < 2) await sleepWithAbort(600 * (attempt + 1), signal);
+    } catch (err) {
+      if (err?.name === "AbortError") throw err;
+      lastErr = err;
+      if (attempt < 2) await sleepWithAbort(600 * (attempt + 1), signal);
+      else throw err;
+    }
+  }
+  if (!response) throw lastErr || new Error("下载文件失败");
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
     throw new Error(payload.error || payload.message || "下载文件失败");
@@ -4640,13 +4199,21 @@ const mountAppFiles = () => {
         if (item.cancelled) throw Object.assign(new Error("已取消"), { cancelled: true });
         const end = Math.min(offset + chunkSize, bytes.length);
         const chunkData = bytesToBase64(bytes.subarray(offset, end));
-        await postAppFiles(targetApp, {
-          action: "upload-chunk",
-          path: targetPath,
-          upload_id: uploadID,
-          offset,
-          data: chunkData,
-        }, { signal: controller.signal });
+        for (let attempt = 0; attempt <= 2; attempt += 1) {
+          try {
+            await postAppFiles(targetApp, {
+              action: "upload-chunk",
+              path: targetPath,
+              upload_id: uploadID,
+              offset,
+              data: chunkData,
+            }, { signal: controller.signal });
+            break;
+          } catch (chunkErr) {
+            if (item.cancelled || !isTransientTransferError(chunkErr) || attempt >= 2) throw chunkErr;
+            await sleepWithAbort(600 * (attempt + 1), controller.signal);
+          }
+        }
         const pct = bytes.length > 0 ? Math.round((end / bytes.length) * 95) : 95;
         item.percent = pct;
         item.label = `${formatFileSize(end)} / ${formatFileSize(bytes.length)} · ${pct}%`;
@@ -5163,6 +4730,27 @@ const askServiceUpdate = async (app, options = {}) => {
   }
   if (updateDialog.open) return Promise.resolve(null);
   if (dialogClosures.has(updateDialog)) await dialogClosures.get(updateDialog);
+  const appBackupRepos = Array.isArray(app?.backup?.repositories) ? app.backup.repositories : [];
+  const cachedBackupRepos = Array.isArray(backupCenterState.repositories) ? backupCenterState.repositories : [];
+  if (!options.policyOnly && !appBackupRepos.length && !cachedBackupRepos.length) {
+    try {
+      const repoPayload = await panelJSON("api/backup/repositories");
+      if (repoPayload?.backup_center) {
+        backupCenterState = repoPayload.backup_center;
+      } else if (Array.isArray(repoPayload?.repositories)) {
+        backupCenterState = {
+          ...backupCenterState,
+          repositories: repoPayload.repositories,
+          ...(repoPayload.default_repository_id !== undefined
+            ? { default_repository_id: repoPayload.default_repository_id }
+            : {}),
+        };
+      }
+    } catch {
+      // Best-effort hydration: keep update dialog usable when backup repositories fail to load.
+    }
+    if (updateDialog.open) return null;
+  }
   updateDialog.dataset.mode = options.policyOnly ? "policy" : "update";
   document.querySelector("#update-title").textContent = options.policyOnly ? "版本策略" : "更新服务镜像";
   updateConfirm.textContent = options.policyOnly ? "保存策略" : "更新所选服务";
@@ -5183,6 +4771,30 @@ const askServiceUpdate = async (app, options = {}) => {
       empty.className = "files-dialog-copy";
       empty.textContent = "没有可更新的服务镜像。";
       updateServices.append(empty);
+    }
+  }
+  const updateBackupBox = document.querySelector("#update-backup-box");
+  const updateBackupBefore = document.querySelector("#update-backup-before");
+  const updateBackupRepo = document.querySelector("#update-backup-repo");
+  const availRepos = appBackupRepos.length
+    ? appBackupRepos
+    : (Array.isArray(backupCenterState.repositories) ? backupCenterState.repositories : []);
+  const defaultRepoID = app?.backup?.default_repository_id || backupCenterState.default_repository_id || "";
+  if (updateBackupBox) {
+    updateBackupBox.hidden = Boolean(options.policyOnly) || availRepos.length === 0;
+    if (updateBackupBefore) updateBackupBefore.checked = false;
+    if (updateBackupRepo) {
+      updateBackupRepo.replaceChildren();
+      availRepos.forEach((r) => {
+        const opt = document.createElement("option");
+        opt.value = r.id;
+        opt.textContent = `${r.name || r.id} (${r.bucket})`;
+        updateBackupRepo.append(opt);
+      });
+      if (defaultRepoID && availRepos.some((r) => r.id === defaultRepoID)) {
+        updateBackupRepo.value = defaultRepoID;
+      }
+      updateBackupRepo.hidden = true;
     }
   }
   return new Promise((resolve) => {
@@ -5436,6 +5048,12 @@ const collectUpdatePayload = () => {
   if (services.length) payload.services = services;
   if (ignore.length) payload.ignore = ignore;
   if (Object.keys(locks).length) payload.locks = locks;
+  const backupBefore = document.querySelector("#update-backup-before");
+  const backupRepo = document.querySelector("#update-backup-repo");
+  if (backupBefore && backupBefore.checked && services.length) {
+    payload.backup_before_update = true;
+    if (backupRepo && backupRepo.value) payload.backup_repository_id = backupRepo.value;
+  }
   return payload;
 };
 
@@ -5550,7 +5168,9 @@ const renderApp = (app) => {
   const nodeOperable = isAppNodeReady(app);
   if (isFleetMode() && !nodeOperable) card.dataset.nodeOffline = "true";
   const ruleDomains = (Array.isArray(app.rules) ? app.rules : []).flatMap((rule) => [rule && rule.domain, rule && rule.host, publicURLFromRule(rule)]).filter(Boolean);
-  card.dataset.search = [app.name, app.id, nodeName, app.agent_id, ...serviceImages(app).flatMap((service) => [service.name, service.image]), ...ruleDomains, app.version].filter(Boolean).join(" ").toLocaleLowerCase();
+  const metaParts = app.meta ? [app.meta.display_name, app.meta.group, app.meta.note, ...(Array.isArray(app.meta.tags) ? app.meta.tags : [])] : [];
+  card.dataset.search = [app.name, app.id, nodeName, app.agent_id, ...metaParts, ...serviceImages(app).flatMap((service) => [service.name, service.image]), ...ruleDomains, app.version].filter(Boolean).join(" ").toLocaleLowerCase();
+  card.dataset.group = String(app.meta?.group || "");
   card.dataset.updateAvailable = String(appHasUpdate(app));
   card.dataset.bucket = appBucket(app);
   card.dataset.fleetRank = fleetRank(app) < 3 ? "attention" : "running";
@@ -5569,8 +5189,42 @@ const renderApp = (app) => {
       toggleBatchApp(app.id, batchCheckbox.checked);
     });
   }
+  const metaStrip = card.querySelector("[data-app-meta]");
+  if (metaStrip) {
+    metaStrip.replaceChildren();
+    const meta = app.meta || null;
+    if (meta?.pinned) {
+      const pb = document.createElement("span");
+      pb.className = "ui-badge ui-badge--primary";
+      pb.textContent = "已置顶";
+      metaStrip.append(pb);
+    }
+    if (meta?.group) {
+      const gb = document.createElement("span");
+      gb.className = "ui-badge";
+      gb.textContent = `分组：${meta.group}`;
+      metaStrip.append(gb);
+    }
+    (Array.isArray(meta?.tags) ? meta.tags : []).slice(0, 4).forEach((tag) => {
+      const tb = document.createElement("span");
+      tb.className = "ui-badge";
+      tb.textContent = `#${tag}`;
+      metaStrip.append(tb);
+    });
+    metaStrip.hidden = metaStrip.childElementCount === 0;
+  }
+  const noteNode = card.querySelector("[data-app-note]");
+  if (noteNode) {
+    const noteText = String(app.meta?.note || "").trim();
+    noteNode.textContent = noteText;
+    noteNode.hidden = !noteText;
+  }
+  const statsNode = card.querySelector("[data-app-stats]");
+  if (statsNode && typeof renderAppMicroStats === "function") {
+    renderAppMicroStats(statsNode, app);
+  }
   const nameNode = card.querySelector("[data-app-name]");
-  if (nameNode) nameNode.textContent = app.name || app.id;
+  if (nameNode) nameNode.textContent = app.meta?.display_name || app.name || app.id;
   const markNode = card.querySelector("[data-app-mark]");
   if (markNode) {
     const mark = appMark(app.name || app.id);
@@ -5950,6 +5604,11 @@ const renderOverview = (app) => {
   addFact("HTTP 入口", app.rules_error ? "读取失败" : String(rules.length));
   overviewPanel.append(facts);
 
+  // Workbench metadata strip (display_name, group, tags, note, pinned)
+  if (typeof renderOverviewMetaCard === "function") {
+    overviewPanel.append(renderOverviewMetaCard(app));
+  }
+
   const sheet = document.createElement("div");
   sheet.className = "overview-sheet";
   const mainColumn = document.createElement("div");
@@ -6132,6 +5791,13 @@ const renderOverview = (app) => {
         runtimeRow.append(statusText);
       }
       if (runtimeRow.childNodes.length) item.append(runtimeRow);
+      if (typeof renderServiceStatsRow === "function") {
+        const statsBar = renderServiceStatsRow(app, service.name);
+        if (statsBar) item.append(statsBar);
+      }
+      if (typeof renderServiceLifecycleBar === "function") {
+        item.append(renderServiceLifecycleBar(app, service, nodeOperable));
+      }
       const tools = document.createElement("div");
       tools.className = "overview-service-tools";
       const latest = String(service.latest || "").trim();
@@ -6875,6 +6541,28 @@ if (restoreForm) {
         target_agent_id: targetAgentID,
         confirm: confirmToken,
       });
+      if (payload.task) {
+        restoreSubmitting = false;
+        closeRestoreDialog();
+        trackAsyncTask(payload.task, {
+          onComplete: async (done) => {
+            if (done.status === "succeeded") {
+              if (primarySection === "automation" || view === "backup-center") {
+                await loadBackupCenter();
+                loadAutomationSchedules();
+                void renderWorkspace().catch(() => {});
+              } else {
+                await renderWorkspace().catch(() => {});
+              }
+              showStatus(`${targetLabel}：已恢复备份并启动应用。`, false);
+            } else {
+              showStatus(`${targetLabel}：${done.error || "恢复失败"}`, true);
+            }
+          },
+        });
+        showStatus("任务已提交至后台执行，可继续操作控制台。", false);
+        return;
+      }
       if (payload.backup_center) backupCenterState = payload.backup_center;
       restoreSubmitting = false;
       closeRestoreDialog();
@@ -6951,33 +6639,54 @@ const runBackupDelete = async (record) => {
 };
 
 const runBackup = async (app, form) => {
-  if (busy || !app) return;
+  if (!app) return;
   if (!isAppNodeReady(app)) {
     showStatus("目标节点离线或未就绪，写操作已禁用。", true);
     return;
   }
   const repoSelect = form ? form.querySelector("#backup-repo-select") : null;
   const noteInput = form ? form.querySelector("#backup-note-input") : null;
+  const stopToggle = form ? form.querySelector("#backup-stop-consistency") : null;
+  const submitBtn = form ? form.querySelector("#backup-run") : null;
   const repositoryID = repoSelect ? String(repoSelect.value || "").trim() : "";
   const note = noteInput ? String(noteInput.value || "").trim() : "";
+  const stopForConsistency = Boolean(stopToggle && stopToggle.checked);
   if (!repositoryID) {
     showStatus("请先选择一个 S3 备份仓库。", true);
     return;
   }
   const target = `节点 ${agentDisplayName(effectiveAgentFor(app)) || app.agent_id || ""} · 应用 ${app.id}`;
-  const trigger = document.activeElement;
-  setBusy(true);
-  busyFocusTarget = trigger;
+  if (submitBtn) submitBtn.disabled = true;
   try {
-    showStatus("正在打包并上传备份到 S3…", false, "running");
+    showStatus("正在提交备份任务到后台…", false, "running");
     const payload = await sendPluginJSON("api/backup/run", {
       app_id: app.id,
       repository_id: repositoryID,
       note,
+      ...(stopForConsistency ? { stop_for_consistency: true } : {}),
     });
+    if (noteInput) noteInput.value = "";
+    if (payload.task) {
+      trackAsyncTask(payload.task, {
+        onComplete: async (done) => {
+          if (done.status === "succeeded") {
+            if (primarySection === "automation" || view === "backup-center") {
+              await loadBackupCenter();
+              void renderWorkspace().catch(() => {});
+            } else {
+              await renderWorkspace().catch(() => {});
+            }
+            showStatus(`${target}：备份已完成。`, false);
+          } else {
+            showStatus(`${target}：${done.error || "备份失败"}`, true);
+          }
+        },
+      });
+      showStatus("任务已提交至后台执行，可继续操作控制台。", false);
+      return;
+    }
     if (payload.backup_center) backupCenterState = payload.backup_center;
     const record = payload.backup_record;
-    if (noteInput) noteInput.value = "";
     const message = `${target}：已创建备份${record ? `（${formatBackupSize(record.size_bytes)}）` : ""}。`;
     try {
       if (await renderWorkspace() === false) throw new Error("备份列表未能刷新");
@@ -6988,7 +6697,7 @@ const runBackup = async (app, form) => {
   } catch (error) {
     showStatus(`${target}：${error.message}`, true);
   } finally {
-    setBusy(false);
+    if (submitBtn) submitBtn.disabled = false;
   }
 };
 
@@ -7329,9 +7038,26 @@ const renderBackup = (app) => {
       noteInput.disabled = true;
       submit.title = "目标节点离线或未就绪，写操作已禁用";
     }
+    const stopWrap = document.createElement("label");
+    stopWrap.className = "ui-switch";
+    const stopInput = document.createElement("input");
+    stopInput.type = "checkbox";
+    stopInput.className = "ui-switch__input";
+    stopInput.id = "backup-stop-consistency";
+    stopInput.name = "stop_for_consistency";
+    stopInput.role = "switch";
+    const stopTrack = document.createElement("span");
+    stopTrack.className = "ui-switch__track";
+    stopTrack.setAttribute("aria-hidden", "true");
+    const stopLabel = document.createElement("span");
+    stopLabel.className = "ui-switch__label";
+    stopLabel.textContent = "备份前停服以保证数据一致性（归档完成后自动拉起）";
+    stopWrap.append(stopInput, stopTrack, stopLabel);
+    if (!backupWritable) stopInput.disabled = true;
+
     footer.append(hint, submit);
 
-    runForm.append(repoField, noteField, footer);
+    runForm.append(repoField, noteField, stopWrap, footer);
     runForm.addEventListener("submit", (event) => {
       event.preventDefault();
       if (!busy && isAppNodeReady(app)) runBackup(app, runForm);
@@ -8040,7 +7766,8 @@ const renderBackupCenterRepos = () => {
 };
 
 const setBackupCenterTab = (tab) => {
-  backupCenterTab = tab === "repos" ? "repos" : "snapshots";
+  const valid = new Set(["snapshots", "repos", "schedules", "autoupdate"]);
+  backupCenterTab = valid.has(tab) ? tab : "snapshots";
   if (backupCenterTabs) {
     backupCenterTabs.querySelectorAll("[data-backup-tab]").forEach((button) => {
       const selected = button.dataset.backupTab === backupCenterTab;
@@ -8048,11 +7775,18 @@ const setBackupCenterTab = (tab) => {
       button.tabIndex = selected ? 0 : -1;
     });
   }
+  const schedulesPanel = document.querySelector("#backup-center-schedules");
+  const autoupdatePanel = document.querySelector("#backup-center-autoupdate");
   if (backupSnapshotsPanel) backupSnapshotsPanel.hidden = backupCenterTab !== "snapshots";
   if (backupReposPanel) backupReposPanel.hidden = backupCenterTab !== "repos";
+  if (schedulesPanel) schedulesPanel.hidden = backupCenterTab !== "schedules";
+  if (autoupdatePanel) autoupdatePanel.hidden = backupCenterTab !== "autoupdate";
   if (backupRepoAdd) {
     const primary = backupCenterTab === "repos" || (backupCenterState.repositories || []).length === 0;
     backupRepoAdd.className = primary ? "ui-btn ui-btn--sm" : "ui-btn ui-btn--secondary ui-btn--sm";
+  }
+  if ((backupCenterTab === "schedules" || backupCenterTab === "autoupdate") && typeof loadAutomationSchedules === "function") {
+    loadAutomationSchedules();
   }
   if (view === "backup-center") syncLocation();
 };
@@ -8097,6 +7831,8 @@ const loadBackupCenter = async () => {
 const openBackupCenter = async (tab = "snapshots") => {
   if (busy) return;
   if (view !== "backup-center" && !(await confirmLeaveEditor())) return;
+  if (primarySection === "resources" && typeof resourcesView?.deactivate === "function") resourcesView.deactivate();
+  if (primarySection === "activity" && typeof activityView?.deactivate === "function") activityView.deactivate();
   const fromDetail = view === "detail" && selectedAppID
     ? { appID: selectedAppID, section: detailSection || "overview" }
     : null;
@@ -8106,7 +7842,12 @@ const openBackupCenter = async (tab = "snapshots") => {
   closeCreate();
   filesWorkspace.unbind();
   view = "backup-center";
-  backupCenterTab = tab === "repos" ? "repos" : "snapshots";
+  primarySection = "automation";
+  syncPrimaryNavUI();
+  const validBackupTabs = new Set(["snapshots", "repos", "schedules", "autoupdate"]);
+  backupCenterTab = validBackupTabs.has(tab) ? tab : "snapshots";
+  if (sectionResourcesEl) sectionResourcesEl.hidden = true;
+  if (sectionActivityEl) sectionActivityEl.hidden = true;
   if (backupCenterToggle) backupCenterToggle.setAttribute("aria-pressed", "true");
   if (backupCenterBack) {
     const label = backupCenterBack.querySelector("span");
@@ -8133,6 +7874,8 @@ const leaveBackupCenter = async () => {
   const returnTo = backupCenterReturn;
   backupCenterReturn = null;
   view = "list";
+  primarySection = "apps";
+  syncPrimaryNavUI();
   if (backupCenterToggle) backupCenterToggle.setAttribute("aria-pressed", "false");
   if (backupCenterView) backupCenterView.hidden = true;
   if (returnTo && selectedAgentID) {
@@ -8150,7 +7893,7 @@ if (backupCenterToggle) {
   backupCenterToggle.addEventListener("click", () => {
     if (busy) return;
     if (view === "backup-center") leaveBackupCenter();
-    else openBackupCenter("snapshots");
+    else setPrimarySection("automation", { tab: "snapshots" });
   });
 }
 if (backupCenterBack) {
@@ -8254,9 +7997,14 @@ const openServiceLogs = async (serviceName) => {
 const stopLogPolling = () => {
   logsSeq += 1;
   if (logsTimer) {
-    clearInterval(logsTimer);
+    clearTimeout(logsTimer);
     logsTimer = null;
   }
+  if (logsAbortController) {
+    logsAbortController.abort();
+    logsAbortController = null;
+  }
+  logsInFlight = false;
 };
 
 const setLogsState = (text, isError) => {
@@ -8709,8 +8457,20 @@ const resetLogsTerminal = () => {
   setLogsState("", false);
 };
 const logsContextCurrent = () => detailApp && view === "detail" && detailSection === "logs";
+const scheduleNextLogPoll = () => {
+  if (logsTimer) { clearTimeout(logsTimer); logsTimer = null; }
+  if (!logsContextCurrent() || logsPaused || document.visibilityState === "hidden") return;
+  if (!(logsService && logsService.value)) return;
+  const delay = logsFailures > 0
+    ? Math.min(30000, LOG_REFRESH_MS * Math.pow(2, Math.min(logsFailures, 3)))
+    : LOG_REFRESH_MS;
+  logsTimer = setTimeout(() => {
+    logsTimer = null;
+    fetchLogs();
+  }, delay);
+};
 const fetchLogs = async () => {
-  if (!logsContextCurrent() || document.visibilityState === "hidden") return;
+  if (!logsContextCurrent() || document.visibilityState === "hidden" || logsInFlight) return;
   const service = logsService ? logsService.value : "";
   if (!service) {
     resetLogsTerminal();
@@ -8719,19 +8479,31 @@ const fetchLogs = async () => {
     return;
   }
   const appID = detailApp.id;
-  const key = `${selectedAgentID}/${appID}/${service}`;
+  const key = `${selectedAgentID}/${appID}/${service}/${logsTail}/${logsSince}/${logsTimestamps}/${logsColor}`;
   if (logsSnapshotKey !== key) { resetLogsTerminal(); logsSnapshotKey = key; }
   const serviceLabel = service === ALL_SERVICES_LOG_TARGET ? "全部服务" : service;
-  logsContext.textContent = `节点 ${agentDisplayName(effectiveAgentFor(detailApp)) || detailApp.agent_id || ""} · 应用 ${appID} · 服务 ${serviceLabel} · 最近 200 行 · 每 4 秒读取快照`;
+  logsContext.textContent = `节点 ${agentDisplayName(effectiveAgentFor(detailApp)) || detailApp.agent_id || ""} · 应用 ${appID} · 服务 ${serviceLabel} · 最近 ${logsTail} 行 · 每 4 秒读取快照`;
   const seq = ++logsSeq;
   const context = contextSnapshot();
   const current = () => seq === logsSeq && contextCurrent(context) && logsContextCurrent() && detailApp.id === appID && logsService.value === service;
+  logsInFlight = true;
+  if (logsAbortController) logsAbortController.abort();
+  logsAbortController = new AbortController();
   setLogsState(logsLoaded ? "正在刷新，显示上次快照" : "正在读取日志快照…", false);
   try {
-    const payload = await sendPluginJSON(`api/apps/${encodeURIComponent(appID)}/logs`, { service });
+    const reqBody = {
+      service,
+      tail: logsTail,
+      ...(logsSince ? { since: logsSince } : {}),
+      ...(logsTimestamps ? { timestamps: true } : {}),
+      ...(logsColor ? { color: true } : {}),
+    };
+    const payload = await sendPluginJSON(`api/apps/${encodeURIComponent(appID)}/logs`, reqBody, { signal: logsAbortController.signal });
     if (!current()) return;
+    logsFailures = 0;
     logsRawText = payload.logs || "";
     logsTruncated = Boolean(payload.logs_truncated);
+    if (logsLegacyBanner) logsLegacyBanner.hidden = !payload.logs_legacy_fallback;
     logsView.textContent = payload.logs || "";
     logsView.dataset.error = "false";
     logsLoaded = true;
@@ -8740,19 +8512,43 @@ const fetchLogs = async () => {
     if (logsFollowing) scrollLogsToEnd();
     setLogsState(`${logsPaused ? "已暂停自动刷新" : "自动刷新"} · 最近读取 ${new Date().toLocaleTimeString()}`, false);
   } catch (error) {
-    if (!current()) return;
+    if (isAbortError(error) || !current()) return;
+    logsFailures += 1;
     logsView.dataset.error = "true";
     setLogsState(logsLoaded ? "自动刷新失败，已保留上次快照" : "日志读取失败，请重试", true);
     if (!logsLoaded) showStatus(error.message, true);
+  } finally {
+    if (seq === logsSeq) {
+      logsInFlight = false;
+      logsAbortController = null;
+      scheduleNextLogPoll();
+    }
   }
 };
 const startLogPolling = () => {
   stopLogPolling();
   if (view !== "detail" || detailSection !== "logs" || logsPaused || document.visibilityState === "hidden") return;
+  logsFailures = 0;
   fetchLogs();
-  if (!(logsService && logsService.value)) return;
-  logsTimer = setInterval(fetchLogs, LOG_REFRESH_MS);
 };
+logsTailSelect?.addEventListener("change", () => {
+  logsTail = Math.max(10, Number(logsTailSelect.value) || 200);
+  if (logsContextCurrent()) startLogPolling();
+});
+logsSinceSelect?.addEventListener("change", () => {
+  logsSince = String(logsSinceSelect.value || "");
+  if (logsContextCurrent()) startLogPolling();
+});
+logsTimestampsBtn?.addEventListener("click", () => {
+  logsTimestamps = !logsTimestamps;
+  logsTimestampsBtn.setAttribute("aria-pressed", String(logsTimestamps));
+  if (logsContextCurrent()) startLogPolling();
+});
+logsColorBtn?.addEventListener("click", () => {
+  logsColor = !logsColor;
+  logsColorBtn.setAttribute("aria-pressed", String(logsColor));
+  if (logsContextCurrent()) startLogPolling();
+});
 
 // R4: one visual primary in the detail header; stopping stays a soft danger
 // action and the remaining lifecycle actions read as secondaries. The kit's
@@ -8954,6 +8750,7 @@ const syncLocation = () => {
 };
 
 const leaveDetail = async ({ force } = {}) => {
+  if (view === "backup-center" || primarySection === "automation") return false;
   const navigation = navigationSnapshot();
   const leavingAppID = selectedAppID;
   if (!force && !(await confirmLeaveEditor())) return false;
@@ -9091,7 +8888,7 @@ const showUnreadyGuide = (engine) => {
   if (deployToggle) deployToggle.hidden = true;
   if (diskCleanup) diskCleanup.hidden = true;
   if (workspaceNode) workspaceNode.hidden = true;
-  leaveDetail({ force: true });
+  if (view === "detail") leaveDetail({ force: true });
   renderGuide(viewState);
   renderEngineBadge(viewState);
   showContext(executionFaceUnavailable(viewState) ? "execution-unavailable" : "unready");
@@ -9100,6 +8897,11 @@ const showUnreadyGuide = (engine) => {
 const executionFaceUnavailable = (engine) => agentOnline && engine?.state === "report-offline";
 
 const showContext = (which) => {
+  if (primarySection !== "apps") {
+    if (contextNode) contextNode.hidden = true;
+    if (engineGuide) engineGuide.hidden = true;
+    return;
+  }
   document.querySelector("#app-detection-failed").hidden = which !== "detection-failed";
   document.querySelector("#app-node-denied").hidden = which !== "denied";
   if (nodeEmpty) nodeEmpty.hidden = which !== "empty";
@@ -9133,7 +8935,7 @@ const scheduleImageRefresh = (apps) => {
   imageRefreshTimer = setTimeout(async () => {
     imageRefreshTimer = null;
     if (!contextCurrent(snapshot) || document.visibilityState === "hidden") return;
-    if (busy || !createPanel.hidden || view === "backup-center" || (view === "detail" && detailSection !== "overview")) { scheduleImageRefresh(apps); return; }
+    if (busy || !createPanel.hidden || primarySection !== "apps" || view === "backup-center" || (view === "detail" && detailSection !== "overview")) { scheduleImageRefresh(apps); return; }
     imageRefreshAttempts += 1;
     const navigation = navigationSnapshot();
     if (imageRefreshAbortController) imageRefreshAbortController.abort();
@@ -9162,8 +8964,10 @@ const scheduleImageRefresh = (apps) => {
 const applyInventoryFilter = () => {
   const query = (document.querySelector("#app-search")?.value || "").trim().toLocaleLowerCase();
   const filter = document.querySelector("#app-filter")?.value || "all";
+  const groupFilter = document.querySelector("#app-group-filter")?.value || "all";
   const nodeFilter = isFleetMode() ? fleetNodeFilter : "all";
   const rows = Array.from(listNode.querySelectorAll(".app-card"));
+  const visibleIDs = new Set();
   let visible = 0;
   let visibleAttention = 0;
   let visibleRunning = 0;
@@ -9174,14 +8978,22 @@ const applyInventoryFilter = () => {
       || filter === "updates" && row.dataset.updateAvailable === "true"
       || filter === "stopped" && bucket === "stopped";
     const nodeMatches = nodeFilter === "all" || row.dataset.agentId === nodeFilter;
-    row.hidden = !matches || !nodeMatches || !(row.dataset.search || "").includes(query);
+    const groupMatches = groupFilter === "all" || (row.dataset.group || "") === groupFilter;
+    row.hidden = !matches || !nodeMatches || !groupMatches || !(row.dataset.search || "").includes(query);
     if (!row.hidden) {
       visible += 1;
+      visibleIDs.add(row.dataset.id);
       if (row.dataset.fleetRank === "running") visibleRunning += 1;
       else visibleAttention += 1;
     }
   });
-  const grouped = !query && filter === "all" && nodeFilter === "all";
+  const tableBody = document.querySelector("#app-table-body");
+  if (tableBody) {
+    tableBody.querySelectorAll("tr[data-app-row]").forEach((tr) => {
+      tr.hidden = !visibleIDs.has(tr.dataset.appRow);
+    });
+  }
+  const grouped = !query && filter === "all" && nodeFilter === "all" && groupFilter === "all";
   listNode.querySelectorAll(".fleet-group").forEach((group) => {
     const count = group.dataset.group === "attention" ? visibleAttention : visibleRunning;
     group.hidden = !grouped || count === 0;
@@ -9189,6 +9001,7 @@ const applyInventoryFilter = () => {
     if (num) num.textContent = String(count);
   });
   document.querySelector("#app-no-results").hidden = !rows.length || visible > 0;
+  if (typeof syncAppsViewMode === "function") syncAppsViewMode(rows.length > 0 && visible > 0);
   if (inventoryChipsNode) {
     inventoryChipsNode.querySelectorAll("[data-filter]").forEach((chip) => {
       chip.setAttribute("aria-pressed", String(chip.dataset.filter === filter));
@@ -9200,7 +9013,7 @@ const applyInventoryFilter = () => {
     });
   }
   const summary = document.querySelector("#inventory-summary");
-  if (query || filter !== "all" || nodeFilter !== "all") summary.textContent = `${visible} / ${rows.length}`;
+  if (query || filter !== "all" || nodeFilter !== "all" || groupFilter !== "all") summary.textContent = `${visible} / ${rows.length}`;
   else if (visibleAttention) summary.textContent = `${visibleAttention} 个需要关注`;
   else summary.textContent = `${rows.length} 个应用`;
 };
@@ -9731,6 +9544,33 @@ const runBatchLifecycle = async (action) => {
     showStatus("已取消批量操作。", false, "cancelled");
     return;
   }
+  try {
+    const batchPayload = await sendPluginJSON("api/apps/batch", {
+      action,
+      app_ids: operable.map((app) => app.id),
+    });
+    if (batchPayload.task) {
+      exitBatchMode();
+      trackAsyncTask(batchPayload.task, {
+        onComplete: async (done) => {
+          pendingForceRefresh = true;
+          await renderWorkspace().catch(() => {});
+          if (done.status === "succeeded") {
+            showStatus(done.summary || `批量${label}完成。`, false);
+          } else {
+            showStatus(done.error || done.summary || `批量${label}未全部成功。`, true, "partial");
+          }
+        },
+      });
+      showStatus("任务已提交至后台执行，可继续操作控制台。", false);
+      return;
+    }
+  } catch (batchErr) {
+    if (batchErr?.status && batchErr.status !== 404 && batchErr.status !== 405) {
+      showStatus(batchErr.message || `批量${label}提交失败`, true);
+      return;
+    }
+  }
   setBusy(true, `正在批量${label} ${operable.length} 个应用…`);
   const results = skipped.map((app) => ({
     id: app.id,
@@ -9822,9 +9662,9 @@ const classifyBatchUpdateApp = (app) => {
   return { kind: "safe", app, nodeName, services: targets };
 };
 
-const pollAsyncAppUpdate = async (app, services) => {
+const pollAsyncAppUpdate = async (app, services, extra = {}) => {
   const path = `api/apps/${encodeURIComponent(app.id)}/update`;
-  let payload = await sendPluginJSON(`${path}?async=1`, { services });
+  let payload = await sendPluginJSON(`${path}?async=1`, { services, ...extra });
   if (payload.update_job) {
     const statusPath = `${path}?job=${encodeURIComponent(payload.update_job)}`;
     const deadline = Date.now() + 210_000;
@@ -9916,12 +9756,24 @@ const openBatchUpdateDialog = async () => {
       if (item.kind === "safe") localSafe.push(item);
       else skipped.push(item);
     });
+    const needRepos = !Array.isArray(backupCenterState.repositories) || backupCenterState.repositories.length === 0;
+    const reposHydratePromise = needRepos
+      ? panelJSON("api/backup/repositories").then((repoPayload) => {
+        if (repoPayload?.backup_center) {
+          backupCenterState = repoPayload.backup_center;
+        } else if (Array.isArray(repoPayload?.repositories)) {
+          backupCenterState = { ...backupCenterState, repositories: repoPayload.repositories };
+        }
+      }).catch(() => {})
+      : Promise.resolve();
     if (localSafe.length) {
       showStatus("正在预检批量更新候选风险…", false, "running");
-      const probed = await probeBatchUpdateRisks(localSafe);
+      const [probed] = await Promise.all([probeBatchUpdateRisks(localSafe), reposHydratePromise]);
       safe = probed.safe;
       skipped = [...probed.risky, ...skipped];
       showStatus("", false);
+    } else {
+      await reposHydratePromise;
     }
   } finally {
     batchUpdateOpening = false;
@@ -10022,6 +9874,27 @@ const openBatchUpdateDialog = async () => {
   if (batchUpdateConfirm) {
     batchUpdateConfirm.hidden = safe.length === 0;
   }
+  const buBackupBox = document.querySelector("#batch-update-backup-box");
+  const buBackupBefore = document.querySelector("#batch-update-backup-before");
+  const buBackupRepo = document.querySelector("#batch-update-backup-repo");
+  const repos = Array.isArray(backupCenterState.repositories) ? backupCenterState.repositories : [];
+  if (buBackupBox) {
+    buBackupBox.hidden = safe.length === 0 || repos.length === 0;
+    if (buBackupBefore) buBackupBefore.checked = false;
+    if (buBackupRepo) {
+      buBackupRepo.replaceChildren();
+      repos.forEach((r) => {
+        const opt = document.createElement("option");
+        opt.value = r.id;
+        opt.textContent = `${r.name || r.id} (${r.bucket})`;
+        buBackupRepo.append(opt);
+      });
+      if (backupCenterState.default_repository_id && repos.some((r) => r.id === backupCenterState.default_repository_id)) {
+        buBackupRepo.value = backupCenterState.default_repository_id;
+      }
+      buBackupRepo.hidden = true;
+    }
+  }
   syncBatchUpdateConfirm();
   openDialog(batchUpdateDialog, safe.length ? batchUpdateCancel : batchUpdateClose);
 };
@@ -10069,7 +9942,12 @@ const runBatchUpdate = async () => {
         batchUpdateProgress.textContent = `进度 ${index + 1}/${selected.length}：正在更新 ${item.app.name || item.app.id}…`;
       }
       try {
-        await pollAsyncAppUpdate(item.app, item.services.map((s) => ({ name: s.name, tag: s.tag })));
+        const buBackupBefore = document.querySelector("#batch-update-backup-before");
+        const buBackupRepo = document.querySelector("#batch-update-backup-repo");
+        const extra = (buBackupBefore && buBackupBefore.checked)
+          ? { backup_before_update: true, ...(buBackupRepo?.value ? { backup_repository_id: buBackupRepo.value } : {}) }
+          : {};
+        await pollAsyncAppUpdate(item.app, item.services.map((s) => ({ name: s.name, tag: s.tag })), extra);
         if (badge) {
           badge.dataset.tone = "success";
           badge.textContent = "已更新";
@@ -10183,7 +10061,10 @@ if (runtimeProbeRetry) {
 }
 
 const renderApps = (apps) => {
-  const list = sortFleet(Array.isArray(apps) ? apps : []);
+  const sorted = typeof sortAppsByPreference === "function"
+    ? sortAppsByPreference(Array.isArray(apps) ? apps : [])
+    : sortFleet(Array.isArray(apps) ? apps : []);
+  const list = sorted;
   lastApps = list;
   const attention = list.filter((app) => fleetRank(app) < 3);
   const running = list.filter((app) => fleetRank(app) === 3);
@@ -10193,6 +10074,8 @@ const renderApps = (apps) => {
   if (attention.length && running.length) nodes.push(fleetGroup("running", "运行中", running.length));
   nodes.push(...running.map(renderApp));
   listNode.replaceChildren(...nodes);
+  if (typeof syncAppGroupFilterOptions === "function") syncAppGroupFilterOptions(list);
+  if (typeof renderAppsTable === "function") renderAppsTable(list);
   scheduleImageRefresh(list);
   countNode.hidden = list.length === 0;
   countNode.textContent = `${list.length} 个`;
@@ -10204,6 +10087,8 @@ const renderApps = (apps) => {
   renderIdleOverview(list);
   applyInventoryFilter();
   syncListPanel();
+  if (typeof hydrateAppStats === "function" && list.length > 0) void hydrateAppStats();
+  if (typeof updateWorkspaceFreshness === "function" && list.length > 0) updateWorkspaceFreshness();
 };
 
 const renderFleetFocus = () => {
@@ -10329,9 +10214,9 @@ const showWorkspaceStale = (message) => {
 const retainWorkspaceAfterFailure = (error, previous) => {
   const retained = Array.isArray(previous) ? previous : [];
   if (!selectedAgentID || (!isFleetMode() && (!agentOnline || !engineReady)) || !retained.length) return false;
-  workspaceNode.hidden = false;
+  if (primarySection === "apps") workspaceNode.hidden = false;
   renderApps(retained);
-  showWorkspaceStale(`刷新失败，显示上次读取的 ${retained.length} 个应用。${error?.message || ""}`);
+  if (primarySection === "apps") showWorkspaceStale(`刷新失败，显示上次读取的 ${retained.length} 个应用。${error?.message || ""}`);
   return true;
 };
 
@@ -10432,8 +10317,12 @@ const hydrateAppsRuntime = async ({ seq, snapshot, apps, forceRefresh = false, r
 };
 
 const renderFleetWorkspace = async ({ seq, snapshot, navigation, keepDetailID, keepDetailApp, keepSection, composeRevision, forceRefresh, signal }) => {
-  showContext("");
-  workspaceNode.hidden = false;
+  if (primarySection === "apps") {
+    showContext("");
+    workspaceNode.hidden = false;
+  } else {
+    workspaceNode.hidden = true;
+  }
   const onlineIDs = agentsCache.filter(isAgentOnline).map((agent) => agent.id);
   if (forceRefresh) {
     onlineIDs.forEach((id) => engineCache.delete(id));
@@ -10460,6 +10349,10 @@ const renderFleetWorkspace = async ({ seq, snapshot, navigation, keepDetailID, k
   if (!forceRefresh) {
     void hydrateAppsRuntime({ seq, snapshot, apps: fleetApps });
   }
+  if (primarySection !== "apps") {
+    workspaceNode.hidden = true;
+    return !payload.error;
+  }
   if (!navigationCurrent(navigation) || detailApp !== keepDetailApp) return;
   if (payload.error) showStatus(payload.error, true);
   if (keepDetailID) {
@@ -10484,13 +10377,14 @@ const renderFleetWorkspace = async ({ seq, snapshot, navigation, keepDetailID, k
 const renderWorkspace = async () => {
   const forceRefresh = pendingForceRefresh;
   pendingForceRefresh = false;
-  clearWorkspaceStale();
+  const inAppsStart = primarySection === "apps";
+  if (inAppsStart) clearWorkspaceStale();
   const seq = ++workspaceSeq;
   const signal = resetWorkspaceControllers();
   const snapshot = contextSnapshot();
   const pendingRestore = restoreTarget;
   restoreTarget = null;
-  const keepDetailID = view === "detail" ? selectedAppID : (pendingRestore ? pendingRestore.app : "");
+  const keepDetailID = inAppsStart ? (view === "detail" ? selectedAppID : (pendingRestore ? pendingRestore.app : "")) : "";
   const keepDetailApp = detailApp;
   const composeRevision = composeDraft.revision;
   const keepSection = view === "detail" ? detailSection : (pendingRestore ? pendingRestore.section : "overview");
@@ -10502,24 +10396,28 @@ const renderWorkspace = async () => {
     engineReady = false;
     lastEngine = null;
   }
-  deniedNode.hidden = true;
-  unavailableNode.hidden = true;
-  if (backupCenterView) backupCenterView.hidden = true;
-  if (backupCenterToggle) backupCenterToggle.setAttribute("aria-pressed", "false");
-  if (view === "backup-center") view = "list";
-  closeCreate();
+  if (inAppsStart) {
+    deniedNode.hidden = true;
+    unavailableNode.hidden = true;
+    if (backupCenterView) backupCenterView.hidden = true;
+    if (backupCenterToggle) backupCenterToggle.setAttribute("aria-pressed", "false");
+    if (view === "backup-center") view = "list";
+    closeCreate();
+    showStatus("", false);
+  }
   const navigation = navigationSnapshot();
-  showStatus("", false);
-  if (!preserveSameNode) {
+  if (!preserveSameNode || !inAppsStart) {
     workspaceNode.hidden = true;
-    emptyNode.hidden = true;
-    renderApps([]);
+    if (!preserveSameNode) {
+      emptyNode.hidden = true;
+      renderApps([]);
+    }
   }
   if (!selectedAgentID) {
     lastRenderedAgentID = "";
-    leaveDetail({ force: true });
+    if (view === "detail") leaveDetail({ force: true });
     renderEngineBadge(null);
-    showContext(agentsCache.length ? "empty" : "undeployed");
+    if (primarySection === "apps") showContext(agentsCache.length ? "empty" : "undeployed");
     return;
   }
   if (isFleetMode()) {
@@ -10530,12 +10428,12 @@ const renderWorkspace = async () => {
     lastRenderedAgentID = "";
     workspaceNode.hidden = true;
     renderApps([]);
-    leaveDetail({ force: true });
+    if (view === "detail") leaveDetail({ force: true });
     renderEngineBadge(null);
-    showContext("offline");
+    if (primarySection === "apps") showContext("offline");
     return;
   }
-  showContext("");
+  if (primarySection === "apps") showContext("");
   const appsPath = forceRefresh
     ? `api/apps?agent_id=${encodeURIComponent(snapshot.agent)}&refresh=1`
     : `api/apps?agent_id=${encodeURIComponent(snapshot.agent)}`;
@@ -10557,10 +10455,12 @@ const renderWorkspace = async () => {
     lastRenderedAgentID = "";
     workspaceNode.hidden = true;
     renderApps([]);
-    leaveDetail({ force: true });
+    if (view === "detail") leaveDetail({ force: true });
     renderEngineBadge(null);
-    showContext(error.denied ? "denied" : "detection-failed");
-    if (error.denied) engineStatus.textContent = "无权管理该节点";
+    if (primarySection === "apps") {
+      showContext(error.denied ? "denied" : "detection-failed");
+      if (error.denied) engineStatus.textContent = "无权管理该节点";
+    }
     return false;
   }
   if (seq !== workspaceSeq) return;
@@ -10571,13 +10471,19 @@ const renderWorkspace = async () => {
     lastRenderedAgentID = "";
     workspaceNode.hidden = true;
     renderApps([]);
-    leaveDetail({ force: true });
-    renderGuide(engine);
-    showContext(executionFaceUnavailable(engine) ? "execution-unavailable" : engine?.state === "missing" ? "unready" : "detection-failed");
+    if (view === "detail") leaveDetail({ force: true });
+    if (primarySection === "apps") {
+      renderGuide(engine);
+      showContext(executionFaceUnavailable(engine) ? "execution-unavailable" : engine?.state === "missing" ? "unready" : "detection-failed");
+    }
     return false;
   }
-  showContext("");
-  workspaceNode.hidden = false;
+  if (primarySection === "apps") {
+    showContext("");
+    workspaceNode.hidden = false;
+  } else {
+    workspaceNode.hidden = true;
+  }
   let payload;
   if (appsPromise) {
     const appsOutcome = await appsPromise;
@@ -10602,6 +10508,10 @@ const renderWorkspace = async () => {
   renderApps(payload.apps);
   if (!forceRefresh) {
     void hydrateAppsRuntime({ seq, snapshot, apps: payload.apps });
+  }
+  if (primarySection !== "apps") {
+    workspaceNode.hidden = true;
+    return !payload.error;
   }
   if (!navigationCurrent(navigation) || detailApp !== keepDetailApp) return;
   if (payload.error) showStatus(payload.error, true);
@@ -10662,14 +10572,14 @@ const loadAgents = async () => {
 
 agentPicker.onChange = async (value) => {
   if (busy) { agentPicker.setValue(selectedAgentID); return; }
-  if (!(await confirmLeaveEditor())) {
+  if (primarySection === "apps" && !(await confirmLeaveEditor())) {
     agentPicker.setValue(selectedAgentID);
     return;
   }
   exitBatchMode();
   renderBatchResult();
   fleetNodeFilter = "all";
-  leaveDetail({ force: true });
+  if (view === "detail") leaveDetail({ force: true });
   contextVersion += 1;
   selectedAgentID = String(value || "");
   listSelectionID = "";
@@ -10678,7 +10588,19 @@ agentPicker.onChange = async (value) => {
   syncLocation();
   closeCreate();
   try {
-    await renderWorkspace();
+    if (primarySection === "resources") {
+      resourcesView.activate();
+      void renderWorkspace().catch(() => {});
+    } else if (primarySection === "automation" || view === "backup-center") {
+      await loadBackupCenter();
+      await loadAutomationSchedules();
+      void renderWorkspace().catch(() => {});
+    } else if (primarySection === "activity") {
+      await activityView.refresh();
+      void renderWorkspace().catch(() => {});
+    } else {
+      await renderWorkspace();
+    }
   } catch (error) {
     showStatus(error.message, true);
   }
@@ -10686,8 +10608,17 @@ agentPicker.onChange = async (value) => {
 
 const refreshWorkspace = async ({ forceRefresh = true } = {}) => {
   if (busy) return;
-  if (view === "backup-center") {
+  if (primarySection === "resources") {
+    await resourcesView.refresh(forceRefresh);
+    return;
+  }
+  if (primarySection === "automation" || view === "backup-center") {
     await loadBackupCenter();
+    await loadAutomationSchedules();
+    return;
+  }
+  if (primarySection === "activity") {
+    await activityView.refresh();
     return;
   }
   if (!(await confirmLeaveEditor())) return;
@@ -11093,7 +11024,7 @@ const applyDiskCleanup = async () => {
   }
 };
 
-const runDiskCleanup = async () => {
+const runDiskCleanup = async (preferredAgentID = "") => {
   if (busy || !selectedAgentID || !diskCleanupDialog || diskCleanupDialog.open) return;
   let targetAgentID = selectedAgentID;
   if (isFleetMode()) {
@@ -11102,11 +11033,19 @@ const runDiskCleanup = async () => {
       showStatus("当前没有在线且 Docker 已就绪的节点，无法清理磁盘。", true);
       return;
     }
-    const preferred = fleetNodeFilter !== "all" ? fleetNodeFilter : "";
+    const preferred = (preferredAgentID && ready.some((a) => a.id === preferredAgentID))
+      ? preferredAgentID
+      : (fleetNodeFilter !== "all" ? fleetNodeFilter : "");
     targetAgentID = populateReadyAgentSelect(diskCleanupAgent, preferred);
     if (diskCleanupAgentWrap) diskCleanupAgentWrap.hidden = false;
   } else {
-    if (!agentOnline || !engineReady) {
+    if (preferredAgentID && preferredAgentID !== selectedAgentID) {
+      const prefAgent = agentByID(preferredAgentID);
+      if (prefAgent && isAgentOnline(prefAgent)) {
+        targetAgentID = preferredAgentID;
+      }
+    }
+    if (targetAgentID === selectedAgentID && (!agentOnline || !engineReady)) {
       showStatus("当前节点无法清理磁盘，请检查节点状态。", true);
       return;
     }
@@ -11495,13 +11434,191 @@ const deployProgressClose = document.querySelector("#deploy-progress-close");
 let deployWatch = null;
 let deployStartedAt = 0;
 let deployPollTimer = 0;
+let deployTickTimer = 0;
 let deployFailures = 0;
+let deployPollInFlight = false;
+let deployMinimized = false;
+let deployDockObserver = null;
+let deployDockToggleBound = false;
 const deployTerminalPhase = (phase) => phase === "succeeded" || phase === "failed" || phase === "cancelled";
+const releaseDeployBusy = (watch) => {
+  if (watch && watch.ownsBusy) {
+    watch.ownsBusy = false;
+    setBusy(false);
+  }
+};
 const deployElapsed = () => {
   const seconds = Math.max(0, Math.floor((Date.now() - deployStartedAt) / 1000));
   const minutes = Math.floor(seconds / 60);
   const rest = seconds % 60;
   return minutes ? `已进行 ${minutes} 分 ${String(rest).padStart(2, "0")} 秒` : `已进行 ${rest} 秒`;
+};
+const deployPollDelayMs = (failures) => {
+  if (!failures || failures <= 0) return 1500;
+  return Math.min(10000, 1500 * Math.pow(2, Math.min(failures, 3)));
+};
+const deployDockProgressPercent = (phase) => {
+  if (phase === "succeeded") return 100;
+  if (phase === "starting") return 80;
+  if (phase === "pulling") return 45;
+  return 15;
+};
+const stopDeployTick = () => {
+  if (deployTickTimer) {
+    clearInterval(deployTickTimer);
+    deployTickTimer = 0;
+  }
+};
+const startDeployTick = () => {
+  stopDeployTick();
+  if (!deployWatch || deployTerminalPhase(deployWatch.phase)) return;
+  if (deployProgressMeta) deployProgressMeta.textContent = deployElapsed();
+  deployTickTimer = setInterval(() => {
+    if (!deployWatch || deployTerminalPhase(deployWatch.phase)) {
+      stopDeployTick();
+      return;
+    }
+    if (deployProgressMeta) deployProgressMeta.textContent = deployElapsed();
+  }, 1000);
+};
+const clearStaleActivityDock = (dockRoot) => {
+  const dockList = dockRoot?.querySelector("#task-dock-list");
+  const dockClear = dockRoot?.querySelector("#task-dock-clear");
+  if (dockList && dockList.childElementCount > 0) dockList.replaceChildren();
+  if (dockClear) dockClear.hidden = true;
+};
+const syncDeployDockExpanded = (dockRoot, expanded) => {
+  const dockBody = dockRoot?.querySelector("#task-dock-body");
+  const dockToggle = dockRoot?.querySelector("#task-dock-toggle");
+  if (dockBody) dockBody.hidden = !expanded;
+  if (dockToggle) {
+    dockToggle.setAttribute("aria-expanded", String(Boolean(expanded)));
+    dockToggle.setAttribute("aria-label", expanded ? "收起任务浮层" : "展开任务浮层");
+  }
+};
+const ensureDeployDockObserver = (dockRoot) => {
+  if (!dockRoot) return;
+  if (!deployDockToggleBound) {
+    const dockToggle = dockRoot.querySelector("#task-dock-toggle");
+    if (dockToggle) {
+      deployDockToggleBound = true;
+      dockToggle.addEventListener("click", () => {
+        if (!deployMinimized || !deployWatch || deployTerminalPhase(deployWatch.phase)) return;
+        const dockBody = dockRoot.querySelector("#task-dock-body");
+        const dockList = dockRoot.querySelector("#task-dock-list");
+        if (!dockBody) return;
+        // When views-activity.js has live tasks in #task-dock-list, its click handler already updated dockBody.
+        if (!dockRoot.hidden && dockList && dockList.childElementCount > 0) return;
+        if (dockRoot.hidden) clearStaleActivityDock(dockRoot);
+        dockRoot.hidden = false;
+        syncDeployDockExpanded(dockRoot, dockBody.hidden);
+        const dockTitle = dockRoot.querySelector("#task-dock-title");
+        if (dockTitle) dockTitle.textContent = "后台任务 · 进行中 1";
+      });
+    }
+  }
+  if (deployDockObserver || typeof MutationObserver !== "function") return;
+  deployDockObserver = new MutationObserver(() => {
+    if (deployMinimized && deployWatch && !deployTerminalPhase(deployWatch.phase) && dockRoot.hidden) {
+      // views-activity.js only hides #task-dock when its dockTasks map is empty (returning before clearing DOM).
+      clearStaleActivityDock(dockRoot);
+      dockRoot.hidden = false;
+      const dockTitle = dockRoot.querySelector("#task-dock-title");
+      if (dockTitle) {
+        dockTitle.textContent = "后台任务 · 进行中 1";
+      }
+    }
+  });
+  deployDockObserver.observe(dockRoot, { attributes: true, attributeFilter: ["hidden"] });
+};
+const syncDeployDockItem = ({ expand = false } = {}) => {
+  const dockRoot = document.querySelector("#task-dock");
+  if (!dockRoot) return;
+  const dockBody = dockRoot.querySelector("#task-dock-body");
+  if (!dockBody) return;
+  const active = Boolean(deployMinimized && deployWatch && !deployTerminalPhase(deployWatch.phase));
+  let slot = dockBody.querySelector("#task-dock-deploy");
+  const wasActive = Boolean(slot && slot.childElementCount > 0);
+  if (!active) {
+    if (slot) slot.replaceChildren();
+    const dockList = dockRoot.querySelector("#task-dock-list");
+    if (!dockList || dockList.childElementCount === 0) {
+      dockRoot.hidden = true;
+    }
+    return;
+  }
+  ensureDeployDockObserver(dockRoot);
+  if (dockRoot.hidden) {
+    clearStaleActivityDock(dockRoot);
+  }
+  if (!slot) {
+    slot = document.createElement("div");
+    slot.id = "task-dock-deploy";
+    const dockList = dockBody.querySelector("#task-dock-list");
+    if (dockList) dockBody.insertBefore(slot, dockList);
+    else dockBody.append(slot);
+  }
+  slot.replaceChildren();
+  const item = document.createElement("article");
+  item.className = "task-dock-item";
+  item.dataset.deployDock = deployWatch.id || "active";
+  item.dataset.status = "running";
+
+  const top = document.createElement("div");
+  top.className = "task-dock-item__head";
+  const title = document.createElement("strong");
+  title.className = "task-dock-item__title";
+  title.textContent = "正在部署";
+  const badge = document.createElement("span");
+  badge.className = "ui-badge ui-badge--primary";
+  badge.textContent = "进行中";
+  top.append(title, badge);
+
+  const barWrap = document.createElement("div");
+  barWrap.className = "task-dock-progress";
+  const barFill = document.createElement("div");
+  barFill.className = "task-dock-progress__fill";
+  barFill.dataset.status = "running";
+  barFill.style.width = `${deployDockProgressPercent(deployWatch.phase)}%`;
+  barWrap.append(barFill);
+
+  const foot = document.createElement("div");
+  foot.className = "task-dock-item__foot";
+  const stage = document.createElement("span");
+  stage.className = "task-dock-item__stage";
+  stage.textContent = deployWatch.id ? `应用 ${deployWatch.id}` : "部署";
+  const openBtn = document.createElement("button");
+  openBtn.type = "button";
+  openBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
+  openBtn.dataset.deployDockOpen = "true";
+  openBtn.textContent = "任务详情";
+  openBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    showDeployDialog();
+  });
+  foot.append(stage, openBtn);
+
+  item.append(top, barWrap, foot);
+  item.addEventListener("click", () => showDeployDialog());
+  slot.append(item);
+
+  dockRoot.hidden = false;
+  if (expand || !wasActive) {
+    syncDeployDockExpanded(dockRoot, true);
+  }
+  const dockList = dockRoot.querySelector("#task-dock-list");
+  const dockTitle = dockRoot.querySelector("#task-dock-title");
+  if (dockTitle && (!dockList || dockList.childElementCount === 0)) {
+    dockTitle.textContent = "后台任务 · 进行中 1";
+  }
+};
+const scheduleDeployPoll = (delayMs) => {
+  clearTimeout(deployPollTimer);
+  deployPollTimer = 0;
+  if (!deployWatch || !deployWatch.accepted || deployTerminalPhase(deployWatch.phase)) return;
+  if (document.hidden) return;
+  const waitMs = typeof delayMs === "number" ? delayMs : deployPollDelayMs(deployFailures);
+  deployPollTimer = setTimeout(pollDeploy, waitMs);
 };
 const renderDeployProgress = (deploy) => {
   if (!deployProgress || !deploy) return;
@@ -11513,79 +11630,124 @@ const renderDeployProgress = (deploy) => {
   const nearEnd = !shell || shell.scrollHeight - shell.scrollTop - shell.clientHeight <= 48;
   deployProgressLog.textContent = deploy.logs || "还没有日志。镜像开始拉取后，进度会出现在这里。";
   if (nearEnd && shell) shell.scrollTop = shell.scrollHeight;
-  deployProgressHide.hidden = terminal;
+  deployProgressHide.hidden = terminal || !deployWatch?.accepted;
   deployProgressCancel.hidden = terminal || !deployWatch?.accepted;
   deployProgressClose.hidden = !terminal;
+  if (terminal) stopDeployTick();
+  if (deployMinimized) syncDeployDockItem();
 };
 const stopDeployWatch = () => {
   clearTimeout(deployPollTimer);
   deployPollTimer = 0;
+  stopDeployTick();
+  deployMinimized = false;
+  syncDeployDockItem();
   if (statusNode) delete statusNode.dataset.deploy;
 };
 const showDeployDialog = () => {
   if (!deployProgress) return;
+  deployMinimized = false;
+  syncDeployDockItem();
   if (!deployProgress.open) deployProgress.showModal();
   if (statusNode) delete statusNode.dataset.deploy;
-  if (deployWatch?.accepted && !deployTerminalPhase(deployWatch.phase) && !deployPollTimer) {
+  startDeployTick();
+  if (deployWatch?.accepted && !deployTerminalPhase(deployWatch.phase) && !deployPollTimer && !deployPollInFlight) {
     deployFailures = 0;
-    deployPollTimer = setTimeout(pollDeploy, 300);
+    scheduleDeployPoll(300);
   }
 };
 const hideDeployDialog = () => {
+  if (deployWatch && !deployWatch.accepted && !deployTerminalPhase(deployWatch.phase)) return;
   if (deployProgress?.open) deployProgress.close();
   if (!deployWatch || deployTerminalPhase(deployWatch.phase)) return;
+  deployMinimized = true;
   if (statusNode) statusNode.dataset.deploy = "active";
   showStatus(`正在部署 ${deployWatch.id}，点击查看进度`, false, "running");
+  syncDeployDockItem({ expand: true });
+  releaseDeployBusy(deployWatch);
 };
-const finishDeployWatch = async (deploy, updating) => {
+const finishDeployWatch = async (deploy, updating, watch = deployWatch) => {
+  if (watch && deployWatch !== watch) return;
+  const activeWatch = watch || deployWatch;
+  if (activeWatch?.finished) return;
+  if (activeWatch) {
+    activeWatch.finished = true;
+    activeWatch.phase = deploy.phase;
+  }
   stopDeployWatch();
-  if (deployWatch) deployWatch.phase = deploy.phase;
   renderDeployProgress(deploy);
-  const form = deployWatch?.form;
+  const form = activeWatch?.form;
   const draft = updating ? composeDraft : createDraft;
-  setBusy(false);
+  releaseDeployBusy(activeWatch);
+  const deployedID = activeWatch?.id || "";
+  const sameFormContext = updating
+    ? Boolean(
+        view === "detail" &&
+        deployedID &&
+        detailApp?.id === deployedID &&
+        (composeFilledFor === deployedID || composeDraftOwner === `${detailApp.agent_id}/${deployedID}`)
+      )
+    : Boolean(deployedID && createPanel && !createPanel.hidden && createForm?.elements?.id?.value?.trim() === deployedID);
   if (deploy.phase === "succeeded") {
+    const pendingIngress = !updating ? activeWatch?.pendingIngress : null;
     // The persisted configuration becomes the draft baseline before any fallible refresh.
-    draft.capture();
-    updateDraftIndicators();
-    if (updating) composeFilledFor = "";
-    else closeCreate();
-    showFormFeedback(form, "已保存。", "succeeded");
+    if (sameFormContext) {
+      draft.capture();
+      updateDraftIndicators();
+      if (updating) composeFilledFor = "";
+      else closeCreate();
+      showFormFeedback(form, "已保存。", "succeeded");
+    }
     showStatus(updating ? "已更新应用。" : "已部署应用。", false);
+    let ingressOutcome = null;
+    if (pendingIngress && deployedID && typeof applyOneStopIngressAfterDeploy === "function") {
+      ingressOutcome = await applyOneStopIngressAfterDeploy(deployedID, pendingIngress);
+    }
     try {
       const refreshed = await renderWorkspace();
       if (refreshed === false) throw new Error("节点或详情未能刷新");
-      showStatus(updating ? "已更新应用。" : "已部署应用。", false);
+      if (ingressOutcome) {
+        showStatus(ingressOutcome.message, ingressOutcome.error, ingressOutcome.state);
+      } else {
+        showStatus(updating ? "已更新应用。" : "已部署应用。", false);
+      }
     } catch (refreshError) {
       showStatus(`${updating ? "应用已更新" : "应用已部署"}，但列表刷新失败：${refreshError.message}`, true, "partial");
-      showFormFeedback(form, "操作已完成，但页面刷新失败。请稍后刷新，无需重复提交。", "partial");
+      if (sameFormContext) {
+        showFormFeedback(form, "操作已完成，但页面刷新失败。请稍后刷新，无需重复提交。", "partial");
+      }
     }
     return;
   }
   if (deploy.phase === "cancelled") {
-    showFormFeedback(form, "已停止部署，输入已保留。", "cancelled");
+    if (sameFormContext) showFormFeedback(form, "已停止部署，输入已保留。", "cancelled");
     showStatus("已停止部署。", false, "cancelled");
     return;
   }
   const message = deploy.error || deploy.message || "部署失败";
-  showFormFeedback(form, message);
+  if (sameFormContext) showFormFeedback(form, message);
   showStatus(message, true);
 };
 const pollDeploy = async () => {
   const watch = deployWatch;
-  if (!watch) return;
+  if (!watch || !watch.accepted || deployTerminalPhase(watch.phase)) return;
+  if (deployPollInFlight) return;
   deployPollTimer = 0;
+  if (document.hidden) return;
+  deployPollInFlight = true;
   try {
     const payload = await sendPluginJSON("api/deploy-jobs", { action: "status", id: watch.id, agent_id: watch.agent_id });
+    if (deployWatch !== watch || deployTerminalPhase(watch.phase)) return;
     deployFailures = 0;
     const deploy = payload.deploy || {};
     watch.phase = deploy.phase;
     renderDeployProgress(deploy);
     if (deployTerminalPhase(deploy.phase)) {
-      await finishDeployWatch(deploy, watch.updating);
+      await finishDeployWatch(deploy, watch.updating, watch);
       return;
     }
   } catch (error) {
+    if (deployWatch !== watch || deployTerminalPhase(watch.phase)) return;
     deployFailures += 1;
     if (deployProgressPhase) {
       deployProgressPhase.textContent = deployFailures >= 3
@@ -11594,33 +11756,57 @@ const pollDeploy = async () => {
     }
     if (deployFailures >= 3) {
       if (deployProgressClose) deployProgressClose.hidden = false;
-      setBusy(false);
-      return;
+      releaseDeployBusy(watch);
     }
+  } finally {
+    deployPollInFlight = false;
   }
-  if (deployWatch) deployPollTimer = setTimeout(pollDeploy, 1500);
+  if (deployWatch === watch && !deployTerminalPhase(watch.phase)) {
+    scheduleDeployPoll();
+  }
 };
 if (deployProgress) {
   deployProgress.addEventListener("cancel", (event) => {
     event.preventDefault();
+    if (deployWatch && !deployWatch.accepted && !deployTerminalPhase(deployWatch.phase)) return;
     hideDeployDialog();
   });
   deployProgressHide?.addEventListener("click", hideDeployDialog);
-  deployProgressClose?.addEventListener("click", () => deployProgress.close());
+  deployProgressClose?.addEventListener("click", () => {
+    if (deployWatch && !deployTerminalPhase(deployWatch.phase)) {
+      hideDeployDialog();
+      return;
+    }
+    deployProgress.close();
+  });
   deployProgressCancel?.addEventListener("click", async () => {
-    if (!deployWatch) return;
+    const watch = deployWatch;
+    if (!watch || deployTerminalPhase(watch.phase)) return;
     deployProgressCancel.disabled = true;
     try {
-      const payload = await sendPluginJSON("api/deploy-jobs", { action: "cancel", id: deployWatch.id, agent_id: deployWatch.agent_id });
-      await finishDeployWatch(payload.deploy || { phase: "cancelled", message: "已停止这次部署。" }, deployWatch.updating);
+      const payload = await sendPluginJSON("api/deploy-jobs", { action: "cancel", id: watch.id, agent_id: watch.agent_id });
+      if (deployWatch !== watch || deployTerminalPhase(watch.phase)) return;
+      await finishDeployWatch(payload.deploy || { phase: "cancelled", message: "已停止这次部署。" }, watch.updating, watch);
     } catch (error) {
-      if (deployProgressPhase) deployProgressPhase.textContent = error.message;
+      if (deployWatch === watch && deployProgressPhase) deployProgressPhase.textContent = error.message;
     } finally {
       deployProgressCancel.disabled = false;
     }
   });
   statusNode?.addEventListener("click", () => {
     if (statusNode.dataset.deploy === "active") showDeployDialog();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!deployWatch || deployTerminalPhase(deployWatch.phase)) return;
+    if (document.hidden) {
+      clearTimeout(deployPollTimer);
+      deployPollTimer = 0;
+      return;
+    }
+    if (deployProgressMeta) deployProgressMeta.textContent = deployElapsed();
+    if (deployWatch.accepted && !deployPollTimer && !deployPollInFlight) {
+      scheduleDeployPoll(300);
+    }
   });
 }
 const submitCompose = async (form, updating) => {
@@ -11645,6 +11831,17 @@ const submitCompose = async (form, updating) => {
     env: String(data.get("env") || ""),
     auto_update: data.get("auto_update") === "on",
   };
+  if (deployWatch && !deployTerminalPhase(deployWatch.phase)) {
+    if (nextApp.id === deployWatch.id && nextApp.agent_id === deployWatch.agent_id) {
+      showDeployDialog();
+      return;
+    }
+    const activeMsg = `应用 ${deployWatch.id} 正在部署中，请等待当前部署完成或先停止后再部署其他应用。`;
+    showFormFeedback(form, activeMsg);
+    showStatus(activeMsg, true);
+    showDeployDialog();
+    return;
+  }
   if (!updating && cloneSourceID) {
     if (nextApp.id === cloneSourceID) {
       const msg = "克隆应用必须输入与原应用不同的新应用 ID。";
@@ -11663,7 +11860,9 @@ const submitCompose = async (form, updating) => {
   }
   const scope = updating ? "compose" : "create";
   setBusy(true, false);
+  let submitOwnsBusy = true;
   showFormFeedback(form, updating ? "正在保存 Compose…" : "正在部署应用…", "running");
+  let currentWatch = null;
   try {
     let targetReady = false;
     if (updating) {
@@ -11684,6 +11883,7 @@ const submitCompose = async (form, updating) => {
     }
     if (!targetAgentID || !targetReady) {
       showFormFeedback(form, "当前节点无法部署，请检查节点状态。");
+      submitOwnsBusy = false;
       setBusy(false);
       return;
     }
@@ -11699,42 +11899,61 @@ const submitCompose = async (form, updating) => {
     }
     if (updating && !(await confirmComposeDiff(detailApp, nextApp))) {
       showFormFeedback(form, "已取消，输入已保留。", "cancelled");
+      submitOwnsBusy = false;
       setBusy(false);
       return;
     }
     if (!(await confirmComposeRisk(previewed.preview, nextApp))) {
       showFormFeedback(form, "已取消，输入已保留。", "cancelled");
+      submitOwnsBusy = false;
       setBusy(false);
       return;
     }
     const payload = { ...nextApp };
     if (previewed.preview?.digest) payload.confirm = previewed.preview.digest;
-    deployWatch = { ...payload, updating, form, phase: "preparing" };
+    const pendingIngress = !updating && typeof readOneStopIngressIntent === "function" ? readOneStopIngressIntent() : null;
+    stopDeployWatch();
+    currentWatch = { ...payload, updating, form, phase: "preparing", pendingIngress, ownsBusy: true };
+    submitOwnsBusy = false;
+    deployWatch = currentWatch;
     deployStartedAt = Date.now();
     deployFailures = 0;
+    deployMinimized = false;
     renderDeployProgress({ phase: "preparing", message: "正在连接节点…", logs: "等待部署日志…" });
     showDeployDialog();
     const started = await sendPluginJSON("api/deploy-jobs", payload);
-    deployWatch.accepted = true;
+    if (deployWatch !== currentWatch) return;
+    currentWatch.accepted = true;
     const deploy = started.deploy || { phase: "succeeded", message: "部署完成。", logs: started.error || "" };
-    deployWatch.phase = deploy.phase;
+    currentWatch.phase = deploy.phase;
     renderDeployProgress(deploy);
     if (deployTerminalPhase(deploy.phase)) {
-      await finishDeployWatch(deploy, updating);
+      await finishDeployWatch(deploy, updating, currentWatch);
       return;
     }
-    deployPollTimer = setTimeout(pollDeploy, 1500);
+    scheduleDeployPoll(1500);
   } catch (error) {
+    if (currentWatch && deployWatch !== currentWatch) {
+      releaseDeployBusy(currentWatch);
+      return;
+    }
     if (error.yamlError || (Array.isArray(error.portConflicts) && error.portConflicts.length)) {
       renderPreflight(scope, { yamlError: error.yamlError || null, portConflicts: error.portConflicts || [] });
     }
     showFormFeedback(form, error.message);
     showStatus(error.message, true);
-    if (deployProgressPhase) deployProgressPhase.textContent = error.message;
-    if (deployProgressHide) deployProgressHide.hidden = true;
-    if (deployProgressCancel) deployProgressCancel.hidden = true;
-    if (deployProgressClose) deployProgressClose.hidden = false;
-    setBusy(false);
+    if (currentWatch && deployWatch === currentWatch) {
+      if (!deployTerminalPhase(currentWatch.phase)) currentWatch.phase = "failed";
+      stopDeployWatch();
+      if (deployProgressPhase) deployProgressPhase.textContent = error.message;
+      if (deployProgressHide) deployProgressHide.hidden = true;
+      if (deployProgressCancel) deployProgressCancel.hidden = true;
+      if (deployProgressClose) deployProgressClose.hidden = false;
+      releaseDeployBusy(currentWatch);
+    } else if (submitOwnsBusy) {
+      submitOwnsBusy = false;
+      setBusy(false);
+    }
   }
 };
 [ [composeForm, true], [createForm, false] ].forEach(([form, updating]) => {
@@ -11881,16 +12100,1285 @@ document.addEventListener("focusin", event => {
   if (focused && focused.right>mascot.left && focused.left<mascot.right && focused.bottom>mascot.top && focused.top<mascot.bottom) companion.classList.add("is-yielding");
 });
 
+// ============================================================================
+// v0.5.0 Console Workbench Orchestration (R2–R12)
+// ============================================================================
+const primaryNavBar = document.querySelector("#primary-nav-bar");
+const primaryNav = document.querySelector("#primary-nav");
+const primaryNavActivityBadge = document.querySelector("#primary-nav-activity-badge");
+const workspaceFreshnessEl = document.querySelector("#workspace-freshness");
+const sectionResourcesEl = document.querySelector("#section-resources");
+const sectionActivityEl = document.querySelector("#section-activity");
+const taskDockEl = document.querySelector("#task-dock");
+const appGroupFilter = document.querySelector("#app-group-filter");
+const appSortSelect = document.querySelector("#app-sort");
+const viewModeSwitch = document.querySelector("#view-mode-switch");
+const appTableWrap = document.querySelector("#app-table-wrap");
+const appTableBody = document.querySelector("#app-table-body");
+
+const inspectDialog = document.querySelector("#inspect-dialog");
+const inspectContext = document.querySelector("#inspect-context");
+const inspectBody = document.querySelector("#inspect-body");
+const inspectClose = document.querySelector("#inspect-close");
+const inspectDone = document.querySelector("#inspect-done");
+
+const appMetaDialog = document.querySelector("#app-meta-dialog");
+const appMetaForm = document.querySelector("#app-meta-form");
+const appMetaFeedback = document.querySelector("#app-meta-feedback");
+const appMetaClose = document.querySelector("#app-meta-close");
+const appMetaCancel = document.querySelector("#app-meta-cancel");
+let editingMetaApp = null;
+
+const saveTemplateDialog = document.querySelector("#save-template-dialog");
+const saveTemplateForm = document.querySelector("#save-template-form");
+const saveTemplateFeedback = document.querySelector("#save-template-feedback");
+const saveTemplateClose = document.querySelector("#save-template-close");
+const saveTemplateCancel = document.querySelector("#save-template-cancel");
+let saveTemplateSource = { compose: "", env: "" };
+let customTemplatesCache = [];
+let customTemplatesLoaded = false;
+
+const ingressRetryBanner = document.querySelector("#ingress-retry-banner");
+const ingressRetryCopy = document.querySelector("#ingress-retry-copy");
+const ingressRetryBtn = document.querySelector("#ingress-retry-btn");
+const ingressOpenTabBtn = document.querySelector("#ingress-open-tab");
+const ingressRetryDismiss = document.querySelector("#ingress-retry-dismiss");
+let failedIngressContext = null;
+
+const createUnmanagedBanner = document.querySelector("#create-unmanaged-banner");
+const createUnmanagedWarnings = document.querySelector("#create-unmanaged-warnings");
+const createUnmanagedStopBtn = document.querySelector("#create-unmanaged-stop");
+const createUnmanagedStopStatus = document.querySelector("#create-unmanaged-stop-status");
+let activeUnmanagedImport = null;
+
+const VIEW_MODE_KEY = "nre.docker-app.view_mode";
+let appViewMode = (() => {
+  try {
+    return localStorage.getItem(VIEW_MODE_KEY) === "table" ? "table" : "cards";
+  } catch (_err) {
+    return "cards";
+  }
+})();
+let appSortMode = "attention";
+let primarySection = "apps";
+let appStatsMap = new Map(); // key: `${agentID}/${appID}` -> AppStatsSnapshot
+let nodeStatsStatus = new Map(); // key: agentID -> { available: boolean, error: string }
+let statsInFlight = false;
+let statsAbortController = null;
+
+function updateWorkspaceFreshness(observedAt = null, stale = false) {
+  if (!workspaceFreshnessEl) return;
+  const ts = observedAt ? new Date(observedAt) : new Date();
+  const label = Number.isNaN(ts.getTime()) ? String(observedAt || "") : ts.toLocaleTimeString();
+  workspaceFreshnessEl.textContent = stale ? `上次同步 ${label} · 缓存快照` : `上次同步 ${label}`;
+  workspaceFreshnessEl.dataset.stale = String(Boolean(stale));
+  workspaceFreshnessEl.hidden = false;
+}
+
+function appStatsFor(app) {
+  if (!app) return null;
+  const key = `${app.agent_id || selectedAgentID || ""}/${app.id}`;
+  return appStatsMap.get(key) || appStatsMap.get(`/${app.id}`) || null;
+}
+
+function appAggregateStats(app) {
+  const snap = appStatsFor(app);
+  if (!snap || !Array.isArray(snap.services) || !snap.services.length) return null;
+  const avail = snap.services.filter((s) => s && s.available);
+  if (!avail.length) return null;
+  let cpu = 0;
+  let memBytes = 0;
+  let memLimit = 0;
+  avail.forEach((s) => {
+    cpu += Number(s.cpu_percent || 0);
+    memBytes += Number(s.mem_usage_bytes || 0);
+    memLimit += Number(s.mem_limit_bytes || 0);
+  });
+  const memPct = memLimit > 0 ? Math.min(100, (memBytes / memLimit) * 100) : Math.max(...avail.map((s) => Number(s.mem_percent || 0)), 0);
+  return { cpu, memBytes, memLimit, memPct };
+}
+
+function buildMicroBar(label, pct, text) {
+  const wrap = document.createElement("span");
+  wrap.className = "micro-stat";
+  const lbl = document.createElement("span");
+  lbl.className = "micro-stat__label";
+  lbl.textContent = label;
+  const bar = document.createElement("span");
+  bar.className = "micro-stat__bar";
+  const fill = document.createElement("span");
+  fill.className = "micro-stat__fill";
+  const clamped = Math.max(0, Math.min(100, Number(pct || 0)));
+  fill.style.width = `${clamped}%`;
+  if (clamped >= 85) fill.dataset.level = "danger";
+  else if (clamped >= 65) fill.dataset.level = "warn";
+  bar.append(fill);
+  const val = document.createElement("span");
+  val.className = "micro-stat__value";
+  val.textContent = text;
+  wrap.append(lbl, bar, val);
+  return wrap;
+}
+
+function renderAppMicroStats(host, app) {
+  if (!host) return;
+  host.replaceChildren();
+  const agg = appAggregateStats(app);
+  if (!agg) {
+    const agentKey = app.agent_id || selectedAgentID || "";
+    const nodeStatus = nodeStatsStatus.get(agentKey);
+    if (app.status === "运行中" && (!isAppNodeReady(app) || nodeStatus?.available === false)) {
+      const na = document.createElement("span");
+      na.className = "micro-stat--na";
+      na.textContent = "指标暂不可用";
+      host.append(na);
+      host.hidden = false;
+      return;
+    }
+    host.hidden = true;
+    return;
+  }
+  host.append(
+    buildMicroBar("CPU", agg.cpu, `${agg.cpu.toFixed(1)}%`),
+    buildMicroBar("MEM", agg.memPct, agg.memBytes > 0 ? formatFileSize(agg.memBytes) : `${agg.memPct.toFixed(1)}%`),
+  );
+  host.hidden = false;
+}
+
+function renderServiceStatsRow(app, serviceName) {
+  const snap = appStatsFor(app);
+  const stat = snap?.services?.find((s) => s && s.service === serviceName) || null;
+  const row = document.createElement("div");
+  row.className = "overview-service-stats";
+  if (!stat || !stat.available) {
+    const na = document.createElement("span");
+    na.className = "micro-stat--na";
+    na.textContent = "暂无指标";
+    row.append(na);
+    return row;
+  }
+  const memText = stat.mem_usage || (stat.mem_usage_bytes ? formatFileSize(stat.mem_usage_bytes) : `${(stat.mem_percent || 0).toFixed(1)}%`);
+  row.append(
+    buildMicroBar("CPU", stat.cpu_percent, `${Number(stat.cpu_percent || 0).toFixed(1)}%`),
+    buildMicroBar("MEM", stat.mem_percent, memText),
+  );
+  if (stat.net_io) {
+    const net = document.createElement("span");
+    net.textContent = `Net ${stat.net_io}`;
+    row.append(net);
+  }
+  if (stat.block_io) {
+    const blk = document.createElement("span");
+    blk.textContent = `Block ${stat.block_io}`;
+    row.append(blk);
+  }
+  if (stat.pids > 0) {
+    const pids = document.createElement("span");
+    pids.textContent = `PIDs ${stat.pids}`;
+    row.append(pids);
+  }
+  return row;
+}
+
+function clearStatsForAgent(agentID) {
+  const prefix = `${agentID}/`;
+  for (const key of Array.from(appStatsMap.keys())) {
+    if (key.startsWith(prefix)) {
+      appStatsMap.delete(key);
+      const appID = key.slice(prefix.length);
+      if (appID) {
+        const owner = lastApps.find((a) => a && a.id === appID);
+        if (!owner || !owner.agent_id || owner.agent_id === agentID) {
+          appStatsMap.delete(`/${appID}`);
+        }
+      }
+    }
+  }
+}
+
+function patchVisibleStatsUI() {
+  listNode?.querySelectorAll(".app-card").forEach((card) => {
+    const app = lastApps.find((a) => a && a.id === card.dataset.id);
+    const slot = card.querySelector("[data-app-stats]");
+    if (app && slot) renderAppMicroStats(slot, app);
+  });
+  if (appViewMode === "table") renderAppsTable(lastApps);
+  if (view === "detail" && detailSection === "overview" && detailApp) {
+    renderOverview(detailApp);
+  }
+}
+
+async function hydrateAppStats(forceRefresh = false) {
+  if (statsInFlight || document.visibilityState === "hidden") return;
+  if (primarySection !== "apps") return;
+  statsInFlight = true;
+  if (statsAbortController) statsAbortController.abort();
+  statsAbortController = new AbortController();
+  const queriedAgents = !isFleetMode() && selectedAgentID
+    ? [selectedAgentID]
+    : Array.from(new Set(lastApps.map((a) => a?.agent_id).filter(Boolean)));
+  try {
+    const qs = new URLSearchParams();
+    if (!isFleetMode() && selectedAgentID) qs.set("agent_id", selectedAgentID);
+    if (forceRefresh) qs.set("refresh", "1");
+    const path = `api/apps/stats${qs.toString() ? `?${qs.toString()}` : ""}`;
+    const payload = await panelJSON(path, { signal: statsAbortController.signal });
+    const statsObj = payload.stats || {};
+    const refreshedAgents = new Set([...queriedAgents, ...Object.keys(statsObj)]);
+    refreshedAgents.forEach((agentID) => clearStatsForAgent(agentID));
+    Object.entries(statsObj).forEach(([agentID, nodeSnap]) => {
+      const available = Boolean(nodeSnap && nodeSnap.available !== false && nodeSnap.supported !== false && !nodeSnap.error);
+      nodeStatsStatus.set(agentID, { available, error: nodeSnap?.error || "" });
+      if (!nodeSnap || !nodeSnap.apps) return;
+      Object.entries(nodeSnap.apps).forEach(([appID, appSnap]) => {
+        appStatsMap.set(`${agentID}/${appID}`, appSnap);
+        appStatsMap.set(`/${appID}`, appSnap);
+      });
+    });
+    patchVisibleStatsUI();
+  } catch (err) {
+    if (!isAbortError(err)) {
+      queriedAgents.forEach((agentID) => {
+        clearStatsForAgent(agentID);
+        nodeStatsStatus.set(agentID, { available: false, error: err?.message || "" });
+      });
+      patchVisibleStatsUI();
+    }
+  } finally {
+    statsInFlight = false;
+    statsAbortController = null;
+  }
+}
+
+async function runSingleServiceAction(app, serviceName, action) {
+  if (!app || !serviceName) return;
+  const labels = { start: "启动", stop: "停止", restart: "重启", recreate: "重建" };
+  const label = labels[action] || action;
+  try {
+    showStatus(`正在${label}服务 ${serviceName}…`, false, "running");
+    const payload = await sendPluginJSON(`api/apps/${encodeURIComponent(app.id)}/service-action`, {
+      service: serviceName,
+      action,
+    });
+    if (payload.service_action && payload.service_action.supported === false) {
+      showStatus("目标节点 Agent 版本较旧，暂不支持此能力，请升级 Agent。", true);
+      return;
+    }
+    showStatus(`服务 ${serviceName} 已执行${label}。`, false);
+    pendingForceRefresh = true;
+    await renderWorkspace().catch(() => {});
+  } catch (err) {
+    showStatus(err.message || `服务 ${serviceName} ${label}失败`, true);
+  }
+}
+
+function renderServiceLifecycleBar(app, service, nodeOperable) {
+  const bar = document.createElement("div");
+  bar.className = "overview-service-lifecycle";
+  const disabled = isFleetMode() && !nodeOperable;
+
+  [
+    { action: "start", label: "启动", cls: "ui-btn ui-btn--ghost ui-btn--sm" },
+    { action: "restart", label: "重启", cls: "ui-btn ui-btn--ghost ui-btn--sm" },
+    { action: "stop", label: "停止", cls: "ui-btn ui-btn--danger-soft ui-btn--sm" },
+    { action: "recreate", label: "重建", cls: "ui-btn ui-btn--secondary ui-btn--sm" },
+  ].forEach(({ action, label, cls }) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = cls;
+    btn.dataset.serviceAction = action;
+    btn.dataset.serviceName = service.name;
+    btn.textContent = label;
+    btn.disabled = disabled;
+    btn.addEventListener("click", () => runSingleServiceAction(app, service.name, action));
+    bar.append(btn);
+  });
+
+  const inspectBtn = document.createElement("button");
+  inspectBtn.type = "button";
+  inspectBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+  inspectBtn.dataset.serviceInspect = service.name;
+  inspectBtn.textContent = "容器详情";
+  inspectBtn.addEventListener("click", () => openInspectDrawer(app, service.name));
+  bar.append(inspectBtn);
+
+  return bar;
+}
+
+async function openInspectDrawer(app, serviceName) {
+  if (!inspectDialog || !inspectBody || !app) return;
+  if (inspectContext) inspectContext.textContent = `${app.id} / ${serviceName}`;
+  inspectBody.replaceChildren();
+  const loading = document.createElement("p");
+  loading.className = "hint";
+  loading.textContent = "加载中…";
+  inspectBody.append(loading);
+  inspectDialog.hidden = false;
+  openDialog(inspectDialog, inspectClose || inspectDone);
+
+  try {
+    const payload = await panelJSON(`api/apps/${encodeURIComponent(app.id)}/inspect?service=${encodeURIComponent(serviceName)}`);
+    const res = payload.inspect || { supported: false, containers: [] };
+    inspectBody.replaceChildren();
+
+    const secBanner = document.createElement("div");
+    secBanner.className = "inspect-security-banner";
+    secBanner.append(iconNode("shield"), document.createTextNode("环境变量键名仅展示，明文值已由 Agent 代理层剥离，绝不回传控制面或浏览器。"));
+    inspectBody.append(secBanner);
+
+    if (res.supported === false) {
+      const hint = document.createElement("p");
+      hint.className = "overview-runtime-notice";
+      hint.dataset.tone = "warning";
+      hint.textContent = "目标节点暂不支持容器详情（Inspect），请升级 Agent。";
+      inspectBody.append(hint);
+      return;
+    }
+
+    const containers = Array.isArray(res.containers) ? res.containers : [];
+    if (!containers.length) {
+      const empty = document.createElement("p");
+      empty.className = "hint";
+      empty.textContent = "没有找到该服务的运行容器。";
+      inspectBody.append(empty);
+      return;
+    }
+
+    containers.forEach((c) => {
+      const card = document.createElement("section");
+      card.className = "inspect-container-card";
+
+      const head = document.createElement("div");
+      head.className = "inspect-container-head";
+      const title = document.createElement("strong");
+      title.textContent = c.name || c.id;
+      const badges = document.createElement("div");
+      const stBadge = document.createElement("span");
+      stBadge.className = c.state === "running" ? "ui-badge ui-badge--success" : "ui-badge ui-badge--warning";
+      stBadge.textContent = c.status || c.state || "unknown";
+      badges.append(stBadge);
+      if (c.oom_killed) {
+        const oom = document.createElement("span");
+        oom.className = "ui-badge ui-badge--danger";
+        oom.textContent = "OOMKilled";
+        badges.append(" ", oom);
+      }
+      if (c.health) {
+        const hb = document.createElement("span");
+        hb.className = c.health === "healthy" ? "ui-badge ui-badge--success" : "ui-badge ui-badge--warning";
+        hb.textContent = c.health;
+        badges.append(" ", hb);
+      }
+      head.append(title, badges);
+      card.append(head);
+
+      const kv = document.createElement("dl");
+      kv.className = "inspect-kv-grid";
+      const addKV = (k, v) => {
+        if (v === undefined || v === null || v === "") return;
+        const dt = document.createElement("dt");
+        dt.textContent = k;
+        const dd = document.createElement("dd");
+        dd.textContent = String(v);
+        kv.append(dt, dd);
+      };
+      addKV("容器 ID", String(c.id || "").slice(0, 12));
+      addKV("镜像", c.image);
+      addKV("镜像摘要", String(c.image_id || "").slice(0, 24));
+      addKV("启动时间", c.started_at ? formatBackupTime(c.started_at) : "");
+      addKV("重启策略", c.restart_policy);
+      addKV("重启次数", String(c.restart_count ?? 0));
+      addKV("退出码", String(c.exit_code ?? 0));
+      addKV("工作目录", c.working_dir);
+      addKV("运行用户", c.user);
+      addKV("启动命令", [...(c.entrypoint || []), ...(c.cmd || [])].join(" "));
+      if (c.memory_limit > 0) addKV("内存上限", formatFileSize(c.memory_limit));
+      if (c.nano_cpus > 0) addKV("CPU 配额", `${(c.nano_cpus / 1e9).toFixed(2)} CPU`);
+      card.append(kv);
+
+      // Port Mappings
+      if (Array.isArray(c.ports) && c.ports.length) {
+        const h = document.createElement("h4");
+        h.className = "inspect-subhead";
+        h.textContent = "端口映射";
+        card.append(h);
+        const ul = document.createElement("ul");
+        ul.className = "unmanaged-container-list";
+        c.ports.forEach((p) => {
+          const li = document.createElement("li");
+          const target = `${p.container_port || "—"}${p.protocol ? `/${p.protocol}` : ""}`;
+          const host = p.host_port ? `${p.host_ip ? `${p.host_ip}:` : ""}${p.host_port}` : "—";
+          li.textContent = `${target} → ${host}`;
+          ul.append(li);
+        });
+        card.append(ul);
+      }
+
+      // Healthcheck Log
+      if (Array.isArray(c.health_log) && c.health_log.length) {
+        const h = document.createElement("h4");
+        h.className = "inspect-subhead";
+        h.textContent = "健康检查记录";
+        card.append(h);
+        const ul = document.createElement("ul");
+        ul.className = "unmanaged-container-list inspect-health-log";
+        c.health_log.forEach((entry) => {
+          const li = document.createElement("li");
+          const headLine = document.createElement("div");
+          headLine.className = "inspect-health-log__head";
+          const timeSpan = document.createElement("span");
+          const startStr = entry.start ? formatBackupTime(entry.start) : "";
+          const endStr = entry.end ? formatBackupTime(entry.end) : "";
+          timeSpan.textContent = startStr && endStr ? `${startStr} – ${endStr}` : (startStr || endStr || "—");
+          const codeBadge = document.createElement("span");
+          const code = Number(entry.exit_code ?? 0);
+          codeBadge.className = code === 0 ? "ui-badge ui-badge--success" : "ui-badge ui-badge--danger";
+          codeBadge.textContent = `Exit ${code}`;
+          headLine.append(timeSpan, " ", codeBadge);
+          li.append(headLine);
+          if (entry.output) {
+            const out = document.createElement("pre");
+            out.className = "inspect-health-log__output";
+            out.textContent = String(entry.output).trim();
+            li.append(out);
+          }
+          ul.append(li);
+        });
+        card.append(ul);
+      }
+
+      // Networks
+      if (Array.isArray(c.networks) && c.networks.length) {
+        const h = document.createElement("h4");
+        h.className = "inspect-subhead";
+        h.textContent = "网络配置";
+        card.append(h);
+        const ul = document.createElement("ul");
+        ul.className = "unmanaged-container-list";
+        c.networks.forEach((n) => {
+          const li = document.createElement("li");
+          li.textContent = `${n.name}: ${n.ip_address || "—"}${n.gateway ? ` (gw ${n.gateway})` : ""}`;
+          ul.append(li);
+        });
+        card.append(ul);
+      }
+
+      // Mounts
+      if (Array.isArray(c.mounts) && c.mounts.length) {
+        const h = document.createElement("h4");
+        h.className = "inspect-subhead";
+        h.textContent = "挂载点";
+        card.append(h);
+        const ul = document.createElement("ul");
+        ul.className = "unmanaged-container-list";
+        c.mounts.forEach((m) => {
+          const li = document.createElement("li");
+          li.textContent = `[${m.type || "bind"}] ${m.source || m.name || "—"} → ${m.destination || "—"} (${m.rw ? "rw" : "ro"})`;
+          ul.append(li);
+        });
+        card.append(ul);
+      }
+
+      // Environment keys only (REDACT badge)
+      const envHead = document.createElement("h4");
+      envHead.className = "inspect-subhead";
+      envHead.textContent = "环境变量（仅键名）";
+      card.append(envHead);
+      const envWrap = document.createElement("div");
+      envWrap.className = "inspect-env-keys";
+      const keys = Array.isArray(c.env_keys) ? c.env_keys : [];
+      if (!keys.length) {
+        const none = document.createElement("span");
+        none.className = "hint";
+        none.textContent = "—";
+        envWrap.append(none);
+      } else {
+        keys.forEach((key) => {
+          const pill = document.createElement("span");
+          pill.className = "inspect-env-key";
+          const kSpan = document.createElement("span");
+          kSpan.textContent = key;
+          const red = document.createElement("span");
+          red.className = "ui-badge";
+          red.textContent = "已脱敏";
+          pill.append(kSpan, red);
+          envWrap.append(pill);
+        });
+      }
+      card.append(envWrap);
+      inspectBody.append(card);
+    });
+  } catch (err) {
+    inspectBody.replaceChildren();
+    const errP = document.createElement("p");
+    errP.className = "form-feedback";
+    errP.textContent = err.message || "读取容器详情失败";
+    inspectBody.append(errP);
+  }
+}
+
+inspectDialog?.addEventListener("close", () => { inspectDialog.hidden = true; });
+inspectClose?.addEventListener("click", () => { if (inspectDialog?.open) inspectDialog.close(); });
+inspectDone?.addEventListener("click", () => { if (inspectDialog?.open) inspectDialog.close(); });
+
+function renderOverviewMetaCard(app) {
+  const card = document.createElement("div");
+  card.className = "overview-meta-card";
+  const body = document.createElement("div");
+  body.className = "overview-meta-card__body";
+  const meta = app.meta || {};
+  const strip = document.createElement("div");
+  strip.className = "app-card-meta-strip";
+  if (meta.display_name) {
+    const strong = document.createElement("strong");
+    strong.textContent = meta.display_name;
+    strip.append(strong);
+  }
+  if (meta.pinned) {
+    const p = document.createElement("span");
+    p.className = "ui-badge ui-badge--primary";
+    p.textContent = "已置顶";
+    strip.append(p);
+  }
+  if (meta.group) {
+    const g = document.createElement("span");
+    g.className = "ui-badge";
+    g.textContent = `分组：${meta.group}`;
+    strip.append(g);
+  }
+  (Array.isArray(meta.tags) ? meta.tags : []).forEach((t) => {
+    const tb = document.createElement("span");
+    tb.className = "ui-badge";
+    tb.textContent = `#${t}`;
+    strip.append(tb);
+  });
+  if (!strip.childElementCount) {
+    const empty = document.createElement("span");
+    empty.className = "hint";
+    empty.textContent = "可设置展示别名、所属分组、标签与备注，便于在多应用工作台中快速筛选。";
+    strip.append(empty);
+  }
+  body.append(strip);
+  if (meta.note) {
+    const note = document.createElement("p");
+    note.className = "overview-meta-card__note";
+    note.textContent = meta.note;
+    body.append(note);
+  }
+  const editBtn = document.createElement("button");
+  editBtn.type = "button";
+  editBtn.id = "overview-edit-meta";
+  editBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+  editBtn.append(iconNode("edit"), document.createTextNode("编辑元信息"));
+  editBtn.addEventListener("click", () => openAppMetaDialog(app));
+  card.append(body, editBtn);
+  return card;
+}
+
+function openAppMetaDialog(app) {
+  if (!appMetaDialog || !appMetaForm || !app) return;
+  editingMetaApp = app;
+  const meta = app.meta || {};
+  document.querySelector("#app-meta-display-name").value = meta.display_name || "";
+  document.querySelector("#app-meta-group").value = meta.group || "";
+  document.querySelector("#app-meta-tags").value = Array.isArray(meta.tags) ? meta.tags.join(", ") : "";
+  document.querySelector("#app-meta-note").value = meta.note || "";
+  document.querySelector("#app-meta-pinned").checked = Boolean(meta.pinned);
+  if (appMetaFeedback) { appMetaFeedback.hidden = true; appMetaFeedback.textContent = ""; }
+  openDialog(appMetaDialog, document.querySelector("#app-meta-display-name"));
+}
+
+appMetaClose?.addEventListener("click", () => { if (appMetaDialog?.open) appMetaDialog.close(); });
+appMetaCancel?.addEventListener("click", () => { if (appMetaDialog?.open) appMetaDialog.close(); });
+appMetaForm?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!editingMetaApp) return;
+  const rawTags = String(document.querySelector("#app-meta-tags")?.value || "")
+    .split(/[,，]/)
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .slice(0, 8);
+  const body = {
+    display_name: String(document.querySelector("#app-meta-display-name")?.value || "").trim(),
+    group: String(document.querySelector("#app-meta-group")?.value || "").trim(),
+    tags: rawTags,
+    note: String(document.querySelector("#app-meta-note")?.value || "").trim(),
+    pinned: Boolean(document.querySelector("#app-meta-pinned")?.checked),
+  };
+  try {
+    const payload = await sendPluginJSON(`api/apps/${encodeURIComponent(editingMetaApp.id)}/meta`, body, { method: "PUT" });
+    if (payload.app_meta) {
+      editingMetaApp.meta = payload.app_meta;
+      const inList = lastApps.find((a) => a && a.id === editingMetaApp.id);
+      if (inList) inList.meta = payload.app_meta;
+      if (detailApp && detailApp.id === editingMetaApp.id) {
+        detailApp.meta = payload.app_meta;
+        renderOverview(detailApp);
+      }
+      renderApps(lastApps);
+    }
+    if (appMetaDialog?.open) appMetaDialog.close();
+    showStatus("应用元信息已保存。", false);
+  } catch (err) {
+    if (appMetaFeedback) {
+      appMetaFeedback.textContent = err.message || "保存元信息失败";
+      appMetaFeedback.hidden = false;
+    }
+  }
+});
+
+// ── Dual View (Card / Table), Group Filter & Multi-Sort ───────────────────
+function sortAppsByPreference(apps) {
+  const list = [...apps];
+  const pinnedWeight = (a) => (a?.meta?.pinned ? 0 : 1);
+  if (appSortMode === "name") {
+    return list.sort((a, b) => pinnedWeight(a) - pinnedWeight(b) || String(a.meta?.display_name || a.name || a.id).localeCompare(String(b.meta?.display_name || b.name || b.id)));
+  }
+  if (appSortMode === "status") {
+    return list.sort((a, b) => pinnedWeight(a) - pinnedWeight(b) || String(a.status || "").localeCompare(String(b.status || "")) || String(a.id).localeCompare(String(b.id)));
+  }
+  if (appSortMode === "cpu") {
+    return list.sort((a, b) => pinnedWeight(a) - pinnedWeight(b) || (appAggregateStats(b)?.cpu ?? -1) - (appAggregateStats(a)?.cpu ?? -1));
+  }
+  if (appSortMode === "mem") {
+    return list.sort((a, b) => pinnedWeight(a) - pinnedWeight(b) || (appAggregateStats(b)?.memBytes ?? -1) - (appAggregateStats(a)?.memBytes ?? -1));
+  }
+  return sortFleet(list).sort((a, b) => pinnedWeight(a) - pinnedWeight(b));
+}
+
+function syncAppGroupFilterOptions(apps) {
+  if (!appGroupFilter) return;
+  const prev = appGroupFilter.value || "all";
+  const groups = Array.from(new Set((apps || []).map((a) => String(a?.meta?.group || "").trim()).filter(Boolean))).sort();
+  appGroupFilter.replaceChildren();
+  const allOpt = document.createElement("option");
+  allOpt.value = "all";
+  allOpt.textContent = "全部分组";
+  appGroupFilter.append(allOpt);
+  groups.forEach((g) => {
+    const opt = document.createElement("option");
+    opt.value = g;
+    opt.textContent = g;
+    appGroupFilter.append(opt);
+  });
+  appGroupFilter.value = groups.includes(prev) ? prev : "all";
+}
+
+function renderAppsTable(apps) {
+  if (!appTableBody) return;
+  appTableBody.replaceChildren();
+  (apps || []).forEach((app) => {
+    const tr = document.createElement("tr");
+    tr.dataset.appRow = app.id;
+    tr.dataset.selected = String(selectedAppID === app.id);
+
+    const checkTd = document.createElement("td");
+    checkTd.className = "resources-col-check";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = batchSelected.has(app.id);
+    cb.disabled = !isAppNodeReady(app);
+    cb.setAttribute("aria-label", `选择 ${app.name || app.id}`);
+    cb.addEventListener("click", (e) => e.stopPropagation());
+    cb.addEventListener("change", (e) => {
+      e.stopPropagation();
+      if (!batchMode) { batchMode = true; syncBatchUI(); }
+      toggleBatchApp(app.id, cb.checked);
+    });
+    checkTd.append(cb);
+
+    const idTd = document.createElement("td");
+    const ident = document.createElement("div");
+    ident.className = "app-table__identity";
+    const title = document.createElement("div");
+    title.className = "app-table__title";
+    title.textContent = app.meta?.display_name || app.name || app.id;
+    if (app.meta?.group) {
+      const gb = document.createElement("span");
+      gb.className = "ui-badge";
+      gb.textContent = app.meta.group;
+      title.append(gb);
+    }
+    const sub = document.createElement("span");
+    sub.className = "app-table__sub";
+    const nodeName = agentDisplayName(agentByID(app.agent_id)) || app.agent_id || "";
+    sub.textContent = [app.id, isFleetMode() ? nodeName : "", app.meta?.note || ""].filter(Boolean).join(" · ");
+    ident.append(title, sub);
+    idTd.append(ident);
+
+    const stTd = document.createElement("td");
+    const stBadge = document.createElement("span");
+    const st = app.status || "已停止";
+    stBadge.className = st === "运行中" ? "ui-badge ui-badge--success"
+      : st === "异常" ? "ui-badge ui-badge--danger"
+        : (st === "部分异常" || st === "有新版本") ? "ui-badge ui-badge--warning" : "ui-badge";
+    stBadge.textContent = st;
+    stTd.append(stBadge);
+    if (appHasUpdate(app)) {
+      const ub = document.createElement("span");
+      ub.className = "ui-badge ui-badge--warning";
+      ub.textContent = "可更新";
+      stTd.append(" ", ub);
+    }
+
+    const resTd = document.createElement("td");
+    const statsSlot = document.createElement("div");
+    statsSlot.className = "micro-stats";
+    renderAppMicroStats(statsSlot, app);
+    if (statsSlot.hidden) {
+      statsSlot.hidden = false;
+      const na = document.createElement("span");
+      na.className = "micro-stat--na";
+      na.textContent = "—";
+      statsSlot.append(na);
+    }
+    resTd.append(statsSlot);
+
+    const portTd = document.createElement("td");
+    const ports = appPorts(app).slice(0, 3).map((p) => `:${p}`).join(" ");
+    portTd.textContent = ports || "无发布端口";
+
+    const actTd = document.createElement("td");
+    const acts = document.createElement("div");
+    acts.className = "app-table__actions";
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
+    openBtn.textContent = "详情";
+    openBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!busy) showDetail(app.id, "overview");
+    });
+    acts.append(openBtn);
+    actTd.append(acts);
+
+    tr.addEventListener("click", () => {
+      if (!busy) showDetail(app.id, view === "detail" ? detailSection : "overview");
+    });
+    tr.append(checkTd, idTd, stTd, resTd, portTd, actTd);
+    appTableBody.append(tr);
+  });
+}
+
+function syncAppsViewMode(hasVisible = true) {
+  if (viewModeSwitch) {
+    viewModeSwitch.querySelectorAll("[data-view-mode]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.viewMode === appViewMode));
+    });
+  }
+  const showTable = appViewMode === "table" && hasVisible && view !== "detail";
+  if (appTableWrap) appTableWrap.hidden = !showTable;
+  if (listNode) listNode.hidden = showTable;
+}
+
+viewModeSwitch?.addEventListener("click", (event) => {
+  const btn = event.target.closest("[data-view-mode]");
+  if (!btn) return;
+  appViewMode = btn.dataset.viewMode === "table" ? "table" : "cards";
+  try { localStorage.setItem(VIEW_MODE_KEY, appViewMode); } catch (_err) { /* ignore */ }
+  applyInventoryFilter();
+});
+appGroupFilter?.addEventListener("change", applyInventoryFilter);
+appSortSelect?.addEventListener("change", () => {
+  appSortMode = appSortSelect.value || "attention";
+  renderApps(lastApps);
+});
+
+// ── Custom Template Library (R9) ──────────────────────────────────────────
+async function loadCustomTemplates() {
+  try {
+    const payload = await panelJSON("api/templates");
+    customTemplatesCache = Array.isArray(payload.templates) ? payload.templates : [];
+    customTemplatesLoaded = true;
+    if (activeTemplateCategory === "custom") renderCreateTemplates("custom");
+  } catch (_err) {
+    customTemplatesLoaded = true;
+  }
+}
+
+function renderCustomTemplatesInto(container) {
+  if (!customTemplatesLoaded) {
+    const loading = document.createElement("p");
+    loading.className = "hint";
+    loading.textContent = "加载中…";
+    container.append(loading);
+    loadCustomTemplates();
+    return;
+  }
+  if (!customTemplatesCache.length) {
+    const empty = document.createElement("p");
+    empty.className = "hint";
+    empty.textContent = "暂无自定义模板，可在 Compose 编辑器或部署抽屉中点击「保存为模板」。";
+    container.append(empty);
+    return;
+  }
+  customTemplatesCache.forEach((tpl) => {
+    const card = document.createElement("div");
+    card.className = "template-card custom-template-card";
+    card.dataset.customTemplateId = tpl.id;
+    card.setAttribute("role", "button");
+    card.tabIndex = 0;
+
+    const copy = document.createElement("span");
+    copy.className = "template-card-copy";
+    const strong = document.createElement("strong");
+    strong.textContent = tpl.name || tpl.id;
+    const desc = document.createElement("span");
+    desc.textContent = tpl.description || ((tpl.env_keys || []).length ? `${tpl.env_keys.length} env keys` : tpl.category || "custom");
+    copy.append(strong, desc);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "ui-btn ui-btn--ghost ui-btn--sm custom-template-delete";
+    delBtn.setAttribute("aria-label", `删除 ${tpl.name || tpl.id}`);
+    delBtn.textContent = "删除";
+    delBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      try {
+        const payload = await sendPluginDelete(`api/templates/${encodeURIComponent(tpl.id)}`);
+        customTemplatesCache = Array.isArray(payload.templates) ? payload.templates : customTemplatesCache.filter((t) => t.id !== tpl.id);
+        renderCreateTemplates("custom");
+        showStatus("已删除自定义模板。", false);
+      } catch (err) {
+        showStatus(err.message || "删除模板失败", true);
+      }
+    });
+
+    const applyCustom = () => {
+      if (!composeInput) return;
+      composeInput.value = tpl.compose || "";
+      if (envInput) {
+        const placeholders = window.DockerAppComposeForm
+          ? window.DockerAppComposeForm.formatEnvPlaceholders(tpl.env_keys || [])
+          : (tpl.env_keys || []).map((k) => `${k}=`).join("\n");
+        envInput.value = placeholders;
+        paintCodeEditor(envInput);
+        envEditors.create?.syncFromTextarea();
+      }
+      createDraft.touch();
+      paintCodeEditor(composeInput);
+      updateDraftIndicators();
+      envEditors.create?.renderVariables();
+      schedulePreflight("create");
+      syncCreateIngressPorts();
+      createWizardController?.syncFromYaml();
+      composeInput.focus();
+    };
+    card.addEventListener("click", applyCustom);
+    card.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); applyCustom(); } });
+    card.append(copy, delBtn);
+    container.append(card);
+  });
+}
+
+function openSaveTemplateDialog(composeText, envText) {
+  if (!saveTemplateDialog || !saveTemplateForm) return;
+  saveTemplateSource = { compose: String(composeText || ""), env: String(envText || "") };
+  document.querySelector("#save-template-name").value = "";
+  document.querySelector("#save-template-desc").value = "";
+  if (saveTemplateFeedback) { saveTemplateFeedback.hidden = true; saveTemplateFeedback.textContent = ""; }
+  openDialog(saveTemplateDialog, document.querySelector("#save-template-name"));
+}
+
+document.querySelector("#compose-save-template")?.addEventListener("click", () => {
+  openSaveTemplateDialog(detailComposeInput?.value || "", detailEnvInput?.value || "");
+});
+document.querySelector("#create-save-template")?.addEventListener("click", () => {
+  openSaveTemplateDialog(composeInput?.value || "", envInput?.value || "");
+});
+saveTemplateClose?.addEventListener("click", () => { if (saveTemplateDialog?.open) saveTemplateDialog.close(); });
+saveTemplateCancel?.addEventListener("click", () => { if (saveTemplateDialog?.open) saveTemplateDialog.close(); });
+saveTemplateForm?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = String(document.querySelector("#save-template-name")?.value || "").trim();
+  const description = String(document.querySelector("#save-template-desc")?.value || "").trim();
+  const category = String(document.querySelector("#save-template-category")?.value || "custom").trim();
+  if (!name || !saveTemplateSource.compose.trim()) {
+    if (saveTemplateFeedback) {
+      saveTemplateFeedback.textContent = "请填写模板名称并确保 Compose 内容非空。";
+      saveTemplateFeedback.hidden = false;
+    }
+    return;
+  }
+  const id = slugifyRepoID(name) || `tpl-${Date.now().toString(36)}`;
+  const envKeys = window.DockerAppComposeForm
+    ? window.DockerAppComposeForm.stripEnvValuesToKeys(saveTemplateSource.env)
+    : [];
+  try {
+    const payload = await sendPluginJSON("api/templates", {
+      id,
+      name,
+      description,
+      category,
+      compose: saveTemplateSource.compose,
+      env_keys: envKeys,
+    });
+    if (Array.isArray(payload.templates)) customTemplatesCache = payload.templates;
+    customTemplatesLoaded = true;
+    if (saveTemplateDialog?.open) saveTemplateDialog.close();
+    showStatus(`已保存自定义模板「${name}」（敏感变量值已自动剥离）。`, false);
+    if (activeTemplateCategory === "custom") renderCreateTemplates("custom");
+  } catch (err) {
+    if (saveTemplateFeedback) {
+      saveTemplateFeedback.textContent = err.message || "保存模板失败";
+      saveTemplateFeedback.hidden = false;
+    }
+  }
+});
+
+// ── Visual Form Wizard & One-Stop HTTP Ingress (R9) ───────────────────────
+const createIngressEnabled = document.querySelector("#create-ingress-enabled");
+const createIngressPort = document.querySelector("#create-ingress-port");
+const createIngressDomain = document.querySelector("#create-ingress-domain");
+
+function syncCreateIngressPorts() {
+  if (!createIngressPort) return;
+  const prev = createIngressPort.value;
+  const ports = parsePublishedPorts(composeInput?.value || "");
+  createIngressPort.replaceChildren();
+  if (!ports.length) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "无发布端口";
+    createIngressPort.append(opt);
+    return;
+  }
+  ports.forEach((p) => {
+    const opt = document.createElement("option");
+    opt.value = String(p);
+    opt.textContent = `:${p}`;
+    createIngressPort.append(opt);
+  });
+  if (prev && ports.map(String).includes(prev)) createIngressPort.value = prev;
+}
+
+composeInput?.addEventListener("input", syncCreateIngressPorts);
+
+const createWizardController = window.DockerAppComposeForm
+  ? window.DockerAppComposeForm.mountCreateFormWizard({
+    modeSwitch: document.querySelector("#create-mode-switch"),
+    yamlPane: document.querySelector("#create-yaml-pane"),
+    formPane: document.querySelector("#create-wizard-pane"),
+    warningBox: document.querySelector("#create-form-warning"),
+    warningResetBtn: document.querySelector("#create-form-force-reset"),
+    warningBackBtn: document.querySelector("#create-form-back-yaml"),
+    serviceInput: document.querySelector("#wizard-service-name"),
+    imageInput: document.querySelector("#wizard-image"),
+    restartSelect: document.querySelector("#wizard-restart"),
+    portsList: document.querySelector("#wizard-ports-list"),
+    addPortBtn: document.querySelector("#wizard-add-port"),
+    volumesList: document.querySelector("#wizard-volumes-list"),
+    addVolumeBtn: document.querySelector("#wizard-add-volume"),
+    composeInput,
+    onSyncYaml: () => {
+      createDraft.touch();
+      paintCodeEditor(composeInput);
+      updateDraftIndicators();
+      envEditors.create?.renderVariables();
+      schedulePreflight("create");
+      syncCreateIngressPorts();
+    },
+  })
+  : null;
+
+function readOneStopIngressIntent() {
+  if (!createIngressEnabled || !createIngressEnabled.checked) return null;
+  const domain = String(createIngressDomain?.value || "").trim();
+  const port = Number(createIngressPort?.value || 0);
+  if (!domain || !port) return null;
+  return { domain, port };
+}
+
+async function applyOneStopIngressAfterDeploy(appID, intent) {
+  if (!appID || !intent) return null;
+  try {
+    await sendPluginJSON(`api/apps/${encodeURIComponent(appID)}/http-rule`, {
+      domain: intent.domain,
+      port: intent.port,
+    });
+    failedIngressContext = null;
+    if (ingressRetryBanner) ingressRetryBanner.hidden = true;
+    const message = `应用 ${appID} 已部署并配置 HTTP 入口 ${intent.domain}。`;
+    showStatus(message, false);
+    return { message, error: false, state: "succeeded" };
+  } catch (err) {
+    failedIngressContext = { appID, domain: intent.domain, port: intent.port };
+    if (ingressRetryCopy) {
+      ingressRetryCopy.textContent = `应用已成功部署，但 HTTP 入口创建失败：${err.message || "请重试"}`;
+    }
+    if (ingressRetryBanner) ingressRetryBanner.hidden = false;
+    const message = `应用 ${appID} 已部署，但 HTTP 入口创建失败（未回滚应用）。`;
+    showStatus(message, true, "partial");
+    return { message, error: true, state: "partial" };
+  }
+}
+
+ingressRetryBtn?.addEventListener("click", async () => {
+  if (!failedIngressContext) return;
+  ingressRetryBtn.disabled = true;
+  try {
+    const outcome = await applyOneStopIngressAfterDeploy(failedIngressContext.appID, failedIngressContext);
+    await renderWorkspace().catch(() => {});
+    if (outcome) showStatus(outcome.message, outcome.error, outcome.state);
+  } finally {
+    ingressRetryBtn.disabled = false;
+  }
+});
+ingressOpenTabBtn?.addEventListener("click", () => {
+  if (!failedIngressContext) return;
+  const id = failedIngressContext.appID;
+  if (ingressRetryBanner) ingressRetryBanner.hidden = true;
+  setPrimarySection("apps");
+  showDetail(id, "http");
+});
+ingressRetryDismiss?.addEventListener("click", () => {
+  failedIngressContext = null;
+  if (ingressRetryBanner) ingressRetryBanner.hidden = true;
+});
+
+// Pre-update backup repo select toggle visibility
+document.querySelector("#update-backup-before")?.addEventListener("change", (e) => {
+  const sel = document.querySelector("#update-backup-repo");
+  if (sel) sel.hidden = !e.target.checked;
+});
+document.querySelector("#batch-update-backup-before")?.addEventListener("change", (e) => {
+  const sel = document.querySelector("#batch-update-backup-repo");
+  if (sel) sel.hidden = !e.target.checked;
+});
+
+// ── Unmanaged Container Import Draft & Controlled Stop (R5) ───────────────
+async function openUnmanagedImportDraft({ agentID, group, draft }) {
+  activeUnmanagedImport = { agentID, group, draft, stopped: false };
+  await setPrimarySection("apps");
+  await openCreate();
+  if (idInput) idInput.value = draft.suggested_app_id || group.suggested_app_id || "";
+  if (createAgentSelect && agentID) createAgentSelect.value = agentID;
+  if (composeInput) {
+    composeInput.value = draft.compose || "";
+    paintCodeEditor(composeInput);
+  }
+  if (envInput) {
+    envInput.value = draft.env || "";
+    paintCodeEditor(envInput);
+    envEditors.create?.syncFromTextarea();
+  }
+  createDraft.touch();
+  updateDraftIndicators();
+  envEditors.create?.renderVariables();
+  syncCreateIngressPorts();
+  schedulePreflight("create", true);
+
+  if (createUnmanagedBanner) {
+    createUnmanagedBanner.hidden = false;
+    if (createUnmanagedWarnings) {
+      createUnmanagedWarnings.replaceChildren();
+      const notes = [...(draft.warnings || [])];
+      if (Array.isArray(draft.port_conflicts) && draft.port_conflicts.length) {
+        notes.unshift(`检测到宿主机端口冲突：${draft.port_conflicts.map((p) => `:${p}`).join(" ")}。可先停止原容器后再部署，或修改端口映射。`);
+      }
+      if (notes.length) {
+        const ul = document.createElement("ul");
+        ul.className = "preflight-alert__list";
+        notes.forEach((n) => {
+          const li = document.createElement("li");
+          li.textContent = n;
+          ul.append(li);
+        });
+        createUnmanagedWarnings.append(ul);
+      }
+    }
+    if (createUnmanagedStopBtn) {
+      createUnmanagedStopBtn.hidden = !(Array.isArray(draft.container_ids) && draft.container_ids.length > 0);
+      createUnmanagedStopBtn.disabled = false;
+    }
+    if (createUnmanagedStopStatus) {
+      createUnmanagedStopStatus.hidden = true;
+      createUnmanagedStopStatus.textContent = "";
+    }
+  }
+}
+
+createUnmanagedStopBtn?.addEventListener("click", async () => {
+  if (!activeUnmanagedImport || activeUnmanagedImport.stopped) return;
+  const { agentID, draft } = activeUnmanagedImport;
+  const ok = await askConfirm({
+    title: "停止原未纳管容器",
+    body: `确定要停止目标节点上的 ${draft.container_ids.length} 个原容器以释放端口吗？此操作不会删除原容器或数据。`,
+    confirm: "停止原容器并切换",
+    cancel: "取消",
+    danger: true,
+  });
+  if (!ok) return;
+  createUnmanagedStopBtn.disabled = true;
+  try {
+    const payload = await sendPluginJSON("api/nodes/unmanaged/stop", {
+      agent_id: agentID,
+      container_ids: draft.container_ids,
+      confirm: true,
+    });
+    if (payload.container_stop && payload.container_stop.supported === false) {
+      showStatus("目标节点 Agent 版本较旧，暂不支持此能力，请升级 Agent。", true);
+      createUnmanagedStopBtn.disabled = false;
+      return;
+    }
+    activeUnmanagedImport.stopped = true;
+    createUnmanagedStopBtn.hidden = true;
+    if (createUnmanagedStopStatus) {
+      createUnmanagedStopStatus.textContent = "原容器已停止";
+      createUnmanagedStopStatus.hidden = false;
+    }
+    schedulePreflight("create", true);
+    showStatus("已停止原容器，现在可以部署接管。", false);
+  } catch (err) {
+    createUnmanagedStopBtn.disabled = false;
+    showStatus(err.message || "停止原容器失败", true);
+  }
+});
+
+createPanel?.addEventListener("close", () => {
+  activeUnmanagedImport = null;
+  if (createUnmanagedBanner) createUnmanagedBanner.hidden = true;
+  if (createIngressEnabled) createIngressEnabled.checked = false;
+  if (createIngressDomain) createIngressDomain.value = "";
+  createWizardController?.reset();
+});
+
+// ── 4-Section Primary Navigation & Modular Views Initialization ───────────
+const resourcesView = window.DockerAppResourcesView
+  ? window.DockerAppResourcesView.createResourcesView({
+    root: sectionResourcesEl,
+    panelJSON,
+    sendPluginJSON,
+    iconNode,
+    showStatus,
+    askConfirm,
+    formatFileSize,
+    getAgents: () => agentsCache,
+    getSelectedAgentID: () => selectedAgentID,
+    isFleetMode,
+    isAgentOnline,
+    agentDisplayName,
+    openDiskCleanup: (agentID) => runDiskCleanup(agentID),
+    openUnmanagedImportDraft,
+  })
+  : { activate() {}, deactivate() {}, refresh() {} };
+
+const activityView = window.DockerAppActivityView
+  ? window.DockerAppActivityView.createActivityView({
+    sectionRoot: sectionActivityEl,
+    dockRoot: taskDockEl,
+    navBadge: primaryNavActivityBadge,
+    panelJSON,
+    sendPluginJSON,
+    showStatus,
+    formatTime: formatBackupTime,
+    onOpenActivitySection: () => setPrimarySection("activity"),
+  })
+  : { activate() {}, deactivate() {}, bootstrap() {}, trackTask() {}, refresh() {} };
+
+trackAsyncTask = (task, opts) => activityView.trackTask(task, opts);
+
+const automationView = window.DockerAppAutomationView
+  ? window.DockerAppAutomationView.createAutomationView({
+    backupSchedulesPanel: document.querySelector("#backup-center-schedules"),
+    autoUpdatePanel: document.querySelector("#backup-center-autoupdate"),
+    panelJSON,
+    sendPluginJSON,
+    sendPluginDelete,
+    showStatus,
+    iconNode,
+    getApps: () => lastApps,
+    getRepositories: () => Array.isArray(backupCenterState.repositories) ? backupCenterState.repositories : [],
+    formatTime: formatBackupTime,
+    onTrackTask: (task, opts) => trackAsyncTask(task, opts),
+  })
+  : { load() {}, render() {} };
+
+function loadAutomationSchedules() {
+  return automationView.load();
+}
+
+function syncPrimaryNavUI() {
+  if (primaryNavBar) primaryNavBar.hidden = false;
+  if (!primaryNav) return;
+  primaryNav.querySelectorAll("[data-primary-nav]").forEach((btn) => {
+    const active = btn.dataset.primaryNav === primarySection;
+    btn.setAttribute("aria-selected", String(active));
+    btn.tabIndex = active ? 0 : -1;
+  });
+}
+
+async function setPrimarySection(nextSection, options = {}) {
+  const valid = new Set(["apps", "resources", "automation", "activity"]);
+  const target = valid.has(nextSection) ? nextSection : "apps";
+  if (target === primarySection && target !== "automation") {
+    syncPrimaryNavUI();
+    return;
+  }
+  if (primarySection === "apps" && target !== "apps" && !(await confirmLeaveEditor())) return;
+
+  if (primarySection === "resources") resourcesView.deactivate();
+  if (primarySection === "activity") activityView.deactivate();
+  if (primarySection === "apps") stopLogPolling();
+
+  primarySection = target;
+  syncPrimaryNavUI();
+
+  if (sectionResourcesEl) sectionResourcesEl.hidden = target !== "resources";
+  if (sectionActivityEl) sectionActivityEl.hidden = target !== "activity";
+
+  if (target === "automation") {
+    await openBackupCenter(options.tab || backupCenterTab || "snapshots");
+    return;
+  }
+  if (backupCenterView) backupCenterView.hidden = true;
+  if (backupCenterToggle) backupCenterToggle.setAttribute("aria-pressed", "false");
+  if (view === "backup-center") view = "list";
+
+  if (target === "apps") {
+    if (lastRenderedAgentID === selectedAgentID && (isFleetMode() || (agentOnline && engineReady))) {
+      showContext("");
+      if (workspaceNode) workspaceNode.hidden = false;
+      syncListPanel();
+    } else {
+      await renderWorkspace().catch(() => {});
+    }
+    return;
+  }
+
+  if (workspaceNode) workspaceNode.hidden = true;
+  if (contextNode) contextNode.hidden = true;
+  if (engineGuide) engineGuide.hidden = true;
+  if (deployToggle) deployToggle.hidden = true;
+
+  if (target === "resources") {
+    resourcesView.activate();
+  } else if (target === "activity") {
+    activityView.activate();
+  }
+}
+
+primaryNav?.addEventListener("click", (event) => {
+  const btn = event.target.closest("[data-primary-nav]");
+  if (!btn || busy) return;
+  setPrimarySection(btn.dataset.primaryNav);
+});
+
 (async () => {
   try {
     await loadAgents();
+    if (primaryNavBar) primaryNavBar.hidden = false;
+    syncPrimaryNavUI();
     if (restoreTarget && restoreTarget.backupCenter) {
       const initialTab = restoreTarget.tab || "snapshots";
       restoreTarget = null;
+      primarySection = "automation";
+      syncPrimaryNavUI();
       await openBackupCenter(initialTab);
     } else {
       await renderWorkspace();
     }
+    activityView.bootstrap();
     loadingNode.hidden = true;
   } catch (error) {
     loadingNode.hidden = true;

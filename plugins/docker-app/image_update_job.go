@@ -66,16 +66,33 @@ func imageUpdateInProgress(job *imageUpdateJob) bool {
 	}
 }
 
+type imageUpdateTaskIDKey struct{}
+
+func imageUpdateTaskID(ctx context.Context) string {
+	id, _ := ctx.Value(imageUpdateTaskIDKey{}).(string)
+	return id
+}
+
 func (controller *Controller) startImageUpdate(writer http.ResponseWriter, request *http.Request, app App, body appWriteRequest) {
-	controller.startImageOperation(writer, request, app, func(ctx context.Context, response *imageUpdateResponse) {
+	controller.startImageOperationWithKind(writer, request, app, TaskKindAppUpdate, "更新应用镜像 "+app.ID, func(ctx context.Context, response *imageUpdateResponse) {
 		controller.runImageUpdate(ctx, response, app, body)
 	})
 }
 
 func (controller *Controller) startImageOperation(writer http.ResponseWriter, request *http.Request, app App, apply func(context.Context, *imageUpdateResponse)) {
+	controller.startImageOperationWithKind(writer, request, app, TaskKindAppRollback, "回滚应用 "+app.ID, apply)
+}
+
+func (controller *Controller) startImageOperationWithKind(writer http.ResponseWriter, request *http.Request, app App, kind, summary string, apply func(context.Context, *imageUpdateResponse)) {
+	releaseLock, locked := controller.asyncJobs.TryLockApp(app.ID, kind+":"+app.ID)
+	if !locked {
+		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
+		return
+	}
 	controller.mu.Lock()
 	if _, deploying := controller.pendingDeploys[app.ID]; deploying || imageUpdateInProgress(controller.imageUpdateJobs[app.ID]) {
 		controller.mu.Unlock()
+		releaseLock()
 		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
 		return
 	}
@@ -85,18 +102,76 @@ func (controller *Controller) startImageOperation(writer http.ResponseWriter, re
 	job := &imageUpdateJob{id: rand.Text(), done: make(chan struct{}), response: imageUpdateResponse{header: make(http.Header)}}
 	controller.imageUpdateJobs[app.ID] = job
 	controller.mu.Unlock()
+
 	base := context.WithoutCancel(request.Context())
+	ctx, cancel := context.WithTimeout(base, imageUpdateTimeout)
+	var taskPtr *ActivityRecord
+	if controller.asyncJobs != nil {
+		rec := controller.asyncJobs.RegisterExternal(asyncTaskSpec{
+			ID:         job.id,
+			Kind:       kind,
+			Source:     ActivitySourceManual,
+			AppID:      app.ID,
+			AgentID:    app.AgentID,
+			Summary:    summary,
+			Cancelable: true,
+		}, cancel)
+		if rec.ID != "" {
+			taskPtr = &rec
+		}
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(base, imageUpdateTimeout)
 		defer cancel()
 		defer close(job.done)
-		ctx = context.WithValue(ctx, backgroundImageUpdateKey{}, true)
-		apply(ctx, &job.response)
+		defer releaseLock()
+		runCtx := context.WithValue(ctx, backgroundImageUpdateKey{}, true)
+		runCtx = context.WithValue(runCtx, imageUpdateTaskIDKey{}, job.id)
+		apply(runCtx, &job.response)
+		if controller.asyncJobs != nil {
+			if errors.Is(runCtx.Err(), context.Canceled) {
+				controller.asyncJobs.FinishExternal(job.id, ActivityStatusCanceled, summary+"（已取消）", "任务已取消")
+			} else if job.response.status >= 400 || job.response.status == 0 {
+				errMsg := extractErrorFromImageUpdateResponse(&job.response)
+				if errMsg == "" {
+					errMsg = "操作失败"
+				}
+				controller.asyncJobs.FinishExternal(job.id, ActivityStatusFailed, summary+"失败", errMsg)
+			} else {
+				controller.asyncJobs.FinishExternal(job.id, ActivityStatusSucceeded, summary+"完成", "")
+			}
+		}
 	}()
-	writeAppJSON(writer, http.StatusAccepted, appAPIResponse{UpdateJob: job.id})
+	writeAppJSON(writer, http.StatusAccepted, appAPIResponse{UpdateJob: job.id, Task: taskPtr})
+}
+
+func extractErrorFromImageUpdateResponse(response *imageUpdateResponse) string {
+	if response == nil || response.body.Len() == 0 {
+		return ""
+	}
+	var payload appAPIResponse
+	if err := json.Unmarshal(response.body.Bytes(), &payload); err == nil && strings.TrimSpace(payload.Error) != "" {
+		return strings.TrimSpace(payload.Error)
+	}
+	return ""
 }
 
 func (controller *Controller) runImageUpdate(ctx context.Context, response *imageUpdateResponse, app App, body appWriteRequest) {
+	taskID := imageUpdateTaskID(ctx)
+	if body.BackupBeforeUpdate && len(body.Services) > 0 {
+		if _, err := controller.runPreUpdateBackup(ctx, app, body.BackupRepositoryID, func(stage string, pct int, msg string) {
+			if controller.asyncJobs != nil && taskID != "" {
+				controller.asyncJobs.UpdateExternal(taskID, stage, pct, msg)
+			}
+		}); err != nil {
+			writeAppJSON(response, http.StatusConflict, appAPIResponse{Error: err.Error()})
+			return
+		}
+	}
+	body.BackupBeforeUpdate = false
+	body.BackupRepositoryID = ""
+	if controller.asyncJobs != nil && taskID != "" {
+		controller.asyncJobs.UpdateExternal(taskID, "updating", 45, "正在拉取并应用更新")
+	}
 	batches := imageUpdateBatches(app, body)
 	for index, batch := range batches {
 		result := imageUpdateResponse{header: make(http.Header)}

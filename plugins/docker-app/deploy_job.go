@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 const (
@@ -69,15 +70,37 @@ type pendingDeploy struct {
 }
 
 type redactingWriter struct {
-	dst io.Writer
+	mu        sync.Mutex
+	dst       io.Writer
+	pendingCR bool
 }
 
-func (writer redactingWriter) Write(payload []byte) (int, error) {
-	_, err := io.WriteString(writer.dst, redactDeployLog(string(payload)))
-	if err != nil {
-		return 0, err
+func (writer *redactingWriter) Write(payload []byte) (int, error) {
+	if len(payload) == 0 {
+		return 0, nil
+	}
+	writer.mu.Lock()
+	defer writer.mu.Unlock()
+	text := string(payload)
+	if writer.pendingCR {
+		writer.pendingCR = false
+		text = strings.TrimPrefix(text, "\n")
+	}
+	if strings.HasSuffix(text, "\r") {
+		writer.pendingCR = true
+	}
+	text = redactDeployLog(normalizeDeployLogChunk(text))
+	if text != "" {
+		if _, err := io.WriteString(writer.dst, text); err != nil {
+			return 0, err
+		}
 	}
 	return len(payload), nil
+}
+
+func normalizeDeployLogChunk(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	return strings.ReplaceAll(text, "\r", "\n")
 }
 
 var deploySecretPattern = regexp.MustCompile(`(?i)\b(password|passwd|secret|token|access_key)\s*[:=]\s*\S+`)
@@ -108,13 +131,27 @@ func refineDeployPhase(phase, logs string) string {
 	case deployPhaseSucceeded, deployPhaseFailed, deployPhaseCancelled:
 		return phase
 	}
-	lines := strings.Split(logs, "\n")
+	lines := strings.Split(normalizeDeployLogChunk(logs), "\n")
 	for index := len(lines) - 1; index >= 0; index-- {
 		line := lines[index]
-		if strings.Contains(line, "Started") || strings.Contains(line, "Creating") || strings.Contains(line, "Recreated") {
+		if strings.Contains(line, "Started") ||
+			strings.Contains(line, "Starting") ||
+			strings.Contains(line, "Creating") ||
+			strings.Contains(line, "Created") ||
+			strings.Contains(line, "Recreating") ||
+			strings.Contains(line, "Recreated") ||
+			strings.Contains(line, "Running") ||
+			strings.Contains(line, "Healthy") ||
+			strings.Contains(line, "Container ") {
 			return deployPhaseStarting
 		}
-		if strings.Contains(line, "Pulling") || strings.Contains(line, "Downloading") || strings.Contains(line, "Extracting") || strings.Contains(line, "Waiting") {
+		if strings.Contains(line, "Pulling") ||
+			strings.Contains(line, "Pulled") ||
+			strings.Contains(line, "Downloading") ||
+			strings.Contains(line, "Extracting") ||
+			strings.Contains(line, "Verifying") ||
+			strings.Contains(line, "Waiting") ||
+			strings.Contains(line, "fs layer") {
 			return deployPhasePulling
 		}
 	}
@@ -192,7 +229,7 @@ func (controller *Controller) startComposeDeploy(root string, request composeCal
 	if starter == nil {
 		starter = defaultDeployStarter
 	}
-	wait, stop, err := starter(workspace.Dir, redactingWriter{dst: logFile}, args...)
+	wait, stop, err := starter(workspace.Dir, &redactingWriter{dst: logFile}, args...)
 	if err != nil || wait == nil || stop == nil {
 		_ = logFile.Close()
 		_ = writeDeployStatus(workspace.Dir, deployStatusFile{Phase: deployPhaseFailed, Error: "未能启动 docker compose"})
@@ -321,7 +358,7 @@ func tailDeployLog(path string) string {
 	if _, err := file.ReadAt(buffer, start); err != nil && !errors.Is(err, io.EOF) {
 		return ""
 	}
-	text := redactDeployLog(string(buffer))
+	text := redactDeployLog(normalizeDeployLogChunk(string(buffer)))
 	if start > 0 {
 		if index := strings.IndexByte(text, '\n'); index >= 0 {
 			text = text[index+1:]
@@ -334,6 +371,11 @@ func tailDeployLog(path string) string {
 func defaultDeployStarter(dir string, output io.Writer, args ...string) (func() error, func() error, error) {
 	command := exec.Command("docker", args...)
 	command.Dir = dir
+	command.Env = append(os.Environ(),
+		"COMPOSE_PROGRESS=plain",
+		"COMPOSE_ANSI=never",
+		"BUILDKIT_PROGRESS=plain",
+	)
 	command.Stdout = output
 	command.Stderr = output
 	detachProcess(command)

@@ -1,4 +1,4 @@
-// Docker app inventory and detail sections over the existing in-memory fixtures.
+// Docker app v0.5.0 4-section console scenes over in-memory fixtures.
 // The shared runner owns the browser, viewport, and gallery.
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -7,15 +7,15 @@ import { fileURLToPath } from "node:url";
 import { UI_ASSETS, assetContentType } from "./assets.mjs";
 import { createOperationsState, handleOperationsRequest } from "./fixtures/operations.mjs";
 import { createResourcesState, handleResourcesRequest } from "./fixtures/resources.mjs";
+import { createV050State, handleV050Request } from "./fixtures/v050.mjs";
 import { agents, engineFor, makeApp, convertDockerRunFixture, detectPortConflictsFixture } from "./fixtures/workspace.mjs";
 
 const moduleRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
 // The workspace is ready once the status filter and the rows are both rendered
-// and the filter has marked its active segment. These fixtures always carry
-// applications, so the filter is visible here; an empty node would need its
-// own scene instead of reusing this helper.
+// and the filter has marked its active segment.
 const openWorkspace = async (ui) => {
+  await ui.waitFor("#primary-nav .primary-nav__tab");
   await ui.waitFor("#app-list .app-card");
   await ui.waitFor("#inventory-chips .inventory-chip");
   await ui.waitFor('#inventory-chips .inventory-chip[aria-pressed="true"]');
@@ -33,10 +33,20 @@ export const id = "docker-app";
 export const scenes = [
   {
     name: "apps",
-    title: "应用列表",
+    title: "应用列表（卡片视图）",
     run: async (ui) => {
       await openWorkspace(ui);
       await ui.waitFor("#deploy-toggle");
+      await ui.waitFor("#app-list .app-card .micro-stat");
+    },
+  },
+  {
+    name: "apps-table",
+    title: "应用列表（表格视图）",
+    run: async (ui) => {
+      await openWorkspace(ui);
+      await ui.click('#view-mode-switch [data-view-mode="table"]');
+      await ui.waitFor("#app-table-body tr");
     },
   },
   {
@@ -52,62 +62,77 @@ export const scenes = [
     },
   },
   {
-    name: "disk-cleanup",
-    title: "磁盘清理",
-    run: async (ui) => {
-      await openWorkspace(ui);
-      await ui.waitFor("#disk-cleanup");
-      await ui.click("#disk-cleanup");
-      await ui.waitFor("#disk-cleanup-dialog[open]");
-      await ui.waitFor("#disk-cleanup-metrics .ui-metric");
-    },
-  },
-  {
     name: "deploy",
-    title: "部署应用",
+    title: "部署应用与向导",
     run: async (ui) => {
       await openWorkspace(ui);
       await ui.waitFor("#deploy-toggle");
       await ui.click("#deploy-toggle");
       await ui.waitFor("#create-form");
+      await ui.waitFor("#create-mode-switch");
     },
   },
   {
-    name: "backup-center",
-    title: "备份中心",
+    name: "resources",
+    title: "节点与资源",
     run: async (ui) => {
       await openWorkspace(ui);
-      await ui.waitFor("#backup-center-toggle");
-      await ui.click("#backup-center-toggle");
-      await ui.waitFor("#backup-center-view");
-      await ui.waitFor("#backup-center-snapshots .backup-list tbody tr");
+      await ui.click("#nav-tab-resources");
+      await ui.waitFor("#resources-disk-metrics .ui-metric");
+      await ui.waitFor("#resources-panel-images .resources-table tbody tr");
     },
   },
   {
-    name: "backup-repos",
-    title: "S3 仓库",
+    name: "unmanaged",
+    title: "发现未纳管容器",
     run: async (ui) => {
       await openWorkspace(ui);
-      await ui.waitFor("#backup-center-toggle");
-      await ui.click("#backup-center-toggle");
-      await ui.waitFor("#backup-tab-repos");
-      await ui.click("#backup-tab-repos");
-      await ui.waitFor("#backup-center-repos .backup-repo-card");
+      await ui.click("#nav-tab-resources");
+      await ui.waitFor("#res-tab-unmanaged");
+      await ui.click("#res-tab-unmanaged");
+      await ui.waitFor("#resources-panel-unmanaged .unmanaged-card");
+    },
+  },
+  {
+    name: "automation",
+    title: "自动化与定时策略",
+    run: async (ui) => {
+      await openWorkspace(ui);
+      await ui.click("#nav-tab-automation");
+      await ui.waitFor("#backup-tab-schedules");
+      await ui.click("#backup-tab-schedules");
+      await ui.waitFor("#schedule-backup-default-form");
+    },
+  },
+  {
+    name: "activity",
+    title: "活动与后台任务",
+    run: async (ui) => {
+      await openWorkspace(ui);
+      await ui.evaluate('fetch("/__capture/seed-task", { method: "POST" }).then((r) => r.json())');
+      await ui.click("#nav-tab-activity");
+      await ui.waitFor("#activity-active-list .activity-active-card");
+      await ui.waitFor("#activity-history-body tr");
+      await ui.waitFor("#task-dock .task-dock-item");
     },
   },
   {
     name: "detail",
-    title: "应用概览",
+    title: "应用概览与单服务控制",
     run: async (ui) => {
       await openDetail(ui, "overview");
+      await ui.waitFor("#detail-overview .overview-service-lifecycle");
     },
   },
   {
-    name: "compose",
-    title: "Compose",
+    name: "inspect",
+    title: "脱敏容器详情",
     run: async (ui) => {
-      await openDetail(ui, "compose");
-      await ui.waitFor("#compose-form textarea");
+      await openDetail(ui, "overview");
+      await ui.waitFor('#detail-overview [data-service-inspect="web"]');
+      await ui.click('#detail-overview [data-service-inspect="web"]');
+      await ui.waitFor("#inspect-dialog[open]");
+      await ui.waitFor("#inspect-body .inspect-container-card");
     },
   },
   {
@@ -121,28 +146,11 @@ export const scenes = [
   },
   {
     name: "logs",
-    title: "服务日志",
+    title: "服务日志诊断",
     run: async (ui) => {
       await openDetail(ui, "logs");
+      await ui.waitFor("#logs-tail");
       await ui.waitFor("#logs-view .log-line");
-    },
-  },
-  {
-    name: "http",
-    title: "HTTP 入口",
-    run: async (ui) => {
-      await openDetail(ui, "http");
-      await ui.waitFor("#detail-http .http-rule-main");
-    },
-  },
-  {
-    name: "backup",
-    title: "备份",
-    run: async (ui) => {
-      await openDetail(ui, "backup");
-      await ui.waitFor("#backup-scope-card");
-      await ui.waitFor("#backup-run-form");
-      await ui.waitFor(".backup-list tbody tr");
     },
   },
 ];
@@ -151,6 +159,7 @@ export async function startPreview({ root = moduleRoot } = {}) {
   const assets = new URL("../../assets/ui/", import.meta.url);
   const operations = createOperationsState();
   const resources = createResourcesState();
+  const v050 = createV050State();
   const server = createServer(async (request, response) => {
     const json = (value, status = 200) => {
       response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
@@ -162,16 +171,42 @@ export async function startPreview({ root = moduleRoot } = {}) {
         response.writeHead(204);
         return response.end();
       }
+      if (url.pathname === "/__capture/seed-task" && request.method === "POST") {
+        v050.holdTasks = true;
+        if (!v050.activeTasks.length) {
+          v050.createTask({
+            kind: "backup.run",
+            source: "manual",
+            app_id: "alpha",
+            agent_id: "node-a",
+            summary: "Backup alpha to primary-s3",
+            stage: "uploading",
+            progress: 64,
+            cancelable: true,
+          });
+        }
+        return json({ accepted: true });
+      }
       if (url.pathname === "/" || url.pathname === "/index.html") {
         operations.reset();
+        operations.apps[0].meta = {
+          app_id: "alpha",
+          display_name: "Alpha Gateway",
+          group: "web",
+          tags: ["prod", "edge"],
+          note: "Primary web stack",
+          pinned: true,
+        };
         operations.apps.push(makeApp("bravo", "node-b", {
           services: ["web"],
           service_images: [{ name: "web", image: "nginx:1.27", tag: "1.27", runtime_state: "running", health: "healthy", runtime_text: "Up 3 hours (healthy)" }],
           runtime_probe: "ok",
           runtime_summary: "1/1 服务运行中",
+          meta: { app_id: "bravo", group: "media", tags: ["stream"] },
         }));
         resources.reset();
         resources.logs.db = "2026-12-07T09:00:00Z database system is ready to accept connections\n";
+        v050.reset();
       }
       if (url.pathname === "/panel-api/agents") return json({ agents });
       if (url.pathname === "/panel-api/plugins/docker-app") return json({ instances: [{ targets: ["node-a", "node-b"] }] });
@@ -195,8 +230,9 @@ export async function startPreview({ root = moduleRoot } = {}) {
       }
       resources.apps = operations.apps;
       const record = {};
+      if (await handleV050Request({ url, request, json, state: v050, apps: operations.apps, record })) return;
       if (/\/(files|files\/download|logs|http-rule|http-rule-delete)$/.test(url.pathname) && await handleResourcesRequest({ url, request, response, json, state: resources, record })) return;
-      if (await handleOperationsRequest({ url, request, json, state: operations, record })) return;
+      if (await handleOperationsRequest({ url, request, json, state: operations, record, v050 })) return;
       const name = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname.slice(1));
       if (!UI_ASSETS.includes(name) || request.method !== "GET") return json({ error: "Not found" }, 404);
       const body = await readFile(new URL(name, assets));

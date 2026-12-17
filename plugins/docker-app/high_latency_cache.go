@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
+	"weak"
 )
 
 const (
@@ -21,6 +23,26 @@ const (
 	defaultRuntimeWarmupMaxBackoff     = 5 * time.Minute
 	defaultAgentDockerPSCacheTTL       = 3 * time.Second
 	defaultAgentEngineVersionCacheTTL  = 30 * time.Second
+	defaultAgentStatsCacheTTL          = 5 * time.Second
+	defaultAgentSystemDFCacheTTL       = 10 * time.Second
+	defaultAgentInfoCacheTTL           = 10 * time.Minute
+
+	defaultStatsCacheTTL               = 30 * time.Second
+	defaultStatsFailureCacheTTL        = 15 * time.Second
+	defaultStatsProbeTimeout           = 20 * time.Second
+
+	defaultResourcesCacheTTL           = 60 * time.Second
+	defaultResourcesFailureCacheTTL    = 15 * time.Second
+	defaultResourcesProbeTimeout       = 25 * time.Second
+
+	defaultUnmanagedCacheTTL           = 45 * time.Second
+	defaultUnmanagedFailureCacheTTL    = 15 * time.Second
+	defaultUnmanagedProbeTimeout       = 25 * time.Second
+
+	defaultReadRetryDelay              = 500 * time.Millisecond
+	defaultReadRetryMinBudget          = 4 * time.Second
+	defaultFleetPerNodeTimeout         = 15 * time.Second
+	defaultFleetMaxConcurrency         = 4
 )
 
 type cachedEngineReport struct {
@@ -332,7 +354,7 @@ func (controller *Controller) runCachedAgentCommand(ctx context.Context, cache *
 		select {
 		case <-flight.done:
 			if flight.err != nil {
-				return nil, flight.err
+				return append([]byte(nil), flight.output...), flight.err
 			}
 			return append([]byte(nil), flight.output...), nil
 		case <-ctx.Done():
@@ -369,7 +391,7 @@ func (controller *Controller) runCachedAgentCommand(ctx context.Context, cache *
 	select {
 	case <-flight.done:
 		if flight.err != nil {
-			return nil, flight.err
+			return append([]byte(nil), flight.output...), flight.err
 		}
 		return append([]byte(nil), flight.output...), nil
 	case <-ctx.Done():
@@ -377,15 +399,40 @@ func (controller *Controller) runCachedAgentCommand(ctx context.Context, cache *
 	}
 }
 
+func invalidateAgentCommandCache(entry *agentCommandCacheEntry) {
+	if entry == nil {
+		return
+	}
+	entry.mu.Lock()
+	entry.hasValue = false
+	entry.output = nil
+	entry.cachedAt = time.Time{}
+	entry.mu.Unlock()
+}
+
 func (controller *Controller) invalidateAgentDockerPSCache() {
 	if controller == nil {
 		return
 	}
-	controller.agentDockerPSCache.mu.Lock()
-	controller.agentDockerPSCache.hasValue = false
-	controller.agentDockerPSCache.output = nil
-	controller.agentDockerPSCache.cachedAt = time.Time{}
-	controller.agentDockerPSCache.mu.Unlock()
+	invalidateAgentCommandCache(&controller.agentDockerPSCache)
+}
+
+func (controller *Controller) invalidateAgentStatsCache() {
+	if controller == nil {
+		return
+	}
+	if aux := controller.existingAuxCaches(); aux != nil {
+		invalidateAgentCommandCache(&aux.agentStatsCache)
+	}
+}
+
+func (controller *Controller) invalidateAgentSystemDFCache() {
+	if controller == nil {
+		return
+	}
+	if aux := controller.existingAuxCaches(); aux != nil {
+		invalidateAgentCommandCache(&aux.agentSystemDFCache)
+	}
 }
 
 func digestHTTPBackendOffers(offers []HTTPBackendCatalogOffer) ([32]byte, bool) {
@@ -394,4 +441,480 @@ func digestHTTPBackendOffers(offers []HTTPBackendCatalogOffer) ([32]byte, bool) 
 		return [32]byte{}, false
 	}
 	return sha256.Sum256(encoded), true
+}
+
+// swrResult describes a cached or freshly fetched value returned by swrCache.
+type swrResult[T any] struct {
+	Value      T
+	ObservedAt time.Time
+	Stale      bool
+	Refreshing bool
+	FromCache  bool
+}
+
+type swrEntry[T any] struct {
+	value      T
+	observedAt time.Time
+	hasSuccess bool
+	failedAt   time.Time
+	lastErr    error
+}
+
+type swrFlight[T any] struct {
+	done       chan struct{}
+	value      T
+	observedAt time.Time
+	err        error
+}
+
+// swrCache implements stale-while-revalidate caching with singleflight
+// deduplication, short failure caching, epoch-guarded invalidation, and
+// bounded transient retry for ultra-high-latency / lossy-WAN control-plane reads.
+type swrCache[T any] struct {
+	mu           sync.Mutex
+	ttl          time.Duration
+	failureTTL   time.Duration
+	probeTimeout time.Duration
+	retryDelay   time.Duration
+	retryBudget  time.Duration
+	clock        func() time.Time
+	clone        func(T) T
+	entries      map[string]swrEntry[T]
+	epochs       map[string]uint64
+	inFlight     map[string]*swrFlight[T]
+}
+
+func newSWRCache[T any](ttl, failureTTL, probeTimeout time.Duration, clock func() time.Time, clone func(T) T) *swrCache[T] {
+	if probeTimeout <= 0 {
+		probeTimeout = defaultStatsProbeTimeout
+	}
+	return &swrCache[T]{
+		ttl:          ttl,
+		failureTTL:   failureTTL,
+		probeTimeout: probeTimeout,
+		retryDelay:   defaultReadRetryDelay,
+		retryBudget:  defaultReadRetryMinBudget,
+		clock:        clock,
+		clone:        clone,
+		entries:      make(map[string]swrEntry[T]),
+		epochs:       make(map[string]uint64),
+		inFlight:     make(map[string]*swrFlight[T]),
+	}
+}
+
+func (c *swrCache[T]) now() time.Time {
+	if c != nil && c.clock != nil {
+		return c.clock()
+	}
+	return time.Now()
+}
+
+func (c *swrCache[T]) cloneValue(value T) T {
+	if c != nil && c.clone != nil {
+		return c.clone(value)
+	}
+	return value
+}
+
+func (c *swrCache[T]) Get(ctx context.Context, key string, forceRefresh bool, fetch func(context.Context) (T, error)) (swrResult[T], error) {
+	if c == nil || c.ttl <= 0 {
+		val, err := callReadWithBoundedRetry(ctx, defaultReadRetryDelay, defaultReadRetryMinBudget, fetch)
+		if err != nil {
+			return swrResult[T]{}, err
+		}
+		return swrResult[T]{
+			Value:      c.cloneValue(val),
+			ObservedAt: c.now(),
+		}, nil
+	}
+
+	now := c.now()
+	c.mu.Lock()
+	cached, hasCached := c.entries[key]
+	c.mu.Unlock()
+
+	if !forceRefresh && hasCached {
+		if cached.hasSuccess && now.Sub(cached.observedAt) < c.ttl {
+			return swrResult[T]{
+				Value:      c.cloneValue(cached.value),
+				ObservedAt: cached.observedAt,
+				Stale:      false,
+				Refreshing: false,
+				FromCache:  true,
+			}, nil
+		}
+		if cached.hasSuccess {
+			refreshing := false
+			if cached.failedAt.IsZero() || now.Sub(cached.failedAt) >= c.failureTTL {
+				c.startFlight(key, false, fetch)
+				refreshing = true
+			}
+			return swrResult[T]{
+				Value:      c.cloneValue(cached.value),
+				ObservedAt: cached.observedAt,
+				Stale:      true,
+				Refreshing: refreshing,
+				FromCache:  true,
+			}, nil
+		}
+		if !cached.failedAt.IsZero() && now.Sub(cached.failedAt) < c.failureTTL {
+			return swrResult[T]{}, cached.lastErr
+		}
+	}
+
+	flight := c.startFlight(key, forceRefresh, fetch)
+	select {
+	case <-flight.done:
+		if flight.err != nil {
+			if !forceRefresh && hasCached && cached.hasSuccess {
+				return swrResult[T]{
+					Value:      c.cloneValue(cached.value),
+					ObservedAt: cached.observedAt,
+					Stale:      true,
+					FromCache:  true,
+				}, nil
+			}
+			return swrResult[T]{}, flight.err
+		}
+		return swrResult[T]{
+			Value:      c.cloneValue(flight.value),
+			ObservedAt: flight.observedAt,
+		}, nil
+	case <-ctx.Done():
+		if !forceRefresh && hasCached && cached.hasSuccess {
+			return swrResult[T]{
+				Value:      c.cloneValue(cached.value),
+				ObservedAt: cached.observedAt,
+				Stale:      true,
+				Refreshing: true,
+				FromCache:  true,
+			}, nil
+		}
+		return swrResult[T]{}, ctx.Err()
+	}
+}
+
+func (c *swrCache[T]) startFlight(key string, forceRefresh bool, fetch func(context.Context) (T, error)) *swrFlight[T] {
+	c.mu.Lock()
+	if !forceRefresh {
+		if existing := c.inFlight[key]; existing != nil {
+			c.mu.Unlock()
+			return existing
+		}
+	}
+	epoch := c.epochs[key]
+	flight := &swrFlight[T]{done: make(chan struct{})}
+	c.inFlight[key] = flight
+	timeout := c.probeTimeout
+	retryDelay := c.retryDelay
+	retryBudget := c.retryBudget
+	c.mu.Unlock()
+
+	go func() {
+		probeCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		val, err := callReadWithBoundedRetry(probeCtx, retryDelay, retryBudget, fetch)
+		observedAt := c.now()
+		flight.value = val
+		flight.observedAt = observedAt
+		flight.err = err
+
+		c.mu.Lock()
+		if c.epochs[key] == epoch {
+			entry := c.entries[key]
+			if err == nil {
+				entry.value = c.cloneValue(val)
+				entry.observedAt = observedAt
+				entry.hasSuccess = true
+				entry.failedAt = time.Time{}
+				entry.lastErr = nil
+			} else {
+				entry.failedAt = observedAt
+				entry.lastErr = err
+			}
+			c.entries[key] = entry
+		}
+		if c.inFlight[key] == flight {
+			delete(c.inFlight, key)
+		}
+		c.mu.Unlock()
+		close(flight.done)
+	}()
+
+	return flight
+}
+
+func (c *swrCache[T]) Invalidate(key string) {
+	if c == nil {
+		return
+	}
+	key = strings.TrimSpace(key)
+	c.mu.Lock()
+	if key == "" {
+		for k := range c.entries {
+			c.epochs[k]++
+		}
+		for k := range c.inFlight {
+			c.epochs[k]++
+		}
+		c.entries = make(map[string]swrEntry[T])
+	} else {
+		c.epochs[key]++
+		delete(c.entries, key)
+	}
+	c.mu.Unlock()
+}
+
+func (c *swrCache[T]) Reset() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	for k := range c.entries {
+		c.epochs[k]++
+	}
+	for k := range c.inFlight {
+		c.epochs[k]++
+	}
+	c.entries = make(map[string]swrEntry[T])
+	c.inFlight = make(map[string]*swrFlight[T])
+	c.mu.Unlock()
+}
+
+type readRetryManagedContextKey struct{}
+
+// callReadWithBoundedRetry executes an idempotent read RPC and retries once
+// after retryDelay when a transient failure occurs and sufficient deadline
+// budget remains. Offline, unsupported, and canceled errors are never retried.
+// Nested calls share a context marker so outer SWR retries and inner handle
+// retries never multiply attempts.
+func callReadWithBoundedRetry[T any](ctx context.Context, retryDelay, minBudget time.Duration, fn func(context.Context) (T, error)) (T, error) {
+	if ctx != nil {
+		if managed, _ := ctx.Value(readRetryManagedContextKey{}).(bool); managed {
+			return fn(ctx)
+		}
+		ctx = context.WithValue(ctx, readRetryManagedContextKey{}, true)
+	}
+	val, err := fn(ctx)
+	if err == nil || !shouldRetryReadError(ctx, err, minBudget) {
+		return val, err
+	}
+	if retryDelay <= 0 {
+		retryDelay = defaultReadRetryDelay
+	}
+	timer := time.NewTimer(retryDelay)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		var zero T
+		return zero, err
+	case <-timer.C:
+	}
+	return fn(ctx)
+}
+
+func shouldRetryReadError(ctx context.Context, err error, minBudget time.Duration) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrAgentOffline) || errors.Is(err, ErrAgentUnsupported) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if isLegacyAgentError(err) {
+		return false
+	}
+	return hasRemainingRetryBudget(ctx, minBudget)
+}
+
+type fleetNodeResult[T any] struct {
+	Value T
+	Err   error
+}
+
+// fanOutByAgent runs fn independently for each unique agentID with bounded
+// concurrency and an isolated per-node timeout so one slow or packet-losing
+// node never stalls healthy nodes.
+func fanOutByAgent[T any](ctx context.Context, agentIDs []string, maxConcurrency int, perNodeTimeout time.Duration, fn func(context.Context, string) (T, error)) map[string]fleetNodeResult[T] {
+	unique := make([]string, 0, len(agentIDs))
+	seen := make(map[string]struct{}, len(agentIDs))
+	for _, raw := range agentIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	results := make(map[string]fleetNodeResult[T], len(unique))
+	if len(unique) == 0 {
+		return results
+	}
+	if maxConcurrency <= 0 {
+		maxConcurrency = defaultFleetMaxConcurrency
+	}
+	if maxConcurrency > maxFleetProbeAgents {
+		maxConcurrency = maxFleetProbeAgents
+	}
+	if perNodeTimeout <= 0 {
+		perNodeTimeout = defaultFleetPerNodeTimeout
+	}
+
+	var (
+		mu  sync.Mutex
+		wg  sync.WaitGroup
+		sem = make(chan struct{}, min(len(unique), maxConcurrency))
+	)
+	for _, agentID := range unique {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			mu.Lock()
+			results[agentID] = fleetNodeResult[T]{Err: ctx.Err()}
+			mu.Unlock()
+			continue
+		}
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			nodeCtx, cancel := context.WithTimeout(ctx, perNodeTimeout)
+			defer cancel()
+			val, err := fn(nodeCtx, id)
+			mu.Lock()
+			results[id] = fleetNodeResult[T]{Value: val, Err: err}
+			mu.Unlock()
+		}(agentID)
+	}
+	wg.Wait()
+	return results
+}
+
+type controllerAuxCaches struct {
+	statsCache         *swrCache[NodeStatsSnapshot]
+	resourcesCache     *swrCache[NodeResourcesSnapshot]
+	unmanagedCache     *swrCache[UnmanagedDiscoveryResult]
+	agentStatsCache    agentCommandCacheEntry
+	agentSystemDFCache agentCommandCacheEntry
+	agentInfoCache     agentCommandCacheEntry
+
+	mu                   sync.Mutex
+	agentStatsCacheTTL   time.Duration
+	agentSystemDFTTL     time.Duration
+	agentInfoCacheTTL    time.Duration
+	fleetPerNodeTimeout  time.Duration
+}
+
+var controllerAuxRegistry sync.Map // weak.Pointer[Controller] -> *controllerAuxCaches
+
+func (controller *Controller) existingAuxCaches() *controllerAuxCaches {
+	if controller == nil {
+		return nil
+	}
+	if raw, ok := controllerAuxRegistry.Load(weak.Make(controller)); ok {
+		return raw.(*controllerAuxCaches)
+	}
+	return nil
+}
+
+func (controller *Controller) auxCaches() *controllerAuxCaches {
+	if controller == nil {
+		return nil
+	}
+	wp := weak.Make(controller)
+	if raw, ok := controllerAuxRegistry.Load(wp); ok {
+		return raw.(*controllerAuxCaches)
+	}
+	clock := func() time.Time {
+		if target := wp.Value(); target != nil {
+			return target.runtimeClock()
+		}
+		return time.Now()
+	}
+	created := &controllerAuxCaches{
+		statsCache:          newSWRCache[NodeStatsSnapshot](defaultStatsCacheTTL, defaultStatsFailureCacheTTL, defaultStatsProbeTimeout, clock, cloneNodeStatsSnapshot),
+		resourcesCache:      newSWRCache[NodeResourcesSnapshot](defaultResourcesCacheTTL, defaultResourcesFailureCacheTTL, defaultResourcesProbeTimeout, clock, cloneNodeResourcesSnapshot),
+		unmanagedCache:      newSWRCache[UnmanagedDiscoveryResult](defaultUnmanagedCacheTTL, defaultUnmanagedFailureCacheTTL, defaultUnmanagedProbeTimeout, clock, cloneUnmanagedDiscoveryResult),
+		fleetPerNodeTimeout: defaultFleetPerNodeTimeout,
+	}
+	if agentExecutionFace() || controller.agentDockerPSCacheTTL > 0 {
+		created.agentStatsCacheTTL = defaultAgentStatsCacheTTL
+		created.agentSystemDFTTL = defaultAgentSystemDFCacheTTL
+		created.agentInfoCacheTTL = defaultAgentInfoCacheTTL
+	}
+	actual, loaded := controllerAuxRegistry.LoadOrStore(wp, created)
+	if !loaded {
+		// Automatically remove the registry entry when this Controller is GC'd.
+		runtime.AddCleanup(controller, func(w weak.Pointer[Controller]) {
+			controllerAuxRegistry.Delete(w)
+		}, wp)
+	}
+	return actual.(*controllerAuxCaches)
+}
+
+func (controller *Controller) setAgentAuxCacheTTLs(statsTTL, dfTTL, infoTTL time.Duration) {
+	aux := controller.auxCaches()
+	if aux == nil {
+		return
+	}
+	aux.mu.Lock()
+	aux.agentStatsCacheTTL = statsTTL
+	aux.agentSystemDFTTL = dfTTL
+	aux.agentInfoCacheTTL = infoTTL
+	aux.mu.Unlock()
+}
+
+func (controller *Controller) agentStatsCacheTTL() time.Duration {
+	if aux := controller.auxCaches(); aux != nil {
+		aux.mu.Lock()
+		ttl := aux.agentStatsCacheTTL
+		aux.mu.Unlock()
+		return ttl
+	}
+	return 0
+}
+
+func (controller *Controller) agentSystemDFCacheTTL() time.Duration {
+	if aux := controller.auxCaches(); aux != nil {
+		aux.mu.Lock()
+		ttl := aux.agentSystemDFTTL
+		aux.mu.Unlock()
+		return ttl
+	}
+	return 0
+}
+
+// InvalidateNodeStatsCache drops cached container stats for one Agent (or all when empty).
+func (controller *Controller) InvalidateNodeStatsCache(agentID string) {
+	if aux := controller.existingAuxCaches(); aux != nil {
+		aux.statsCache.Invalidate(agentID)
+	}
+}
+
+// InvalidateNodeResourcesCache drops cached node resource snapshots for one Agent (or all when empty).
+func (controller *Controller) InvalidateNodeResourcesCache(agentID string) {
+	if aux := controller.existingAuxCaches(); aux != nil {
+		aux.resourcesCache.Invalidate(agentID)
+	}
+}
+
+// InvalidateUnmanagedCache drops cached unmanaged container discoveries for one Agent (or all when empty).
+func (controller *Controller) InvalidateUnmanagedCache(agentID string) {
+	if aux := controller.existingAuxCaches(); aux != nil {
+		aux.unmanagedCache.Invalidate(agentID)
+	}
+}
+
+// ResetAuxCaches clears all control-plane and Agent-side auxiliary SWR/command caches.
+func (controller *Controller) ResetAuxCaches() {
+	if aux := controller.existingAuxCaches(); aux != nil {
+		aux.statsCache.Reset()
+		aux.resourcesCache.Reset()
+		aux.unmanagedCache.Reset()
+		invalidateAgentCommandCache(&aux.agentStatsCache)
+		invalidateAgentCommandCache(&aux.agentSystemDFCache)
+		invalidateAgentCommandCache(&aux.agentInfoCache)
+	}
 }

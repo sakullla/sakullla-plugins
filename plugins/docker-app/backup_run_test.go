@@ -1116,3 +1116,205 @@ func TestRunBackupSameAppConcurrentSecondRunFailsFast(t *testing.T) {
 		t.Fatalf("first run err = %v", err)
 	}
 }
+
+func TestRunBackupWithOptionsStopForConsistencyRestartsOnSuccessAndFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		failUpload bool
+		running    bool
+		wantStop   int
+		wantStart  int
+	}{
+		{name: "running app stops and restarts on success", running: true, wantStop: 1, wantStart: 1},
+		{name: "running app restarts via defer even when upload fails", running: true, failUpload: true, wantStop: 1, wantStart: 1},
+		{name: "already stopped app is never stopped or started", running: false, wantStop: 0, wantStart: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			apps := backupRunTestApp(backupRunTestCompose)
+			stub := &backupRunStub{t: t, apps: apps}
+			if tc.failUpload {
+				stub.failUpload = errors.New("s3 upload failure")
+			}
+			var mu sync.Mutex
+			var stopCalls, startCalls int
+			var stages []string
+			runtime := newHostCapabilityRuntime(hostCallFunc(func(ctx context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+				if call.Operation == "state.get" {
+					var req struct {
+						Key string `json:"key"`
+					}
+					if json.Unmarshal(call.Payload, &req) == nil && req.Key == pluginRuntimeStateKey {
+						return copyHostResult(map[string]any{
+							"found": true,
+							"value": map[string]bool{"media": tc.running},
+						}, target)
+					}
+				}
+				if call.Operation == pluginsdk.HostRuntimePluginCall {
+					req := decodePluginCallRequest(t, call)
+					if req.Name == pluginCallComposeName {
+						payload := decodePluginCallInner(t, req)
+						switch payload["action"] {
+						case "stop":
+							mu.Lock()
+							stopCalls++
+							mu.Unlock()
+							return copyHostResult(map[string]any{"accepted": true}, target)
+						case "start":
+							mu.Lock()
+							startCalls++
+							mu.Unlock()
+							return copyHostResult(map[string]any{"accepted": true}, target)
+						}
+					}
+				}
+				return stub.call(ctx, call, target)
+			}))
+
+			_, err := runtime.RunBackupWithOptions(context.Background(), "media", backupRunTestRepo(), "consistency-test", BackupRunOptions{
+				StopForConsistency: true,
+				OnStage: func(stage string, _ int, _ string) {
+					stages = append(stages, stage)
+				},
+			})
+			if tc.failUpload && err == nil {
+				t.Fatal("expected upload failure error")
+			}
+			if !tc.failUpload && err != nil {
+				t.Fatalf("unexpected backup err = %v", err)
+			}
+			mu.Lock()
+			gotStop, gotStart := stopCalls, startCalls
+			mu.Unlock()
+			if gotStop != tc.wantStop || gotStart != tc.wantStart {
+				t.Fatalf("stop=%d start=%d, want %d/%d", gotStop, gotStart, tc.wantStop, tc.wantStart)
+			}
+			if len(stages) == 0 {
+				t.Fatal("expected stage progress callbacks")
+			}
+		})
+	}
+}
+
+func TestSelectExpiredBackupsAlwaysPreservesNewestAndHonorsLimits(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	records := []BackupRecord{
+		{ID: "media-3", AppID: "media", Created: "2026-12-10T00:00:00Z"},
+		{ID: "media-1", AppID: "media", Created: "2026-11-01T00:00:00Z"},
+		{ID: "media-4", AppID: "media", Created: "2026-12-15T00:00:00Z"},
+		{ID: "media-2", AppID: "media", Created: "2026-12-01T00:00:00Z"},
+		{ID: "other-1", AppID: "other", Created: "2025-01-01T00:00:00Z"},
+	}
+
+	// KeepLast=2 keeps media-4 and media-3; expires media-2 and media-1; ignores other-1.
+	expired := SelectExpiredBackups(records, "media", BackupRetentionPolicy{KeepLast: 2}, now)
+	if len(expired) != 2 || expired[0].ID != "media-2" || expired[1].ID != "media-1" {
+		t.Fatalf("keep_last=2 expired = %#v", expired)
+	}
+
+	// MaxAgeDays=1 would expire everything by age, but newest (media-4) MUST be preserved.
+	expiredAge := SelectExpiredBackups(records, "media", BackupRetentionPolicy{MaxAgeDays: 1}, now)
+	if len(expiredAge) != 3 {
+		t.Fatalf("max_age_days=1 expired count = %d (%#v), want 3 (preserving newest)", len(expiredAge), expiredAge)
+	}
+	for _, rec := range expiredAge {
+		if rec.ID == "media-4" {
+			t.Fatal("newest valid snapshot media-4 must never be pruned")
+		}
+	}
+
+	// Single record is never pruned even with aggressive limits.
+	single := SelectExpiredBackups(records[:1], "media", BackupRetentionPolicy{KeepLast: 1, MaxAgeDays: 1}, now)
+	if len(single) != 0 {
+		t.Fatalf("single record should not be pruned: %#v", single)
+	}
+}
+
+type pruneTestBackupRuntime struct {
+	records   []BackupRecord
+	listErr   error
+	deleteErr map[string]error
+	deleted   []string
+}
+
+func (p *pruneTestBackupRuntime) ListBackups(context.Context) ([]BackupRecord, error) {
+	if p.listErr != nil {
+		return nil, p.listErr
+	}
+	return append([]BackupRecord(nil), p.records...), nil
+}
+
+func (p *pruneTestBackupRuntime) GetBackup(context.Context, string) (BackupRecord, bool, error) {
+	return BackupRecord{}, false, nil
+}
+
+func (p *pruneTestBackupRuntime) RunBackup(context.Context, string, BackupS3Repository, string) (BackupRecord, error) {
+	return BackupRecord{}, nil
+}
+
+func (p *pruneTestBackupRuntime) RestoreBackup(context.Context, string, string, string, string, BackupSettings) (App, error) {
+	return App{}, nil
+}
+
+func (p *pruneTestBackupRuntime) DeleteBackup(_ context.Context, recordID, _, _ string, _ bool, _ BackupSettings) error {
+	if err := p.deleteErr[recordID]; err != nil {
+		return err
+	}
+	p.deleted = append(p.deleted, recordID)
+	return nil
+}
+
+func (p *pruneTestBackupRuntime) TestS3Repository(context.Context, string, BackupS3Repository) error {
+	return nil
+}
+
+func (p *pruneTestBackupRuntime) SyncS3Repository(context.Context, string, BackupS3Repository) (BackupSyncResult, error) {
+	return BackupSyncResult{}, nil
+}
+
+func (p *pruneTestBackupRuntime) StoreInstanceConfig(context.Context, json.RawMessage) error {
+	return nil
+}
+
+func TestPruneBackupsPropagatesListAndDeleteErrors(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+
+	// 1. ListBackups error must not be swallowed.
+	listFail := &pruneTestBackupRuntime{listErr: errors.New("s3 list failed password=topsecret")}
+	res, err := PruneBackups(context.Background(), listFail, BackupSettings{}, "media", "agent-1", BackupRetentionPolicy{KeepLast: 1}, now)
+	if err == nil || !res.HasFailures() || res.ListError == "" || strings.Contains(res.ListError, "topsecret") {
+		t.Fatalf("expected redacted list error, res=%#v err=%v", res, err)
+	}
+
+	// 2. Partial DeleteBackup error must record Failed IDs, keep Deleted IDs, and preserve newest.
+	partial := &pruneTestBackupRuntime{
+		records: []BackupRecord{
+			{ID: "media-3", AppID: "media", OriginAgentID: "agent-1", Created: "2026-12-17T00:00:00Z"},
+			{ID: "media-2", AppID: "media", OriginAgentID: "agent-1", Created: "2026-12-16T00:00:00Z"},
+			{ID: "media-1", AppID: "media", OriginAgentID: "agent-1", Created: "2026-12-15T00:00:00Z"},
+		},
+		deleteErr: map[string]error{
+			"media-2": errors.New("s3 delete access denied Bearer secret-token"),
+		},
+	}
+	res, err = PruneBackups(context.Background(), partial, BackupSettings{}, "media", "agent-1", BackupRetentionPolicy{KeepLast: 1}, now)
+	if err == nil || !res.HasFailures() {
+		t.Fatalf("expected prune error, res=%#v err=%v", res, err)
+	}
+	if len(res.Deleted) != 1 || res.Deleted[0] != "media-1" {
+		t.Fatalf("Deleted = %#v, want [media-1]", res.Deleted)
+	}
+	if len(res.Failed) != 1 || res.Failed[0] != "media-2" {
+		t.Fatalf("Failed = %#v, want [media-2]", res.Failed)
+	}
+	if res.Kept != 2 {
+		t.Fatalf("Kept = %d, want 2 (media-3 + failed media-2)", res.Kept)
+	}
+	for _, msg := range res.Errors {
+		if strings.Contains(msg, "secret-token") {
+			t.Fatalf("secret leaked in prune error: %q", msg)
+		}
+	}
+}

@@ -3,7 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-export async function runCompose({ page, test, navigate, hold, requests, state, capture, eventually, outputDir }) {
+export async function runCompose({ page, test, navigate, hold, requests, state, v050, capture, eventually, outputDir }) {
   const yaml = 'services:\n  web:\n    image: nginx:1.27\n';
   const draftYAML = 'services:\n  draft:\n    image: nginx:1.28\n';
   const value = (selector) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).value`);
@@ -16,7 +16,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await page.send("Input.insertText", { text: content });
   };
   const reset = async () => {
-    Object.assign(state, { previewError:"", saveError:"", listError:false, detailError:false, risk:false, riskItems:null, yamlError:null, portConflicts:null, fileError:false, fileListError:false });
+    Object.assign(state, { previewError:"", saveError:"", listError:false, detailError:false, risk:false, riskItems:null, yamlError:null, portConflicts:null, fileError:false, fileListError:false, asyncDeploy:null, deployStatusHandler:null, deployStatusCalls:0, pendingDeployApp:null });
     await navigate("?agent_id=node-a"); await page.waitVisible('[data-id="alpha"]');
   };
   const create = async () => { await page.click("#deploy-toggle"); await page.waitVisible("#create-form"); };
@@ -245,7 +245,11 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     assert.equal(await value('#compose-form textarea[name="env"]'), "FIXTURE_VALUE=compose-memory-marker");
     assert.equal(await page.visible("#compose-dirty"), false);
     state.listError = false;
-    await page.click("#workspace-refresh"); await page.waitVisible("#compose-form");
+    const alphaRefreshes = requests.filter((r) => r.path === "/api/apps/alpha" && r.refresh === "1").length;
+    await page.click("#workspace-refresh");
+    await eventually(async () => (await page.evaluate(`document.querySelector('#app-stale')?.hidden === true`)) && requests.filter((r) => r.path === "/api/apps/alpha" && r.refresh === "1").length > alphaRefreshes, "refresh cleared stale banner");
+    await page.waitVisible("#compose-form");
+    await eventually(() => page.evaluate(`document.querySelector('#compose-submit')?.disabled === false`), "compose submit ready");
     await fill('#compose-form textarea[name="env"]', "");
     await page.click("#compose-submit"); await confirmDiff(true); await eventually(() => state.saveCount === saves + 2, "second save with blank env");
     assert.equal(state.lastSave.env, "", "blank env is forwarded for server-side reuse");
@@ -582,5 +586,171 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await closeDeployProgress();
     assert.equal(state.lastSave.id, "alpha-clone");
     assert.equal(state.lastSave.agent_id, "node-b");
+  });
+
+  await test("visual form wizard syncs with Compose YAML and guards advanced multi-service YAML", async () => {
+    await reset();
+    await create();
+    await page.click('#create-mode-switch [data-create-mode="form"]');
+    await page.waitVisible("#create-wizard-pane");
+    await fill("#wizard-service-name", "frontend");
+    await fill("#wizard-image", "nginx:1.27-alpine");
+    await page.click("#wizard-add-port");
+    await page.evaluate(`(() => {
+      const rows = document.querySelectorAll('#wizard-ports-list .wizard-pair-row');
+      const last = rows[rows.length - 1];
+      const inputs = last.querySelectorAll('input');
+      inputs[0].value = '8090'; inputs[0].dispatchEvent(new Event('input', { bubbles: true }));
+      inputs[1].value = '80'; inputs[1].dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await page.click('#create-mode-switch [data-create-mode="yaml"]');
+    await page.waitVisible("#create-yaml-pane");
+    const generated = await value('#create-form textarea[name="compose"]');
+    assert.match(generated, /frontend:/);
+    assert.match(generated, /image: nginx:1\.27-alpine/);
+    assert.match(generated, /"8090:80"/);
+
+    // Advanced multi-service YAML triggers protection warning instead of silently dropping config.
+    const multiYaml = 'services:\n  web:\n    image: nginx:1.27\n    depends_on:\n      - db\n  db:\n    image: postgres:16\n';
+    await fill('#create-form textarea[name="compose"]', multiYaml);
+    await page.click('#create-mode-switch [data-create-mode="form"]');
+    await page.waitVisible("#create-form-warning");
+    assert.equal(await page.visible("#create-wizard-pane"), false, "advanced YAML stays protected");
+    await page.click("#create-form-back-yaml");
+    assert.equal(await value('#create-form textarea[name="compose"]'), multiYaml, "YAML preserved verbatim");
+    await page.click("#create-cancel");
+    await confirm(true);
+  });
+
+  await test("custom templates strip secret values on save, apply placeholders, and delete cleanly", async () => {
+    v050.reset();
+    await reset();
+    await create();
+    await fill('#create-form textarea[name="compose"]', 'services:\n  api:\n    image: node:22-alpine\n    environment:\n      - API_SECRET=${API_SECRET}\n');
+    await fill('#create-form textarea[name="env"]', "API_SECRET=ultra-secret-value\n");
+    await page.click("#create-save-template");
+    await page.waitVisible("#save-template-dialog");
+    await fill("#save-template-name", "My Node API");
+    await fill("#save-template-desc", "Reusable node starter");
+    await page.click("#save-template-submit");
+    await eventually(async () => !(await page.visible("#save-template-dialog")), "template saved");
+    const savedCall = v050.calls.find((c) => c.action === "template-save");
+    assert.ok(savedCall, "POST /api/templates called");
+    assert.deepEqual(savedCall.body.env_keys, ["API_SECRET"], "only env_keys sent to template store");
+    assert.equal(JSON.stringify(savedCall.body).includes("ultra-secret-value"), false, "secret value stripped before saving template");
+
+    await fill('#create-form textarea[name="compose"]', "");
+    await fill('#create-form textarea[name="env"]', "");
+    await page.click('#create-template-categories [data-template-category="custom"]');
+    await page.waitVisible('#create-template-list [data-custom-template-id="my-node-api"]');
+    await page.click('#create-template-list [data-custom-template-id="my-node-api"]');
+    assert.match(await value('#create-form textarea[name="compose"]'), /node:22-alpine/);
+    assert.equal(await value('#create-form textarea[name="env"]'), "API_SECRET=", "applying custom template inserts key-only placeholder");
+    await page.click('#create-template-list [data-custom-template-id="my-node-api"] .custom-template-delete');
+    await eventually(async () => !(await page.visible('#create-template-list [data-custom-template-id="my-node-api"]')), "custom template deleted");
+    await page.click("#create-cancel");
+    await confirm(true);
+  });
+
+  await test("editor renders line-number gutter, highlights YAML error line, and supports Ctrl+F find/replace", async () => {
+    await reset();
+    await detail();
+    state.yamlError = { line: 3, column: 2, message: "bad indentation" };
+    await fill('#compose-form textarea[name="compose"]', "services:\n  web:\n    image: nginx:1.27\n    restart: always\n");
+    await eventually(() => page.evaluate(`document.querySelectorAll('#compose-form .code-editor__gutter .code-editor__ln').length >= 4`), "line numbers rendered");
+    await eventually(() => page.evaluate(`Boolean(document.querySelector('#compose-form .code-editor__ln.is-error[data-line="3"]'))`), "error line highlighted in gutter");
+    state.yamlError = null;
+
+    // Trigger Ctrl+F inside compose editor to open find & replace bar.
+    await page.click('#compose-form textarea[name="compose"]');
+    await page.key("f", { ctrl: true });
+    await page.waitVisible('#compose-form .code-editor__findbar');
+    await fill('#compose-form .code-editor__find-input', "nginx:1.27");
+    assert.match(await text('#compose-form .code-editor__find-count'), /1 \/ 1/);
+    await fill('#compose-form .code-editor__replace-input', "nginx:1.28");
+    await page.click('#compose-form .code-editor__findbar button:nth-of-type(3)');
+    assert.match(await value('#compose-form textarea[name="compose"]'), /nginx:1\.28/, "replace updates editor text");
+    await page.click('#compose-form .code-editor__find-input');
+    await page.key("Escape");
+    await eventually(async () => !(await page.visible('#compose-form .code-editor__findbar')), "Escape closes findbar");
+  });
+
+  await test("one-stop HTTP ingress deploys without rollback on rule failure and succeeds on retry", async () => {
+    state.httpRuleCalls = [];
+    state.httpRuleError = "网关规则冲突，请重试";
+    await reset();
+    await create();
+    await fill('#create-form input[name="id"]', "ingress-app");
+    await fill('#create-form textarea[name="compose"]', 'services:\n  web:\n    image: nginx:1.27\n    ports:\n      - "8095:80"\n');
+    await page.click("#create-ingress-panel summary");
+    await page.waitVisible("#create-ingress-domain");
+    await page.click("#create-ingress-panel label.ui-switch");
+    await fill("#create-ingress-domain", "onestop.example.test");
+    await page.click("#create-submit");
+    await eventually(() => page.visible("#deploy-progress-close"), "deploy finished");
+    await closeDeployProgress();
+    // App remains deployed (non-rollback) while retry banner appears for failed ingress.
+    await page.waitVisible('[data-id="ingress-app"]');
+    await page.waitVisible("#ingress-retry-banner");
+    assert.match(await text("#ingress-retry-copy"), /网关规则冲突/);
+    assert.equal(state.httpRuleCalls.length, 1);
+
+    // Retry succeeds and clears banner.
+    state.httpRuleError = "";
+    await page.click("#ingress-retry-btn");
+    await eventually(async () => !(await page.visible("#ingress-retry-banner")), "ingress retry succeeded and hid banner");
+    assert.equal(state.httpRuleCalls.length, 2);
+    assert.deepEqual(state.httpRuleCalls[1].body, { domain: "onestop.example.test", port: 8095 });
+  });
+
+  await test("non-blocking deploy minimize docks to #task-dock-deploy, reopens modal, and completes via polling", async () => {
+    await reset();
+    await detail();
+    let allowFinish = false;
+    state.asyncDeploy = {
+      phase: "pulling",
+      message: "正在拉取镜像…",
+      logs: "web Pulling\nweb Downloading 12MB/40MB\n",
+    };
+    state.deployStatusHandler = () => (allowFinish
+      ? { phase: "succeeded", message: "部署完成。", logs: "web Pulling\nweb Pulled\nContainer web Started\n" }
+      : { phase: "pulling", message: "正在拉取镜像…", logs: "web Pulling\nweb Downloading 28MB/40MB\n" });
+
+    await fill('#compose-form textarea[name="compose"]', draftYAML);
+    await page.click("#compose-submit");
+    await confirmDiff(true);
+    await page.waitVisible("#deploy-progress");
+    await page.waitVisible("#deploy-progress-hide");
+    assert.match(await text("#deploy-progress-log"), /web Pulling/);
+    assert.equal(await page.visible("#deploy-progress-close"), false, "close button stays hidden while deploy is active");
+
+    // Minimize deploy to background: dialog closes, #task-dock-deploy appears, global busy lock releases.
+    await page.click("#deploy-progress-hide");
+    await eventually(async () => !(await page.visible("#deploy-progress")), "deploy progress minimized");
+    await page.waitVisible("#task-dock");
+    await page.waitVisible('#task-dock-deploy [data-deploy-dock="alpha"]');
+    const dockText = await text("#task-dock-deploy");
+    assert.match(dockText, /正在部署/);
+    assert.match(dockText, /alpha/);
+    assert.equal(await page.evaluate(`document.querySelector('#workspace-refresh').disabled`), false, "minimizing deploy releases global busy lock");
+    assert.equal(await page.evaluate(`document.querySelector('.agent-search-select__trigger').disabled`), false, "node picker stays usable while deploy runs in background");
+
+    // Unrelated workspace navigation remains interactive while minimized deploy stays docked.
+    await page.click('#detail-nav [data-section="overview"]');
+    await page.waitVisible('#detail-overview');
+    assert.equal(await page.visible('#task-dock-deploy [data-deploy-dock="alpha"]'), true, "deploy dock stays visible while browsing other sections");
+
+    // Reopen deploy progress dialog from #task-dock-deploy and allow completion.
+    await page.click('#task-dock-deploy [data-deploy-dock-open="true"]');
+    await page.waitVisible("#deploy-progress");
+    assert.equal(await page.evaluate(`document.querySelector('#task-dock-deploy')?.childElementCount || 0`), 0, "reopening dialog clears deploy dock item");
+    allowFinish = true;
+    await eventually(() => page.visible("#deploy-progress-close"), "minimized/reopened deploy finishes via polling");
+    assert.ok(state.deployStatusCalls >= 1, "deploy status polling fetched updates");
+    assert.match(await text("#deploy-progress-title"), /部署完成/);
+    assert.match(await text("#deploy-progress-log"), /Container web Started/);
+    assert.equal(await page.evaluate(`document.querySelector('#task-dock-deploy')?.childElementCount || 0`), 0, "completed deploy leaves no stale dock item");
+    await closeDeployProgress();
+    await eventually(() => page.evaluate(`document.querySelector('#app-status').dataset.state === 'succeeded'`), "deploy completion status reported");
   });
 }

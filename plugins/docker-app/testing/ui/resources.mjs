@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-export async function runResources({page,test,navigate,hold,state,capture,eventually,outputDir}) {
+export async function runResources({page,test,navigate,hold,state,v050,capture,eventually,outputDir}) {
   await mkdir(outputDir,{recursive:true});
   const downloads = await mkdtemp(join(outputDir,"downloads-"));
   await page.send("Browser.setDownloadBehavior",{behavior:"allow",downloadPath:downloads});
@@ -692,5 +692,109 @@ export async function runResources({page,test,navigate,hold,state,capture,eventu
     await fill('.http-form input[name="domain"]',"partial.example.test"); await page.click('.http-form button[type="submit"]'); await close(true); await status("partial"); await idle();
     assert.match(await text("#app-status"),/已创建.*刷新失败/);
     assert.ok(state.apps[0].rules.some((rule) => rule.domain === "partial.example.test"));
+  });
+
+  await test("upgraded logs send tail/since/timestamps/color options, escape safely, and handle legacy fallback", async () => {
+    await reset("logs", "alpha", () => {
+      state.logs.web = "\x1b[32m<script>alert(1)</script> ok\x1b[0m\n";
+    });
+    await eventually(() => state.logsCalls.length >= 1, "initial logs loaded");
+    await choose("#logs-tail", "500");
+    await choose("#logs-since", "1h");
+    await page.click("#logs-timestamps");
+    await page.click("#logs-color");
+    await eventually(() => state.logsCalls.some((c) => c.tail === 500 && c.since === "1h" && c.timestamps === true && c.color === true), "upgraded log options sent");
+    // Wait for the response to render in #logs-view before checking escaping and timestamps.
+    await eventually(() => page.evaluate(`(document.querySelector('#logs-view')?.textContent || '').includes('<script>alert(1)</script>') && (Boolean(document.querySelector('#logs-view .log-time')) || (document.querySelector('#logs-view')?.textContent || '').includes('2026-12-07T10:00:00Z'))`), "upgraded logs rendered");
+    // Verify HTML/script content in ANSI logs is escaped as safe text (zero <script> elements).
+    const safeCheck = await page.evaluate(`({
+      scripts: document.querySelectorAll('#logs-view script').length,
+      text: document.querySelector('#logs-view')?.textContent || '',
+      hasTimestamp: Boolean(document.querySelector('#logs-view .log-time')) || (document.querySelector('#logs-view')?.textContent || '').includes('2026-12-07T10:00:00Z'),
+    })`);
+    assert.equal(safeCheck.scripts, 0, "no script element injected from ANSI log");
+    assert.match(safeCheck.text, /<script>alert\(1\)<\/script>/);
+    assert.equal(safeCheck.hasTimestamp, true, "timestamps rendered");
+
+    // Legacy Agent fallback displays banner cleanly.
+    state.logsLegacyFallback = true;
+    await page.click("#logs-refresh");
+    await page.waitVisible("#logs-legacy-banner");
+    state.logsLegacyFallback = false;
+    await page.click("#logs-pause");
+  });
+
+  await test("Nodes & Resources tabs manage images/volumes/networks and unmanaged import-draft + controlled stop", async () => {
+    v050.reset();
+    await navigate("?agent_id=node-a");
+    await page.waitVisible("#nav-tab-resources");
+    await page.click("#nav-tab-resources");
+    await page.waitVisible("#resources-disk-metrics .ui-metric");
+    assert.equal(await page.evaluate(`document.querySelectorAll('#resources-disk-metrics .ui-metric').length`), 4);
+    await page.waitVisible("#resources-panel-images .resources-table tbody tr");
+
+    // In-use image remove button is disabled; unused image can be removed safely with confirm.
+    const imgStates = await page.evaluate(`Array.from(document.querySelectorAll('#resources-panel-images tbody tr')).map((r) => ({
+      name: r.children[1]?.textContent?.trim() || '',
+      disabled: Boolean(r.querySelector('button')?.disabled),
+    }))`);
+    assert.equal(imgStates.find((i) => i.name.includes("nginx:1.27"))?.disabled, true, "in-use image remove is disabled");
+    assert.equal(imgStates.find((i) => i.name.includes("alpine:3.19"))?.disabled, false, "unused image remove is enabled");
+
+    const rowsBefore = imgStates.length;
+    await page.evaluate(`Array.from(document.querySelectorAll('#resources-panel-images tbody tr')).find((r) => r.children[1].textContent.includes('alpine:3.19')).querySelector('button').click()`);
+    await close(true);
+    await eventually(() => v050.calls.some((c) => c.action === "image-remove" && c.body.image === "alpine:3.19"), "POST /api/nodes/images/remove called");
+    await eventually(() => page.evaluate(`document.querySelectorAll('#resources-panel-images tbody tr').length === ${rowsBefore - 1}`), "removed image disappeared from table");
+
+    // Volumes and Networks tabs render read-only tables.
+    await page.click("#res-tab-volumes");
+    await page.waitVisible("#resources-panel-volumes .resources-table tbody tr");
+    assert.match(await text("#resources-panel-volumes"), /alpha_pgdata/);
+    await page.click("#res-tab-networks");
+    await page.waitVisible("#resources-panel-networks .resources-table tbody tr");
+    assert.match(await text("#resources-panel-networks"), /alpha_default/);
+
+    // Unmanaged tab discovers groups, generates stripped import draft into Deploy drawer, and supports controlled stop.
+    await page.click("#res-tab-unmanaged");
+    await page.waitVisible("#resources-panel-unmanaged .unmanaged-card");
+    assert.match(await text("#resources-panel-unmanaged"), /legacy-blog.*standalone-redis/);
+    await page.click('[data-unmanaged-import="compose:legacy-blog"]');
+    await page.waitVisible("#create-form");
+    await page.waitVisible("#create-unmanaged-banner");
+    assert.equal(await value('#create-form input[name="id"]'), "legacy-blog");
+    assert.match(await value('#create-form textarea[name="compose"]'), /ghost:5-alpine/);
+    assert.equal(await value('#create-form textarea[name="env"]'), "DB_PASSWORD=\n");
+    await page.click("#create-unmanaged-stop");
+    await close(true);
+    await eventually(() => v050.calls.some((c) => c.action === "unmanaged-stop" && c.body.confirm === true), "POST /api/nodes/unmanaged/stop called with confirm");
+    await page.waitVisible("#create-unmanaged-stop-status");
+    assert.match(await text("#create-unmanaged-stop-status"), /原容器已停止/);
+    await page.click("#create-cancel");
+    await close(true);
+  });
+
+  await test("weak-network logs enforce single-flight non-overlapping polling and failure backoff", async () => {
+    await reset("logs", "alpha");
+    await eventually(() => state.logsCalls.length >= 1, "initial logs snapshot");
+    const held = hold("/api/apps/alpha/logs");
+    const countBefore = state.logsCalls.length;
+    await page.click("#logs-refresh");
+    await eventually(() => held.seen, "in-flight logs request held");
+    // Wait >4.5s while first request is still in-flight; single-flight must not stack a second request.
+    await delay(4500);
+    assert.equal(state.logsCalls.length, countBefore, "no overlapping log poll while request is in flight");
+    held.release();
+    await eventually(() => state.logsCalls.length === countBefore + 1, "held request completes cleanly");
+
+    // Consecutive failure backs off beyond 4s (8s on first failure).
+    state.logsError = true;
+    const failStart = state.logsCalls.length;
+    await page.click("#logs-refresh");
+    await eventually(() => state.logsCalls.length === failStart + 1, "failing refresh recorded");
+    await delay(4500);
+    assert.equal(state.logsCalls.length, failStart + 1, "backoff prevents 4s retry storm after failure");
+    state.logsError = false;
+    await page.click("#logs-pause");
   });
 }

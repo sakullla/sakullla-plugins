@@ -353,4 +353,28 @@ export async function runExperience({page,test,navigate,capture,eventually,origi
       await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
     }
   });
+
+  await test("all 4 primary navigation workspaces keep ARIA wiring and zero horizontal overflow across 1440/768/390", async () => {
+    await navigate("?agent_id=node-a");
+    await page.waitVisible("#primary-nav");
+    const navWiring = await page.evaluate(`Array.from(document.querySelectorAll('#primary-nav [role="tab"]')).every((tab) => {
+      const panel = document.getElementById(tab.getAttribute('aria-controls'));
+      return Boolean(tab.id && panel);
+    })`);
+    assert.equal(navWiring, true, "#primary-nav tabs wire valid aria-controls panels");
+    try {
+      for (const width of [1440, 768, 390]) {
+        await page.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        for (const tabID of ["nav-tab-apps", "nav-tab-resources", "nav-tab-automation", "nav-tab-activity"]) {
+          await page.click(`#${tabID}`);
+          await eventually(() => page.evaluate(`document.querySelector('#${tabID}')?.getAttribute('aria-selected') === 'true'`), `${tabID} active at ${width}`);
+          const overflow = await page.evaluate(`document.documentElement.scrollWidth - document.documentElement.clientWidth`);
+          assert.ok(overflow <= 1, `no horizontal overflow in ${tabID} at ${width}: ${overflow}`);
+        }
+      }
+      await page.click("#nav-tab-apps");
+    } finally {
+      await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    }
+  });
 }

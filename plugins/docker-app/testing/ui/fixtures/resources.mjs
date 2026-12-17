@@ -92,6 +92,8 @@ export function createResourcesState() {
       },
       logsError: false,
       logsTruncated: false,
+      logsOptionsSupported: true,
+      logsLegacyFallback: false,
       apps: [
         makeApp("alpha", "node-a", {
           ports: [8080, 9090],
@@ -152,7 +154,24 @@ export async function handleResourcesRequest({ url, request, response, json, sta
   state.calls.push({ id, action, body });
 
   if (action === "logs") {
-    state.logsCalls.push({ service: body.service, at: Date.now() });
+    state.logsCalls.push({
+      service: body.service,
+      tail: body.tail,
+      since: body.since,
+      timestamps: Boolean(body.timestamps),
+      color: Boolean(body.color),
+      at: Date.now(),
+    });
+    const formatLogs = (rawText) => {
+      let out = String(rawText || "");
+      if (body.timestamps && out) {
+        out = out.split("\n").map((line) => {
+          if (!line || /^\d{4}-\d{2}-\d{2}T/.test(line)) return line;
+          return `2026-12-07T10:00:00Z ${line}`;
+        }).join("\n");
+      }
+      return out;
+    };
     if (state.logsError) {
       json({ error: "日志读取失败，请重试。" }, 500);
     } else if (body.service === "__all__") {
@@ -166,9 +185,19 @@ export async function handleResourcesRequest({ url, request, response, json, sta
         }
         merged = chunks.length ? `${chunks.join("\n")}\n` : "";
       }
-      json({ logs: merged, logs_truncated: Boolean(state.logsTruncated) });
+      json({
+        logs: formatLogs(merged),
+        logs_truncated: Boolean(state.logsTruncated),
+        logs_options_supported: state.logsOptionsSupported !== false,
+        logs_legacy_fallback: Boolean(state.logsLegacyFallback),
+      });
     } else {
-      json({ logs: state.logs[body.service] || "", logs_truncated: Boolean(state.logsTruncated) });
+      json({
+        logs: formatLogs(state.logs[body.service] || ""),
+        logs_truncated: Boolean(state.logsTruncated),
+        logs_options_supported: state.logsOptionsSupported !== false,
+        logs_legacy_fallback: Boolean(state.logsLegacyFallback),
+      });
     }
     return true;
   }

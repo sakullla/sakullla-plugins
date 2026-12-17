@@ -12,7 +12,48 @@ import (
 const CIHandshakeFlag = pluginsdk.RPCHandshakeProbeFlag
 
 func productionControllerConfig() ControllerConfig {
-	return bindProductionHostCapabilities(ControllerConfig{})
+	config := bindProductionHostCapabilities(ControllerConfig{})
+	if rt, ok := config.UIEngineSource.(*hostCapabilityRuntime); ok && rt != nil {
+		if config.UIServiceAction == nil {
+			config.UIServiceAction = rt
+		}
+		if config.UILogOptions == nil {
+			config.UILogOptions = rt
+		}
+		if config.UINodeStats == nil {
+			config.UINodeStats = rt
+		}
+		if config.UIContainerInspect == nil {
+			config.UIContainerInspect = rt
+		}
+		if config.UINodeResources == nil {
+			config.UINodeResources = rt
+		}
+		if config.UIUnmanaged == nil {
+			config.UIUnmanaged = rt
+		}
+		if !agentExecutionFace() {
+			if config.UIActivityState == nil {
+				config.UIActivityState = rt
+			}
+			if config.UIAppMetaState == nil {
+				config.UIAppMetaState = rt
+			}
+			if config.UITemplateState == nil {
+				config.UITemplateState = rt
+			}
+			if config.UIScheduleState == nil {
+				config.UIScheduleState = rt
+			}
+			if config.UIEventEmitter == nil {
+				config.UIEventEmitter = rt.NewEventEmitter()
+			}
+		}
+	}
+	if config.SchedulerInterval == 0 && !agentExecutionFace() {
+		config.SchedulerInterval = defaultSchedulerInterval
+	}
+	return config
 }
 
 func runtimeServices() pluginsdk.RPCServiceDeclaration {

@@ -5,19 +5,24 @@ import { fileURLToPath } from "node:url";
 import { resolve, extname } from "node:path";
 import { createOperationsState, handleOperationsRequest } from "./fixtures/operations.mjs";
 import { createResourcesState, handleResourcesRequest } from "./fixtures/resources.mjs";
+import { createV050State, handleV050Request } from "./fixtures/v050.mjs";
 import { agents, makeApp, engineFor, convertDockerRunFixture, detectPortConflictsFixture } from "./fixtures/workspace.mjs";
 
 // This server has no Docker, SSH or production API connections. State is in memory.
 const assets = new URL("../../assets/ui/", import.meta.url);
 const operations = createOperationsState();
 const resources = createResourcesState();
+const v050 = createV050State();
 const port = Number(process.argv[process.argv.indexOf("--port") + 1]) || 4173;
 const live2dRoot = resolve(fileURLToPath(new URL("../../../../dist/docker-app-live2d-preview/",import.meta.url)));
 
 function reset() {
-  operations.reset(); resources.reset();
+  operations.reset(); resources.reset(); v050.reset();
+  operations.asyncBackups = true;
+  v050.asyncBatch = true;
   const first = operations.apps[0];
   first.id = first.name = "miaospeed";
+  first.meta = { app_id: "miaospeed", display_name: "MiaoSpeed Gateway", group: "network", tags: ["proxy", "core"], note: "Primary tunnel gateway", pinned: true };
   first.ports = [8765]; first.services = ["frpc", "miaospeed"]; first.rules = [];
   first.service_images = [
     {name:"frpc",image:"fatedier/frpc:v0.71.0",tag:"v0.71.0",version:"v0.71.0",latest:"v0.71.1",version_state:"outdated",update:true,default_tag:"v0.71.1",candidates:[{tag:"v0.71.1"}],ignored:[],lock_options:[{id:"minor",label:"次版本",constraint:"^0.71.0"}],runtime_state:"running",health:"healthy",runtime_text:"Up 5 hours (healthy)"},
@@ -27,18 +32,25 @@ function reset() {
   first.compose = 'services:\n  frpc:\n    image: fatedier/frpc:v0.71.0\n    restart: unless-stopped\n  miaospeed:\n    image: airportr/miaospeed:latest\n    ports:\n      - "8765:8765"\n    restart: unless-stopped\n';
   first.version = "airportr/miaospeed:latest"; first.notice = "有新版本";
   operations.apps[1].id = operations.apps[1].name = "sakura-web";
+  operations.apps[1].meta = { app_id: "sakura-web", group: "web", tags: ["public"] };
   operations.apps[1].rules = [{ref:"web",domain:"sakura.example.test",port:8080,enabled:true}];
   operations.apps[1].runtime_probe = "ok"; operations.apps[1].runtime_summary = "1/1 服务运行中";
   operations.apps[2].id = operations.apps[2].name = "redis-cache";
+  operations.apps[2].meta = { app_id: "redis-cache", group: "data", tags: ["cache"] };
   operations.apps[2].status = "已停止"; operations.apps[2].ports = [6379];
   operations.apps[2].service_images = [{name:"redis",image:"redis:7.4-alpine",tag:"7.4-alpine",candidates:[],ignored:[],runtime_state:"exited",runtime_text:"Exited (0) 10 minutes ago"}];
   operations.apps[2].services = ["redis"];
   operations.apps[2].actions = [{id:"start",label:"启动"},{id:"delete",label:"删除"}];
-  operations.apps.push(makeApp("media-library","node-b",{runtime_probe:"ok",runtime_summary:"1/1 服务运行中"}));
+  operations.apps.push(makeApp("media-library","node-b",{runtime_probe:"ok",runtime_summary:"1/1 服务运行中",meta:{app_id:"media-library",group:"media",tags:["jellyfin"]}}));
   for (const app of operations.apps) {
     resources.filesByOwner.set(`${app.agent_id}/${app.id}`, new Map([[".",null],["compose.yaml",app.compose],["config",null],["config/settings.txt","# Local preview configuration\n"]]));
   }
-  resources.logs = {web:"[preview] nginx is ready\n[preview] GET / 200\n",frpc:"[preview] connection established\n",miaospeed:"[preview] service listening on :8765\n",redis:"[preview] cache ready\n"};
+  resources.logs = {
+    web:"\x1b[1;34m[preview]\x1b[0m nginx is ready\n\x1b[32m[preview] GET / 200\x1b[0m\n",
+    frpc:"\x1b[32m[preview]\x1b[0m connection established\n",
+    miaospeed:"\x1b[1;36m[preview]\x1b[0m service listening on :8765\n",
+    redis:"[preview] cache ready\n",
+  };
 }
 reset();
 
@@ -139,8 +151,9 @@ const server = createServer(async (request, response) => {
     }
     resources.apps = operations.apps;
     const record = {};
+    if (await handleV050Request({url,request,json,state:v050,apps:operations.apps,record})) return;
     if (/\/(files|files\/download|logs|http-rule|http-rule-delete)$/.test(url.pathname) && await handleResourcesRequest({url,request,response,json,state:resources,record})) return;
-    if (await handleOperationsRequest({url,request,json,state:operations,record})) {
+    if (await handleOperationsRequest({url,request,json,state:operations,record,v050})) {
       for (const app of operations.apps) {
         if (app.service_images?.length && !app.service_images.some(s=>s.update)) {
           app.notice = ""; app.actions = app.actions.filter(a=>a.id!=="update");

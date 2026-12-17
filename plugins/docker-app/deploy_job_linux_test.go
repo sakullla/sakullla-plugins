@@ -30,3 +30,25 @@ func TestAgentDeployStartsProxyInInheritedProcessGroup(t *testing.T) {
 		t.Fatalf("proxy invocation = %q, want %q", output.String(), want)
 	}
 }
+
+func TestDefaultDeployStarterSetsPlainComposeProgressEnv(t *testing.T) {
+	dir := t.TempDir()
+	fakeDocker := filepath.Join(dir, "docker")
+	script := "#!/bin/sh\nprintf 'COMPOSE_PROGRESS=%s\\nCOMPOSE_ANSI=%s\\nBUILDKIT_PROGRESS=%s\\n' \"$COMPOSE_PROGRESS\" \"$COMPOSE_ANSI\" \"$BUILDKIT_PROGRESS\"\n"
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	var output bytes.Buffer
+	wait, _, err := defaultDeployStarter(dir, &output, "compose", "up", "-d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wait(); err != nil {
+		t.Fatal(err)
+	}
+	want := "COMPOSE_PROGRESS=plain\nCOMPOSE_ANSI=never\nBUILDKIT_PROGRESS=plain\n"
+	if output.String() != want {
+		t.Fatalf("env output = %q, want %q", output.String(), want)
+	}
+}

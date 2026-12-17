@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -3046,5 +3047,59 @@ func TestParseSystemDfAndPreviewDiskCleanupAllFourCategories(t *testing.T) {
 	}
 	if report.Usage.BuildCache == nil || report.Usage.BuildCache.Total != 12 || report.Usage.BuildCache.Active != 0 || report.Usage.BuildCache.Size != "3.4GB" || report.Usage.BuildCache.Reclaimable != "0B" {
 		t.Fatalf("build cache usage=%+v", report.Usage.BuildCache)
+	}
+}
+
+func TestControllerCallServiceMutationInvalidatesAgentPSAndStatsCaches(t *testing.T) {
+	t.Parallel()
+	var psCalls, statsCalls atomic.Int32
+	runner := CommandRunnerFunc(func(_ context.Context, _ string, _ string, args ...string) ([]byte, error) {
+		cmd := strings.Join(args, " ")
+		switch cmd {
+		case "ps --all --format {{json .}}":
+			psCalls.Add(1)
+			return []byte(`{"ID":"0123456789abcdef","Names":"demo-web-1","State":"running","Status":"Up 2m","Labels":"com.docker.compose.project=demo,com.docker.compose.service=web"}` + "\n"), nil
+		case "stats --no-stream --no-trunc --format {{json .}}":
+			statsCalls.Add(1)
+			return []byte(`{"ID":"0123456789abcdef","Name":"demo-web-1","CPUPerc":"1.00%","MemUsage":"32MiB / 1GiB","MemPerc":"3.12%","NetIO":"1kB / 1kB","BlockIO":"0B / 0B","PIDs":"4"}` + "\n"), nil
+		case "compose restart web":
+			return []byte("Container demo-web-1 Restarted\n"), nil
+		default:
+			t.Fatalf("unexpected command: %q", cmd)
+			return nil, nil
+		}
+	})
+	ctrl := newCallController(t, t.TempDir(), runner, nil)
+	ctrl.agentDockerPSCacheTTL = 5 * time.Second
+	ctrl.setAgentAuxCacheTTLs(5*time.Second, 10*time.Second, 10*time.Minute)
+
+	statsPayload, _ := json.Marshal(map[string]any{
+		"action":   "stats-batch",
+		"agent_id": "agent-1",
+		"apps":     []map[string]any{{"app_id": "demo", "services": []string{"web"}}},
+	})
+	if _, err := ctrl.Call(context.Background(), "gen-1", pluginCallComposeName, statsPayload); err != nil {
+		t.Fatalf("first stats-batch: %v", err)
+	}
+	if _, err := ctrl.Call(context.Background(), "gen-1", pluginCallComposeName, statsPayload); err != nil {
+		t.Fatalf("cached stats-batch: %v", err)
+	}
+	if psCalls.Load() != 1 || statsCalls.Load() != 1 {
+		t.Fatalf("expected 1 ps + 1 stats before mutation, got ps=%d stats=%d", psCalls.Load(), statsCalls.Load())
+	}
+
+	restartPayload, _ := json.Marshal(map[string]any{
+		"action":  "service-restart",
+		"app_id":  "demo",
+		"service": "web",
+	})
+	if _, err := ctrl.Call(context.Background(), "gen-1", pluginCallComposeName, restartPayload); err != nil {
+		t.Fatalf("service-restart: %v", err)
+	}
+	if _, err := ctrl.Call(context.Background(), "gen-1", pluginCallComposeName, statsPayload); err != nil {
+		t.Fatalf("post-restart stats-batch: %v", err)
+	}
+	if psCalls.Load() != 2 || statsCalls.Load() != 2 {
+		t.Fatalf("expected service-restart to invalidate both ps & stats caches, got ps=%d stats=%d", psCalls.Load(), statsCalls.Load())
 	}
 }

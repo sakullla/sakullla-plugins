@@ -614,3 +614,28 @@ func TestDeleteBackupFailures(t *testing.T) {
 		}
 	})
 }
+
+func TestRestoreBackupWithOptionsReportsStages(t *testing.T) {
+	_, fixture, runtime, _ := newRestoreCase(t, nil)
+	var stages []string
+	restored, err := runtime.RestoreBackupWithOptions(
+		context.Background(), fixture.name, "agent-2", "", "gen-1", backupRunTestSettings(),
+		BackupRestoreOptions{
+			OnStage: func(stage string, _ int, _ string) {
+				stages = append(stages, stage)
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("RestoreBackupWithOptions err = %v", err)
+	}
+	if restored.ID != "media" || restored.AgentID != "agent-2" {
+		t.Fatalf("restored = %#v", restored)
+	}
+	joined := strings.Join(stages, ",")
+	for _, want := range []string{"validating", "restoring", "adopting"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("restore stages = %v, missing %q", stages, want)
+		}
+	}
+}

@@ -30,9 +30,19 @@ the resource-group page, not on the generic config form.
 The canonical `nre:rpc/v1` manifest and executable support a CI handshake
 self-check. The plugin requires `http.rule`, `ui.dynamic`, `storage.read`,
 `storage.write`, and a `service.revocable-resource-handle` scoped to
-`docker-compose:managed`. That scoped generation grant activates the Agent's
-private, allowlisted Compose command proxy; no node-local Docker host, socket,
-API key, or per-Agent plugin configuration is required.
+`docker-compose:managed` (plus optional `event.emit` for redacted operational
+audit notifications, which degrades gracefully to a no-op if not granted).
+That scoped generation grant activates the Agent's private, allowlisted Compose
+command proxy; no node-local Docker host, socket, API key, or per-Agent plugin
+configuration is required.
+
+In v0.5.0, control-plane state stays backward-compatible with existing `apps`,
+`app-runtime`, `deployments`, `backups`, and `config.schema.json`, while adding
+four bounded (`<= 1 MiB`), mutex-guarded, secret-free KV stores: `schedules`
+(global & per-app backup schedules, retention, and background auto-update
+policies), `templates` (up to 64 user-defined Compose templates with `.env`
+values stripped to `env_keys`), `app-meta` (aliases, groups, tags, notes,
+pinned state), and `activities` (FIFO ledger up to 200 entries).
 
 The control-plane management face reaches the Agent execution face through
 the generic host runtime `plugin.call` (`engine.report`, `compose`, `image`)
@@ -126,79 +136,117 @@ plugin checks the actual running service before completing the release record
 or restoring its previous digest. Upgrade the Agent alongside this plugin for
 the scoped Compose pull, start, and inspection commands.
 
-The management page is a working console rather than a list beside an empty
-column. A sticky command bar carries the brand, the target-node picker (with a
-cross-node **All Nodes** / `全部节点` option when two or more deployed nodes
-exist, live engine badge, and force refresh), the top-level **Backup Center**
-(`备份中心`) toggle, and the only primary deployment entry. The page
-sits on a calm solid canvas with hairline surfaces; status is carried by small
-dots and soft badges rather than colored panels. One toolbar row pairs a
-segmented status filter (all, running, updatable, stopped/anomalous, each with
-its count; a non-zero update or stopped count is the only colored count) with
-search (the `/` shortcut focuses it). On phones the filter becomes a four-up
-counter above the search. The home page is the card list: a full-width card grid
-ordered so updates, stopped or anomalous apps (`部分异常` / `异常`), and
-in-progress publishes come before healthy ones, with those two groups labeled
-when both exist. A card shows the name, live container status (with concise
-runtime summary when anomalous), node badge in fleet mode, published ports, up
-to two service images with their version state, and the configured HTTP hosts.
-Further services stay collapsed as a count.
-The card footer offers the everyday actions the API allows — open, start,
-update, restart, stop — then `详情`. Those controls stay secondary or ghost;
-the only filled primary on the list is `部署应用`. Arrow keys move between
-visible cards. The card body opens the detail view and is keyboard focusable.
-Service images stay searchable and are edited from the
-detail overview. Selecting nothing leaves an actionable work area instead of
-blank space: its figure is the count that needs attention, or the running count
-when nothing does, then the applications that need attention, the node facts
-(node, engine version, application count) and quick starts for deploying or
-cleaning up.
-Empty inventories, unmatched searches and offline nodes replace the previous
-content instead of leaving stale rows behind.
+The management page (v0.5.0) is a modern 4-section console workbench built with
+zero-build native modular assets (`index.html`, `i18n-dict.js`, `editor.js`,
+`compose-form.js`, `views-resources.js`, `views-automation.js`,
+`views-activity.js`, `app.js`, `style.css`, `style-views.css`, `ui-kit.css`,
+`ui-kit.js`, and `companion.*`). A sticky command bar carries the brand, the
+searchable target-node picker (with a cross-node **All Nodes** / `全部节点`
+option when two or more deployed nodes exist, live engine badge, and force
+refresh), the top-level **Backup Center** (`备份中心`) shortcut, and the only
+primary deployment button (`#deploy-toggle`). Directly beneath sits the
+4-section `#primary-nav` workspace tablist (with roving `ArrowLeft`/`ArrowRight`
+keyboard focus) and a freshness indicator (`#workspace-freshness`):
 
-The work area keeps a sticky identity header with the monogram, title, status,
-node/application context and domain link; its bottom edge is a six-tab
-underline strip (overview, Compose, files, logs, HTTP ingress, backups), and
-the ingress and backup tabs show how many entries or records they hold. On
-screens 1280px and wider an opened application keeps the catalog beside it as
-a compact rail with its own search: picking another application there keeps
-the open section, arrow keys move between rail entries, and the selected entry
-is highlighted. The header holds at
-most one filled primary action (opening the application); stop uses a secondary
-danger style and delete exists only in the closing danger zone. The overview
-pairs a compact fact strip (state, services, published ports, HTTP ingress) with
-service-image rows, the HTTP ingress entry, storage, the backup summary and run
-parameters. Each service row displays live container runtime state, health
-badge, status/exit summary, version policy/update controls, and a direct
-`查看日志` button that opens the logs tab for that service. The block header
-offers the image update and rollback for the application, and high-risk updates
-pass the structured risk confirmation dialog (`#risk-confirm-dialog`). Compose
-and workspace files use titled editor windows with shared `ui-kit` switches,
-segmented controls, and input groups; logs use a dark terminal with a themed
-diagnostics toolbar and keep their four-second snapshot polling, pause, and
-copy/download controls. Image names and ingress domains can be copied from
-the overview and ingress sections. Below 1280px the inventory and work area
-become a single pane: opening an application hides the inventory, the back
-control restores it together with the selected row and focus, and controls keep
-a 44px target without horizontal overflow. Operation feedback floats above the
-page rather than pushing it: a status toast appears and disappears without
-reflowing the content and without intercepting a click.
+1. **Apps (`应用`)**: Supports persistent **Card View / Compact Table View**
+   switching (`localStorage`), group/tag filtering, multi-sort (attention
+   first, name, status, CPU, Memory), app alias/group/tag/note/pin editing
+   (`#app-meta-dialog`), inline CPU & Memory micro-bars, and non-blocking async
+   batch operations. Opening an application enters the 6-tab detail workbench
+   (overview, Compose, files, logs, HTTP ingress, backups) while keeping a
+   compact searchable catalog rail on screens 1280px and wider. Each service
+   row in Overview includes single-service lifecycle controls (`start`, `stop`,
+   `restart`, `recreate`), a host-mediated scrubbed **Container Inspect**
+   drawer (`#inspect-dialog`), and a direct `查看日志` shortcut.
+2. **Nodes & Resources (`节点与资源`)**: Displays 4-category node disk usage
+   metrics, one-click safe disk cleanup, read-only tables for **Images** (with
+   non-force removal restricted strictly to unused images), **Named Volumes**,
+   and **Networks**, plus **Unmanaged Container Discovery** (`发现未纳管容器`)
+   with secret-free Compose draft generation and confirmed controlled stop of
+   legacy containers during port cutover.
+3. **Automation & Backups (`自动化与备份`)**: Extends the Backup Center into
+   four tabs — **Snapshots**, **S3 Repositories**, **Scheduled Backups** (global
+   default + per-app cron overrides, retention rules, and stop-for-consistency),
+   and **Background Auto-Update** (maintenance window, `delay_hours` guard,
+   pre-update snapshot toggle, per-app overrides, and on-demand Check Updates
+   Now).
+4. **Activity & Tasks (`活动与任务`)** & **Non-Blocking `#task-dock`**: Tracks
+   live cancelable background tasks (backups, restores, batch operations,
+   update checks) alongside filterable persistent activity history (status,
+   source, kind). A floating bottom-right `#task-dock` surfaces active task
+   progress across all views without locking unrelated controls. Active
+   deployments also stream real-time plain Compose pull/start logs (via
+   `dockerproxy` NDJSON streaming when supported by the Agent) and can be
+   minimized into `#task-dock` (`#task-dock-deploy`) without blocking other
+   workspace controls, then reopened at any time until completion.
 
-### Live Container Runtime & Service Health Observation
+### Live Container Runtime, Single-Service Ops, Stats & Scrubbed Inspect
 
-The Agent execution face exposes a `runtime-status` compose action that runs the
-allowlisted `docker compose ps --all --format=json <service>` per service with
-bounded concurrency (up to 4 services in parallel), parsing container `State`,
-`Health`, `Status`, and `ExitCode` without exposing environment variables. The
-control plane caches snapshots per application for 15 seconds (invalidated on
-write operations and bypassed via `?refresh=1` or the refresh/retry controls)
-and projects `runtime_state`, `health`, `runtime_text`, and `exit_code` onto
-each service row along with application-level `runtime_probe`,
-`runtime_summary`, `runtime_error`, and accurate status (`运行中`, `部分异常`,
-`异常`, `已停止`, `发布中`). When a node is offline or probing fails, the UI
-never fabricates a healthy running status; it displays an explicit
-probe-unavailable banner (`实时状态暂不可用（显示上次已知状态）`) with a retry
-button.
+The Agent execution face batches per-node observations into single RPCs to avoid
+N+1 fan-out: `runtime-status-batch` (single `docker ps --all`), `stats-batch`
+(single `docker stats --no-stream --no-trunc --format {{json .}}`),
+`resources-snapshot` (parallel `system df` + `image ls` + `volume ls` +
+`network ls`), and `unmanaged-discover`. Single-service `start`, `stop`,
+`restart`, and `recreate` run through strict service-name allowlists with
+per-app write locks. Container Inspect (`GET /api/apps/{id}/inspect`) calls the
+Agent proxy's host-mediated `container inspect-safe` endpoint, which strips
+`Config.Env` values down to key names (`env_keys`) before bytes ever leave the
+Agent while returning ports, mounts, networks, resource limits, and recent
+healthcheck logs.
+
+### Ultra-High-Latency & Lossy-WAN Reliability Model
+
+To stay responsive over 300ms–2000ms+ RTT links with 5%–20%+ packet loss:
+
+- **Control-Plane SWR Caching & Singleflight**: Layered caches protect `engine`
+  (5m TTL / 15s failure), `runtime` (90s / 20s), `stats` (30s / 15s),
+  `resources` (60s / 15s), and `unmanaged` (45s / 15s), returning stale
+  snapshots immediately with `observed_at` and `stale` markers while refreshing
+  once in the background.
+- **Agent Short Caching & Fleet Isolation**: The Agent caches short-lived CLI
+  probes (`ps` 3s, `stats` 5s, `df` 10s, `version` 30s, `info` 10m). Fleet
+  aggregation isolates each node with independent timeouts and bounded
+  read-only retries (1 retry after 500ms when >= 4s budget remains).
+- **Frontend Backpressure**: Sections load lazily when activated; background
+  pollers enforce single-flight non-overlapping execution, pause automatically
+  on `visibilitychange` hidden tabs, apply exponential backoff on consecutive
+  failures (4s -> 8s -> 16s -> 30s), and retry 512 KiB workspace transfer
+  chunks up to 2 times on transient errors.
+
+### Upstream Agent Compatibility & Graceful Degradation
+
+Full v0.5.0 capabilities (single-service actions, upgraded log options, live
+stats, scrubbed Inspect, node image/volume/network listings, safe unused image
+removal, and unmanaged container discovery/stop) require an updated
+`nginx-reverse-emby` Agent (`plugin-sdk/v0.16.0` / extended `dockerproxy`
+allowlist). Against older Agents, newly added endpoints catch proxy denial or
+unknown-action errors and degrade cleanly with explicit `supported: false`
+banners (and automatic fallback to legacy `logs --no-color`) with zero
+regression to existing workflows. Excluded high-risk primitives (`docker exec`,
+force image removal, network/volume create/delete/prune, arbitrary host path
+reads) remain strictly denied.
+
+### Async Orchestration, Scheduled Automation & Host `event.emit`
+
+- **Asynchronous Jobs**: `POST /api/backup/run`, `POST /api/backup/restore`,
+  `POST /api/apps/batch`, and `POST /api/automation/check-updates?async=1`
+  return `202 Accepted` with a tracked task record (`GET /api/activities`,
+  `GET /api/tasks/{id}`, `POST /api/tasks/{id}/cancel`), enforce per-app write
+  locks and bounded global background concurrency (4 slots), and survive page
+  reloads.
+- **Backup Consistency, Retention & Pre-Update Snapshots**: Manual and
+  scheduled backups support optional `stop_for_consistency` (stopping running
+  apps before archiving and restoring them in a `defer` block), post-backup S3
+  retention pruning (`keep_last` 1..64 and `max_age_days` 0..365, always
+  retaining at least the newest valid snapshot), and optional
+  `backup_before_update` (aborting an image update if the pre-update snapshot
+  fails).
+- **Background Scheduler & `event.emit`**: Under `Controller.activate`/`stop`,
+  a 60-second scheduler evaluates 5-field cron schedules, maintenance windows,
+  and `delay_hours` (0..168h) update guards. Redacted `event.emit` audit events
+  (`<= 4096B` metadata) are emitted on container anomaly transitions (15-minute
+  per-service debounce) and automation failures, silently falling back to a
+  no-op if `event.emit` is not granted.
 
 ### Compose & `.env` Authoring
 
@@ -224,15 +272,30 @@ button.
   `compose.yaml` and redacted `.env` diffs. Privileged containers, host bind
   mounts, and added capabilities are reviewed in grouped cards inside
   `#risk-confirm-dialog`.
+- **Visual Form Wizard, Custom Templates, One-Stop HTTP Ingress & Editor Tools**:
+  The Deploy drawer supports bidirectional **Visual Form Wizard <-> Compose
+  YAML** editing (protecting advanced or multi-service YAML from accidental
+  loss), a **Custom Template Library** (`GET/POST/DELETE /api/templates`,
+  stripping `.env` secret values down to `env_keys` placeholders), and an
+  optional **One-Stop HTTP Ingress** section that creates the reverse-proxy rule
+  after deploy without rolling back the deployed app on rule failure (offering a
+  one-click retry banner). Both Compose and workspace text editors feature a
+  synchronized **line-number gutter** (highlighting YAML preflight error lines)
+  and an in-editor `Ctrl/Cmd+F` **Find & Replace** toolbar.
 - **Offline Templates, Clone & Import/Export**: Built-in offline starter
   templates are organized by category (`常用`, `Web`, `媒体与文件`,
-  `数据库与缓存`, `实用工具`) and insert freely editable YAML. Applications can
+  `数据库与缓存`, `实用工具`, `自定义`) and insert freely editable YAML. Applications can
   be cloned to the current or another online ready node (enforcing a distinct
   application ID), exported as `compose.yaml` / `.env`, or populated by
   importing local UTF-8 files within `MaxConfigBytes`.
 
 ### Logs Diagnostics Console
 
+- **Upgraded Options (`tail`, `since`, `timestamps`, `color`) & Legacy Fallback**:
+  Operators can select tail depth (`100`–`2000` lines), time window
+  (`15m`/`1h`/`6h`/`24h`), timestamps, and ANSI color rendering (escaped safely
+  as DOM nodes without HTML injection). Older Agents automatically fall back to
+  basic `--no-color` logs with an inline notice banner.
 - **All-Services Merged View**: Multi-service applications include **All
   Services (`全部服务`)** (`service: "__all__"`) at the top of the service
   selector, displaying merged stack logs with colored service-prefix badges;
@@ -373,15 +436,17 @@ node testing/ui/capture.mjs --plugin docker-app --theme light,dark --size 1440,7
 node testing/ui/capture.mjs --plugin docker-app --theme host --size 1440,768,390 --out dist/ui-capture-host
 ```
 
-Its twelve scenes cover the inventory, the cross-node fleet overview, the visual
-disk cleanup drawer, the deployment drawer, the Backup Center snapshots view,
-the Backup Center S3 repositories view, the detail overview, Compose, workspace
-files, logs, HTTP ingress and app backups. Each scene waits for an anchor of
-the current interface (the segmented status filter with its active segment,
-fleet metrics, disk usage metrics, the overview fact strip, the section panels)
-before the capture, so a page that fails to render records a failing gallery
-entry instead of a stale image, and the requested theme must match the page
-root or the run fails.
+Its twelve scenes cover the Apps card inventory (`apps`), compact table view
+(`apps-table`), cross-node fleet overview (`fleet`), deployment drawer with
+wizard/templates (`deploy`), Nodes & Resources (`resources`), Unmanaged
+Container discovery (`unmanaged`), Automation & Scheduled Backups
+(`automation`), Activity & Tasks with non-blocking `#task-dock` (`activity`),
+detail overview with single-service controls (`detail`), scrubbed Container
+Inspect drawer (`inspect`), workspace files (`files`), and upgraded service
+logs (`logs`). Each scene waits for an anchor of the current interface before
+the capture, so a page that fails to render records a failing gallery entry
+instead of a stale image, and the requested theme must match the page root or
+the run fails.
 
 Theme resolution is owned by the shared kit. The page declares host theme mode,
 so it reads the host's `theme` preference (`localStorage.theme`) before the

@@ -1,6 +1,20 @@
 export const UI_ASSETS = [
-  "index.html", "app.js", "style.css", "ui-kit.css", "ui-kit.js", "companion.js",
-  "companion-idle.webp", "companion-blink.webp", "companion-wink.webp",
+  "index.html",
+  "i18n-dict.js",
+  "editor.js",
+  "compose-form.js",
+  "views-resources.js",
+  "views-automation.js",
+  "views-activity.js",
+  "app.js",
+  "style.css",
+  "style-views.css",
+  "ui-kit.css",
+  "ui-kit.js",
+  "companion.js",
+  "companion-idle.webp",
+  "companion-blink.webp",
+  "companion-wink.webp",
 ];
 
 export const assetContentType = name => name.endsWith(".js") ? "text/javascript; charset=utf-8"

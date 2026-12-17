@@ -140,3 +140,86 @@ func TestComposePullStartReturnsBeforeDockerCompletes(t *testing.T) {
 		t.Fatalf("final body=%s error=%v", data, err)
 	}
 }
+
+func TestManualImageUpdatePreUpdateAutoSnapshotAbortsOnFailureAndProceedsOnSuccess(t *testing.T) {
+	t.Run("aborts update when pre-backup fails", func(t *testing.T) {
+		applyCalls := 0
+		backup := &recordingBackupRuntime{fail: errors.New("s3 write denied")}
+		catalog := NewReportedEngineCatalog()
+		catalog.Replace(AgentEngineReport{AgentID: "agent-1", Online: true, Installed: true, Version: "test"})
+		controller := newSchedulerTestController(t, ControllerConfig{
+			UIEngineSource: catalog,
+			UIBackup:       backup,
+			UIApply: AppApplyExecutorFunc(func(context.Context, App) error {
+				applyCalls++
+				return nil
+			}),
+		})
+		uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27.0\n")
+		applyCalls = 0
+		controller.setBackupSettings(backupRunTestSettings())
+
+		rec := httptest.NewRecorder()
+		controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/apps/media/update?async=1", `{"services":[{"name":"web","tag":"1.27.1"}],"backup_before_update":true}`))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("start status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp appAPIResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.UpdateJob == "" {
+			t.Fatalf("invalid start response: %s", rec.Body.String())
+		}
+		controller.mu.Lock()
+		job := controller.imageUpdateJobs["media"]
+		controller.mu.Unlock()
+		<-job.done
+
+		if applyCalls != 0 {
+			t.Fatalf("update proceeded despite pre-backup failure: applyCalls=%d", applyCalls)
+		}
+		poll := httptest.NewRecorder()
+		controller.ServeHTTP(poll, uiJSONRequest(http.MethodPost, "/api/apps/media/update?job="+resp.UpdateJob, `{}`))
+		if poll.Code != http.StatusConflict || !strings.Contains(poll.Body.String(), "更新前自动备份失败") {
+			t.Fatalf("expected conflict with readable pre-backup error, got status=%d body=%s", poll.Code, poll.Body.String())
+		}
+	})
+
+	t.Run("proceeds when pre-backup succeeds and records activity", func(t *testing.T) {
+		applyCalls := 0
+		backup := &recordingBackupRuntime{}
+		catalog := NewReportedEngineCatalog()
+		catalog.Replace(AgentEngineReport{AgentID: "agent-1", Online: true, Installed: true, Version: "test"})
+		controller := newSchedulerTestController(t, ControllerConfig{
+			UIEngineSource: catalog,
+			UIBackup:       backup,
+			UIApply: AppApplyExecutorFunc(func(context.Context, App) error {
+				applyCalls++
+				return nil
+			}),
+		})
+		uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27.0\n")
+		applyCalls = 0
+		controller.setBackupSettings(backupRunTestSettings())
+
+		rec := httptest.NewRecorder()
+		controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/apps/media/update?async=1", `{"services":[{"name":"web","tag":"1.27.1"}],"backup_before_update":true}`))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("start status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp appAPIResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Task == nil {
+			t.Fatalf("expected Task in 202 response: %s", rec.Body.String())
+		}
+		controller.mu.Lock()
+		job := controller.imageUpdateJobs["media"]
+		controller.mu.Unlock()
+		<-job.done
+
+		if len(backup.runCalls) != 1 || applyCalls != 1 {
+			t.Fatalf("expected 1 backup and 1 apply, got backups=%d applies=%d", len(backup.runCalls), applyCalls)
+		}
+		taskRes, found, err := controller.asyncJobs.GetTask(context.Background(), resp.Task.ID)
+		if err != nil || !found || taskRes.Record.Status != ActivityStatusSucceeded {
+			t.Fatalf("activity record = (%#v, %v, %v), want succeeded", taskRes, found, err)
+		}
+	})
+}
