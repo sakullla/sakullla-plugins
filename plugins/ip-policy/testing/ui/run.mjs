@@ -756,9 +756,9 @@ try {
       await until(() => entryRules.length === 1, "entry saved");
       await until(
         async () =>
-          !(await evaluate(
-            'document.querySelector("[data-tab=events]").disabled',
-          )),
+          await evaluate(
+            '(() => { const tab = document.querySelector("[data-tab=events]"); const del = document.querySelector("#entry-rules [data-remove]"); return Boolean(tab && !tab.disabled && del && !del.disabled && del.getClientRects().length); })()',
+          ),
         "entry save complete",
       );
       const request = received
@@ -809,6 +809,13 @@ try {
         await evaluate('document.querySelector("#entry-rules [data-remove]")'),
         null,
       );
+      await until(
+        async () =>
+          await evaluate(
+            '(() => { const btn = document.querySelector("#entry-rule-form button"); return Boolean(btn && !btn.disabled && btn.getClientRects().length); })()',
+          ),
+        "entry rule form ready after delete",
+      );
       writeDelay = 0;
 
       // Regression: backdrop dismiss on #confirm-dialog after a prior OK must cancel, never re-confirm.
@@ -817,7 +824,9 @@ try {
       await until(() => entryRules.length === 1, "second entry rule saved");
       await until(
         async () =>
-          !(await evaluate('document.querySelector("#entry-rules [data-remove]")?.disabled')),
+          await evaluate(
+            '(() => { const el = document.querySelector("#entry-rules [data-remove]"); const tab = document.querySelector("[data-tab=global]"); return Boolean(el && !el.disabled && el.getClientRects().length && tab && !tab.disabled); })()',
+          ),
         "entry rule remove ready",
       );
       await click("#entry-rules [data-remove]");
@@ -829,6 +838,13 @@ try {
       await click("#entry-rules [data-remove]");
       await click("#confirm-ok");
       await until(() => entryRules.length === 0, "cleanup second entry rule");
+      await until(
+        async () =>
+          await evaluate(
+            '(() => { const tab = document.querySelector("[data-tab=global]"); return Boolean(tab && !tab.disabled && !document.querySelector("#entry-rules [data-remove]")); })()',
+          ),
+        "cleanup second entry rule settled",
+      );
     },
   );
   await check(
