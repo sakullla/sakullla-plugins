@@ -10,13 +10,14 @@ import { discoverPlugins, themeBootstrapScript, themeFamily, viewportHeight } fr
 
 export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
-// The nine pages R6 covers. Order is stable so every generated report is stable.
+// The ten pages R6 covers. Order is stable so every generated report is stable.
 export const AUDIT_PLUGINS = [
   "accelerator-sources",
   "cloudflare-dns",
   "docker-app",
   "doh",
   "ip-policy",
+  "rate-limit",
   "reverse-l4",
   "shadowsocks-server",
   "waf",
@@ -30,6 +31,7 @@ export const MAIN_SCENES = {
   "docker-app": "apps",
   "doh": "endpoint",
   "ip-policy": "global",
+  "rate-limit": "overview",
   "reverse-l4": "mappings",
   "shadowsocks-server": "listens",
   "waf": "events",
@@ -40,7 +42,7 @@ export async function loadPlugins() {
   const discovered = new Map((await discoverPlugins(repoRoot)).map((plugin) => [plugin.id, plugin]));
   return AUDIT_PLUGINS.map((id) => {
     const plugin = discovered.get(id);
-    if (!plugin) throw new Error(`缺少九页审计插件 ${id} 的 capture-plugin.mjs`);
+    if (!plugin) throw new Error(`缺少十页审计插件 ${id} 的 capture-plugin.mjs`);
     return plugin;
   });
 }

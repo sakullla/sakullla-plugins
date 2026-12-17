@@ -13,7 +13,7 @@ import (
 
 const (
 	PluginID      = "rate-limit"
-	PluginVersion = "0.2.0"
+	PluginVersion = "0.3.0"
 
 	MinMaxKeys     uint32 = 1
 	MaxMaxKeys     uint32 = 65_536

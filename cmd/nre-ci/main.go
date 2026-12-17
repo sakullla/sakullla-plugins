@@ -264,11 +264,7 @@ func checkAll(ctx context.Context, args []string) error {
 }
 
 // officialReleaseOmittedIDs is the reversible set of in-tree plugins skipped by nre-ci release.
-var officialReleaseOmittedIDs = map[string]struct{}{
-	"ip-policy":  {},
-	"rate-limit": {},
-	"waf":        {},
-}
+var officialReleaseOmittedIDs = map[string]struct{}{}
 
 func buildAll(ctx context.Context, args []string, verify sdkVerifier) (sdklock.Lock, []verifiedPlugin, error) {
 	return buildAllWithManifests(ctx, args, verify, nil, nil)

@@ -16,7 +16,7 @@ var managedRulesSource string
 
 const (
 	PluginID      = "waf"
-	PluginVersion = "0.1.7"
+	PluginVersion = "0.2.0"
 	MaxRules      = 16
 	MaxExclusions = 16
 	ModeObserve   = "observe"

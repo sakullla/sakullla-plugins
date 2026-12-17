@@ -20,7 +20,7 @@ const namePattern = /^[a-z0-9][a-z0-9-]*$/;
 // their own `<plugin>.theme` key. The ids match the canonical ui-kit themes.
 export const HOST_THEMES = ["fresh-green", "sakura-day", "sakura-night", "neko-dark", "business"];
 const DARK_THEMES = new Set(["sakura-night", "neko-dark", "dark"]);
-const HOST_PLUGINS = new Set(["cloudflare-dns", "docker-app", "ip-policy", "reverse-l4", "shadowsocks-server", "waf"]);
+const HOST_PLUGINS = new Set(["cloudflare-dns", "docker-app", "ip-policy", "rate-limit", "reverse-l4", "shadowsocks-server", "waf"]);
 const THEME_ALIASES = ["all", "light", "dark", "host"];
 export const AVAILABLE_THEMES = [...THEME_ALIASES, ...HOST_THEMES];
 

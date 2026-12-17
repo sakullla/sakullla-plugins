@@ -1,11 +1,11 @@
-# 九页组件一致性审计
+# 十页组件一致性审计
 
 > 本文件由 `node testing/ui/component-consistency.mjs` 从当前页面实时生成；请勿手改。
-> 检查对象为 R6 的九页：accelerator-sources、cloudflare-dns、docker-app、doh、ip-policy、reverse-l4、shadowsocks-server、waf、webdav。
+> 检查对象为 R6 覆盖的十页：accelerator-sources、cloudflare-dns、docker-app、doh、ip-policy、rate-limit、reverse-l4、shadowsocks-server、waf、webdav。
 
-- 主题：light；视口：1440×900；场景：各页主流程及必要子视图（如 mirrors、login、routing、files）；空状态优先使用页面自带的空数据场景。
+- 主题：light；视口：1440×900；场景：各页主流程及必要子视图（如 mirrors、limits、login、routing、files）；空状态优先使用页面自带的空数据场景。
 - 夹具中隐藏的空数据容器（docker-app #app-empty、shadowsocks-server #app-empty、waf #event-empty）在测量时临时解除自身与祖先的 hidden，测量后立即恢复；元素列标注该测量方式。
-- 结果：46 个存在的组件中 46 个通过，0 个未消除。
+- 结果：52 个存在的组件中 52 个通过，0 个未消除。
 
 ## 检查口径
 
@@ -51,9 +51,15 @@
 | ip-policy | global | 主按钮 | button.ui-btn.ip-rule-submit | 是 | 是 | 已消除（布局类：ip-rule-submit） |
 | ip-policy | global | 输入 | input#rule-value.ui-input | 是 | 是 | 已消除 |
 | ip-policy | global | 表格 | table.ui-table.ip-rule-table | 是 | 是 | 已消除（布局类：ip-rule-table） |
-| ip-policy | global | 徽章 | span#rule-count.ui-badge.ui-badge--plain | 是 | 是 | 已消除 |
+| ip-policy | global | 徽章 | span#header-posture.ui-badge.ui-badge--warning | 是 | 是 | 已消除 |
 | ip-policy | global | 对话框 | dialog#source-dialog.ui-dialog | 是 | 是 | 已消除 |
 | ip-policy | global | 空状态 | div#province-empty.ui-empty.ip-province-empty（隐藏） | 是 | 是 | 已消除（布局类：ip-province-empty） |
+| rate-limit | overview | 主按钮 | button#goto-limits-btn.ui-btn | 是 | 是 | 已消除 |
+| rate-limit | limits | 输入 | input#cfg-max-keys.ui-input | 是 | 是 | 已消除 |
+| rate-limit | overview | 表格 | table#overview-summary-table.ui-table | 是 | 是 | 已消除 |
+| rate-limit | overview | 徽章 | span#header-posture.ui-badge.ui-badge--success | 是 | 是 | 已消除 |
+| rate-limit | overview | 对话框 | dialog#reset-dialog.ui-dialog | 是 | 是 | 已消除 |
+| rate-limit | diagnostics-empty | 空状态 | div#entries-empty.ui-empty.rl-table-gap | 是 | 是 | 已消除（布局类：rl-table-gap） |
 | reverse-l4 | mappings | 主按钮 | button#create-toggle.ui-btn | 是 | 是 | 已消除 |
 | reverse-l4 | mappings | 输入 | input#map-name.ui-input | 是 | 是 | 已消除 |
 | reverse-l4 | mappings | 表格 | — | — | — | 不适用（页面主流程没有表格） |
@@ -69,7 +75,7 @@
 | waf | overview | 主按钮 | button.ui-btn | 是 | 是 | 已消除 |
 | waf | events | 输入 | input#event-query.ui-input | 是 | 是 | 已消除 |
 | waf | events | 表格 | table.ui-table.waf-events-table | 是 | 是 | 已消除（布局类：waf-events-table） |
-| waf | events | 徽章 | span#event-count.ui-badge.ui-badge--plain | 是 | 是 | 已消除 |
+| waf | events | 徽章 | span#header-posture.ui-badge.ui-badge--warning | 是 | 是 | 已消除 |
 | waf | events | 对话框 | dialog#rule-dialog.ui-dialog | 是 | 是 | 已消除 |
 | waf | events | 空状态 | div#event-empty.ui-empty（测量时临时解除 hidden） | 是 | 是 | 已消除 |
 | webdav | login | 主按钮 | button.ui-btn.ui-btn--block | 是 | 是 | 已消除 |
@@ -81,13 +87,13 @@
 
 ## 跨页差异
 
-- 主按钮：9/9 页存在；类名与 token 检查全部通过；kit 变体：ui-btn--block、ui-btn--lg；页面布局类：doh-copy、ip-rule-submit、topbar__deploy。
-- 输入：8/9 页存在；类名与 token 检查全部通过；token 变体：大尺寸变体（--ui-control-height-lg、--ui-text-base）；不适用：doh。
-- 表格：5/9 页存在；类名与 token 检查全部通过；页面布局类：ip-rule-table、listing、routing-table、routing-table--rules、waf-events-table；不适用：accelerator-sources、docker-app、doh、reverse-l4。
-- 徽章：9/9 页存在；类名与 token 检查全部通过；kit 变体：ui-badge--info、ui-badge--plain、ui-badge--success；页面布局类：app-card-status、tab-badge。
-- 对话框：7/9 页存在；类名与 token 检查全部通过；kit 变体：ui-dialog--drawer；页面布局类：files-dialog；不适用：accelerator-sources、doh。
-- 空状态：8/9 页存在；类名与 token 检查全部通过；页面布局类：app-empty、ip-province-empty；不适用：doh。
+- 主按钮：10/10 页存在；类名与 token 检查全部通过；kit 变体：ui-btn--block、ui-btn--lg；页面布局类：doh-copy、ip-rule-submit、topbar__deploy。
+- 输入：9/10 页存在；类名与 token 检查全部通过；token 变体：大尺寸变体（--ui-control-height-lg、--ui-text-base）；不适用：doh。
+- 表格：6/10 页存在；类名与 token 检查全部通过；页面布局类：ip-rule-table、listing、routing-table、routing-table--rules、waf-events-table；不适用：accelerator-sources、docker-app、doh、reverse-l4。
+- 徽章：10/10 页存在；类名与 token 检查全部通过；kit 变体：ui-badge--info、ui-badge--plain、ui-badge--success、ui-badge--warning；页面布局类：app-card-status、tab-badge。
+- 对话框：8/10 页存在；类名与 token 检查全部通过；kit 变体：ui-dialog--drawer；页面布局类：files-dialog；不适用：accelerator-sources、doh。
+- 空状态：9/10 页存在；类名与 token 检查全部通过；页面布局类：app-empty、ip-province-empty、rl-table-gap；不适用：doh。
 
 ## 结论
 
-九页主流程实际出现的组件均使用共享 kit 类名与 `--ui-*` token；夹具中隐藏的空数据状态按标注的临时解除 hidden 方式测量，尺寸与布局差异均落在 kit token 变体内，差异已消除。
+十页主流程实际出现的组件均使用共享 kit 类名与 `--ui-*` token；夹具中隐藏的空数据状态按标注的临时解除 hidden 方式测量，尺寸与布局差异均落在 kit token 变体内，差异已消除。

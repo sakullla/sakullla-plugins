@@ -27,6 +27,7 @@ func TestDesignSystemCopiesMatchCanonical(t *testing.T) {
 		"docker-app":          filepath.Join("plugins", "docker-app", "assets", "ui"),
 		"doh":                 filepath.Join("plugins", "doh", "static"),
 		"ip-policy":           filepath.Join("plugins", "ip-policy", "assets", "ui"),
+		"rate-limit":          filepath.Join("plugins", "rate-limit", "assets", "ui"),
 		"reverse-l4":          filepath.Join("plugins", "reverse-l4", "assets", "ui"),
 		"shadowsocks-server":  filepath.Join("plugins", "shadowsocks-server", "assets", "ui"),
 		"waf":                 filepath.Join("plugins", "waf", "assets", "ui"),

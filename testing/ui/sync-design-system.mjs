@@ -18,6 +18,7 @@ const targets = {
   "docker-app": "plugins/docker-app/assets/ui",
   "doh": "plugins/doh/static",
   "ip-policy": "plugins/ip-policy/assets/ui",
+  "rate-limit": "plugins/rate-limit/assets/ui",
   "reverse-l4": "plugins/reverse-l4/assets/ui",
   "shadowsocks-server": "plugins/shadowsocks-server/assets/ui",
   "waf": "plugins/waf/assets/ui",

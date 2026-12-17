@@ -24,6 +24,7 @@ import (
 	cloudflaredns "github.com/sakullla/sakullla-plugins/plugins/cloudflare-dns"
 	dockerapp "github.com/sakullla/sakullla-plugins/plugins/docker-app"
 	"github.com/sakullla/sakullla-plugins/plugins/doh"
+	ippolicy "github.com/sakullla/sakullla-plugins/plugins/ip-policy"
 	ratelimit "github.com/sakullla/sakullla-plugins/plugins/rate-limit"
 	reversel4 "github.com/sakullla/sakullla-plugins/plugins/reverse-l4"
 	shadowsocksserver "github.com/sakullla/sakullla-plugins/plugins/shadowsocks-server"
@@ -121,9 +122,9 @@ func TestNRECIMainReproducibleHelperProcess(t *testing.T) {
 	os.Exit(0)
 }
 
-func TestOfficialReleasePluginIDsOmitPolicyPlugins(t *testing.T) {
-	omitted := []string{"ip-policy", "rate-limit", "waf"}
-	remaining := []string{
+func TestOfficialReleasePluginIDsIncludeAllOfficialPlugins(t *testing.T) {
+	policyPlugins := []string{"ip-policy", "rate-limit", "waf"}
+	otherPlugins := []string{
 		"accelerator-sources",
 		"cloudflare-dns",
 		"docker-app",
@@ -132,8 +133,13 @@ func TestOfficialReleasePluginIDsOmitPolicyPlugins(t *testing.T) {
 		"shadowsocks-server",
 		"webdav",
 	}
-	all := append(append([]string{}, remaining...), omitted...)
+	all := append(append([]string{}, otherPlugins...), policyPlugins...)
 	sort.Strings(all)
+	sampleOmitted := map[string]struct{}{
+		"ip-policy":  {},
+		"rate-limit": {},
+		"waf":        {},
+	}
 	repositoryRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
@@ -146,8 +152,9 @@ func TestOfficialReleasePluginIDsOmitPolicyPlugins(t *testing.T) {
 		want    []string
 		wantErr string
 	}{
-		{name: "omitted three excluded remaining seven included", ids: all, omitted: officialReleaseOmittedIDs, want: remaining},
-		{name: "empty after filter fails", ids: omitted, omitted: officialReleaseOmittedIDs, wantErr: "no plugin manifests found"},
+		{name: "official release includes all ten plugins", ids: all, omitted: officialReleaseOmittedIDs, want: all},
+		{name: "custom omit map filters specified plugins", ids: all, omitted: sampleOmitted, want: otherPlugins},
+		{name: "empty after filter fails", ids: policyPlugins, omitted: sampleOmitted, wantErr: "no plugin manifests found"},
 		{name: "empty discovery fails", ids: nil, omitted: officialReleaseOmittedIDs, wantErr: "no plugin manifests found"},
 		{name: "nre-ci all keeps every official plugin", ids: all, omitted: nil, want: all},
 	}
@@ -176,13 +183,10 @@ func TestOfficialReleasePluginIDsOmitPolicyPlugins(t *testing.T) {
 			}
 		})
 	}
-	if len(officialReleaseOmittedIDs) != len(omitted) {
-		t.Fatalf("officialReleaseOmittedIDs size = %d, want %d", len(officialReleaseOmittedIDs), len(omitted))
+	if len(officialReleaseOmittedIDs) != 0 {
+		t.Fatalf("officialReleaseOmittedIDs size = %d, want 0 (%v)", len(officialReleaseOmittedIDs), officialReleaseOmittedIDs)
 	}
-	for _, id := range omitted {
-		if _, ok := officialReleaseOmittedIDs[id]; !ok {
-			t.Fatalf("officialReleaseOmittedIDs missing %q", id)
-		}
+	for _, id := range all {
 		if _, err := pluginArtifactSpecFor(repositoryRoot, id); err != nil {
 			t.Fatalf("pluginArtifactSpecFor(%q) = %v", id, err)
 		}
@@ -234,6 +238,7 @@ func TestRPCPluginBinaryIdentityMatchesManifest(t *testing.T) {
 		{"cloudflare-dns", cloudflaredns.PluginID, cloudflaredns.PluginVersion},
 		{"docker-app", dockerapp.PluginID, dockerapp.PluginVersion},
 		{"doh", doh.PluginID, doh.PluginVersion},
+		{"ip-policy", ippolicy.PluginID, ippolicy.PluginVersion},
 		{"rate-limit", ratelimit.PluginID, ratelimit.PluginVersion},
 		{"reverse-l4", reversel4.PluginID, reversel4.PluginVersion},
 		{"shadowsocks-server", shadowsocksserver.PluginID, shadowsocksserver.PluginVersion},

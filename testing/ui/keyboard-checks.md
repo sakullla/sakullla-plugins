@@ -1,7 +1,7 @@
-# 九页键盘检查
+# 十页键盘检查
 
 > 本文件由 `node testing/ui/keyboard-checks.mjs` 从当前页面实时生成；请勿手改。
-> 检查对象为 R6 的九页：accelerator-sources、cloudflare-dns、docker-app、doh、ip-policy、reverse-l4、shadowsocks-server、waf、webdav。
+> 检查对象为 R6 覆盖的十页：accelerator-sources、cloudflare-dns、docker-app、doh、ip-policy、rate-limit、reverse-l4、shadowsocks-server、waf、webdav。
 
 - 主题：light；视口：1440×900；按键通过 CDP 真实派发 `Tab`、`Enter`、`Escape`。
 - 焦点可见：`:focus-visible` 为真，且存在 outline 或 box-shadow；对话框页的 Esc 还必须把焦点还给触发元素。
@@ -17,12 +17,13 @@
 | docker-app | 通过 | 通过 | 通过 |
 | doh | 通过 | 通过 | 通过 |
 | ip-policy | 通过 | 通过 | 通过 |
+| rate-limit | 通过 | 通过 | 通过 |
 | reverse-l4 | 通过 | 通过 | 通过 |
 | shadowsocks-server | 通过 | 通过 | 通过 |
 | waf | 通过 | 通过 | 通过 |
 | webdav | 通过 | 通过 | 通过 |
 
-汇总：27/27 项通过，0 项失败。
+汇总：30/30 项通过，0 项失败。
 
 ## 页面覆盖范围
 
@@ -33,6 +34,7 @@
 | docker-app | 应用主流程：Tab 到 #deploy-toggle，Enter 打开创建抽屉；Esc 关闭并还焦 |
 | doh | 复制主操作：Tab 到 #copy-doh-url，Enter 触发复制状态；Esc 无对话框且焦点保持 |
 | ip-policy | 规则数据主流程：Tab 到 #add-source，Enter 打开来源对话框；Esc 关闭并还焦 |
+| rate-limit | 恢复默认主流程：Tab 到 #reset-btn，Enter 打开恢复默认对话框；Esc 关闭并还焦 |
 | reverse-l4 | 映射主流程：Tab 到 #create-toggle，Enter 打开映射对话框；Esc 关闭并还焦 |
 | shadowsocks-server | 监听主流程：Tab 到 #create-toggle，Enter 打开创建监听对话框；Esc 关闭并还焦 |
 | waf | 事件主流程：Tab 到首条事件按钮，Enter 打开事件详情对话框；Esc 关闭并还焦 |
@@ -54,9 +56,12 @@
 | doh | endpoint | #copy-doh-url | Tab | 通过：Tab ×2 → button#copy-doh-url.ui-btn.ui-btn--lg.doh-copy（:focus-visible=真，outline 2px，box-shadow） |
 | doh | endpoint | #copy-doh-url | Enter | 通过：复制状态已显示（成功或失败提示均已触发） |
 | doh | endpoint | #copy-doh-url | Esc | 通过：页面无对话框；Esc 后未出现模态层，焦点仍在 button#copy-doh-url.ui-btn.ui-btn--lg.doh-copy（:focus-visible=真，outline 2px，box-shadow） |
-| ip-policy | data | #add-source | Tab | 通过：Tab ×21 → button#add-source.ui-btn.ui-btn--secondary（:focus-visible=真，outline 2px，box-shadow） |
+| ip-policy | data | #add-source | Tab | 通过：Tab ×1 → button#add-source.ui-btn.ui-btn--secondary（:focus-visible=真，outline 2px，box-shadow） |
 | ip-policy | data | #add-source | Enter | 通过：打开 #source-dialog，焦点进入对话框（button#source-close.ui-btn.ui-btn--icon.ui-btn--ghost（:focus-visible=真，outline 2px，box-shadow）） |
 | ip-policy | data | #add-source | Esc | 通过：关闭 #source-dialog，焦点回到 button#add-source.ui-btn.ui-btn--secondary（:focus-visible=真，outline 2px，box-shadow） |
+| rate-limit | overview | #reset-btn | Tab | 通过：Tab ×2 → button#reset-btn.ui-btn.ui-btn--danger-soft（:focus-visible=真，outline 2px，box-shadow） |
+| rate-limit | overview | #reset-btn | Enter | 通过：打开 #reset-dialog，焦点进入对话框（button#reset-dialog-x.ui-btn.ui-btn--ghost.ui-btn--icon（:focus-visible=真，outline 2px，box-shadow）） |
+| rate-limit | overview | #reset-btn | Esc | 通过：关闭 #reset-dialog，焦点回到 button#reset-btn.ui-btn.ui-btn--danger-soft（:focus-visible=真，outline 2px，box-shadow） |
 | reverse-l4 | mappings | #create-toggle | Tab | 通过：Tab ×1 → button#create-toggle.ui-btn（:focus-visible=真，outline 2px，box-shadow） |
 | reverse-l4 | mappings | #create-toggle | Enter | 通过：打开 #mapping-dialog，焦点进入对话框（input#map-name.ui-input（:focus-visible=真，box-shadow）） |
 | reverse-l4 | mappings | #create-toggle | Esc | 通过：关闭 #mapping-dialog，焦点回到 button#create-toggle.ui-btn（:focus-visible=真，outline 2px，box-shadow） |
@@ -72,4 +77,4 @@
 
 ## 结论
 
-以上 9 页共记录 27 项键盘操作，逐页覆盖范围见「页面覆盖范围」；未列出的交互路径不在本次键盘检查范围内。无对话框页面的 Esc 行为按实际观察记录，不伪造关闭结果。
+以上 10 页共记录 30 项键盘操作，逐页覆盖范围见「页面覆盖范围」；未列出的交互路径不在本次键盘检查范围内。无对话框页面的 Esc 行为按实际观察记录，不伪造关闭结果。

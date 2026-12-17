@@ -153,13 +153,14 @@ test('registerPhrases and translatePhrase translate exact phrases and regex patt
   assert.equal(env.NREUI.i18n.translatePhrase('  共 12 条记录  '), '  Total 12 records  ');
 });
 
-test('all 9 custom plugin UIs wire NREUI.i18n and rate-limit schema exposes bilingual copy', () => {
+test('all 10 custom plugin UIs wire NREUI.i18n', () => {
   const pluginApps = [
     'plugins/accelerator-sources/web/static/app.js',
     'plugins/cloudflare-dns/ui/app.js',
     'plugins/docker-app/assets/ui/app.js',
     'plugins/doh/static/app.js',
     'plugins/ip-policy/assets/ui/app.js',
+    'plugins/rate-limit/assets/ui/app.js',
     'plugins/reverse-l4/assets/ui/app.js',
     'plugins/shadowsocks-server/assets/ui/app.js',
     'plugins/waf/assets/ui/app.js',
@@ -173,14 +174,6 @@ test('all 9 custom plugin UIs wire NREUI.i18n and rate-limit schema exposes bili
       `${rel} must wire shared NREUI.i18n translations`,
     );
   }
-
-  const schemaText = fs.readFileSync(
-    path.join(REPO_ROOT, 'plugins/rate-limit/ui.schema.json'),
-    'utf8',
-  );
-  const schema = JSON.parse(schemaText);
-  assert.ok(schema.title || schema.properties, 'rate-limit ui.schema.json must parse cleanly');
-  assert.match(schemaText, /Rate Limit|rate limit|Requests|Burst/i, 'rate-limit ui.schema.json should include English copy');
 });
 
 test('host mode falls back to browser language when nre_locale is unset and syncToggles refreshes kit-generated aria-labels', () => {
@@ -322,10 +315,10 @@ const INSPECT_EN_DOM_EXPR = `(() => {
   };
 })()`;
 
-test('headless Chromium en-US renders all 43 scenes across 9 plugins with zero untranslated Chinese UI copy', { timeout: 120000 }, async () => {
+test('headless Chromium en-US renders all 47 scenes across 10 plugins with zero untranslated Chinese UI copy', { timeout: 180000 }, async () => {
   const plugins = await loadPlugins();
   // Scenes whose deterministic setup polls Chinese copy before switching to en-US via storage event.
-  const zhSetupThenSwitch = new Set(['ip-policy/entry', 'reverse-l4/mappings']);
+  const zhSetupThenSwitch = new Set(['reverse-l4/mappings']);
   const leaks = [];
   let checkedScenes = 0;
 
@@ -406,6 +399,6 @@ test('headless Chromium en-US renders all 43 scenes across 9 plugins with zero u
     }
   });
 
-  assert.equal(checkedScenes, 43, 'must audit all 43 deterministic scenes across 9 plugins');
+  assert.equal(checkedScenes, 47, 'must audit all 47 deterministic scenes across 10 plugins');
   assert.deepEqual(leaks, [], `Untranslated Chinese UI strings found in en-US:\n${leaks.join('\n')}`);
 });

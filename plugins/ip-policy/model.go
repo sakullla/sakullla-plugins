@@ -14,7 +14,7 @@ import (
 
 const (
 	PluginID           = "ip-policy"
-	PluginVersion      = "0.2.6"
+	PluginVersion      = "0.3.0"
 	ConfigSchema       = "sakullla.ip-policy/v1"
 	OverlaySchema      = "sakullla.ip-policy-overlay/v1"
 	DefaultActionAllow = "allow"

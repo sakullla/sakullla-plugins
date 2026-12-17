@@ -111,7 +111,7 @@ test("lists accelerator-sources scenes and does not write a gallery", async () =
     const run = runCli(["--list", "--out", out]);
     assert.equal(run.status, 0, outputOf(run));
     for (const scene of ["accelerator-sources", ...scenes]) assert.match(run.stdout, new RegExp(scene));
-    assert.equal(run.stdout.includes("rate-limit"), false);
+    assert.match(run.stdout, /rate-limit/);
     assert.equal(existsSync(join(out, "index.html")), false);
     assert.equal(existsSync(join(out, manifestName)), false);
   } finally {
@@ -143,9 +143,11 @@ test("theme values expand aliases and host ids, and map the two theme authoritie
   assert.equal(resolveTheme("sakura-night", "standalone"), "dark");
   assert.equal(resolveTheme("fresh-green", "standalone"), "light");
   assert.equal(themeModeForPlugin("waf"), "host");
+  assert.equal(themeModeForPlugin("rate-limit"), "host");
   assert.equal(themeModeForPlugin("doh"), "standalone");
   assert.equal(themeModeForPlugin("waf", { themeMode: "standalone" }), "standalone");
   assert.equal(themeKeyForPlugin("waf", "host"), "theme");
+  assert.equal(themeKeyForPlugin("rate-limit", "host"), "theme");
   assert.equal(themeKeyForPlugin("accelerator-sources", "standalone"), "accelerator-sources.theme");
   assert.equal(themeKeyForPlugin("doh", "standalone"), "doh.theme");
   assert.deepEqual(themeIssues({ theme: "dark", family: "dark", mode: "standalone", key: "doh.theme" }, "sakura-night", "standalone", "doh.theme"), []);
@@ -1099,8 +1101,8 @@ test("component consistency and keyboard evidence match the current pages", { ti
     });
     assert.equal(run.status, 0, outputOf(run));
     const body = await readFile(join(repo, "testing/ui", report), "utf8");
-    assert.match(body, /九页/);
-    for (const page of ["accelerator-sources", "cloudflare-dns", "docker-app", "doh", "ip-policy", "reverse-l4", "shadowsocks-server", "waf", "webdav"]) {
+    assert.match(body, /十页/);
+    for (const page of ["accelerator-sources", "cloudflare-dns", "docker-app", "doh", "ip-policy", "rate-limit", "reverse-l4", "shadowsocks-server", "waf", "webdav"]) {
       assert.match(body, new RegExp(page));
     }
   }
