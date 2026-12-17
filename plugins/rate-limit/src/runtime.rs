@@ -5,11 +5,15 @@ use nre_policy_guest::{
 
 use crate::{BucketSpec, DecisionReason, GcraState, RateLimitConfig};
 
+pub(crate) const HOST_REQUEST_BYTES: usize = 256;
+pub(crate) const HOST_RESPONSE_BYTES: usize = 512;
+
 const HOST_CALL_LIMIT: u16 = 24;
 const CAS_MAX_ATTEMPTS: usize = 4;
 const MAX_KEY_BYTES: usize = 96;
 const MIN_BUCKET_TTL_MS: u64 = 1_000;
 const MAX_BUCKET_TTL_MS: u64 = 86_400_000;
+const HINT_SLOTS: usize = 16;
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) const fn init_lifecycle_status(initialized: bool) -> AbiStatus {
@@ -48,11 +52,66 @@ pub struct RuntimeEvalError {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PreparedBucket {
+    emission_interval_ns: u64,
+    tolerance_ns: u64,
+    ttl_ms: u64,
+}
+
+impl PreparedBucket {
+    const fn from_spec(spec: BucketSpec) -> Self {
+        Self {
+            emission_interval_ns: spec.emission_interval_ns,
+            tolerance_ns: spec.validated_tolerance_ns(),
+            ttl_ms: bucket_ttl_ms(spec),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ObservedBucket {
+    present: bool,
+    raw: [u8; 8],
+    state: GcraState,
+}
+
+impl ObservedBucket {
+    const EMPTY: Self = Self {
+        present: false,
+        raw: [0; 8],
+        state: GcraState::new(),
+    };
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct BucketHint {
+    tag: u8,
+    entry_hash: u64,
+    source_hash: u64,
+    raw: [u8; 8],
+    state: GcraState,
+}
+
+impl BucketHint {
+    const EMPTY: Self = Self {
+        tag: 0,
+        entry_hash: 0,
+        source_hash: 0,
+        raw: [0; 8],
+        state: GcraState::new(),
+    };
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RateLimitRuntime {
     pub config: RateLimitConfig,
     has_trusted_source_grant: bool,
     has_state_read_grant: bool,
     last_now: Option<u64>,
+    http_source: PreparedBucket,
+    http_global: PreparedBucket,
+    l4_source: PreparedBucket,
+    hints: [BucketHint; HINT_SLOTS],
 }
 
 impl RateLimitRuntime {
@@ -79,10 +138,14 @@ impl RateLimitRuntime {
         let config =
             RateLimitConfig::parse(request.config).map_err(|_| AbiStatus::InvalidArgument)?;
         Ok(Self {
+            http_source: PreparedBucket::from_spec(config.http.source),
+            http_global: PreparedBucket::from_spec(config.http.global.spec),
+            l4_source: PreparedBucket::from_spec(config.l4.source),
             config,
             has_trusted_source_grant,
             has_state_read_grant,
             last_now: None,
+            hints: [BucketHint::EMPTY; HINT_SLOTS],
         })
     }
 
@@ -90,6 +153,16 @@ impl RateLimitRuntime {
         &mut self,
         request: EvaluateRequest<'_>,
         transport: H,
+    ) -> Result<RuntimeEvaluation, RuntimeEvalError> {
+        let mut host =
+            HostClient::<_, HOST_REQUEST_BYTES, HOST_RESPONSE_BYTES>::new_zeroed(transport);
+        self.evaluate_with_client(request, &mut host)
+    }
+
+    pub fn evaluate_with_client<H: HostTransport>(
+        &mut self,
+        request: EvaluateRequest<'_>,
+        host: &mut HostClient<H, HOST_REQUEST_BYTES, HOST_RESPONSE_BYTES>,
     ) -> Result<RuntimeEvaluation, RuntimeEvalError> {
         let is_http = match request.extension_point {
             "http.request" => true,
@@ -109,9 +182,8 @@ impl RateLimitRuntime {
             });
         }
 
-        let mut host =
-            HostClient::<_, 256, 512>::new(transport, HostLimits::new(HOST_CALL_LIMIT, 256))
-                .map_err(map_guest_error)?;
+        host.reset_limits(HostLimits::new(HOST_CALL_LIMIT, HOST_REQUEST_BYTES))
+            .map_err(map_guest_error)?;
 
         let now_ns = host.monotonic_now().map_err(map_guest_error)?;
         if self.last_now.is_some_and(|last| now_ns < last) {
@@ -123,33 +195,35 @@ impl RateLimitRuntime {
         }
         self.last_now = Some(now_ns);
 
-        let (entry_hash, source_hash) = self.resolve_identity(is_http, request, &mut host)?;
+        let (entry_hash, source_hash) = self.resolve_identity(is_http, request, host)?;
 
         let mut source_key = KeyBuffer::new();
-        source_key.push_str(if is_http { "rl:h:s:" } else { "rl:l:s:" });
+        source_key.push_ascii_str(if is_http { "rl:h:s:" } else { "rl:l:s:" });
         source_key.push_u64_hex(entry_hash);
-        source_key.push_byte(b':');
+        source_key.push_ascii_byte(b':');
         source_key.push_u64_hex(source_hash);
-
-        let source_spec = if is_http {
-            self.config.http.source
-        } else {
-            self.config.l4.source
-        };
 
         if is_http && self.config.http.global.enabled {
             let mut global_key = KeyBuffer::new();
-            global_key.push_str("rl:h:g:");
+            global_key.push_ascii_str("rl:h:g:");
             global_key.push_u64_hex(entry_hash);
-            let global_spec = self.config.http.global.spec;
+
+            let mut source_initial = ObservedBucket::EMPTY;
+            let mut global_initial = ObservedBucket::EMPTY;
 
             // When policy.read is granted, preview both buckets before committing
             // either so an already-exhausted global or source bucket does not
-            // waste capacity in the sibling bucket.
+            // waste capacity in the sibling bucket, and preserve the exact observed
+            // bytes as CAS expected_value to avoid wasted Attempt-0 CAS failures.
             if self.has_state_read_grant {
-                if let Ok(source_state) = read_bucket_state(&mut host, source_key.as_str()) {
-                    let preview = source_state
-                        .preview(now_ns, source_spec)
+                if let Ok(observed) = read_bucket_state(host, source_key.as_str()) {
+                    let preview = observed
+                        .state
+                        .preview_validated(
+                            now_ns,
+                            self.http_source.emission_interval_ns,
+                            self.http_source.tolerance_ns,
+                        )
                         .map_err(|_| invalid_config_error())?;
                     if !preview.allowed {
                         return Ok(RuntimeEvaluation {
@@ -158,10 +232,16 @@ impl RateLimitRuntime {
                             retry_after_ns: preview.retry_after_ns,
                         });
                     }
+                    source_initial = observed;
                 }
-                if let Ok(global_state) = read_bucket_state(&mut host, global_key.as_str()) {
-                    let preview = global_state
-                        .preview(now_ns, global_spec)
+                if let Ok(observed) = read_bucket_state(host, global_key.as_str()) {
+                    let preview = observed
+                        .state
+                        .preview_validated(
+                            now_ns,
+                            self.http_global.emission_interval_ns,
+                            self.http_global.tolerance_ns,
+                        )
                         .map_err(|_| invalid_config_error())?;
                     if !preview.allowed {
                         return Ok(RuntimeEvaluation {
@@ -170,42 +250,133 @@ impl RateLimitRuntime {
                             retry_after_ns: preview.retry_after_ns,
                         });
                     }
+                    global_initial = observed;
                 }
             }
 
-            let global_result = commit_bucket_cas(
-                &mut host,
+            let (global_result, _) = commit_bucket_cas(
+                host,
                 global_key.as_str(),
                 now_ns,
-                global_spec,
+                self.http_global,
+                global_initial,
                 DecisionReason::RuleGlobalLimited,
             )?;
             if global_result.action == PolicyAction::Deny {
                 return Ok(global_result);
             }
-            return commit_bucket_cas(
-                &mut host,
+            let (source_result, _) = commit_bucket_cas(
+                host,
                 source_key.as_str(),
                 now_ns,
-                source_spec,
+                self.http_source,
+                source_initial,
                 DecisionReason::SourceLimited,
-            );
+            )?;
+            return Ok(source_result);
         }
 
-        commit_bucket_cas(
-            &mut host,
+        let bucket = if is_http {
+            self.http_source
+        } else {
+            self.l4_source
+        };
+        let hint_tag = if is_http { 1_u8 } else { 2_u8 };
+
+        // Optimistic CAS hint: only used to seed expected_value when the hint
+        // predicts Allow (the Host CAS still validates atomically against the
+        // authoritative value). Denials never rely on an unverified hint.
+        let initial = if let Some(hint) = self.lookup_hint(hint_tag, entry_hash, source_hash)
+            && let Ok(preview) = hint.state.preview_validated(
+                now_ns,
+                bucket.emission_interval_ns,
+                bucket.tolerance_ns,
+            )
+            && preview.allowed
+        {
+            hint
+        } else if self.has_state_read_grant
+            && let Ok(observed) = read_bucket_state(host, source_key.as_str())
+        {
+            self.store_hint(hint_tag, entry_hash, source_hash, observed);
+            let preview = observed
+                .state
+                .preview_validated(now_ns, bucket.emission_interval_ns, bucket.tolerance_ns)
+                .map_err(|_| invalid_config_error())?;
+            if !preview.allowed {
+                return Ok(RuntimeEvaluation {
+                    action: PolicyAction::Deny,
+                    reason: DecisionReason::SourceLimited,
+                    retry_after_ns: preview.retry_after_ns,
+                });
+            }
+            observed
+        } else {
+            ObservedBucket::EMPTY
+        };
+
+        let (result, observed) = commit_bucket_cas(
+            host,
             source_key.as_str(),
             now_ns,
-            source_spec,
+            bucket,
+            initial,
             DecisionReason::SourceLimited,
-        )
+        )?;
+        self.store_hint(hint_tag, entry_hash, source_hash, observed);
+        Ok(result)
+    }
+
+    #[inline]
+    fn hint_index(tag: u8, entry_hash: u64, source_hash: u64) -> usize {
+        ((entry_hash ^ source_hash ^ tag as u64) as usize) & (HINT_SLOTS - 1)
+    }
+
+    #[inline]
+    fn lookup_hint(&self, tag: u8, entry_hash: u64, source_hash: u64) -> Option<ObservedBucket> {
+        let slot = *self
+            .hints
+            .get(Self::hint_index(tag, entry_hash, source_hash))?;
+        if slot.tag == tag && slot.entry_hash == entry_hash && slot.source_hash == source_hash {
+            Some(ObservedBucket {
+                present: true,
+                raw: slot.raw,
+                state: slot.state,
+            })
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn store_hint(&mut self, tag: u8, entry_hash: u64, source_hash: u64, observed: ObservedBucket) {
+        let Some(slot) = self
+            .hints
+            .get_mut(Self::hint_index(tag, entry_hash, source_hash))
+        else {
+            return;
+        };
+        if observed.present {
+            *slot = BucketHint {
+                tag,
+                entry_hash,
+                source_hash,
+                raw: observed.raw,
+                state: observed.state,
+            };
+        } else if slot.tag == tag
+            && slot.entry_hash == entry_hash
+            && slot.source_hash == source_hash
+        {
+            *slot = BucketHint::EMPTY;
+        }
     }
 
     fn resolve_identity<H: HostTransport>(
         &self,
         is_http: bool,
         request: EvaluateRequest<'_>,
-        host: &mut HostClient<H, 256, 512>,
+        host: &mut HostClient<H, HOST_REQUEST_BYTES, HOST_RESPONSE_BYTES>,
     ) -> Result<(u64, u64), RuntimeEvalError> {
         if self.has_trusted_source_grant {
             let response = host.read_trusted_source().map_err(map_guest_error)?;
@@ -237,67 +408,98 @@ impl RateLimitRuntime {
     }
 }
 
+#[inline(never)]
 fn read_bucket_state<H: HostTransport>(
-    host: &mut HostClient<H, 256, 512>,
+    host: &mut HostClient<H, HOST_REQUEST_BYTES, HOST_RESPONSE_BYTES>,
     key: &str,
-) -> Result<GcraState, GuestError> {
+) -> Result<ObservedBucket, GuestError> {
     let existing = host.state_get(key)?;
-    if !existing.found || existing.value.is_empty() {
-        return Ok(GcraState::new());
+    if !existing.found {
+        return Ok(ObservedBucket::EMPTY);
     }
-    Ok(decode_gcra_state(existing.value).unwrap_or_else(GcraState::new))
+    if let Some((raw, state)) = decode_gcra_state_with_bytes(existing.value) {
+        return Ok(ObservedBucket {
+            present: true,
+            raw,
+            state,
+        });
+    }
+    Ok(ObservedBucket::EMPTY)
 }
 
+#[inline(never)]
 fn commit_bucket_cas<H: HostTransport>(
-    host: &mut HostClient<H, 256, 512>,
+    host: &mut HostClient<H, HOST_REQUEST_BYTES, HOST_RESPONSE_BYTES>,
     key: &str,
     now_ns: u64,
-    spec: BucketSpec,
+    bucket: PreparedBucket,
+    initial: ObservedBucket,
     limited_reason: DecisionReason,
-) -> Result<RuntimeEvaluation, RuntimeEvalError> {
-    let ttl_ms = bucket_ttl_ms(spec);
-    let mut expected_present = false;
-    let mut expected_value = [0_u8; 8];
-    let mut expected_len = 0_usize;
-    let mut current_state = GcraState::new();
+) -> Result<(RuntimeEvaluation, ObservedBucket), RuntimeEvalError> {
+    let mut expected_present = initial.present;
+    let mut expected_value = initial.raw;
+    let mut current_state = initial.state;
 
     for _attempt in 0..CAS_MAX_ATTEMPTS {
         let preview = current_state
-            .preview(now_ns, spec)
+            .preview_validated(now_ns, bucket.emission_interval_ns, bucket.tolerance_ns)
             .map_err(|_| invalid_config_error())?;
         if !preview.allowed {
-            return Ok(RuntimeEvaluation {
-                action: PolicyAction::Deny,
-                reason: limited_reason,
-                retry_after_ns: preview.retry_after_ns,
-            });
+            return Ok((
+                RuntimeEvaluation {
+                    action: PolicyAction::Deny,
+                    reason: limited_reason,
+                    retry_after_ns: preview.retry_after_ns,
+                },
+                ObservedBucket {
+                    present: expected_present,
+                    raw: expected_value,
+                    state: current_state,
+                },
+            ));
         }
         let next_bytes = preview.next_theoretical_arrival_ns.to_be_bytes();
-        let expected_slice = expected_value.get(..expected_len).unwrap_or(&[]);
+        let expected_slice: &[u8] = if expected_present {
+            &expected_value
+        } else {
+            &[]
+        };
         let response = match host.state_cas(StateCompareAndSwapRequest {
             key,
             expected_present,
             expected_value: expected_slice,
             new_value: &next_bytes,
-            ttl_ms,
+            ttl_ms: bucket.ttl_ms,
         }) {
             Ok(response) => response,
             Err(err) if err.status == AbiStatus::ResourceExhausted => {
-                return Ok(RuntimeEvaluation {
-                    action: PolicyAction::Deny,
-                    reason: DecisionReason::StateCapacityExhausted,
-                    retry_after_ns: 0,
-                });
+                return Ok((
+                    RuntimeEvaluation {
+                        action: PolicyAction::Deny,
+                        reason: DecisionReason::StateCapacityExhausted,
+                        retry_after_ns: 0,
+                    },
+                    ObservedBucket::EMPTY,
+                ));
             }
             Err(err) => return Err(map_guest_error(err)),
         };
 
         if response.swapped {
-            return Ok(RuntimeEvaluation {
-                action: PolicyAction::Allow,
-                reason: DecisionReason::Allowed,
-                retry_after_ns: 0,
-            });
+            return Ok((
+                RuntimeEvaluation {
+                    action: PolicyAction::Allow,
+                    reason: DecisionReason::Allowed,
+                    retry_after_ns: 0,
+                },
+                ObservedBucket {
+                    present: true,
+                    raw: next_bytes,
+                    state: GcraState::from_theoretical_arrival_ns(
+                        preview.next_theoretical_arrival_ns,
+                    ),
+                },
+            ));
         }
 
         if response.current_present {
@@ -310,24 +512,26 @@ fn commit_bucket_cas<H: HostTransport>(
             };
             expected_present = true;
             expected_value = raw_bytes;
-            expected_len = 8;
             current_state = observed;
         } else {
             expected_present = false;
-            expected_len = 0;
+            expected_value = [0; 8];
             current_state = GcraState::new();
         }
     }
 
-    Ok(RuntimeEvaluation {
-        action: PolicyAction::Deny,
-        reason: limited_reason,
-        retry_after_ns: spec.emission_interval_ns,
-    })
-}
-
-fn decode_gcra_state(raw: &[u8]) -> Option<GcraState> {
-    decode_gcra_state_with_bytes(raw).map(|(_, state)| state)
+    Ok((
+        RuntimeEvaluation {
+            action: PolicyAction::Deny,
+            reason: limited_reason,
+            retry_after_ns: bucket.emission_interval_ns,
+        },
+        ObservedBucket {
+            present: expected_present,
+            raw: expected_value,
+            state: current_state,
+        },
+    ))
 }
 
 fn decode_gcra_state_with_bytes(raw: &[u8]) -> Option<([u8; 8], GcraState)> {
@@ -338,14 +542,20 @@ fn decode_gcra_state_with_bytes(raw: &[u8]) -> Option<([u8; 8], GcraState)> {
     ))
 }
 
-fn bucket_ttl_ms(spec: BucketSpec) -> u64 {
-    let window_ns = spec
-        .emission_interval_ns
-        .saturating_mul(spec.burst.max(1) as u64);
+const fn bucket_ttl_ms(spec: BucketSpec) -> u64 {
+    let burst = if spec.burst == 0 { 1 } else { spec.burst };
+    let window_ns = spec.emission_interval_ns.saturating_mul(burst as u64);
     let ms = (window_ns / 1_000_000).saturating_mul(2);
-    ms.max(MIN_BUCKET_TTL_MS).min(MAX_BUCKET_TTL_MS)
+    if ms < MIN_BUCKET_TTL_MS {
+        MIN_BUCKET_TTL_MS
+    } else if ms > MAX_BUCKET_TTL_MS {
+        MAX_BUCKET_TTL_MS
+    } else {
+        ms
+    }
 }
 
+#[inline]
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &byte in bytes {
@@ -368,31 +578,43 @@ impl KeyBuffer {
         }
     }
 
-    fn push_byte(&mut self, byte: u8) {
-        if let Some(slot) = self.bytes.get_mut(self.len) {
+    #[inline]
+    fn push_ascii_byte(&mut self, byte: u8) {
+        if byte.is_ascii()
+            && let Some(slot) = self.bytes.get_mut(self.len)
+        {
             *slot = byte;
             self.len += 1;
         }
     }
 
-    fn push_str(&mut self, text: &str) {
+    #[inline]
+    fn push_ascii_str(&mut self, text: &str) {
+        if !text.is_ascii() {
+            return;
+        }
         for &byte in text.as_bytes() {
-            self.push_byte(byte);
+            self.push_ascii_byte(byte);
         }
     }
 
+    #[inline]
     fn push_u64_hex(&mut self, value: u64) {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         for shift in (0..16).rev() {
             let nibble = ((value >> (shift * 4)) & 0x0f) as usize;
             if let Some(&digit) = HEX.get(nibble) {
-                self.push_byte(digit);
+                self.push_ascii_byte(digit);
             }
         }
     }
 
+    #[inline]
     fn as_str(&self) -> &str {
-        core::str::from_utf8(self.bytes.get(..self.len).unwrap_or(&[])).unwrap_or("")
+        let slice = self.bytes.get(..self.len).unwrap_or(&[]);
+        // SAFETY: push_ascii_byte, push_ascii_str, and push_u64_hex only write
+        // valid ASCII bytes and enforce self.len <= MAX_KEY_BYTES.
+        unsafe { core::str::from_utf8_unchecked(slice) }
     }
 }
 

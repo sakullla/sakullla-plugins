@@ -2,42 +2,80 @@ schema_version: 1
 id: rate-limit
 version: 0.2.0
 name: 速率限制
-description: 限制本节点 HTTP 来源、规则和新建四层连接的速率 / Rate-limit per-node HTTP sources, rules, and new L4 connections
+description: 用专用管理页配置本节点 HTTP 来源、规则全局和新建四层连接的速率限制
 compatibility:
   host: "*"
   agent: "*"
 runtime:
-  kind: wasm-policy
-  abi: nre:policy/v1
-  host_scope: agent
-  entry: artifacts/rate-limit.wasm
+  kind: rpc-service
+  abi: nre:rpc/v1
+  host_scope: control-plane
+  entry: rate-limit
   policy_kind: rate
+  policy:
+    kind: wasm-policy
+    abi: nre:policy/v1
+    host_scope: agent
+    entry: artifacts/rate-limit.wasm
+    resource_budget:
+      timeout_ms: 20
+      memory_bytes: 16777216
+      concurrency: 64
+      input_bytes: 131072
+      output_bytes: 4096
+    failure_policy:
+      on_error: fail-closed
+      on_budget: fail-closed
+      restart: never
+      core_fallback: preserve
 artifacts:
+  - path: artifacts/linux-amd64/rate-limit
+    sha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    size: 1
+    mode: executable
+    goos: linux
+    goarch: amd64
   - path: artifacts/rate-limit.wasm
     sha256: 92eb3d35b16dbbff8e98d72bb2c27f24dcef95b135d8d8a60718135496ba2f48
     size: 9117
     mode: wasm
 extension_points:
+  - ui.route
   - http.request
   - l4.accept
+ui_route_id: rate-limit
+metadata:
+  ui.nav.group: 安全
+  ui.nav.label: 速率限制
+assets:
+  - assets/ui/index.html
+  - assets/ui/app.js
+  - assets/ui/style.css
+  - assets/ui/ui-kit.css
+  - assets/ui/ui-kit.js
 permissions:
-  - name: policy.read
+  - name: ui.dynamic
+  - name: storage.read
+  - name: storage.write
   - name: event.emit
+  - name: policy.control
+  - name: policy.read
   - name: policy.atomic-state
   - name: policy.monotonic-clock
   - name: policy.trusted-source
 config_schema: config.schema.json
-ui_schema: ui.schema.json
 resource_budget:
-  timeout_ms: 20
-  memory_bytes: 16777216
-  concurrency: 64
-  input_bytes: 131072
-  output_bytes: 4096
+  timeout_ms: 30000
+  memory_bytes: 134217728
+  concurrency: 8
+  input_bytes: 1048576
+  output_bytes: 1048576
+  cpu_millis: 500
+  restarts: 3
 failure_policy:
   on_error: fail-closed
   on_budget: fail-closed
-  restart: never
+  restart: on-failure
   core_fallback: preserve
 signature:
   algorithm: ed25519

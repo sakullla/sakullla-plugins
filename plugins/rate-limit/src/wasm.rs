@@ -9,7 +9,10 @@ use nre_policy_guest::{
 };
 
 use crate::RateLimitRuntime;
-use crate::runtime::{init_lifecycle_status, reset_lifecycle_status, valid_input_allocation};
+use crate::runtime::{
+    HOST_REQUEST_BYTES, HOST_RESPONSE_BYTES, init_lifecycle_status, reset_lifecycle_status,
+    valid_input_allocation,
+};
 
 const INPUT_BYTES: usize = 128 << 10;
 const OUTPUT_BYTES: usize = 4 << 10;
@@ -21,6 +24,8 @@ unsafe impl<T> Sync for Shared<T> {}
 
 static INPUT: Shared<[u8; INPUT_BYTES + 1]> = Shared(UnsafeCell::new([0; INPUT_BYTES + 1]));
 static OUTPUT: Shared<[u8; OUTPUT_BYTES]> = Shared(UnsafeCell::new([0; OUTPUT_BYTES]));
+static HOST: Shared<HostClient<WasmHost, HOST_REQUEST_BYTES, HOST_RESPONSE_BYTES>> =
+    Shared(UnsafeCell::new(HostClient::new_zeroed(WasmHost)));
 static RUNTIME: Shared<MaybeUninit<RateLimitRuntime>> =
     Shared(UnsafeCell::new(MaybeUninit::uninit()));
 static INPUT_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -105,7 +110,9 @@ pub extern "C" fn nre_policy_evaluate(pointer: u32, length: u32) -> u64 {
     };
     // SAFETY: single-threaded WASM instance and INITIALIZED was release-stored.
     let state = unsafe { (*RUNTIME.0.get()).assume_init_mut() };
-    match state.evaluate(request, WasmHost) {
+    // SAFETY: single-threaded WASM instance grants exclusive access to HOST.
+    let host = unsafe { &mut *HOST.0.get() };
+    match state.evaluate_with_client(request, host) {
         Ok(result) => encode_success(result.action),
         Err(error) => encode_error(error.code, error.message),
     }
@@ -176,9 +183,11 @@ fn input_pointer() -> u32 {
 }
 
 fn retain_required_imports(operation: u32) {
-    let Ok(mut host) = HostClient::<_, 256, 256>::new(WasmHost, HostLimits::new(2, 64)) else {
+    // SAFETY: single-threaded WASM instance; only invoked via sentinel pointer.
+    let host = unsafe { &mut *HOST.0.get() };
+    if host.reset_limits(HostLimits::new(2, 64)).is_err() {
         return;
-    };
+    }
     match operation % 6 {
         0 => {
             let _ = host.read_field("source.ip");

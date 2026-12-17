@@ -532,9 +532,6 @@ func pluginArtifactSpecFor(repositoryRoot, pluginID string) (pluginArtifactSpec,
 		return pluginArtifactSpec{}, fmt.Errorf("plugin id %q does not match manifest id %q", pluginID, manifest.ID)
 	}
 	wantKind, wantABI, wantEntry := pluginmanifest.RuntimeRPCService, pluginmanifest.RPCABIV1, pluginID
-	if pluginID == "rate-limit" {
-		wantKind, wantABI, wantEntry = pluginmanifest.RuntimeWASMPolicy, pluginmanifest.PolicyABIV1, filepath.ToSlash(filepath.Join("artifacts", pluginID+".wasm"))
-	}
 	if manifest.Runtime.Kind != wantKind {
 		return pluginArtifactSpec{}, fmt.Errorf("plugin %q runtime kind %q is not %q", pluginID, manifest.Runtime.Kind, wantKind)
 	}
@@ -554,6 +551,11 @@ func pluginArtifactSpecFor(repositoryRoot, pluginID string) (pluginArtifactSpec,
 			return pluginArtifactSpec{}, err
 		}
 	}
+	if pluginID == "rate-limit" {
+		if err := requireOfficialRateLimitDualFace(manifest); err != nil {
+			return pluginArtifactSpec{}, err
+		}
+	}
 	if err := pluginmanifest.Validate(manifest, pluginID); err != nil {
 		return pluginArtifactSpec{}, fmt.Errorf("validate %s: %w", manifestPath, err)
 	}
@@ -562,7 +564,7 @@ func pluginArtifactSpecFor(repositoryRoot, pluginID string) (pluginArtifactSpec,
 	}
 	switch pluginID {
 	case "rate-limit":
-		return pluginArtifactSpec{kind: artifactWASMPolicy, packageName: "sakullla-" + pluginID}, nil
+		return pluginArtifactSpec{kind: artifactRPCService, sourcePath: "./plugins/rate-limit/cmd/rate-limit", artifactName: "rate-limit", packageName: "sakullla-rate-limit"}, nil
 	case "ip-policy":
 		return pluginArtifactSpec{kind: artifactRPCService, sourcePath: "./plugins/ip-policy/cmd/ip-policy", artifactName: "ip-policy", packageName: "sakullla-ip-policy"}, nil
 	case "waf":
@@ -580,6 +582,10 @@ func requireOfficialWAFDualFace(manifest pluginmanifest.Manifest) error {
 
 func requireOfficialIPPolicyDualFace(manifest pluginmanifest.Manifest) error {
 	return requireOfficialDualFace(manifest, "ip-policy", "ip", "artifacts/ip-policy.wasm", false)
+}
+
+func requireOfficialRateLimitDualFace(manifest pluginmanifest.Manifest) error {
+	return requireOfficialDualFace(manifest, "rate-limit", "rate", "artifacts/rate-limit.wasm", false)
 }
 
 func requireOfficialDualFace(manifest pluginmanifest.Manifest, pluginID, policyKind, wasmPath string, httpOnly bool) error {

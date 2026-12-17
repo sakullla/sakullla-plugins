@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN" data-theme-mode="host">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>速率限制</title>
+  <link rel="stylesheet" href="ui-kit.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="ui-page rl-page" id="rl-app" data-ready="false">
+    <header class="ui-page-header">
+      <div>
+        <h1 class="ui-page-title">速率限制</h1>
+        <p class="ui-page-subtitle">本节点有界 GCRA 速率限制管理</p>
+      </div>
+      <div class="ui-inline-actions">
+        <button type="button" class="ui-btn ui-btn-ghost" id="rl-refresh">刷新</button>
+        <button type="button" class="ui-btn ui-btn-danger" id="rl-reset">重置默认</button>
+      </div>
+    </header>
+    <section class="ui-card" id="rl-status-card">
+      <p id="rl-status-text" class="ui-text-muted">正在加载速率限制配置…</p>
+    </section>
+  </main>
+  <script src="ui-kit.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

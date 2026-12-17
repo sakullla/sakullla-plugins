@@ -522,6 +522,28 @@ struct MockAtomicHost {
     now_ns: u64,
     state: HashMap<String, Vec<u8>>,
     fail_first_cas: bool,
+    state_get_calls: usize,
+    state_cas_calls: usize,
+    state_cas_failed: usize,
+}
+
+impl MockAtomicHost {
+    fn new(now_ns: u64) -> Self {
+        Self {
+            now_ns,
+            state: HashMap::new(),
+            fail_first_cas: false,
+            state_get_calls: 0,
+            state_cas_calls: 0,
+            state_cas_failed: 0,
+        }
+    }
+
+    fn reset_counts(&mut self) {
+        self.state_get_calls = 0;
+        self.state_cas_calls = 0;
+        self.state_cas_failed = 0;
+    }
 }
 
 impl HostTransport for &mut MockAtomicHost {
@@ -533,6 +555,7 @@ impl HostTransport for &mut MockAtomicHost {
                 pack_host_result(AbiStatus::Ok, writer.len() as u32)
             }
             HostImport::StateGet => {
+                self.state_get_calls += 1;
                 let mut cursor = WireCursor::new(request, WireLimits::POLICY_INPUT).unwrap();
                 let mut key = String::new();
                 while let Some(field) = cursor.next_field().unwrap() {
@@ -550,6 +573,7 @@ impl HostTransport for &mut MockAtomicHost {
                 pack_host_result(AbiStatus::Ok, writer.len() as u32)
             }
             HostImport::StateCas => {
+                self.state_cas_calls += 1;
                 let mut cursor = WireCursor::new(request, WireLimits::POLICY_INPUT).unwrap();
                 let mut key = String::new();
                 let mut expected_present = false;
@@ -570,6 +594,7 @@ impl HostTransport for &mut MockAtomicHost {
                 }
                 if self.fail_first_cas {
                     self.fail_first_cas = false;
+                    self.state_cas_failed += 1;
                     let seeded = (self.now_ns + 50_000_000).to_be_bytes().to_vec();
                     self.state.insert(key.clone(), seeded.clone());
                     let mut writer = FrameWriter::new(response);
@@ -588,9 +613,12 @@ impl HostTransport for &mut MockAtomicHost {
                     writer.write_varint_field(1, 1).unwrap();
                     writer.write_varint_field(2, 1).unwrap();
                     writer.write_bytes_field(3, &new_value).unwrap();
-                } else if let Some(curr) = existing {
-                    writer.write_varint_field(2, 1).unwrap();
-                    writer.write_bytes_field(3, &curr).unwrap();
+                } else {
+                    self.state_cas_failed += 1;
+                    if let Some(curr) = existing {
+                        writer.write_varint_field(2, 1).unwrap();
+                        writer.write_bytes_field(3, &curr).unwrap();
+                    }
                 }
                 pack_host_result(AbiStatus::Ok, writer.len() as u32)
             }
@@ -628,11 +656,8 @@ fn runtime_enforces_cas_contention_and_clock_regression() {
         normalized_http: &norm_buf[..norm_len],
     };
 
-    let mut host = MockAtomicHost {
-        now_ns: 1_000_000_000,
-        state: HashMap::new(),
-        fail_first_cas: true,
-    };
+    let mut host = MockAtomicHost::new(1_000_000_000);
+    host.fail_first_cas = true;
     // First call experiences CAS contention, retries against the concurrent update, and succeeds within burst=2.
     let first = runtime.evaluate(req, &mut host).unwrap();
     assert_eq!(first.action, PolicyAction::Allow);
@@ -645,4 +670,141 @@ fn runtime_enforces_cas_contention_and_clock_regression() {
     let regressed = runtime.evaluate(req, &mut host).unwrap();
     assert_eq!(regressed.action, PolicyAction::Deny);
     assert_eq!(regressed.reason, DecisionReason::ClockRegressed);
+}
+
+#[test]
+fn runtime_dual_bucket_preserves_state_get_bytes_to_avoid_cas_retries() {
+    let config = br#"{"enabled":true,"max_keys":64,"http":{"source":{"emission_interval_ns":10000000,"burst":2},"global":{"enabled":true,"emission_interval_ns":10000000,"burst":3}},"l4":{"source":{"emission_interval_ns":10000000,"burst":1}}}"#;
+    let mut init_buf = [0_u8; 512];
+    let mut writer = FrameWriter::new(&mut init_buf);
+    writer.write_bytes_field(1, config).unwrap();
+    writer
+        .write_string_field(2, "policy.monotonic-clock")
+        .unwrap();
+    writer.write_string_field(2, "policy.atomic-state").unwrap();
+    writer.write_string_field(2, "policy.read").unwrap();
+    writer.write_string_field(3, "gen-2").unwrap();
+    let init_len = writer.len();
+    let init = InitRequest::decode(&init_buf[..init_len], WireLimits::POLICY_INPUT).unwrap();
+    let mut runtime = RateLimitRuntime::initialize(init).unwrap();
+
+    let mut norm_buf = [0_u8; 64];
+    let mut nw = FrameWriter::new(&mut norm_buf);
+    nw.write_bytes_field(1, b"/api").unwrap();
+    nw.write_bytes_field(4, b"203.0.113.9").unwrap();
+    nw.write_varint_field(5, 1).unwrap();
+    let norm_len = nw.len();
+    let req = EvaluateRequest {
+        extension_point: "http.request",
+        request_id: "r-dual",
+        payload: &[],
+        normalized_http: &norm_buf[..norm_len],
+    };
+
+    let mut host = MockAtomicHost::new(1_000_000_000);
+    // Cold first request: 2 state_get + 2 state_cas, 0 failed CAS.
+    assert_eq!(
+        runtime.evaluate(req, &mut host).unwrap().action,
+        PolicyAction::Allow
+    );
+    assert_eq!(host.state_get_calls, 2);
+    assert_eq!(host.state_cas_calls, 2);
+    assert_eq!(host.state_cas_failed, 0);
+
+    // Steady-state second request: observed state_get bytes are passed as CAS expected_value -> 0 failed CAS.
+    host.reset_counts();
+    assert_eq!(
+        runtime.evaluate(req, &mut host).unwrap().action,
+        PolicyAction::Allow
+    );
+    assert_eq!(host.state_get_calls, 2);
+    assert_eq!(host.state_cas_calls, 2);
+    assert_eq!(host.state_cas_failed, 0);
+
+    // Exhausted source bucket: preview denies with 1 state_get and 0 state_cas (no sibling consumption).
+    host.reset_counts();
+    let denied = runtime.evaluate(req, &mut host).unwrap();
+    assert_eq!(denied.action, PolicyAction::Deny);
+    assert_eq!(denied.reason, DecisionReason::SourceLimited);
+    assert_eq!(host.state_get_calls, 1);
+    assert_eq!(host.state_cas_calls, 0);
+}
+
+#[test]
+fn runtime_single_bucket_steady_state_and_external_state_changes_stay_atomic() {
+    let config = br#"{"enabled":true,"max_keys":64,"http":{"source":{"emission_interval_ns":10000000,"burst":2},"global":{"enabled":false,"emission_interval_ns":10000000,"burst":10}},"l4":{"source":{"emission_interval_ns":10000000,"burst":1}}}"#;
+    let mut init_buf = [0_u8; 512];
+    let mut writer = FrameWriter::new(&mut init_buf);
+    writer.write_bytes_field(1, config).unwrap();
+    writer
+        .write_string_field(2, "policy.monotonic-clock")
+        .unwrap();
+    writer.write_string_field(2, "policy.atomic-state").unwrap();
+    writer.write_string_field(2, "policy.read").unwrap();
+    writer.write_string_field(3, "gen-3").unwrap();
+    let init_len = writer.len();
+    let init = InitRequest::decode(&init_buf[..init_len], WireLimits::POLICY_INPUT).unwrap();
+    let mut runtime = RateLimitRuntime::initialize(init).unwrap();
+
+    let mut norm_buf = [0_u8; 64];
+    let mut nw = FrameWriter::new(&mut norm_buf);
+    nw.write_bytes_field(1, b"/items").unwrap();
+    nw.write_bytes_field(4, b"203.0.113.12").unwrap();
+    nw.write_varint_field(5, 1).unwrap();
+    let norm_len = nw.len();
+    let req = EvaluateRequest {
+        extension_point: "http.request",
+        request_id: "r-single",
+        payload: &[],
+        normalized_http: &norm_buf[..norm_len],
+    };
+
+    let mut host = MockAtomicHost::new(1_000_000_000);
+    // Cold request reads once and commits once.
+    assert_eq!(
+        runtime.evaluate(req, &mut host).unwrap().action,
+        PolicyAction::Allow
+    );
+    assert_eq!(host.state_get_calls, 1);
+    assert_eq!(host.state_cas_calls, 1);
+    assert_eq!(host.state_cas_failed, 0);
+
+    // Steady-state second request uses optimistic hint -> 0 state_get, 1 state_cas, 0 failed CAS.
+    host.reset_counts();
+    assert_eq!(
+        runtime.evaluate(req, &mut host).unwrap().action,
+        PolicyAction::Allow
+    );
+    assert_eq!(host.state_get_calls, 0);
+    assert_eq!(host.state_cas_calls, 1);
+    assert_eq!(host.state_cas_failed, 0);
+
+    // Third immediate request verifies via state_get and denies with 0 CAS.
+    host.reset_counts();
+    let denied = runtime.evaluate(req, &mut host).unwrap();
+    assert_eq!(denied.action, PolicyAction::Deny);
+    assert_eq!(denied.reason, DecisionReason::SourceLimited);
+    assert_eq!(host.state_get_calls, 1);
+    assert_eq!(host.state_cas_calls, 0);
+
+    // If host state is externally cleared while hint predicts Deny, authoritative state_get allows!
+    host.state.clear();
+    host.reset_counts();
+    assert_eq!(
+        runtime.evaluate(req, &mut host).unwrap().action,
+        PolicyAction::Allow
+    );
+    assert_eq!(host.state_get_calls, 1);
+    assert_eq!(host.state_cas_calls, 1);
+    assert_eq!(host.state_cas_failed, 0);
+
+    // If another instance externally exhausts the bucket while our hint predicts Allow, CAS rejects and denies!
+    for value in host.state.values_mut() {
+        *value = (host.now_ns + 50_000_000).to_be_bytes().to_vec();
+    }
+    host.reset_counts();
+    let contended_deny = runtime.evaluate(req, &mut host).unwrap();
+    assert_eq!(contended_deny.action, PolicyAction::Deny);
+    assert_eq!(contended_deny.reason, DecisionReason::SourceLimited);
+    assert_eq!(host.state_cas_failed, 1);
 }

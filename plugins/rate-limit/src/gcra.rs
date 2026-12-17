@@ -32,6 +32,10 @@ impl BucketSpec {
     const fn tolerance_ns(self) -> u64 {
         self.emission_interval_ns * (self.burst - 1) as u64
     }
+
+    pub(crate) const fn validated_tolerance_ns(self) -> u64 {
+        self.tolerance_ns()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -65,9 +69,17 @@ impl GcraState {
 
     pub fn preview(self, now_ns: u64, spec: BucketSpec) -> Result<Preview, ConfigError> {
         let spec = spec.validate()?;
-        let earliest = self
-            .theoretical_arrival_ns
-            .saturating_sub(spec.tolerance_ns());
+        self.preview_validated(now_ns, spec.emission_interval_ns, spec.tolerance_ns())
+    }
+
+    #[inline]
+    pub(crate) fn preview_validated(
+        self,
+        now_ns: u64,
+        emission_interval_ns: u64,
+        tolerance_ns: u64,
+    ) -> Result<Preview, ConfigError> {
+        let earliest = self.theoretical_arrival_ns.saturating_sub(tolerance_ns);
         if now_ns < earliest {
             return Ok(Preview {
                 allowed: false,
@@ -77,7 +89,7 @@ impl GcraState {
         }
         let base = self.theoretical_arrival_ns.max(now_ns);
         let next = base
-            .checked_add(spec.emission_interval_ns)
+            .checked_add(emission_interval_ns)
             .ok_or(ConfigError::ArithmeticOverflow)?;
         Ok(Preview {
             allowed: true,
