@@ -253,7 +253,8 @@ func (controller *Controller) serveConfig(writer http.ResponseWriter, request *h
 		})
 		return
 	}
-	if err := controller.replaceConfig(request.Context(), parsed); err != nil {
+	ctx := withOperationKey(request.Context(), request.Header.Get(pluginsdk.HeaderPluginOperationKey))
+	if err := controller.replaceConfig(ctx, parsed); err != nil {
 		writeRateLimitJSON(writer, statusForError(err), APIResponse{
 			Ready:   true,
 			Config:  controller.currentConfig(),
@@ -300,7 +301,8 @@ func (controller *Controller) serveReset(writer http.ResponseWriter, request *ht
 		})
 		return
 	}
-	defaults, err := controller.resetConfig(request.Context())
+	ctx := withOperationKey(request.Context(), request.Header.Get(pluginsdk.HeaderPluginOperationKey))
+	defaults, err := controller.resetConfig(ctx)
 	if err != nil {
 		writeRateLimitJSON(writer, statusForError(err), APIResponse{
 			Ready:   true,

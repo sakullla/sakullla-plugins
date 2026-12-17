@@ -200,3 +200,55 @@ func TestAppUIStateDegradesGracefullyWhenOptionalHostCapabilitiesFail(t *testing
 		t.Fatalf("unexpected degraded state: %+v", state)
 	}
 }
+
+func TestAppUIPropagatesOperationKeyAndSeparatesRepeatedMutations(t *testing.T) {
+	client := &fakeHostRuntimeClient{callResp: json.RawMessage(`{"stored":true}`)}
+	runtime := newHostCapabilityRuntime(client)
+	controller := startReadyController(t, ControllerConfig{Configs: runtime})
+
+	cfgA, _ := json.Marshal(DefaultConfiguration())
+	cfgBModel := DefaultConfiguration()
+	cfgBModel.MaxKeys = 2048
+	cfgB, _ := json.Marshal(cfgBModel)
+
+	// Without X-NRE-Operation-Key: A -> B -> A and repeated /api/reset all get distinct OperationIDs.
+	post := func(path string, body []byte, opKey string) string {
+		req := actorRequest(http.MethodPost, path, body)
+		if opKey != "" {
+			req.Header.Set(pluginsdk.HeaderPluginOperationKey, opKey)
+		}
+		rec := httptest.NewRecorder()
+		controller.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST %s = %d body=%s", path, rec.Code, rec.Body.String())
+		}
+		return client.lastCall.OperationID
+	}
+
+	opA1 := post("/api/config", cfgA, "")
+	opB := post("/api/config", cfgB, "")
+	opA2 := post("/api/config", cfgA, "")
+	opReset1 := post("/api/reset", []byte(`{}`), "")
+	opReset2 := post("/api/reset", []byte(`{}`), "")
+
+	seen := map[string]bool{}
+	for _, op := range []string{opA1, opB, opA2, opReset1, opReset2} {
+		if op == "" || seen[op] {
+			t.Fatalf("duplicate or empty OperationID %q across distinct mutations", op)
+		}
+		seen[op] = true
+	}
+
+	// With X-NRE-Operation-Key: retries reuse the same OperationID.
+	retry1 := post("/api/config", cfgB, "host-op/save-1")
+	retry2 := post("/api/config", cfgB, "host-op/save-1")
+	if retry1 == "" || retry1 != retry2 {
+		t.Fatalf("retried /api/config with same X-NRE-Operation-Key got %q vs %q", retry1, retry2)
+	}
+
+	resetRetry1 := post("/api/reset", []byte(`{}`), "host-op/reset-1")
+	resetRetry2 := post("/api/reset", []byte(`{}`), "host-op/reset-1")
+	if resetRetry1 == "" || resetRetry1 != resetRetry2 {
+		t.Fatalf("retried /api/reset with same X-NRE-Operation-Key got %q vs %q", resetRetry1, resetRetry2)
+	}
+}

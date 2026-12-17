@@ -63,7 +63,11 @@ func requiredGrants() []string {
 }
 
 func supportedFeatures() []string {
-	grants := append(requiredGrants(), string(pluginsdk.CapabilityPolicyControl))
+	grants := append(
+		requiredGrants(),
+		string(pluginsdk.CapabilityPolicyControl),
+		string(pluginsdk.CapabilityPolicyEntryOverlays),
+	)
 	features := pluginsdk.RPCFeaturesWithExecutionScope(
 		pluginsdk.RequiredRPCFeaturesForExtensions(
 			grants,

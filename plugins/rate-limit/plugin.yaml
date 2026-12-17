@@ -59,6 +59,7 @@ permissions:
   - name: storage.write
   - name: event.emit
   - name: policy.control
+  - name: policy.entry-overlays
   - name: policy.read
   - name: policy.atomic-state
   - name: policy.monotonic-clock

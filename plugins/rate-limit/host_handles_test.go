@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
+	"gopkg.in/yaml.v3"
 )
 
 type fakeHostRuntimeClient struct {
@@ -141,5 +143,132 @@ func TestHostCapabilityRuntimePolicyControl(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].Entry.ID != "http-1" {
 		t.Fatalf("unexpected entries: %+v", entries)
+	}
+}
+
+func TestHostCapabilityRuntimeStoreConfigOperationIDs(t *testing.T) {
+	client := &fakeHostRuntimeClient{
+		callResp: json.RawMessage(`{"stored":true}`),
+	}
+	runtime := newHostCapabilityRuntime(client)
+
+	cfgA := DefaultConfiguration()
+	cfgB := DefaultConfiguration()
+	cfgB.MaxKeys = 8192
+
+	// Without X-NRE-Operation-Key, an A -> B -> A sequence must emit distinct OperationIDs
+	// so reverting config or repeating resets is never shadowed by the durable 30-day cache.
+	if err := runtime.StoreConfig(context.Background(), cfgA); err != nil {
+		t.Fatalf("StoreConfig(A1) error = %v", err)
+	}
+	opA1 := client.lastCall.OperationID
+	if err := client.lastCall.Validate(); err != nil {
+		t.Fatalf("StoreConfig(A1) call invalid: %v", err)
+	}
+
+	if err := runtime.StoreConfig(context.Background(), cfgB); err != nil {
+		t.Fatalf("StoreConfig(B) error = %v", err)
+	}
+	opB := client.lastCall.OperationID
+	if err := client.lastCall.Validate(); err != nil {
+		t.Fatalf("StoreConfig(B) call invalid: %v", err)
+	}
+
+	if err := runtime.StoreConfig(context.Background(), cfgA); err != nil {
+		t.Fatalf("StoreConfig(A2) error = %v", err)
+	}
+	opA2 := client.lastCall.OperationID
+	if err := client.lastCall.Validate(); err != nil {
+		t.Fatalf("StoreConfig(A2) call invalid: %v", err)
+	}
+
+	if opA1 == "" || opB == "" || opA2 == "" || opA1 == opB || opB == opA2 || opA1 == opA2 {
+		t.Fatalf("expected distinct OperationIDs for A->B->A, got A1=%q B=%q A2=%q", opA1, opB, opA2)
+	}
+
+	// With X-NRE-Operation-Key, legitimate HTTP retries produce the same deterministic OperationID.
+	retryCtx := withOperationKey(context.Background(), "operation/retry-key-42")
+	if err := runtime.StoreConfig(retryCtx, cfgA); err != nil {
+		t.Fatalf("StoreConfig(retry1) error = %v", err)
+	}
+	retryOp1 := client.lastCall.OperationID
+	if err := client.lastCall.Validate(); err != nil {
+		t.Fatalf("StoreConfig(retry1) call invalid: %v", err)
+	}
+
+	if err := runtime.StoreConfig(retryCtx, cfgA); err != nil {
+		t.Fatalf("StoreConfig(retry2) error = %v", err)
+	}
+	retryOp2 := client.lastCall.OperationID
+	if retryOp1 == "" || retryOp1 != retryOp2 {
+		t.Fatalf("expected identical OperationID for same operation key, got %q vs %q", retryOp1, retryOp2)
+	}
+
+	otherCtx := withOperationKey(context.Background(), "operation/retry-key-43")
+	if err := runtime.StoreConfig(otherCtx, cfgA); err != nil {
+		t.Fatalf("StoreConfig(other) error = %v", err)
+	}
+	if client.lastCall.OperationID == retryOp1 {
+		t.Fatalf("distinct operation keys collided on OperationID %q", retryOp1)
+	}
+}
+
+func TestManifestPermissionsSatisfyPolicyControlAuthority(t *testing.T) {
+	raw, err := os.ReadFile("plugin.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest pluginsdk.Manifest
+	if err := yaml.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	grants := make([]string, 0, len(manifest.Permissions))
+	for _, perm := range manifest.Permissions {
+		grants = append(grants, perm.Name)
+	}
+
+	mode := pluginsdk.PolicyModeObserve
+	stage := pluginsdk.PolicyStageIdentity{Kind: pluginsdk.PolicyOverlayStageRate, PolicyID: "inst-rate-1"}
+	authority := pluginsdk.PolicyControlAuthority{
+		CallerInstanceID:      "inst-rate-1",
+		CallerPluginID:        PluginID,
+		CallerGeneration:      "gen-1",
+		CallerResourceGroupID: "rg-rate-1",
+		CallerLive:            true,
+		InstanceID:            "inst-rate-1",
+		PluginID:              PluginID,
+		ResourceGroupID:       "rg-rate-1",
+		Stage:                 stage,
+		Entries: []pluginsdk.PolicyEntryTarget{
+			{NodeID: "node-1", Kind: pluginsdk.PolicyEntryHTTP, ID: "http-1", Token: "entry-token-000000000001"},
+		},
+		InstanceVersion:  1,
+		SettingsRevision: 1,
+		Handling:         pluginsdk.PolicyModeHandlingRaw,
+		DefaultMode:      &mode,
+		Grants:           grants,
+	}
+
+	inspectReq := pluginsdk.PolicyControlRequest{Action: pluginsdk.PolicyControlInspect, Stage: rateStage}
+	if err := pluginsdk.ValidatePolicyControlAuthority(inspectReq, authority); err != nil {
+		t.Fatalf("manifest grants failed PolicyControlInspect authority: %v", err)
+	}
+
+	listReq := pluginsdk.PolicyControlRequest{Action: pluginsdk.PolicyControlListEntries, Stage: rateStage}
+	if err := pluginsdk.ValidatePolicyControlAuthority(listReq, authority); err != nil {
+		t.Fatalf("manifest grants failed PolicyControlListEntries authority: %v", err)
+	}
+
+	// Guard against regression: removing policy.entry-overlays must fail ListEntries authority.
+	withoutOverlays := make([]string, 0, len(grants))
+	for _, g := range grants {
+		if g != string(pluginsdk.CapabilityPolicyEntryOverlays) {
+			withoutOverlays = append(withoutOverlays, g)
+		}
+	}
+	authorityWithoutOverlays := authority
+	authorityWithoutOverlays.Grants = withoutOverlays
+	if err := pluginsdk.ValidatePolicyControlAuthority(listReq, authorityWithoutOverlays); err == nil {
+		t.Fatal("expected ValidatePolicyControlAuthority to reject ListEntries without policy.entry-overlays")
 	}
 }

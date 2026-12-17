@@ -2,11 +2,16 @@ package ratelimit
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 )
@@ -16,7 +21,37 @@ const (
 	hostEventListOp      = pluginsdk.HostRuntimeEventList
 )
 
-var rateStage = pluginsdk.PolicyStageIdentity{Kind: pluginsdk.PolicyOverlayStageRate}
+var (
+	rateStage          = pluginsdk.PolicyStageIdentity{Kind: pluginsdk.PolicyOverlayStageRate}
+	operationSeq       atomic.Uint64
+	operationBootNonce = initOperationBootNonce()
+)
+
+type operationKeyContextKey struct{}
+
+func initOperationBootNonce() string {
+	var raw [12]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		binary.BigEndian.PutUint64(raw[:8], uint64(time.Now().UnixNano()))
+	}
+	return hex.EncodeToString(raw[:])
+}
+
+func withOperationKey(ctx context.Context, key string) context.Context {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, operationKeyContextKey{}, trimmed)
+}
+
+func operationKeyFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	value, _ := ctx.Value(operationKeyContextKey{}).(string)
+	return strings.TrimSpace(value)
+}
 
 type hostRuntimeClient interface {
 	Call(context.Context, pluginsdk.HostRuntimeCall, any) error
@@ -50,7 +85,7 @@ func (runtime *hostCapabilityRuntime) StoreConfig(ctx context.Context, config Co
 		return ErrUnavailable
 	}
 	var response pluginsdk.InstanceConfigResponse
-	if err := callHost(ctx, runtime.client, configOperationID(encoded), hostInstanceConfigOp, request, &response); err != nil {
+	if err := callHost(ctx, runtime.client, configOperationID(ctx), hostInstanceConfigOp, request, &response); err != nil {
 		return err
 	}
 	if !response.Stored {
@@ -146,9 +181,13 @@ func bindProductionHostCapabilities(config ControllerConfig) ControllerConfig {
 	return config
 }
 
-func configOperationID(encoded []byte) string {
-	sum := sha256.Sum256(encoded)
-	return "rate-limit.config." + hex.EncodeToString(sum[:12])
+func configOperationID(ctx context.Context) string {
+	if key := operationKeyFromContext(ctx); key != "" {
+		sum := sha256.Sum256([]byte(key))
+		return "rate-limit.config.op." + hex.EncodeToString(sum[:16])
+	}
+	seq := operationSeq.Add(1)
+	return fmt.Sprintf("rate-limit.config.%s.%d", operationBootNonce, seq)
 }
 
 func callHost(ctx context.Context, client hostRuntimeClient, operationID, operation string, payload any, result any) error {
