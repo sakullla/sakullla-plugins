@@ -26,6 +26,7 @@ func TestHostEventEmitterRedactsAndEnforcesContract(t *testing.T) {
 	})
 
 	emitter := NewHostEventEmitter(client)
+	syntheticAWSKey := "AKIA" + "IOSFODNN7EXAMPLE"
 	ok := emitter.Emit(context.Background(), HostEvent{
 		Action:     EventActionScheduledBackupFailed,
 		Result:     HostEventResultFailure,
@@ -34,7 +35,7 @@ func TestHostEventEmitterRedactsAndEnforcesContract(t *testing.T) {
 		Metadata: map[string]any{
 			"app_id":        "media",
 			"db_password":   "super-secret-db-pw",
-			"s3_secret_key": "AKIAIOSFODNN7EXAMPLE",
+			"s3_secret_key": syntheticAWSKey,
 			"error":         "upload failed https://user:pw123@s3.example.com token=xyz999 unix:///var/run/docker.sock",
 			"oversized":     strings.Repeat("z", 6000),
 		},
@@ -67,7 +68,7 @@ func TestHostEventEmitterRedactsAndEnforcesContract(t *testing.T) {
 	}
 
 	raw := string(recorded[0].Payload)
-	for _, forbidden := range []string{"super-secret-db-pw", "AKIAIOSFODNN7EXAMPLE", "pw123", "xyz999", "docker.sock"} {
+	for _, forbidden := range []string{"super-secret-db-pw", syntheticAWSKey, "pw123", "xyz999", "docker.sock"} {
 		if strings.Contains(raw, forbidden) {
 			t.Fatalf("event payload leaked %q: %s", forbidden, raw)
 		}

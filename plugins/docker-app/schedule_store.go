@@ -72,10 +72,18 @@ type AutoUpdateAppOverride struct {
 	LastError          string `json:"last_error,omitempty"`
 }
 
+// BackupRunStatus records the latest scheduled backup outcome for one app.
+type BackupRunStatus struct {
+	LastRunAt  string `json:"last_run_at,omitempty"`
+	LastStatus string `json:"last_status,omitempty"`
+	LastError  string `json:"last_error,omitempty"`
+}
+
 // ScheduleState is the persisted snapshot under the "schedules" control-plane KV key.
 type ScheduleState struct {
 	BackupDefault  BackupSchedulePolicy             `json:"backup_default"`
 	BackupApps     map[string]BackupSchedulePolicy  `json:"backup_apps,omitempty"`
+	BackupLastRuns map[string]BackupRunStatus       `json:"backup_last_runs,omitempty"`
 	AutoUpdate     AutoUpdateSchedulePolicy         `json:"auto_update"`
 	AutoUpdateApps map[string]AutoUpdateAppOverride `json:"auto_update_apps,omitempty"`
 	FirstSeen      map[string]string                `json:"first_seen,omitempty"`
@@ -84,6 +92,7 @@ type ScheduleState struct {
 func emptyScheduleState() ScheduleState {
 	return ScheduleState{
 		BackupApps:     map[string]BackupSchedulePolicy{},
+		BackupLastRuns: map[string]BackupRunStatus{},
 		AutoUpdateApps: map[string]AutoUpdateAppOverride{},
 		FirstSeen:      map[string]string{},
 	}
@@ -111,6 +120,9 @@ func cloneScheduleState(state ScheduleState) ScheduleState {
 	out.BackupDefault = state.BackupDefault
 	for id, policy := range state.BackupApps {
 		out.BackupApps[id] = policy
+	}
+	for id, run := range state.BackupLastRuns {
+		out.BackupLastRuns[id] = run
 	}
 	out.AutoUpdate = state.AutoUpdate
 	for id, override := range state.AutoUpdateApps {
@@ -275,6 +287,23 @@ func validFirstSeenKey(key string) bool {
 	return true
 }
 
+func normalizeBackupRunStatus(raw BackupRunStatus) (BackupRunStatus, error) {
+	out := BackupRunStatus{
+		LastRunAt:  strings.TrimSpace(raw.LastRunAt),
+		LastStatus: strings.ToLower(strings.TrimSpace(raw.LastStatus)),
+		LastError:  sanitizeBoundedText(raw.LastError, MaxActivityTextRunes),
+	}
+	if out.LastRunAt != "" {
+		if _, err := time.Parse(time.RFC3339, out.LastRunAt); err != nil {
+			return BackupRunStatus{}, ErrScheduleInvalid
+		}
+	}
+	if !validScheduleStatus(out.LastStatus) {
+		return BackupRunStatus{}, ErrScheduleInvalid
+	}
+	return out, nil
+}
+
 func normalizeScheduleState(raw ScheduleState) (ScheduleState, error) {
 	out := emptyScheduleState()
 	backupDefault, err := normalizeBackupSchedulePolicy(raw.BackupDefault)
@@ -295,6 +324,20 @@ func normalizeScheduleState(raw ScheduleState) (ScheduleState, error) {
 			return ScheduleState{}, err
 		}
 		out.BackupApps[appID] = norm
+	}
+
+	if len(raw.BackupLastRuns) > MaxApps {
+		return ScheduleState{}, ErrBoundExceeded
+	}
+	for appID, run := range raw.BackupLastRuns {
+		if !validID(appID) {
+			return ScheduleState{}, ErrScheduleInvalid
+		}
+		norm, err := normalizeBackupRunStatus(run)
+		if err != nil {
+			return ScheduleState{}, err
+		}
+		out.BackupLastRuns[appID] = norm
 	}
 
 	autoUpdate, err := normalizeAutoUpdateSchedulePolicy(raw.AutoUpdate)
@@ -346,12 +389,27 @@ func FirstSeenKey(appID, service, candidate string) string {
 }
 
 // EffectiveBackupSchedule returns the per-app backup schedule if configured,
-// falling back to the global default backup schedule.
+// falling back to the global default backup schedule. Per-app run status from
+// BackupLastRuns is isolated per app so inheriting apps do not share LastRunAt.
 func (state ScheduleState) EffectiveBackupSchedule(appID string) BackupSchedulePolicy {
-	if policy, ok := state.BackupApps[strings.TrimSpace(appID)]; ok {
-		return policy
+	id := strings.TrimSpace(appID)
+	policy, hasOverride := state.BackupApps[id]
+	if !hasOverride {
+		policy = state.BackupDefault
+		if id != "" {
+			policy.LastRunAt = ""
+			policy.LastStatus = ""
+			policy.LastError = ""
+		}
 	}
-	return state.BackupDefault
+	if id != "" {
+		if run, ok := state.BackupLastRuns[id]; ok {
+			policy.LastRunAt = run.LastRunAt
+			policy.LastStatus = run.LastStatus
+			policy.LastError = run.LastError
+		}
+	}
+	return policy
 }
 
 // EffectiveAutoUpdatePolicy merges any per-app override onto the global policy.
@@ -366,9 +424,15 @@ func (state ScheduleState) EffectiveAutoUpdatePolicy(appID string) AutoUpdateSch
 	}
 	if override.Cron != "" {
 		effective.Cron = override.Cron
+		if override.IntervalHours == nil {
+			effective.IntervalHours = 0
+		}
 	}
 	if override.IntervalHours != nil {
 		effective.IntervalHours = *override.IntervalHours
+		if override.Cron == "" {
+			effective.Cron = ""
+		}
 	}
 	if override.WindowStart != "" && override.WindowEnd != "" {
 		effective.WindowStart = override.WindowStart
@@ -380,17 +444,18 @@ func (state ScheduleState) EffectiveAutoUpdatePolicy(appID string) AutoUpdateSch
 	if override.BackupBeforeUpdate != nil {
 		effective.BackupBeforeUpdate = *override.BackupBeforeUpdate
 	}
-	if override.LastCheckAt != "" {
+	if override.LastCheckAt != "" || override.LastStatus != "" {
 		effective.LastCheckAt = override.LastCheckAt
-	}
-	if override.LastUpdateAt != "" {
 		effective.LastUpdateAt = override.LastUpdateAt
-	}
-	if override.LastStatus != "" {
 		effective.LastStatus = override.LastStatus
-	}
-	if override.LastError != "" {
 		effective.LastError = override.LastError
+	} else {
+		if override.LastUpdateAt != "" {
+			effective.LastUpdateAt = override.LastUpdateAt
+		}
+		if override.LastError != "" {
+			effective.LastError = override.LastError
+		}
 	}
 	return effective
 }
@@ -569,8 +634,9 @@ func (s *persistedScheduleStore) DeleteAppBackupSchedule(ctx context.Context, ap
 	return cloneScheduleState(state), nil
 }
 
-// RecordBackupRun updates last_run_at/last_status/last_error on either the app
-// override (if present, or creates/updates app status) or global default when appID is empty.
+// RecordBackupRun updates per-app backup run status in BackupLastRuns (and on
+// BackupApps[appID] if an app override exists) without mutating BackupDefault.
+// When appID is empty, updates BackupDefault run status directly.
 func (s *persistedScheduleStore) RecordBackupRun(ctx context.Context, appID string, ranAt time.Time, status, errMsg string) error {
 	if s == nil {
 		return ErrTypedHandlesUnavailable
@@ -596,16 +662,21 @@ func (s *persistedScheduleStore) RecordBackupRun(ctx context.Context, appID stri
 		state.BackupDefault.LastRunAt = ts
 		state.BackupDefault.LastStatus = normStatus
 		state.BackupDefault.LastError = sanitizedErr
-	} else if policy, exists := state.BackupApps[id]; exists {
-		policy.LastRunAt = ts
-		policy.LastStatus = normStatus
-		policy.LastError = sanitizedErr
-		state.BackupApps[id] = policy
 	} else {
-		// App inherits global default; record last run on global default without mutating override map.
-		state.BackupDefault.LastRunAt = ts
-		state.BackupDefault.LastStatus = normStatus
-		state.BackupDefault.LastError = sanitizedErr
+		if _, exists := state.BackupLastRuns[id]; !exists && len(state.BackupLastRuns) >= MaxApps {
+			return ErrBoundExceeded
+		}
+		state.BackupLastRuns[id] = BackupRunStatus{
+			LastRunAt:  ts,
+			LastStatus: normStatus,
+			LastError:  sanitizedErr,
+		}
+		if policy, exists := state.BackupApps[id]; exists {
+			policy.LastRunAt = ts
+			policy.LastStatus = normStatus
+			policy.LastError = sanitizedErr
+			state.BackupApps[id] = policy
+		}
 	}
 	return s.persist(ctx, state)
 }

@@ -245,7 +245,11 @@ func parseCronSegment(segment string, minVal, maxVal int, names map[string]int, 
 		step = parsedStep
 	}
 	if rangeExpr == "*" {
-		return rangeBitmask(minVal, maxVal, step, foldSunday), nil
+		openMax := maxVal
+		if foldSunday {
+			openMax = 6
+		}
+		return rangeBitmask(minVal, openMax, step, foldSunday), nil
 	}
 	if strings.Contains(rangeExpr, "-") {
 		bounds := strings.Split(rangeExpr, "-")
@@ -271,7 +275,17 @@ func parseCronSegment(segment string, minVal, maxVal int, names map[string]int, 
 	}
 	if strings.Contains(segment, "/") {
 		// Standard N/step runs from N through maxVal by step.
-		return rangeBitmask(val, maxVal, step, foldSunday), nil
+		// For DOW, fold 7->0 and cap open-ended upper bound at 6 so e.g. 1/2
+		// matches Mon/Wed/Fri (1,3,5) without wrapping onto Sunday (7->0).
+		start := val
+		openMax := maxVal
+		if foldSunday {
+			if start == 7 {
+				start = 0
+			}
+			openMax = 6
+		}
+		return rangeBitmask(start, openMax, step, foldSunday), nil
 	}
 	return rangeBitmask(val, val, 1, foldSunday), nil
 }

@@ -210,7 +210,7 @@ func (record ActivityRecord) Validate() error {
 	if !validActivitySource(record.Source) || !validActivityStatus(record.Status) {
 		return ErrActivityRecordInvalid
 	}
-	if record.Stage != "" && !boundedText(record.Stage, MaxActivityStageLength) {
+	if record.Stage != "" && !validPlainMetaText(record.Stage, MaxActivityStageLength) {
 		return ErrActivityRecordInvalid
 	}
 	if record.Progress < 0 || record.Progress > 100 {

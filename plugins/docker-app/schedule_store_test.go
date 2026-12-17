@@ -195,3 +195,100 @@ func TestScheduleStoreValidationRejectsInvalidInputs(t *testing.T) {
 		t.Fatalf("invalid app id err = %v", err)
 	}
 }
+
+func TestScheduleStorePerAppBackupRunIsolationAndAutoUpdateOverridePrecedence(t *testing.T) {
+	t.Parallel()
+
+	client, _ := newMockHostStateClient(t)
+	store := newPersistedScheduleStore(newHostCapabilityRuntime(client))
+	ctx := context.Background()
+
+	// Both app-a and app-b inherit global BackupDefault.
+	if _, err := store.SetBackupDefault(ctx, BackupSchedulePolicy{
+		Enabled:  true,
+		Cron:     "@daily",
+		KeepLast: 7,
+	}); err != nil {
+		t.Fatalf("SetBackupDefault failed: %v", err)
+	}
+	t1 := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	if err := store.RecordBackupRun(ctx, "app-a", t1, ActivityStatusSucceeded, ""); err != nil {
+		t.Fatalf("RecordBackupRun(app-a) failed: %v", err)
+	}
+
+	state, err := store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if state.BackupDefault.LastRunAt != "" || state.BackupDefault.LastStatus != "" {
+		t.Fatalf("BackupDefault must not be mutated by per-app run: %#v", state.BackupDefault)
+	}
+	effA := state.EffectiveBackupSchedule("app-a")
+	if effA.LastRunAt != t1.Format(time.RFC3339) || effA.LastStatus != ActivityStatusSucceeded {
+		t.Fatalf("EffectiveBackupSchedule(app-a) = %#v", effA)
+	}
+	effB := state.EffectiveBackupSchedule("app-b")
+	if effB.LastRunAt != "" || effB.LastStatus != "" {
+		t.Fatalf("EffectiveBackupSchedule(app-b) must not inherit app-a run status: %#v", effB)
+	}
+
+	// Global auto-update uses Cron and has a stale LastError.
+	if _, err := store.SetAutoUpdatePolicy(ctx, AutoUpdateSchedulePolicy{
+		Enabled:    true,
+		Cron:       "0 2 * * *",
+		LastCheckAt: t1.Format(time.RFC3339),
+		LastStatus: ActivityStatusFailed,
+		LastError:  "global registry timeout",
+	}); err != nil {
+		t.Fatalf("SetAutoUpdatePolicy failed: %v", err)
+	}
+
+	// app-a overrides with IntervalHours=12 and records a clean check.
+	interval12 := 12
+	if _, err := store.SetAppAutoUpdateOverride(ctx, "app-a", AutoUpdateAppOverride{
+		IntervalHours: &interval12,
+	}); err != nil {
+		t.Fatalf("SetAppAutoUpdateOverride(app-a) failed: %v", err)
+	}
+	t2 := t1.Add(time.Hour)
+	if err := store.RecordAutoUpdateCheck(ctx, "app-a", t2, false, ActivityStatusSucceeded, ""); err != nil {
+		t.Fatalf("RecordAutoUpdateCheck(app-a) failed: %v", err)
+	}
+
+	state, err = store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	effAutoA := state.EffectiveAutoUpdatePolicy("app-a")
+	if effAutoA.Cron != "" || effAutoA.IntervalHours != 12 {
+		t.Fatalf("app-a IntervalHours override must clear global Cron: %#v", effAutoA)
+	}
+	schedA, err := effAutoA.CronSchedule()
+	if err != nil || schedA.Interval() != 12*time.Hour {
+		t.Fatalf("app-a CronSchedule = %v err=%v, want @every 12h", schedA, err)
+	}
+	if effAutoA.LastStatus != ActivityStatusSucceeded || effAutoA.LastError != "" {
+		t.Fatalf("app-a clean check must clear stale global LastError: %#v", effAutoA)
+	}
+
+	// Conversely, global IntervalHours overridden by app-b Cron clears IntervalHours.
+	if _, err := store.SetAutoUpdatePolicy(ctx, AutoUpdateSchedulePolicy{
+		Enabled:       true,
+		IntervalHours: 12,
+	}); err != nil {
+		t.Fatalf("SetAutoUpdatePolicy(interval) failed: %v", err)
+	}
+	if _, err := store.SetAppAutoUpdateOverride(ctx, "app-b", AutoUpdateAppOverride{
+		Cron: "0 4 * * *",
+	}); err != nil {
+		t.Fatalf("SetAppAutoUpdateOverride(app-b) failed: %v", err)
+	}
+	state, err = store.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	effAutoB := state.EffectiveAutoUpdatePolicy("app-b")
+	if effAutoB.Cron != "0 4 * * *" || effAutoB.IntervalHours != 0 {
+		t.Fatalf("app-b Cron override must clear global IntervalHours: %#v", effAutoB)
+	}
+}

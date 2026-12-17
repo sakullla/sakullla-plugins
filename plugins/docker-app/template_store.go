@@ -99,6 +99,56 @@ func FormatTemplateEnvPlaceholder(envKeys []string) string {
 	return out.String()
 }
 
+func resolveYAMLAlias(node *yaml.Node) *yaml.Node {
+	seen := map[*yaml.Node]struct{}{}
+	cur := node
+	for cur != nil && cur.Kind == yaml.AliasNode {
+		if _, exists := seen[cur]; exists {
+			return nil
+		}
+		seen[cur] = struct{}{}
+		cur = cur.Alias
+	}
+	return cur
+}
+
+func isYAMLMergeKey(node *yaml.Node) bool {
+	resolved := resolveYAMLAlias(node)
+	if resolved == nil || resolved.Kind != yaml.ScalarNode {
+		return false
+	}
+	return resolved.Tag == "!!merge" || resolved.Value == "<<"
+}
+
+func collectMergedYAMLMappings(node *yaml.Node, visited map[*yaml.Node]struct{}, out *[]*yaml.Node) {
+	target := resolveYAMLAlias(node)
+	if target == nil || target.Kind != yaml.MappingNode {
+		return
+	}
+	if _, seen := visited[target]; seen {
+		return
+	}
+	visited[target] = struct{}{}
+	*out = append(*out, target)
+	for i := 0; i+1 < len(target.Content); i += 2 {
+		if !isYAMLMergeKey(target.Content[i]) {
+			continue
+		}
+		mergeVal := resolveYAMLAlias(target.Content[i+1])
+		if mergeVal == nil {
+			continue
+		}
+		switch mergeVal.Kind {
+		case yaml.MappingNode:
+			collectMergedYAMLMappings(mergeVal, visited, out)
+		case yaml.SequenceNode:
+			for _, elem := range mergeVal.Content {
+				collectMergedYAMLMappings(elem, visited, out)
+			}
+		}
+	}
+}
+
 func scrubTemplateComposeSecrets(compose string) (string, []string, error) {
 	if !boundedCompose(compose, MaxTemplateComposeBytes) {
 		return "", nil, ErrTemplateInvalid
@@ -107,14 +157,26 @@ func scrubTemplateComposeSecrets(compose string) (string, []string, error) {
 	if err := yaml.Unmarshal([]byte(compose), &doc); err != nil {
 		return "", nil, ErrInvalidCompose
 	}
-	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
 		return "", nil, ErrInvalidCompose
 	}
-	root := doc.Content[0]
+	root := resolveYAMLAlias(doc.Content[0])
+	if root == nil || root.Kind != yaml.MappingNode {
+		return "", nil, ErrInvalidCompose
+	}
+	var rootMappings []*yaml.Node
+	collectMergedYAMLMappings(root, map[*yaml.Node]struct{}{}, &rootMappings)
+
 	var servicesNode *yaml.Node
-	for i := 0; i+1 < len(root.Content); i += 2 {
-		if root.Content[i].Value == "services" {
-			servicesNode = root.Content[i+1]
+	for _, rm := range rootMappings {
+		for i := 0; i+1 < len(rm.Content); i += 2 {
+			keyNode := resolveYAMLAlias(rm.Content[i])
+			if keyNode != nil && keyNode.Kind == yaml.ScalarNode && keyNode.Value == "services" {
+				servicesNode = resolveYAMLAlias(rm.Content[i+1])
+				break
+			}
+		}
+		if servicesNode != nil {
 			break
 		}
 	}
@@ -122,82 +184,151 @@ func scrubTemplateComposeSecrets(compose string) (string, []string, error) {
 		return "", nil, ErrInvalidCompose
 	}
 
+	var servicesMappings []*yaml.Node
+	collectMergedYAMLMappings(servicesNode, map[*yaml.Node]struct{}{}, &servicesMappings)
+
 	modified := false
 	var scrubbedKeys []string
-	for i := 0; i+1 < len(servicesNode.Content); i += 2 {
-		svcNode := servicesNode.Content[i+1]
-		if svcNode.Kind != yaml.MappingNode {
-			continue
+	scrubbedAliasTargets := map[*yaml.Node]struct{}{}
+	visitedEnvNodes := map[*yaml.Node]struct{}{}
+
+	scrubEnvNode := func(envRaw *yaml.Node) {
+		envTarget := resolveYAMLAlias(envRaw)
+		if envTarget == nil {
+			return
 		}
-		for j := 0; j+1 < len(svcNode.Content); j += 2 {
-			if svcNode.Content[j].Value != "environment" {
-				continue
-			}
-			envNode := svcNode.Content[j+1]
-			switch envNode.Kind {
-			case yaml.MappingNode:
-				for k := 0; k+1 < len(envNode.Content); k += 2 {
-					key := strings.TrimSpace(envNode.Content[k].Value)
-					valNode := envNode.Content[k+1]
-					if !sensitiveEnvironmentName(key) || valNode.Kind != yaml.ScalarNode {
-						continue
-					}
-					if valNode.Tag == "!!null" || strings.TrimSpace(valNode.Value) == "" {
-						if validComposeVariableName(key) {
-							scrubbedKeys = append(scrubbedKeys, key)
-						}
-						continue
-					}
-					if pureComposeVarRefPattern.MatchString(strings.TrimSpace(valNode.Value)) {
-						if validComposeVariableName(key) {
-							scrubbedKeys = append(scrubbedKeys, key)
-						}
-						continue
-					}
-					if validComposeVariableName(key) {
-						valNode.Value = "${" + key + "}"
-						scrubbedKeys = append(scrubbedKeys, key)
-					} else {
-						valNode.Value = ""
-					}
-					valNode.Tag = "!!str"
-					valNode.Style = 0
-					modified = true
+		switch envTarget.Kind {
+		case yaml.MappingNode:
+			var envMappings []*yaml.Node
+			collectMergedYAMLMappings(envTarget, map[*yaml.Node]struct{}{}, &envMappings)
+			for _, envMap := range envMappings {
+				if _, done := visitedEnvNodes[envMap]; done {
+					continue
 				}
-			case yaml.SequenceNode:
-				for _, item := range envNode.Content {
-					if item.Kind != yaml.ScalarNode {
+				visitedEnvNodes[envMap] = struct{}{}
+				for k := 0; k+1 < len(envMap.Content); k += 2 {
+					if isYAMLMergeKey(envMap.Content[k]) {
 						continue
 					}
-					k, v, hasEq := strings.Cut(item.Value, "=")
-					key := strings.TrimSpace(k)
+					keyNode := resolveYAMLAlias(envMap.Content[k])
+					if keyNode == nil || keyNode.Kind != yaml.ScalarNode {
+						continue
+					}
+					key := strings.TrimSpace(keyNode.Value)
 					if !sensitiveEnvironmentName(key) {
 						continue
 					}
-					if !hasEq || strings.TrimSpace(v) == "" {
+					valNode := envMap.Content[k+1]
+					valResolved := resolveYAMLAlias(valNode)
+					if valResolved == nil || valResolved.Kind != yaml.ScalarNode {
+						continue
+					}
+					if valResolved.Tag == "!!null" || strings.TrimSpace(valResolved.Value) == "" {
 						if validComposeVariableName(key) {
 							scrubbedKeys = append(scrubbedKeys, key)
 						}
 						continue
 					}
-					if pureComposeVarRefPattern.MatchString(strings.TrimSpace(v)) {
+					if pureComposeVarRefPattern.MatchString(strings.TrimSpace(valResolved.Value)) {
 						if validComposeVariableName(key) {
 							scrubbedKeys = append(scrubbedKeys, key)
 						}
 						continue
 					}
+					replacement := ""
 					if validComposeVariableName(key) {
-						item.Value = key + "=${" + key + "}"
+						replacement = "${" + key + "}"
 						scrubbedKeys = append(scrubbedKeys, key)
-					} else {
-						item.Value = key + "="
 					}
-					item.Tag = "!!str"
-					item.Style = 0
+					if valNode.Kind == yaml.AliasNode {
+						envMap.Content[k+1] = &yaml.Node{
+							Kind:  yaml.ScalarNode,
+							Tag:   "!!str",
+							Value: replacement,
+						}
+						scrubbedAliasTargets[valResolved] = struct{}{}
+					} else {
+						valNode.Value = replacement
+						valNode.Tag = "!!str"
+						valNode.Style = 0
+					}
 					modified = true
 				}
 			}
+		case yaml.SequenceNode:
+			if _, done := visitedEnvNodes[envTarget]; done {
+				return
+			}
+			visitedEnvNodes[envTarget] = struct{}{}
+			for idx, item := range envTarget.Content {
+				itemResolved := resolveYAMLAlias(item)
+				if itemResolved == nil || itemResolved.Kind != yaml.ScalarNode {
+					continue
+				}
+				k, v, hasEq := strings.Cut(itemResolved.Value, "=")
+				key := strings.TrimSpace(k)
+				if !sensitiveEnvironmentName(key) {
+					continue
+				}
+				if !hasEq || strings.TrimSpace(v) == "" {
+					if validComposeVariableName(key) {
+						scrubbedKeys = append(scrubbedKeys, key)
+					}
+					continue
+				}
+				if pureComposeVarRefPattern.MatchString(strings.TrimSpace(v)) {
+					if validComposeVariableName(key) {
+						scrubbedKeys = append(scrubbedKeys, key)
+					}
+					continue
+				}
+				replacement := key + "="
+				if validComposeVariableName(key) {
+					replacement = key + "=${" + key + "}"
+					scrubbedKeys = append(scrubbedKeys, key)
+				}
+				if item.Kind == yaml.AliasNode {
+					envTarget.Content[idx] = &yaml.Node{
+						Kind:  yaml.ScalarNode,
+						Tag:   "!!str",
+						Value: replacement,
+					}
+					scrubbedAliasTargets[itemResolved] = struct{}{}
+				} else {
+					item.Value = replacement
+					item.Tag = "!!str"
+					item.Style = 0
+				}
+				modified = true
+			}
 		}
+	}
+
+	for _, sm := range servicesMappings {
+		for i := 0; i+1 < len(sm.Content); i += 2 {
+			if isYAMLMergeKey(sm.Content[i]) {
+				continue
+			}
+			var svcMappings []*yaml.Node
+			collectMergedYAMLMappings(sm.Content[i+1], map[*yaml.Node]struct{}{}, &svcMappings)
+			for _, svcMap := range svcMappings {
+				for j := 0; j+1 < len(svcMap.Content); j += 2 {
+					fieldKey := resolveYAMLAlias(svcMap.Content[j])
+					if fieldKey != nil && fieldKey.Kind == yaml.ScalarNode && fieldKey.Value == "environment" {
+						scrubEnvNode(svcMap.Content[j+1])
+					}
+				}
+			}
+		}
+	}
+
+	// Wipe anchored scalar targets that held sensitive values so no plaintext
+	// remains in top-level x-* anchor definitions.
+	for target := range scrubbedAliasTargets {
+		target.Value = ""
+		target.Tag = "!!str"
+		target.Style = 0
+		modified = true
 	}
 
 	resultCompose := compose

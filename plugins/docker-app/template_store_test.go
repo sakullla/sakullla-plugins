@@ -153,3 +153,82 @@ func TestTemplateStoreBoundsAnd1MiBCap(t *testing.T) {
 		t.Fatal("expected 1 MiB total snapshot cap to trigger ErrBoundExceeded")
 	}
 }
+
+func TestTemplateStoreScrubsYAMLAnchorsAliasesAndMergeKeys(t *testing.T) {
+	t.Parallel()
+
+	client, readRaw := newMockHostStateClient(t)
+	store := newPersistedTemplateStore(newHostCapabilityRuntime(client))
+	ctx := context.Background()
+
+	compose := `x-shared-pw: &shared_pw ultra-secret-shared-pw
+x-env-a: &env_a
+  DB_PASSWORD: merged-anchor-secret-a
+  TZ: UTC
+x-env-b: &env_b
+  API_TOKEN: merged-anchor-secret-b
+x-pair: &secret_pair REDIS_SECRET=seq-alias-secret
+x-env-list: &env_list
+  - *secret_pair
+  - REDIS_PASSWORD=seq-anchor-secret
+  - LOG_LEVEL=info
+x-base-svc: &base_svc
+  environment:
+    JWT_SECRET: svc-merge-secret
+
+services:
+  app:
+    image: app:1.0
+    environment:
+      <<: [*env_a, *env_b]
+      POSTGRES_PASSWORD: *shared_pw
+      ADMIN_PASSWORD: *shared_pw
+  cache:
+    image: redis:7
+    environment: *env_list
+  worker:
+    <<: *base_svc
+    image: worker:1.0
+`
+
+	saved, err := store.Save(ctx, CustomTemplateInput{
+		ID:      "anchor-stack",
+		Name:    "Anchor Stack",
+		Compose: compose,
+	})
+	if err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+
+	raw := string(readRaw(pluginTemplatesStateKey))
+	for _, secret := range []string{
+		"ultra-secret-shared-pw",
+		"merged-anchor-secret-a",
+		"merged-anchor-secret-b",
+		"seq-alias-secret",
+		"seq-anchor-secret",
+		"svc-merge-secret",
+	} {
+		if strings.Contains(saved.Compose, secret) || strings.Contains(raw, secret) {
+			t.Fatalf("template leaked anchored/merged secret %q\ncompose:\n%s", secret, saved.Compose)
+		}
+	}
+
+	wantKeys := []string{
+		"ADMIN_PASSWORD",
+		"API_TOKEN",
+		"DB_PASSWORD",
+		"JWT_SECRET",
+		"POSTGRES_PASSWORD",
+		"REDIS_PASSWORD",
+		"REDIS_SECRET",
+	}
+	if !reflect.DeepEqual(saved.EnvKeys, wantKeys) {
+		t.Fatalf("EnvKeys = %#v, want %#v", saved.EnvKeys, wantKeys)
+	}
+
+	// Non-sensitive values must remain intact.
+	if !strings.Contains(saved.Compose, "TZ: UTC") || !strings.Contains(saved.Compose, "LOG_LEVEL=info") {
+		t.Fatalf("non-sensitive anchored values lost:\n%s", saved.Compose)
+	}
+}

@@ -187,6 +187,39 @@ func TestActivityStoreUpsertUpdateFilterAndValidation(t *testing.T) {
 			t.Fatalf("bad case %d err = %v, want ErrActivityRecordInvalid", i, err)
 		}
 	}
+
+	// Localized CJK stage (>64 UTF-8 bytes, <=64 runes) must pass Normalized + Validate + Load.
+	cjkStage := strings.Repeat("归档数据卷", 12) // 60 runes, 180 bytes
+	savedCJK, err := store.Upsert(ctx, ActivityRecord{
+		ID:        "cjk-stage-1",
+		Kind:      "backup",
+		Source:    ActivitySourceManual,
+		Status:    ActivityStatusRunning,
+		Stage:     cjkStage,
+		StartedAt: started.Add(time.Minute).Format(time.RFC3339),
+	})
+	if err != nil {
+		t.Fatalf("Upsert with 60-rune CJK stage failed: %v", err)
+	}
+	if savedCJK.Stage != cjkStage {
+		t.Fatalf("savedCJK.Stage = %q, want %q", savedCJK.Stage, cjkStage)
+	}
+	// Over-64-rune CJK stage is truncated cleanly to 64 runes and still passes Validate.
+	longCJKStage := strings.Repeat("备份阶段", 20) // 80 runes
+	savedLongCJK, err := store.Upsert(ctx, ActivityRecord{
+		ID:        "cjk-stage-2",
+		Kind:      "backup",
+		Source:    ActivitySourceManual,
+		Status:    ActivityStatusRunning,
+		Stage:     longCJKStage,
+		StartedAt: started.Add(2 * time.Minute).Format(time.RFC3339),
+	})
+	if err != nil {
+		t.Fatalf("Upsert with 80-rune CJK stage failed: %v", err)
+	}
+	if len([]rune(savedLongCJK.Stage)) != MaxActivityStageLength {
+		t.Fatalf("truncated rune count = %d, want %d", len([]rune(savedLongCJK.Stage)), MaxActivityStageLength)
+	}
 }
 
 func TestActivityStoreConcurrentAccess(t *testing.T) {

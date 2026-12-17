@@ -81,6 +81,24 @@ func TestParseCronStandardAndPresets(t *testing.T) {
 			matchAt: time.Date(2026, 12, 17, 12, 30, 0, 0, time.UTC),
 			missAt:  time.Date(2026, 12, 17, 12, 15, 0, 0, time.UTC),
 		},
+		{
+			expr:    "0 9 * * 1/2",
+			wantStr: "0 9 * * 1/2",
+			matchAt: time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC), // Wednesday (3)
+			missAt:  time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC), // Sunday (0) must NOT match 1/2
+		},
+		{
+			expr:    "0 9 * * 7/2",
+			wantStr: "0 9 * * 7/2",
+			matchAt: time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC), // Sunday (7->0)
+			missAt:  time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC), // Monday (1)
+		},
+		{
+			expr:    "0 9 * * 5-7",
+			wantStr: "0 9 * * 5-7",
+			matchAt: time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC), // Sunday (7->0) in explicit range 5-7
+			missAt:  time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC), // Thursday (4)
+		},
 	}
 
 	for _, tc := range cases {
