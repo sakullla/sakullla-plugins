@@ -22,8 +22,8 @@ managed-path-encoded-dotdot	lfi	8	relaxed	path	raw	lit	%2e%2e	编码点段路径
 managed-path-etc-passwd	lfi	8	relaxed	path,query,body	both	lit	/etc/passwd	访问 Linux 口令文件	Linux /etc/passwd Access	检测尝试读取系统 /etc/passwd 文件的请求	Detects attempts to read /etc/passwd
 managed-path-windows	lfi	8	relaxed	path,query,body	raw	lit	c:\windows	访问 Windows 系统目录	Windows System Directory Access	检测尝试访问 c:\windows 系统路径的请求	Detects attempts to access c:\windows paths
 managed-path-proc-self	lfi	8	relaxed	path,query,body	both	lit	/proc/self	访问进程敏感信息	Linux /proc/self Access	检测尝试读取 /proc/self 进程环境或内存信息的请求	Detects attempts to inspect /proc/self process files
-managed-query-traversal	lfi	5	balanced	query	both	lit	../	查询参数路径穿越	Query Path Traversal	检测查询参数中包含 ../ 的文件包含尝试	Detects ../ traversal sequences in query parameters
-managed-query-encoded-dotdot	lfi	5	balanced	query	raw	lit	%2e%2e	查询参数编码穿越	Query Encoded Dot-Dot	检测查询参数中包含 %2e%2e 的编码穿越尝试	Detects %2e%2e encoded traversal sequences in query parameters
+managed-query-traversal	lfi	5	balanced	query	both	regex	\.\.[/\\]	查询参数路径穿越	Query Path Traversal	检测查询参数中包含 ../ 或 ..\ 的目录穿越尝试	Detects ../ or ..\ traversal sequences in query parameters
+managed-query-encoded-dotdot	lfi	5	balanced	query	raw	regex	(?i)(?:%2e%2e|%252e%252e|\.\.%5c|\.\.%255c)	查询参数编码穿越	Query Encoded Dot-Dot	检测查询参数中包含 %2e%2e 或 ..%5c 的编码穿越尝试	Detects %2e%2e or ..%5c encoded traversal sequences in query parameters
 managed-php-wrapper	lfi	8	relaxed	query,body,path	norm	lit	php://	PHP 流包装器利用	PHP Stream Wrapper	检测 php://filter 或 php://input 等本地文件包含包装器	Detects php:// stream wrapper abuse for LFI/RCE
 managed-lfi-etc-shadow	lfi	8	relaxed	path,query,body	both	lit	/etc/shadow	访问 Linux 影子口令文件	Linux /etc/shadow Access	检测尝试读取 /etc/shadow 密码哈希文件的请求	Detects attempts to access /etc/shadow
 managed-lfi-win-ini	lfi	8	relaxed	path,query,body	norm	lit	win.ini	读取 Windows win.ini	Windows win.ini Access	检测尝试读取 Windows win.ini 配置文件的请求	Detects attempts to read Windows win.ini

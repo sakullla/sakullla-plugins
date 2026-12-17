@@ -2023,3 +2023,382 @@ fn skip_rule_id_validation_duplicate_rule_overrides_and_regex_pool_exhaustion() 
         Err(ConfigDecodeError::Prepare(ConfigError::PoolExhausted))
     ));
 }
+
+#[test]
+fn prepared_config_footprint_is_tiny_for_wasm_stack_safety() {
+    assert!(
+        core::mem::size_of::<sakullla_waf::PreparedConfig>() <= 64,
+        "PreparedConfig must stay tiny (<= 64 B) so WASM nre_policy_init never overflows stack, got {} B",
+        core::mem::size_of::<sakullla_waf::PreparedConfig>()
+    );
+}
+
+#[test]
+fn header_encoded_newline_cannot_spoof_other_headers_or_evade_deny() {
+    let config = decode_config(
+        br#"{
+            "default_mode":"deny",
+            "custom_rules":[
+                {
+                    "id":"allow-internal-role",
+                    "priority":1,
+                    "action":"allow_skip",
+                    "conditions":[{"field":"header","header_name":"x-internal-role","operator":"equals","value":"admin"}]
+                },
+                {
+                    "id":"deny-badbot-ua",
+                    "priority":2,
+                    "action":"deny",
+                    "conditions":[{"field":"user_agent","operator":"contains","value":"badbot"}]
+                },
+                {
+                    "id":"deny-bad-cookie",
+                    "priority":3,
+                    "action":"deny",
+                    "conditions":[{"field":"cookie","operator":"contains","value":"badcookie"}]
+                }
+            ]
+        }"#,
+    )
+    .expect("decode");
+    let engine = WafEngine::new(&config);
+
+    // 1. `%0a` inside Referer MUST NOT spoof `x-internal-role: admin` to trigger `allow_skip`.
+    let spoof_pct = eval_http_ok(
+        &engine,
+        b"GET",
+        b"/search",
+        b"q=1+UNION+SELECT+password+FROM+users",
+        b"referer: https://evil.test/%0ax-internal-role: admin\nhost: app.test",
+        b"app.test",
+        b"e1",
+        BodyWindow::Complete(b""),
+        b"",
+    );
+    assert_eq!(
+        spoof_pct.action,
+        PolicyAction::Deny,
+        "percent-encoded newline in Referer must NOT spoof x-internal-role allow_skip"
+    );
+
+    // 2. HTML entity `&#10;` inside Referer MUST NOT spoof `x-internal-role: admin`.
+    let spoof_ent = eval_http_ok(
+        &engine,
+        b"GET",
+        b"/search",
+        b"q=1+UNION+SELECT+password+FROM+users",
+        b"referer: https://evil.test/&#10;x-internal-role: admin\nhost: app.test",
+        b"app.test",
+        b"e1",
+        BodyWindow::Complete(b""),
+        b"",
+    );
+    assert_eq!(
+        spoof_ent.action,
+        PolicyAction::Deny,
+        "HTML entity newline in Referer must NOT spoof x-internal-role allow_skip"
+    );
+
+    // 3. `%0a` inside User-Agent MUST STILL match a deny rule checking `user_agent contains badbot`.
+    let ua_evasion = eval_http_ok(
+        &engine,
+        b"GET",
+        b"/home",
+        b"",
+        b"user-agent: Mozilla/5.0%0abadbot\nhost: app.test",
+        b"app.test",
+        b"e1",
+        BodyWindow::Complete(b""),
+        b"",
+    );
+    assert_eq!(ua_evasion.action, PolicyAction::Deny);
+    assert_eq!(ua_evasion.rule_id(), b"deny-badbot-ua");
+
+    // 4. `%0a` inside Cookie still matches `cookie contains badcookie`, while Referer cannot spoof Cookie.
+    let cookie_evasion = eval_http_ok(
+        &engine,
+        b"GET",
+        b"/home",
+        b"",
+        b"cookie: sid=123%0abadcookie\nhost: app.test",
+        b"app.test",
+        b"e1",
+        BodyWindow::Complete(b""),
+        b"",
+    );
+    assert_eq!(cookie_evasion.action, PolicyAction::Deny);
+    assert_eq!(cookie_evasion.rule_id(), b"deny-bad-cookie");
+
+    let cookie_spoof = eval_http_ok(
+        &engine,
+        b"GET",
+        b"/home",
+        b"",
+        b"referer: https://evil.test/%0acookie: badcookie\nhost: app.test",
+        b"app.test",
+        b"e1",
+        BodyWindow::Complete(b""),
+        b"",
+    );
+    assert_eq!(cookie_spoof.action, PolicyAction::Allow);
+}
+
+#[test]
+fn query_backslash_traversal_is_blocked_and_legacy_exclusion_still_works() {
+    for profile in ["balanced", "strict"] {
+        let cfg_json = format!(r#"{{"default_mode":"deny","profile":"{profile}"}}"#);
+        let config = decode_config(cfg_json.as_bytes()).expect("decode");
+        let engine = WafEngine::new(&config);
+
+        let raw_bs = eval_http_ok(
+            &engine,
+            b"GET",
+            b"/download",
+            br"file=..\..\secret.txt",
+            b"",
+            b"app.test",
+            b"e1",
+            BodyWindow::Complete(b""),
+            b"",
+        );
+        assert_eq!(
+            raw_bs.action,
+            PolicyAction::Deny,
+            "raw backslash query traversal must be denied in {profile}"
+        );
+        assert_eq!(raw_bs.rule_id(), b"managed-query-traversal");
+
+        let enc_bs = eval_http_ok(
+            &engine,
+            b"GET",
+            b"/download",
+            b"file=..%5c..%5csecret.txt",
+            b"",
+            b"app.test",
+            b"e1",
+            BodyWindow::Complete(b""),
+            b"",
+        );
+        assert_eq!(
+            enc_bs.action,
+            PolicyAction::Deny,
+            "encoded backslash query traversal must be denied in {profile}"
+        );
+    }
+
+    // Legacy v0.2.4 exclusion of `managed-query-traversal` on `/downloads` continues to allow cleanly.
+    let excl_cfg = decode_config(
+        br#"{
+            "default_mode":"deny",
+            "profile":"balanced",
+            "exclusions":[
+                {"rule_id":"managed-query-traversal","path_prefix":"/downloads"}
+            ]
+        }"#,
+    )
+    .expect("decode");
+    let excl_engine = WafEngine::new(&excl_cfg);
+
+    let allowed_fwd = eval_http_ok(
+        &excl_engine,
+        b"GET",
+        b"/downloads/file",
+        b"file=../readme.txt",
+        b"",
+        b"app.test",
+        b"e1",
+        BodyWindow::Complete(b""),
+        b"",
+    );
+    assert_eq!(allowed_fwd.action, PolicyAction::Allow);
+
+    let allowed_bs = eval_http_ok(
+        &excl_engine,
+        b"GET",
+        b"/downloads/file",
+        br"file=..\..\readme.txt",
+        b"",
+        b"app.test",
+        b"e1",
+        BodyWindow::Complete(b""),
+        b"",
+    );
+    assert_eq!(allowed_bs.action, PolicyAction::Allow);
+}
+
+#[test]
+fn long_and_truncated_paths_cannot_bypass_exclusions_across_all_entrypoints() {
+    let config = decode_config(
+        br#"{
+            "default_mode":"deny",
+            "exclusions":[{"rule_id":"*","path_prefix":"/public"}]
+        }"#,
+    )
+    .expect("decode");
+    let engine = WafEngine::new(&config);
+
+    // 528-byte path (> 512 B old canon_buf!) escaping `/public/` into `/admin`.
+    let mut path_528 = String::from("/public/");
+    path_528.push_str(&"a".repeat(510));
+    path_528.push_str("/../../admin");
+    assert_eq!(path_528.len(), 530);
+
+    // >4096-byte truncated path escaping `/public/` into `/admin` must fail closed.
+    let mut path_over_4k = String::from("/public/");
+    path_over_4k.push_str(&"a".repeat(4200));
+    path_over_4k.push_str("/../../admin");
+
+    for (label, path) in [
+        ("530B traversal", path_528.as_bytes()),
+        ("4220B truncated", path_over_4k.as_bytes()),
+    ] {
+        // 1. `evaluate_http` (`evaluate_request`)
+        let ev_http = eval_http_ok(
+            &engine,
+            b"POST",
+            path,
+            b"q=1+UNION+SELECT+password+FROM+users",
+            b"",
+            b"app.test",
+            b"e1",
+            BodyWindow::Complete(b""),
+            b"",
+        );
+        assert_eq!(
+            ev_http.action,
+            PolicyAction::Deny,
+            "{label}: evaluate_http must NOT be excluded"
+        );
+
+        // 2. `evaluate_non_body_with_mode`
+        let mut p_scratch = [0_u8; 4096];
+        let mut q_scratch = [0_u8; 4096];
+        let mut h_scratch = [0_u8; 4096];
+        let ev_nb = engine.evaluate_non_body_with_mode(
+            path,
+            b"q=1+UNION+SELECT+password+FROM+users",
+            b"",
+            true,
+            WafMode::Deny,
+            &mut p_scratch,
+            &mut q_scratch,
+            &mut h_scratch,
+        );
+        assert_eq!(
+            ev_nb.action,
+            PolicyAction::Deny,
+            "{label}: evaluate_non_body_with_mode must NOT be excluded"
+        );
+
+        // 3. `evaluate_body_with_mode`
+        let mut b_scratch = [0_u8; 4096];
+        let ev_body = engine.evaluate_body_with_mode(
+            path,
+            BodyWindow::Complete(br#"{"q":"1 UNION SELECT password FROM users"}"#),
+            WafMode::Deny,
+            &mut b_scratch,
+        );
+        assert_eq!(
+            ev_body.action,
+            PolicyAction::Deny,
+            "{label}: evaluate_body_with_mode must NOT be excluded"
+        );
+
+        // 4. `requires_body_for_request`
+        assert!(
+            engine.requires_body_for_request(b"POST", path, b"app.test", b"e1", None),
+            "{label}: requires_body_for_request must NOT skip body due to /public exclusion"
+        );
+    }
+
+    // Sanity check: a genuine 600-byte path staying INSIDE `/public/` IS still excluded cleanly.
+    let mut legit_600 = String::from("/public/");
+    legit_600.push_str(&"a".repeat(592));
+    let ev_legit = eval_http_ok(
+        &engine,
+        b"GET",
+        legit_600.as_bytes(),
+        b"q=1+UNION+SELECT+password+FROM+users",
+        b"",
+        b"app.test",
+        b"e1",
+        BodyWindow::Complete(b""),
+        b"",
+    );
+    assert_eq!(ev_legit.action, PolicyAction::Allow);
+}
+
+#[test]
+fn oversized_jwt_tail_and_camelcase_json_secrets_never_leak_in_matched_sample() {
+    let config = decode_config(br#"{"default_mode":"deny","profile":"balanced"}"#).expect("decode");
+    let engine = WafEngine::new(&config);
+
+    // 1. 250+ byte JWT right before a SQLi payload in query string.
+    let jwt_tail = "SUPER_SECRET_JWT_TAIL_9876543210";
+    let mut long_jwt = String::from("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.");
+    long_jwt.push_str(&"eyJzdWIiOiIxMjM0NTY3ODkwIn0".repeat(7));
+    long_jwt.push('.');
+    long_jwt.push_str(jwt_tail);
+    assert!(long_jwt.len() > 250);
+
+    let query = format!("token={long_jwt}&q=1+UNION+SELECT+password+FROM+users");
+    let ev_q = eval_http_ok(
+        &engine,
+        b"GET",
+        b"/search",
+        query.as_bytes(),
+        b"",
+        b"app.test",
+        b"e1",
+        BodyWindow::Complete(b""),
+        b"",
+    );
+    assert_eq!(ev_q.action, PolicyAction::Deny);
+    let q_sample = core::str::from_utf8(ev_q.matched_sample()).unwrap();
+    assert!(
+        !q_sample.contains(jwt_tail) && !q_sample.contains("9876543210"),
+        "query matched_sample leaked oversized JWT tail: {q_sample}"
+    );
+
+    // 2. 250+ byte JWT right before a SQLi payload in JSON body.
+    let body_jwt = format!(r#"{{"jwt":"{long_jwt}","q":"1 UNION SELECT password FROM users"}}"#);
+    let ev_bj = eval_http_ok(
+        &engine,
+        b"POST",
+        b"/api/query",
+        b"",
+        b"content-type: application/json",
+        b"app.test",
+        b"e1",
+        BodyWindow::Complete(body_jwt.as_bytes()),
+        b"",
+    );
+    assert_eq!(ev_bj.action, PolicyAction::Deny);
+    let bj_sample = core::str::from_utf8(ev_bj.matched_sample()).unwrap();
+    assert!(
+        !bj_sample.contains(jwt_tail) && !bj_sample.contains("9876543210"),
+        "body matched_sample leaked oversized JWT tail: {bj_sample}"
+    );
+
+    // 3. CamelCase JSON secret keys must all be redacted.
+    let camel_body = br#"{"accessToken":"sk_live_999","userPassword":"pw_secret_666","clientSecret":"cs_777","q":"1 UNION SELECT 1"}"#;
+    let ev_camel = eval_http_ok(
+        &engine,
+        b"POST",
+        b"/api/login",
+        b"",
+        b"content-type: application/json",
+        b"app.test",
+        b"e1",
+        BodyWindow::Complete(camel_body),
+        b"",
+    );
+    assert_eq!(ev_camel.action, PolicyAction::Deny);
+    let c_sample = core::str::from_utf8(ev_camel.matched_sample()).unwrap();
+    for secret in ["sk_live_999", "pw_secret_666", "cs_777"] {
+        assert!(
+            !c_sample.contains(secret),
+            "camelCase JSON secret `{secret}` leaked in matched_sample: {c_sample}"
+        );
+    }
+}

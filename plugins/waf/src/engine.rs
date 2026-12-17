@@ -709,8 +709,80 @@ impl PreparedArena {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 static EMPTY_ARENA: PreparedArena = PreparedArena::EMPTY;
+
+#[cfg(target_arch = "wasm32")]
+mod wasm_arena {
+    use core::cell::UnsafeCell;
+
+    use super::{EMPTY_ARENA, PreparedArena};
+
+    struct Shared<T>(UnsafeCell<T>);
+
+    // SAFETY: A WASM policy instance is single-threaded and entered serially by its host.
+    unsafe impl<T> Sync for Shared<T> {}
+
+    // Two `.bss` slots (active + staging) allow atomic `decode_config` / `decode_config_into`
+    // without touching the previously active config on error, while keeping `PreparedConfig`
+    // tiny (<= 64 bytes) on the 1 MiB WASM stack.
+    static SLOTS: Shared<[PreparedArena; 2]> = Shared(UnsafeCell::new([PreparedArena::EMPTY; 2]));
+    static ACTIVE_SLOT: Shared<u8> = Shared(UnsafeCell::new(0));
+
+    #[inline]
+    pub(crate) fn get(slot: u8) -> &'static PreparedArena {
+        match slot {
+            1 => {
+                // SAFETY: host serializes calls into a single policy instance.
+                unsafe { &(*SLOTS.0.get())[0] }
+            }
+            2 => {
+                // SAFETY: host serializes calls into a single policy instance.
+                unsafe { &(*SLOTS.0.get())[1] }
+            }
+            _ => &EMPTY_ARENA,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn get_or_alloc_mut(slot: &mut u8) -> &'static mut PreparedArena {
+        if *slot != 1 && *slot != 2 {
+            // SAFETY: host serializes calls into a single policy instance.
+            let active = unsafe { *ACTIVE_SLOT.0.get() };
+            let chosen_slot = if active == 1 { 2_u8 } else { 1_u8 };
+            let arena = match chosen_slot {
+                2 => {
+                    // SAFETY: host serializes calls; constant index 1 is in-bounds.
+                    unsafe { &mut (*SLOTS.0.get())[1] }
+                }
+                _ => {
+                    // SAFETY: host serializes calls; constant index 0 is in-bounds.
+                    unsafe { &mut (*SLOTS.0.get())[0] }
+                }
+            };
+            arena.reset();
+            *slot = chosen_slot;
+            return arena;
+        }
+        match *slot {
+            2 => {
+                // SAFETY: host serializes calls; constant index 1 is in-bounds.
+                unsafe { &mut (*SLOTS.0.get())[1] }
+            }
+            _ => {
+                // SAFETY: host serializes calls; constant index 0 is in-bounds.
+                unsafe { &mut (*SLOTS.0.get())[0] }
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn commit(slot: u8) {
+        // SAFETY: host serializes calls into a single policy instance.
+        unsafe {
+            *ACTIVE_SLOT.0.get() = if slot == 1 || slot == 2 { slot } else { 0 };
+        }
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 fn alloc_empty_arena() -> Box<PreparedArena> {
@@ -724,14 +796,17 @@ fn alloc_empty_arena() -> Box<PreparedArena> {
 
 /// Fixed-capacity compiled WAF configuration.
 ///
-/// On `wasm32` (`no_std`), `arena` is stored inline with all-zero `const` defaults so
-/// static instances reside in `.bss` (0 bytes in the compiled `.wasm` binary).
-/// On native targets, `arena` is heap-boxed on demand so stack frames stay tiny.
+/// On `wasm32` (`no_std`), `arena_slot` is a tiny 1-byte handle into a 2-slot `.bss`
+/// arena pool (`0` = all-zero empty sentinel, `1`/`2` = active/staging `.bss` slots),
+/// keeping `size_of::<PreparedConfig>()` <= 64 bytes so `nre_policy_init` never blows
+/// the 1 MiB WASM stack. On native targets, `arena` is heap-boxed on demand.
 #[cfg_attr(target_arch = "wasm32", derive(Clone, Copy))]
 pub struct PreparedConfig {
     pub(crate) mode: WafMode,
     pub(crate) profile: WafProfile,
     pub(crate) body_truncated_action: TruncatedBodyAction,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) arena_slot: u8,
     /// Explicit anomaly threshold (`0` = inherit profile default).
     pub(crate) anomaly_threshold: u16,
     /// Explicit block response HTTP status code (`0` = default 403).
@@ -739,11 +814,11 @@ pub struct PreparedConfig {
     /// Explicit body inspection window byte cap (`0` = default 8192).
     pub(crate) body_inspect_max_bytes: u32,
     pub(crate) block_message: Span,
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) arena: PreparedArena,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) arena: Option<Box<PreparedArena>>,
 }
+
+const _: () = assert!(core::mem::size_of::<PreparedConfig>() <= 64);
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Clone for PreparedConfig {
@@ -776,12 +851,12 @@ impl PreparedConfig {
             mode,
             profile: WafProfile::Balanced,
             body_truncated_action: TruncatedBodyAction::ObserveSkip,
+            #[cfg(target_arch = "wasm32")]
+            arena_slot: 0,
             anomaly_threshold: 0,
             block_status_code: 0,
             body_inspect_max_bytes: 0,
             block_message: Span::EMPTY,
-            #[cfg(target_arch = "wasm32")]
-            arena: PreparedArena::EMPTY,
             #[cfg(not(target_arch = "wasm32"))]
             arena: None,
         }
@@ -791,7 +866,7 @@ impl PreparedConfig {
     pub(crate) fn arena(&self) -> &PreparedArena {
         #[cfg(target_arch = "wasm32")]
         {
-            &self.arena
+            wasm_arena::get(self.arena_slot)
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -803,11 +878,19 @@ impl PreparedConfig {
     pub(crate) fn arena_mut(&mut self) -> &mut PreparedArena {
         #[cfg(target_arch = "wasm32")]
         {
-            &mut self.arena
+            wasm_arena::get_or_alloc_mut(&mut self.arena_slot)
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.arena.get_or_insert_with(alloc_empty_arena)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn commit_arena_slot(&self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            wasm_arena::commit(self.arena_slot);
         }
     }
 
@@ -821,7 +904,7 @@ impl PreparedConfig {
         self.block_message = Span::EMPTY;
         #[cfg(target_arch = "wasm32")]
         {
-            self.arena.reset();
+            self.arena_slot = 0;
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1230,6 +1313,7 @@ pub fn prepare_config(config: WafConfig<'_>) -> Result<PreparedConfig, ConfigErr
         arena.exclusion_count = config.exclusions.len() as u16;
     }
     prepared.rebuild_indexes();
+    prepared.commit_arena_slot();
     Ok(prepared)
 }
 
@@ -1654,6 +1738,7 @@ struct PreparedViews<'a> {
     path_raw: ViewSlice<'a>,
     path_norm: ViewSlice<'a>,
     path_canon: ViewSlice<'a>,
+    path_canon_truncated: bool,
     query_raw: ViewSlice<'a>,
     query_norm: ViewSlice<'a>,
     headers_raw: ViewSlice<'a>,
@@ -1901,6 +1986,7 @@ impl<'a> WafEngine<'a> {
             path_canon: ViewSlice::from_normalized(
                 scratch.path_canon.get(..path_canon_res.len).unwrap_or(&[]),
             ),
+            path_canon_truncated: path_canon_res.truncated,
             query_raw: ViewSlice::from_raw(req.query),
             query_norm: ViewSlice::from_normalized(
                 scratch.query_norm.get(..query_norm_res.len).unwrap_or(&[]),
@@ -2068,6 +2154,7 @@ impl<'a> WafEngine<'a> {
             path_canon: ViewSlice::from_normalized(
                 scratch.path_canon.get(..path_canon_res.len).unwrap_or(&[]),
             ),
+            path_canon_truncated: path_canon_res.truncated,
             query_raw: ViewSlice::from_raw(req.query),
             query_norm: ViewSlice::from_normalized(
                 scratch.query_norm.get(..query_norm_res.len).unwrap_or(&[]),
@@ -2120,13 +2207,9 @@ impl<'a> WafEngine<'a> {
             );
         }
         let path_norm_res = normalize_into(path, path_scratch, NormalizeOptions::PATH_DECODED);
-        let mut canon_buf = [0_u8; 512];
-        let path_canon_slice = if path.len() <= canon_buf.len() {
-            let res = normalize_into(path, &mut canon_buf, NormalizeOptions::PATH_CANONICAL);
-            canon_buf.get(..res.len).unwrap_or(&[])
-        } else {
-            path_scratch.get(..path_norm_res.len).unwrap_or(&[])
-        };
+        let mut canon_buf = [0_u8; PATH_SCRATCH_BYTES];
+        let canon_res = normalize_into(path, &mut canon_buf, NormalizeOptions::PATH_CANONICAL);
+        let path_canon_slice = canon_buf.get(..canon_res.len).unwrap_or(&[]);
         let query_norm_res = normalize_into(query, query_scratch, NormalizeOptions::QUERY);
         let headers_norm_res = normalize_into(headers, headers_scratch, NormalizeOptions::HEADERS);
 
@@ -2142,6 +2225,7 @@ impl<'a> WafEngine<'a> {
                 path_scratch.get(..path_norm_res.len).unwrap_or(&[]),
             ),
             path_canon: ViewSlice::from_normalized(path_canon_slice),
+            path_canon_truncated: canon_res.truncated,
             query_raw: ViewSlice::from_raw(query),
             query_norm: ViewSlice::from_normalized(
                 query_scratch.get(..query_norm_res.len).unwrap_or(&[]),
@@ -2169,8 +2253,15 @@ impl<'a> WafEngine<'a> {
         if acc.custom_observe_hit {
             return build_custom_observe_evaluation(&policy, &acc);
         }
-        if self.requires_body_internal(path, path_canon_slice, b"GET", effective_host, &[], &policy)
-        {
+        if self.requires_body_internal(
+            path,
+            path_canon_slice,
+            canon_res.truncated,
+            b"GET",
+            effective_host,
+            &[],
+            &policy,
+        ) {
             return Evaluation::visible_skip_lazy(policy.mode, DecisionReason::BodyWindowSkipped);
         }
         Evaluation::clean_with_mode(policy.mode, acc.total_score)
@@ -2194,17 +2285,9 @@ impl<'a> WafEngine<'a> {
         };
         let mut acc = MatchAccumulator::new();
         let mut skips = SkipFilter::new();
-        let mut canon_buf = [0_u8; 512];
-        let canon_len = if path.len() <= canon_buf.len() {
-            normalize_into(path, &mut canon_buf, NormalizeOptions::PATH_CANONICAL).len
-        } else {
-            0
-        };
-        let path_canon_slice = if canon_len > 0 {
-            canon_buf.get(..canon_len).unwrap_or(path)
-        } else {
-            path
-        };
+        let mut canon_buf = [0_u8; PATH_SCRATCH_BYTES];
+        let canon_res = normalize_into(path, &mut canon_buf, NormalizeOptions::PATH_CANONICAL);
+        let path_canon_slice = canon_buf.get(..canon_res.len).unwrap_or(&[]);
 
         if !body_bytes.is_empty() {
             let body_norm_res = normalize_into(body_bytes, body_scratch, NormalizeOptions::BODY);
@@ -2216,6 +2299,7 @@ impl<'a> WafEngine<'a> {
                 path_raw: ViewSlice::from_raw(path),
                 path_norm: ViewSlice::from_raw(path),
                 path_canon: ViewSlice::from_normalized(path_canon_slice),
+                path_canon_truncated: canon_res.truncated,
                 query_raw: ViewSlice::EMPTY,
                 query_norm: ViewSlice::EMPTY,
                 headers_raw: ViewSlice::EMPTY,
@@ -2256,20 +2340,26 @@ impl<'a> WafEngine<'a> {
         if policy.mode == WafMode::Off {
             return false;
         }
-        let mut canon_buf = [0_u8; 512];
-        let canon = if path.len() <= canon_buf.len() {
-            let res = normalize_into(path, &mut canon_buf, NormalizeOptions::PATH_CANONICAL);
-            canon_buf.get(..res.len).unwrap_or(path)
-        } else {
-            path
-        };
-        self.requires_body_internal(path, canon, method, host, entry_id, &policy)
+        let mut canon_buf = [0_u8; PATH_SCRATCH_BYTES];
+        let canon_res = normalize_into(path, &mut canon_buf, NormalizeOptions::PATH_CANONICAL);
+        let canon = canon_buf.get(..canon_res.len).unwrap_or(&[]);
+        self.requires_body_internal(
+            path,
+            canon,
+            canon_res.truncated,
+            method,
+            host,
+            entry_id,
+            &policy,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn requires_body_internal(
         &self,
         raw_path: &[u8],
         canon_path: &[u8],
+        path_canon_truncated: bool,
         method: &[u8],
         host: &[u8],
         entry_id: &[u8],
@@ -2287,6 +2377,7 @@ impl<'a> WafEngine<'a> {
                 rule.category,
                 raw_path,
                 canon_path,
+                path_canon_truncated,
                 method,
                 host,
                 entry_id,
@@ -2320,6 +2411,7 @@ impl<'a> WafEngine<'a> {
                         Category::Custom,
                         raw_path,
                         canon_path,
+                        path_canon_truncated,
                         method,
                         host,
                         entry_id,
@@ -2384,6 +2476,7 @@ impl<'a> WafEngine<'a> {
                     Category::Custom,
                     views.path_raw.bytes,
                     views.path_canon.bytes,
+                    views.path_canon_truncated,
                     views.method,
                     views.host,
                     views.entry_id,
@@ -2513,8 +2606,9 @@ impl<'a> WafEngine<'a> {
             };
         }
 
-        // Handle Header / Cookie / UserAgent across ALL matching header lines
-        // (using normalized headers unless `raw_view` is explicitly requested).
+        // Handle Header / Cookie / UserAgent across ALL matching RAW header lines FIRST
+        // (preventing `%0a`/`&#10;` newline injection from spoofing headers), then normalize
+        // each matched value individually with `preserve_newlines: false` unless `raw_view`.
         if matches!(
             cond.field,
             CondField::Header | CondField::Cookie | CondField::UserAgent
@@ -2527,19 +2621,16 @@ impl<'a> WafEngine<'a> {
             };
             let sensitive =
                 cond.field == CondField::Cookie || is_sensitive_header_name(target_hname);
-            let header_block = if cond.raw_view {
-                views.headers_raw.bytes
-            } else {
-                views.headers_norm.bytes
-            };
+            let raw_headers = views.headers_raw.bytes;
+            let mut val_norm_buf = [0_u8; 2048];
             let mut found_any = false;
             let mut start = 0_usize;
-            while start < header_block.len() {
+            while start < raw_headers.len() {
                 let mut end = start;
-                while end < header_block.len() && header_block.get(end) != Some(&b'\n') {
+                while end < raw_headers.len() && raw_headers.get(end) != Some(&b'\n') {
                     end += 1;
                 }
-                let mut line = header_block.get(start..end).unwrap_or(&[]);
+                let mut line = raw_headers.get(start..end).unwrap_or(&[]);
                 if line.ends_with(b"\r") {
                     line = line.get(..line.len() - 1).unwrap_or(&[]);
                 }
@@ -2547,23 +2638,29 @@ impl<'a> WafEngine<'a> {
                     let hname = trim_hws(line.get(..colon).unwrap_or(&[]));
                     if hname.eq_ignore_ascii_case(target_hname) {
                         found_any = true;
-                        let val = trim_hws(line.get(colon + 1..).unwrap_or(&[]));
-                        let view = if cond.raw_view {
-                            ViewSlice::from_raw(val)
+                        let raw_val = trim_hws(line.get(colon + 1..).unwrap_or(&[]));
+                        let (view, val_slice) = if cond.raw_view {
+                            (ViewSlice::from_raw(raw_val), raw_val)
                         } else {
-                            ViewSlice::from_normalized(val)
+                            let res = normalize_into(
+                                raw_val,
+                                &mut val_norm_buf,
+                                NormalizeOptions::HEADER_VALUE,
+                            );
+                            let s = val_norm_buf.get(..res.len).unwrap_or(&[]);
+                            (ViewSlice::from_normalized(s), s)
                         };
                         if let Some((ms, me)) = eval_condition_op(arena, cond, view) {
                             let sample = if sensitive {
                                 FixedBytes::from_truncated(b"[REDACTED]")
                             } else {
-                                sanitize_sample(val, ms, me, false)
+                                sanitize_sample(val_slice, ms, me, false)
                             };
                             return Some(sample);
                         }
                     }
                 }
-                start = if end < header_block.len() {
+                start = if end < raw_headers.len() {
                     end + 1
                 } else {
                     end
@@ -2705,6 +2802,7 @@ impl<'a> WafEngine<'a> {
                 rule.category,
                 views.path_raw.bytes,
                 views.path_canon.bytes,
+                views.path_canon_truncated,
                 views.method,
                 views.host,
                 views.entry_id,
@@ -2804,6 +2902,7 @@ impl<'a> WafEngine<'a> {
         category: Category,
         raw_path: &[u8],
         canon_path: &[u8],
+        path_canon_truncated: bool,
         method: &[u8],
         host: &[u8],
         entry_id: &[u8],
@@ -2827,6 +2926,7 @@ impl<'a> WafEngine<'a> {
                     category,
                     raw_path,
                     canon_path,
+                    path_canon_truncated,
                     mb_bit,
                     host,
                     entry_id,
@@ -2846,6 +2946,7 @@ impl<'a> WafEngine<'a> {
                     category,
                     raw_path,
                     canon_path,
+                    path_canon_truncated,
                     mb_bit,
                     host,
                     entry_id,
@@ -2869,6 +2970,7 @@ impl<'a> WafEngine<'a> {
                     category,
                     raw_path,
                     canon_path,
+                    path_canon_truncated,
                     mb_bit,
                     host,
                     entry_id,
@@ -2898,6 +3000,7 @@ impl<'a> WafEngine<'a> {
             && self.requires_body_internal(
                 views.path_raw.bytes,
                 views.path_canon.bytes,
+                views.path_canon_truncated,
                 views.method,
                 views.host,
                 views.entry_id,
@@ -3079,6 +3182,7 @@ fn exclusion_matches(
     category: Category,
     _raw_path: &[u8],
     canon_path: &[u8],
+    path_canon_truncated: bool,
     method_bit_val: u16,
     host: &[u8],
     entry_id: &[u8],
@@ -3102,6 +3206,9 @@ fn exclusion_matches(
         return false;
     }
     if !excl.path.is_empty() {
+        if path_canon_truncated {
+            return false;
+        }
         let p = pool.get(excl.path);
         let exact = (excl.flags & EXCL_FLAG_EXACT_PATH) != 0;
         let path_ok = if exact {
@@ -3130,6 +3237,7 @@ fn overlay_exclusion_matches(
     category: Category,
     _raw_path: &[u8],
     canon_path: &[u8],
+    path_canon_truncated: bool,
     method_bit_val: u16,
     host: &[u8],
     entry_id: &[u8],
@@ -3153,6 +3261,9 @@ fn overlay_exclusion_matches(
         return false;
     }
     if !excl.path.is_empty() {
+        if path_canon_truncated {
+            return false;
+        }
         let p = pool.get(excl.path);
         let exact = (excl.flags & EXCL_FLAG_EXACT_PATH) != 0;
         let path_ok = if exact {
@@ -3359,6 +3470,31 @@ fn sanitize_sample(
                 }
             }
             scan_start -= 1;
+        }
+        // If we stopped mid-token (e.g. inside a >160B JWT or long secret), skip forward
+        // past the truncated leading fragment to the next delimiter before `match_start`
+        // so oversized secret tails never leak into `matched_sample`.
+        if scan_start > 0
+            && !haystack
+                .get(scan_start - 1)
+                .copied()
+                .is_some_and(is_window_delimiter)
+        {
+            let mut fwd = scan_start;
+            while fwd < match_start {
+                if let Some(&b) = haystack.get(fwd) {
+                    if is_window_delimiter(b) {
+                        scan_start = fwd + 1;
+                        break;
+                    }
+                }
+                fwd += 1;
+            }
+            if fwd >= match_start {
+                // Entire span before `match_start` was an un-delimited oversized token:
+                // start cleanly at `match_start`.
+                scan_start = match_start;
+            }
         }
         // Expand forward up to 384 bytes (or 96 bytes past match_end), aligned to a delimiter.
         let base_end = core::cmp::min(
@@ -3720,6 +3856,32 @@ fn match_secret_key_prefix(rem: &[u8]) -> Option<usize> {
 }
 
 fn is_secret_key_name(key: &[u8]) -> bool {
+    let mut lower = [0_u8; 48];
+    let lower_len = core::cmp::min(key.len(), lower.len());
+    for (dst, &src) in lower.iter_mut().take(lower_len).zip(key.iter()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    let lower_slice = lower.get(..lower_len).unwrap_or(&[]);
+    const SUBSTRING_SECRETS: &[&[u8]] = &[
+        b"password",
+        b"passwd",
+        b"passphrase",
+        b"secret",
+        b"token",
+        b"apikey",
+        b"privatekey",
+        b"sessionid",
+        b"sessid",
+        b"authorization",
+        b"cookie",
+        b"credential",
+    ];
+    for &kw in SUBSTRING_SECRETS {
+        if find_bytes(lower_slice, kw).is_some() {
+            return true;
+        }
+    }
+
     let mut saw_key_word = false;
     let mut saw_key_qualifier = false;
     let mut start = 0_usize;
@@ -3730,22 +3892,11 @@ fn is_secret_key_name(key: &[u8]) -> bool {
         }
         let seg = key.get(start..end).unwrap_or(&[]);
         if !seg.is_empty() {
-            if seg.eq_ignore_ascii_case(b"password")
-                || seg.eq_ignore_ascii_case(b"passwd")
-                || seg.eq_ignore_ascii_case(b"pwd")
-                || seg.eq_ignore_ascii_case(b"passphrase")
-                || seg.eq_ignore_ascii_case(b"secret")
-                || seg.eq_ignore_ascii_case(b"token")
-                || seg.eq_ignore_ascii_case(b"apikey")
-                || seg.eq_ignore_ascii_case(b"authorization")
-                || seg.eq_ignore_ascii_case(b"cookie")
+            if seg.eq_ignore_ascii_case(b"pwd")
                 || seg.eq_ignore_ascii_case(b"sid")
                 || seg.eq_ignore_ascii_case(b"session")
-                || seg.eq_ignore_ascii_case(b"sessionid")
                 || seg.eq_ignore_ascii_case(b"jwt")
                 || seg.eq_ignore_ascii_case(b"bearer")
-                || seg.eq_ignore_ascii_case(b"credential")
-                || seg.eq_ignore_ascii_case(b"credentials")
                 || seg.eq_ignore_ascii_case(b"csrf")
                 || seg.eq_ignore_ascii_case(b"xsrf")
             {

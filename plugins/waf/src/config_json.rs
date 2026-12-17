@@ -30,13 +30,27 @@ pub enum ConfigDecodeError {
 }
 
 pub fn decode_config(input: &[u8]) -> Result<PreparedConfig, ConfigDecodeError> {
-    let mut out = PreparedConfig::managed_only(WafMode::Observe);
-    decode_config_into(input, &mut out)?;
-    Ok(out)
+    let mut staging = PreparedConfig::managed_only(WafMode::Observe);
+    decode_config_into_staging(input, &mut staging)?;
+    staging.commit_arena_slot();
+    Ok(staging)
 }
 
-/// Decode JSON WAF configuration directly into `out` without extra stack copies.
+/// Decode JSON WAF configuration atomically into `out` without large stack copies.
+/// On error, `out` (and its backing `.bss` arena slot on `wasm32`) remains untouched.
+#[allow(dead_code)]
 pub fn decode_config_into(input: &[u8], out: &mut PreparedConfig) -> Result<(), ConfigDecodeError> {
+    let mut staging = PreparedConfig::managed_only(WafMode::Observe);
+    decode_config_into_staging(input, &mut staging)?;
+    staging.commit_arena_slot();
+    *out = staging;
+    Ok(())
+}
+
+fn decode_config_into_staging(
+    input: &[u8],
+    out: &mut PreparedConfig,
+) -> Result<(), ConfigDecodeError> {
     out.reset();
     let trimmed = trim_ascii(input);
     if trimmed.is_empty() {

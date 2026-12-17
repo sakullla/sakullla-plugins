@@ -67,6 +67,20 @@ impl NormalizeOptions {
         resolve_parent_segments: false,
     };
 
+    /// Single header value normalization: 2-pass URL decode, HTML entities, collapse all
+    /// whitespace (including decoded `\r`/`\n`) to spaces so encoded newlines cannot split values.
+    pub const HEADER_VALUE: Self = Self {
+        max_url_passes: 2,
+        plus_to_space: false,
+        decode_html_entities: true,
+        strip_sql_comments: false,
+        normalize_backslashes: false,
+        collapse_whitespace: true,
+        preserve_newlines: false,
+        collapse_path_dots: false,
+        resolve_parent_segments: false,
+    };
+
     /// Decoded path normalization: preserves `..` segments for traversal rules while normalizing
     /// percent encoding, backslashes, `//`, and `/./`.
     pub const PATH_DECODED: Self = Self {
