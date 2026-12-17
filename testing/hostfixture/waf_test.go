@@ -190,11 +190,16 @@ func TestWAFArtifactHostCallsAreDemandDriven(t *testing.T) {
 
 type wafArtifactOptions struct {
 	config              []byte
+	method              string
 	path                string
 	query               string
 	headers             []byte
 	body                []byte
 	complete            bool
+	bodyUnavailable     bool
+	source              string
+	unauthenticated     bool
+	requestID           string
 	overlay             []byte
 	grants              []string
 	generation          string
@@ -206,23 +211,56 @@ type wafArtifactOptions struct {
 	extensionPoint      string
 	monotonicNow        func() uint64
 	atomicState         map[string][]byte
+	atomicStateTTL      map[string]uint64
+	atomicStateMaxKeys  int
+}
+
+type wafEventPayload struct {
+	Site          string `json:"site"`
+	RuleID        string `json:"rule_id"`
+	RuleIDs       string `json:"rule_ids"`
+	Digest        string `json:"digest"`
+	Disposition   string `json:"disposition"`
+	Reason        string `json:"reason"`
+	Method        string `json:"method"`
+	Target        string `json:"target"`
+	Category      string `json:"category"`
+	Score         int    `json:"score"`
+	MatchedSample string `json:"matched_sample"`
+	RequestID     string `json:"request_id"`
+	StatusCode    int    `json:"status_code"`
+	RetryAfter    int    `json:"retry_after"`
+	BlockMessage  string `json:"block_message"`
 }
 
 type policyArtifactSession struct {
-	t              *testing.T
-	ctx            context.Context
-	runtime        wazero.Runtime
-	guest          api.Module
-	evaluateCount  int
-	eventCount     int
-	statePutCount  int
-	hostCalls      map[string]int
-	fieldCalls     map[string]int
-	lastPayload    []byte
-	securityEvents []pluginsdk.PolicySecurityEvent
-	normalizedHTTP []byte
-	overlay        []byte
-	extensionPoint string
+	t               *testing.T
+	ctx             context.Context
+	runtime         wazero.Runtime
+	guest           api.Module
+	evaluateCount   int
+	eventCount      int
+	statePutCount   int
+	hostCalls       map[string]int
+	fieldCalls      map[string]int
+	lastPayload     []byte
+	securityEvents  []pluginsdk.PolicySecurityEvent
+	normalizedHTTP  []byte
+	overlay         []byte
+	extensionPoint  string
+	method          string
+	path            string
+	query           string
+	headers         []byte
+	body            []byte
+	complete        bool
+	bodyUnavailable bool
+	source          []byte
+	authenticated   bool
+	requestID       string
+	trustedSource   *pluginsdk.PolicyTrustedSource
+	atomicState     map[string][]byte
+	atomicStateTTL  map[string]uint64
 }
 
 func runWAFArtifact(t *testing.T, artifact, config []byte, path string, body []byte, complete bool) (pluginsdk.PolicyStatus, pluginsdk.PolicyAction) {
@@ -249,30 +287,36 @@ func startWAFArtifact(t *testing.T, artifact []byte, options wafArtifactOptions)
 	t.Helper()
 	ctx := context.Background()
 	runtime := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithCoreFeatures(api.CoreFeaturesV2))
-	session := &policyArtifactSession{t: t, ctx: ctx, runtime: runtime, hostCalls: make(map[string]int), fieldCalls: make(map[string]int), overlay: options.overlay, extensionPoint: options.extensionPoint}
-	headers := options.headers
-	if headers == nil {
-		headers = []byte("content-type: application/octet-stream")
-	}
-	path, body, complete := options.path, options.body, options.complete
-	fields := map[string][]byte{
-		"site":                         []byte("site-a"),
-		"method":                       []byte("POST"),
-		"path":                         []byte(path),
-		"query":                        []byte(options.query),
-		"headers":                      headers,
-		"trusted_source":               []byte("192.0.2.10"),
-		"trusted_source_authenticated": []byte("true"),
-		"body_window_complete":         []byte(map[bool]string{true: "true", false: "false"}[complete]),
-	}
 	atomicState := options.atomicState
 	if atomicState == nil {
 		atomicState = make(map[string][]byte)
 	}
+	atomicStateTTL := options.atomicStateTTL
+	session := &policyArtifactSession{
+		t:              t,
+		ctx:            ctx,
+		runtime:        runtime,
+		hostCalls:      make(map[string]int),
+		fieldCalls:     make(map[string]int),
+		overlay:        options.overlay,
+		extensionPoint: options.extensionPoint,
+		atomicState:    atomicState,
+		atomicStateTTL: atomicStateTTL,
+	}
+	session.applyRequestOptions(options)
 	var defaultNow uint64 = 1_000_000_000
 	monotonicNow := options.monotonicNow
 	if monotonicNow == nil {
 		monotonicNow = func() uint64 { return defaultNow }
+	}
+	expireStateKey := func(key string) {
+		if session.atomicStateTTL == nil {
+			return
+		}
+		if exp, hasTTL := session.atomicStateTTL[key]; hasTTL && exp > 0 && monotonicNow() >= exp {
+			delete(session.atomicState, key)
+			delete(session.atomicStateTTL, key)
+		}
 	}
 	host := runtime.NewHostModuleBuilder(pluginsdk.PolicyHostModule)
 	for name, signature := range pluginsdk.PolicyV1HostFunctions() {
@@ -293,21 +337,35 @@ func startWAFArtifact(t *testing.T, artifact []byte, options wafArtifactOptions)
 				message := decodeWAFPolicyMessage(t, "ReadFieldRequest", request)
 				field := wafMessageString(t, message, "name")
 				session.fieldCalls[field]++
-				value, found := fields[field]
+				value, found := session.readField(field)
 				response, err = marshalWAFBytesResponse(value, found)
 			case pluginsdk.PolicyHostReadNormalizedHTTP:
-				response, err = marshalWAFNormalizedHTTPResponse(path, options.query, fields["headers"], fields["trusted_source"], len(body), complete)
+				response, err = marshalWAFNormalizedHTTPResponse(
+					session.method, session.path, session.query, session.headers, session.source, session.authenticated, len(session.body), session.complete,
+				)
 			case pluginsdk.PolicyHostReadBodyWindow:
 				message := decodeWAFPolicyMessage(t, "ReadBodyWindowRequest", request)
-				limit := int(wafMessageUint(t, message, "length"))
-				if limit > len(body) {
-					limit = len(body)
+				if session.bodyUnavailable {
+					response, err = marshalWAFBytesResponse(nil, false)
+					break
 				}
-				response, err = marshalWAFBytesResponse(body[:limit], true)
+				offset := int(wafMessageUint(t, message, "offset"))
+				length := int(wafMessageUint(t, message, "length"))
+				body := session.body
+				if offset >= len(body) {
+					response, err = marshalWAFBytesResponse(nil, true)
+				} else {
+					end := offset + length
+					if end > len(body) {
+						end = len(body)
+					}
+					response, err = marshalWAFBytesResponse(body[offset:end], true)
+				}
 			case pluginsdk.PolicyHostStateGet:
 				message := decodeWAFPolicyMessage(t, "StateGetRequest", request)
 				key := wafMessageString(t, message, "key")
-				value, found := atomicState[key]
+				expireStateKey(key)
+				value, found := session.atomicState[key]
 				response, err = marshalWAFBytesResponse(value, found)
 			case pluginsdk.PolicyHostStatePut:
 				session.statePutCount++
@@ -317,14 +375,27 @@ func startWAFArtifact(t *testing.T, artifact []byte, options wafArtifactOptions)
 			case pluginsdk.PolicyHostStateCAS:
 				message := decodeWAFPolicyMessage(t, "StateCompareAndSwapRequest", request)
 				key := wafMessageString(t, message, "key")
+				expireStateKey(key)
 				expectedPresent := message.ProtoReflect().Get(wafField(t, message, "expected_present")).Bool()
 				expectedValue := message.ProtoReflect().Get(wafField(t, message, "expected_value")).Bytes()
 				newValue := message.ProtoReflect().Get(wafField(t, message, "new_value")).Bytes()
-				current, exists := atomicState[key]
+				ttlMs := wafMessageUint(t, message, "ttl_ms")
+				current, exists := session.atomicState[key]
 				swapped := false
 				if expectedPresent == exists && (!expectedPresent || bytes.Equal(current, expectedValue)) {
-					atomicState[key] = append([]byte(nil), newValue...)
-					current = atomicState[key]
+					if !exists && options.atomicStateMaxKeys > 0 && len(session.atomicState) >= options.atomicStateMaxKeys {
+						stack[0] = pluginsdk.PackPolicyHostResult(pluginsdk.PolicyStatusResourceExhausted, 0)
+						return
+					}
+					session.atomicState[key] = append([]byte(nil), newValue...)
+					if session.atomicStateTTL != nil {
+						if ttlMs > 0 {
+							session.atomicStateTTL[key] = monotonicNow() + ttlMs*1_000_000
+						} else {
+							delete(session.atomicStateTTL, key)
+						}
+					}
+					current = session.atomicState[key]
 					exists = true
 					swapped = true
 				}
@@ -345,11 +416,11 @@ func startWAFArtifact(t *testing.T, artifact []byte, options wafArtifactOptions)
 					stack[0] = pluginsdk.PackPolicyHostResult(options.trustedSourceStatus, 0)
 					return
 				}
-				if options.trustedSource == nil {
+				if session.trustedSource == nil {
 					stack[0] = pluginsdk.PackPolicyHostResult(pluginsdk.PolicyStatusUnavailable, 0)
 					return
 				}
-				response, err = pluginsdk.MarshalPolicyTrustedSourceResponse(pluginsdk.PolicyTrustedSourceResponse{Source: options.trustedSource}, int(pluginsdk.PolicyV1MaxOutputFrameBytes))
+				response, err = pluginsdk.MarshalPolicyTrustedSourceResponse(pluginsdk.PolicyTrustedSourceResponse{Source: session.trustedSource}, int(pluginsdk.PolicyV1MaxOutputFrameBytes))
 			case pluginsdk.PolicyHostDatasetResolve:
 				resolve, decodeErr := pluginsdk.UnmarshalPolicyDatasetResolveRequest(request, int(pluginsdk.PolicyV1MaxInputFrameBytes))
 				if decodeErr != nil {
@@ -411,13 +482,10 @@ func startWAFArtifact(t *testing.T, artifact []byte, options wafArtifactOptions)
 		t.Fatal(err)
 	}
 	session.guest = guest
-	session.normalizedHTTP, err = marshalWAFNormalizedHTTPResponse(
-		path, options.query, fields["headers"], fields["trusted_source"], len(body), complete,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
 	initWire := marshalPolicyInit(t, options.config, options.grants, options.generation)
+	if len(initWire) > int(pluginsdk.PolicyV1MaxInitFrameBytes) {
+		t.Fatalf("init wire %d exceeds PolicyV1MaxInitFrameBytes (%d)", len(initWire), pluginsdk.PolicyV1MaxInitFrameBytes)
+	}
 	initPointer := wafAllocateAndWrite(t, ctx, guest, initWire)
 	result, err := guest.ExportedFunction(pluginsdk.PolicyExportInit).Call(ctx, uint64(initPointer), uint64(len(initWire)))
 	if err != nil || len(result) != 1 {
@@ -426,6 +494,90 @@ func startWAFArtifact(t *testing.T, artifact []byte, options wafArtifactOptions)
 	wafFree(t, ctx, guest, initPointer, uint32(len(initWire)))
 	status := pluginsdk.PolicyStatus(uint32(result[0]))
 	return session, status
+}
+
+func (session *policyArtifactSession) applyRequestOptions(options wafArtifactOptions) {
+	session.t.Helper()
+	headers := options.headers
+	if headers == nil {
+		headers = []byte("content-type: application/octet-stream")
+	}
+	source := []byte(options.source)
+	if len(source) == 0 {
+		source = []byte("192.0.2.10")
+	}
+	reqID := options.requestID
+	if reqID == "" {
+		reqID = "waf-request-1"
+	}
+	session.method = options.method
+	session.path = options.path
+	session.query = options.query
+	session.headers = headers
+	session.body = options.body
+	session.complete = options.complete
+	session.bodyUnavailable = options.bodyUnavailable
+	session.source = source
+	session.authenticated = !options.unauthenticated
+	session.requestID = reqID
+	session.overlay = options.overlay
+	session.trustedSource = options.trustedSource
+	if options.extensionPoint != "" {
+		session.extensionPoint = options.extensionPoint
+	}
+	var err error
+	session.normalizedHTTP, err = marshalWAFNormalizedHTTPResponse(
+		session.method, session.path, session.query, session.headers, session.source, session.authenticated, len(session.body), session.complete,
+	)
+	if err != nil {
+		session.t.Fatal(err)
+	}
+}
+
+func (session *policyArtifactSession) SetRequest(options wafArtifactOptions) {
+	session.applyRequestOptions(options)
+}
+
+func (session *policyArtifactSession) ResetHostCalls() {
+	for k := range session.hostCalls {
+		delete(session.hostCalls, k)
+	}
+	for k := range session.fieldCalls {
+		delete(session.fieldCalls, k)
+	}
+}
+
+func (session *policyArtifactSession) readField(name string) ([]byte, bool) {
+	methodVal := session.method
+	if methodVal == "" {
+		methodVal = "POST"
+	}
+	switch name {
+	case "site":
+		return []byte("site-a"), true
+	case "method":
+		return []byte(methodVal), true
+	case "path":
+		return []byte(session.path), true
+	case "query":
+		return []byte(session.query), true
+	case "headers":
+		return session.headers, true
+	case "trusted_source":
+		return session.source, true
+	case "trusted_source_authenticated":
+		if session.authenticated {
+			return []byte("true"), true
+		}
+		return []byte("false"), true
+	case "body_window_complete":
+		if session.complete {
+			return []byte("true"), true
+		}
+		return []byte("false"), true
+	default:
+		return nil, false
+	}
 }
 
 func (session *policyArtifactSession) Close() {
@@ -472,7 +624,7 @@ func (session *policyArtifactSession) evaluate(normalizedHTTP []byte) pluginsdk.
 func (session *policyArtifactSession) evaluateResponse(normalizedHTTP []byte) *dynamicpb.Message {
 	session.t.Helper()
 	session.evaluateCount++
-	evaluateWire := marshalPolicyEvaluate(session.t, normalizedHTTP, session.overlay, session.extensionPoint)
+	evaluateWire := marshalPolicyEvaluateWithRequestID(session.t, normalizedHTTP, session.overlay, session.extensionPoint, session.requestID)
 	evaluatePointer := wafAllocateAndWrite(session.t, session.ctx, session.guest, evaluateWire)
 	result, err := session.guest.ExportedFunction(pluginsdk.PolicyExportEvaluate).Call(session.ctx, uint64(evaluatePointer), uint64(len(evaluateWire)))
 	if err != nil || len(result) != 1 {
@@ -546,12 +698,19 @@ func marshalWAFEvaluate(t *testing.T, normalizedHTTP, overlay []byte) []byte {
 }
 
 func marshalPolicyEvaluate(t *testing.T, normalizedHTTP, overlay []byte, extensionPoint string) []byte {
+	return marshalPolicyEvaluateWithRequestID(t, normalizedHTTP, overlay, extensionPoint, "waf-request-1")
+}
+
+func marshalPolicyEvaluateWithRequestID(t *testing.T, normalizedHTTP, overlay []byte, extensionPoint, requestID string) []byte {
 	message := newWAFPolicyMessage(t, "EvaluateRequest")
 	if extensionPoint == "" {
 		extensionPoint = "http.request"
 	}
+	if requestID == "" {
+		requestID = "waf-request-1"
+	}
 	message.ProtoReflect().Set(wafField(t, message, "extension_point"), protoreflect.ValueOfString(extensionPoint))
-	message.ProtoReflect().Set(wafField(t, message, "request_id"), protoreflect.ValueOfString("waf-request-1"))
+	message.ProtoReflect().Set(wafField(t, message, "request_id"), protoreflect.ValueOfString(requestID))
 	if len(normalizedHTTP) != 0 {
 		message.ProtoReflect().Set(
 			wafField(t, message, "normalized_http"),
@@ -597,19 +756,22 @@ func marshalStateCASResponse(swapped, currentPresent bool, currentValue []byte) 
 	return (proto.MarshalOptions{Deterministic: true}).Marshal(message)
 }
 
-func marshalWAFNormalizedHTTPResponse(path, query string, headers, source []byte, bodyLength int, complete bool) ([]byte, error) {
+func marshalWAFNormalizedHTTPResponse(method, path, query string, headers, source []byte, authenticated bool, bodyLength int, complete bool) ([]byte, error) {
 	descriptor, err := protoschema.Message("nre.plugin.policy.v1.NormalizedHTTPResponse")
 	if err != nil {
 		return nil, err
 	}
 	message := dynamicpb.NewMessage(descriptor)
+	if method != "" {
+		message.Set(descriptor.Fields().ByName("method"), protoreflect.ValueOfBytes([]byte(method)))
+	}
 	message.Set(descriptor.Fields().ByName("path"), protoreflect.ValueOfBytes([]byte(path)))
 	if query != "" {
 		message.Set(descriptor.Fields().ByName("query"), protoreflect.ValueOfBytes([]byte(query)))
 	}
 	message.Set(descriptor.Fields().ByName("headers"), protoreflect.ValueOfBytes(headers))
 	message.Set(descriptor.Fields().ByName("trusted_source"), protoreflect.ValueOfBytes(source))
-	message.Set(descriptor.Fields().ByName("trusted_source_authenticated"), protoreflect.ValueOfBool(true))
+	message.Set(descriptor.Fields().ByName("trusted_source_authenticated"), protoreflect.ValueOfBool(authenticated))
 	message.Set(descriptor.Fields().ByName("body_window_complete"), protoreflect.ValueOfBool(complete))
 	message.Set(descriptor.Fields().ByName("body_window_length"), protoreflect.ValueOfUint32(uint32(bodyLength)))
 	return (proto.MarshalOptions{Deterministic: true}).Marshal(message)

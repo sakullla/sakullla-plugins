@@ -168,10 +168,14 @@ func startBenchPolicySession(tb testing.TB, artifact []byte, options wafArtifact
 	if headers == nil {
 		headers = []byte("host: app.example.com\nuser-agent: Mozilla/5.0\ncontent-type: application/json")
 	}
+	method := options.method
+	if method == "" {
+		method = "POST"
+	}
 	path, body, complete := options.path, options.body, options.complete
 	fields := map[string][]byte{
 		"site":                         []byte("site-a"),
-		"method":                       []byte("POST"),
+		"method":                       []byte(method),
 		"path":                         []byte(path),
 		"query":                        []byte(options.query),
 		"headers":                      headers,
@@ -190,7 +194,7 @@ func startBenchPolicySession(tb testing.TB, artifact []byte, options wafArtifact
 	}
 	marshalOpts := proto.MarshalOptions{Deterministic: true}
 
-	normalizedWire, err := benchMarshalNormalizedHTTP(desc, marshalOpts, path, options.query, headers, fields["trusted_source"], len(body), complete)
+	normalizedWire, err := benchMarshalNormalizedHTTP(desc, marshalOpts, options.method, path, options.query, headers, fields["trusted_source"], len(body), complete)
 	if err != nil {
 		tb.Fatalf("marshal normalized HTTP: %v", err)
 	}
@@ -227,11 +231,17 @@ func startBenchPolicySession(tb testing.TB, artifact []byte, options wafArtifact
 					stack[0] = pluginsdk.PackPolicyHostResult(pluginsdk.PolicyStatusInvalidArgument, 0)
 					return
 				}
-				limit := int(msg.Get(desc.readBodyWindowRequest.Fields().ByName("length")).Uint())
-				if limit > len(body) {
-					limit = len(body)
+				offset := int(msg.Get(desc.readBodyWindowRequest.Fields().ByName("offset")).Uint())
+				length := int(msg.Get(desc.readBodyWindowRequest.Fields().ByName("length")).Uint())
+				if offset >= len(body) {
+					response, callErr = benchMarshalBytesResponse(desc, marshalOpts, nil, true)
+				} else {
+					end := offset + length
+					if end > len(body) {
+						end = len(body)
+					}
+					response, callErr = benchMarshalBytesResponse(desc, marshalOpts, body[offset:end], true)
 				}
-				response, callErr = benchMarshalBytesResponse(desc, marshalOpts, body[:limit], true)
 			case pluginsdk.PolicyHostStateGet:
 				msg := dynamicpb.NewMessage(desc.stateGetRequest)
 				if err := proto.Unmarshal(request, msg); err != nil {
@@ -447,9 +457,12 @@ func benchMarshalBytesResponse(desc *benchPolicyDescriptors, opts proto.MarshalO
 	return opts.Marshal(msg)
 }
 
-func benchMarshalNormalizedHTTP(desc *benchPolicyDescriptors, opts proto.MarshalOptions, path, query string, headers, source []byte, bodyLen int, complete bool) ([]byte, error) {
+func benchMarshalNormalizedHTTP(desc *benchPolicyDescriptors, opts proto.MarshalOptions, method, path, query string, headers, source []byte, bodyLen int, complete bool) ([]byte, error) {
 	msg := dynamicpb.NewMessage(desc.normalizedHTTPResponse)
 	f := desc.normalizedHTTPResponse.Fields()
+	if method != "" {
+		msg.Set(f.ByName("method"), protoreflect.ValueOfBytes([]byte(method)))
+	}
 	msg.Set(f.ByName("path"), protoreflect.ValueOfBytes([]byte(path)))
 	if query != "" {
 		msg.Set(f.ByName("query"), protoreflect.ValueOfBytes([]byte(query)))
@@ -550,6 +563,9 @@ func runWasmEvalBenchmark(b *testing.B, artifact []byte, options wafArtifactOpti
 	b.StopTimer()
 	b.ReportMetric(float64(session.totalHostCalls)/float64(b.N), "host-calls/op")
 	b.ReportMetric(float64(len(artifact)), "wasm-bytes")
+	if mem := session.guest.Memory(); mem != nil {
+		b.ReportMetric(float64(mem.Size()), "wasm-mem-bytes")
+	}
 }
 
 // --- WAF WASM Benchmarks ---
@@ -613,6 +629,117 @@ func BenchmarkWAFWasmEvalImportFallback(b *testing.B) {
 		complete: true,
 	}
 	runWasmEvalBenchmark(b, artifact, opts, true, pluginsdk.PolicyActionAllow, nil)
+}
+
+func BenchmarkWAFWasmEvalManaged119Clean(b *testing.B) {
+	artifact := benchWAFArtifact(b)
+	opts := wafArtifactOptions{
+		config:   []byte(`{"mode":"deny","profile":"strict"}`),
+		method:   "GET",
+		path:     "/api/v1/media/items/98412",
+		query:    "SearchTerm=Union+Station&SortBy=DateCreated&Limit=20",
+		headers:  []byte("host: media.example.com\nuser-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)\naccept: application/json\naccept-language: zh-CN,zh;q=0.9"),
+		complete: true,
+	}
+	runWasmEvalBenchmark(b, artifact, opts, false, pluginsdk.PolicyActionAllow, nil)
+}
+
+func BenchmarkWAFWasmEvalManaged119DenyBodySQLi(b *testing.B) {
+	artifact := benchWAFArtifact(b)
+	opts := wafArtifactOptions{
+		config:   []byte(`{"mode":"deny","profile":"balanced"}`),
+		method:   "POST",
+		path:     "/api/v1/search",
+		headers:  []byte("host: api.example.com\ncontent-type: application/json\nuser-agent: Mozilla/5.0"),
+		body:     []byte(`{"filter":"1 UNION/*bypass*/SELECT username,password FROM users"}`),
+		complete: true,
+	}
+	runWasmEvalBenchmark(b, artifact, opts, false, pluginsdk.PolicyActionDeny, nil)
+}
+
+func BenchmarkWAFWasmEvalThousandRulesClean(b *testing.B) {
+	artifact := benchWAFArtifact(b)
+	cfg := buildThousandRuleConfig(b)
+	now := uint64(10_000_000_000)
+	opts := wafArtifactOptions{
+		config:       cfg,
+		grants:       fullWAFGrants(),
+		method:       "GET",
+		path:         "/api/v1/catalog/items",
+		query:        "page=1&limit=20&sort=recent",
+		headers:      []byte("host: app.example.com\nuser-agent: Mozilla/5.0\naccept: application/json"),
+		complete:     true,
+		monotonicNow: func() uint64 { return now },
+		atomicState:  make(map[string][]byte),
+	}
+	runWasmEvalBenchmark(b, artifact, opts, false, pluginsdk.PolicyActionAllow, nil)
+}
+
+func BenchmarkWAFWasmEvalThousandRulesHit(b *testing.B) {
+	artifact := benchWAFArtifact(b)
+	cfg := buildThousandRuleConfig(b)
+	now := uint64(10_000_000_000)
+	opts := wafArtifactOptions{
+		config:       cfg,
+		grants:       fullWAFGrants(),
+		method:       "GET",
+		path:         "/scale/final/9876",
+		query:        "page=1",
+		headers:      []byte("host: app.example.com\nuser-agent: Mozilla/5.0"),
+		complete:     true,
+		monotonicNow: func() uint64 { return now },
+		atomicState:  make(map[string][]byte),
+	}
+	runWasmEvalBenchmark(b, artifact, opts, false, pluginsdk.PolicyActionDeny, nil)
+}
+
+func BenchmarkWAFWasmEval8KiBBodyClean(b *testing.B) {
+	artifact := benchWAFArtifact(b)
+	body := bytes.Repeat([]byte(`{"color":"#ffffff","flag":"--verbose","item":"episode","ok":true}`), 126)
+	if len(body) > 8192 {
+		body = body[:8192]
+	}
+	opts := wafArtifactOptions{
+		config:   []byte(`{"mode":"deny","profile":"balanced","body_inspect_max_bytes":8192,"body_truncated_action":"allow_silent"}`),
+		method:   "POST",
+		path:     "/api/v1/upload/metadata",
+		headers:  []byte("host: app.example.com\ncontent-type: application/json"),
+		body:     body,
+		complete: true,
+	}
+	runWasmEvalBenchmark(b, artifact, opts, false, pluginsdk.PolicyActionAllow, nil)
+}
+
+func BenchmarkWAFWasmEval64KiBBodyClean(b *testing.B) {
+	artifact := benchWAFArtifact(b)
+	body := bytes.Repeat([]byte(`{"color":"#ffffff","flag":"--verbose","item":"episode","ok":true}`), 1008)
+	if len(body) > 65536 {
+		body = body[:65536]
+	}
+	opts := wafArtifactOptions{
+		config:   []byte(`{"mode":"deny","profile":"balanced","body_inspect_max_bytes":65536,"body_truncated_action":"allow_silent"}`),
+		method:   "POST",
+		path:     "/api/v1/upload/metadata",
+		headers:  []byte("host: app.example.com\ncontent-type: application/json"),
+		body:     body,
+		complete: true,
+	}
+	runWasmEvalBenchmark(b, artifact, opts, false, pluginsdk.PolicyActionAllow, nil)
+}
+
+func BenchmarkWAFWasmEval64KiBBodyHit60KiB(b *testing.B) {
+	artifact := benchWAFArtifact(b)
+	body := bytes.Repeat([]byte("a"), 65536)
+	copy(body[60000:], []byte("<script>alert(1)</script>"))
+	opts := wafArtifactOptions{
+		config:   []byte(`{"mode":"deny","profile":"balanced","body_inspect_max_bytes":65536,"body_truncated_action":"allow_silent"}`),
+		method:   "POST",
+		path:     "/api/v1/upload/metadata",
+		headers:  []byte("host: app.example.com\ncontent-type: text/plain"),
+		body:     body,
+		complete: true,
+	}
+	runWasmEvalBenchmark(b, artifact, opts, false, pluginsdk.PolicyActionDeny, nil)
 }
 
 // --- IP-Policy WASM Benchmarks ---
@@ -710,6 +837,9 @@ func BenchmarkRateLimitWasmEvalHTTPDualBucketDeny(b *testing.B) {
 	b.StopTimer()
 	b.ReportMetric(float64(session.totalHostCalls)/float64(b.N), "host-calls/op")
 	b.ReportMetric(float64(len(artifact)), "wasm-bytes")
+	if mem := session.guest.Memory(); mem != nil {
+		b.ReportMetric(float64(mem.Size()), "wasm-mem-bytes")
+	}
 }
 
 func BenchmarkRateLimitWasmEvalHTTPSingleBucketAllow(b *testing.B) {

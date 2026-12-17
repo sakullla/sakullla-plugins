@@ -251,6 +251,8 @@ async function runCase(browser, plugin, spec) {
               : `页面无对话框；Esc 后输入值仍为 ${JSON.stringify(value)}`,
         };
       } else if (spec.escKind === "no-dialog") {
+        const focused = await tabTo(page.page, spec.escTarget);
+        if (!focused.found) throw new Error(`Tab ${focused.tabs} 次仍未到 Esc 目标 ${spec.escTarget}`);
         await pressKey(page.page, "Escape");
         const openDialog = await page.page.evaluate("Boolean(document.querySelector('dialog[open]'))");
         const active = await activeElement(page.page);

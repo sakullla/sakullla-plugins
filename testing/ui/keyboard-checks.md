@@ -47,7 +47,7 @@
 | accelerator-sources | usage | #convert-input | Tab | 通过：Tab ×5 → input#convert-input.ui-input（:focus-visible=真，box-shadow） |
 | accelerator-sources | usage | #convert-input | Enter | 通过：Enter 提交链接转换：结果区可见，复制提示「已复制」（data-state=copied） |
 | accelerator-sources | usage | #convert-input | Esc | 通过：页面无对话框；Esc 清空链接输入并隐藏转换结果，焦点仍在 input#convert-input.ui-input（:focus-visible=真，box-shadow） |
-| cloudflare-dns | mappings | #mapping-add | Tab | 通过：Tab ×2 → button#mapping-add.ui-btn（:focus-visible=真，outline 2px，box-shadow） |
+| cloudflare-dns | mappings | #mapping-add | Tab | 通过：Tab ×1 → button#mapping-add.ui-btn（:focus-visible=真，outline 2px，box-shadow） |
 | cloudflare-dns | mappings | #mapping-add | Enter | 通过：打开 #mapping-create，焦点进入对话框（input.ui-input（:focus-visible=真，box-shadow）） |
 | cloudflare-dns | mappings | #mapping-add | Esc | 通过：关闭 #mapping-create，焦点回到 button#mapping-add.ui-btn（:focus-visible=真，outline 2px，box-shadow） |
 | docker-app | apps | #deploy-toggle | Tab | 通过：Tab ×4 → button#deploy-toggle.ui-btn.topbar__deploy（:focus-visible=真，outline 2px，box-shadow） |
@@ -68,7 +68,7 @@
 | shadowsocks-server | listens | #create-toggle | Tab | 通过：Tab ×1 → button#create-toggle.ui-btn（:focus-visible=真，outline 2px，box-shadow） |
 | shadowsocks-server | listens | #create-toggle | Enter | 通过：打开 #create-dialog，焦点进入对话框（input.ui-input（:focus-visible=真，box-shadow）） |
 | shadowsocks-server | listens | #create-toggle | Esc | 通过：关闭 #create-dialog，焦点回到 button#create-toggle.ui-btn（:focus-visible=真，outline 2px，box-shadow） |
-| waf | events | #event-list tr button | Tab | 通过：Tab ×9 → button.ui-btn.ui-btn--ghost.ui-btn--sm（:focus-visible=真，outline 2px，box-shadow） |
+| waf | events | #event-list tr button | Tab | 通过：Tab ×13 → button.ui-btn.ui-btn--ghost.ui-btn--sm（:focus-visible=真，outline 2px，box-shadow） |
 | waf | events | #event-list tr button | Enter | 通过：打开 #event-dialog，焦点进入对话框（button.ui-btn.ui-btn--icon.ui-btn--ghost（:focus-visible=真，outline 2px，box-shadow）） |
 | waf | events | #event-list tr button | Esc | 通过：关闭 #event-dialog，焦点回到 button.ui-btn.ui-btn--ghost.ui-btn--sm（:focus-visible=真，outline 2px，box-shadow） |
 | webdav | files | #mkdir-button | Tab | 通过：Tab ×5 → button#mkdir-button.ui-btn.ui-btn--secondary（:focus-visible=真，outline 2px，box-shadow） |
