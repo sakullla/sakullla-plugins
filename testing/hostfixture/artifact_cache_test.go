@@ -8,7 +8,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -71,6 +73,27 @@ func cachedPolicyArtifact(t *testing.T, cache *policyArtifactCache, spec policyA
 	return bytes.Clone(cache.artifact)
 }
 
+func resolveCargoTargetDir(repositoryRoot string) string {
+	if configured := strings.TrimSpace(os.Getenv("CARGO_TARGET_DIR")); configured != "" {
+		if filepath.IsAbs(configured) {
+			return filepath.Clean(configured)
+		}
+		return filepath.Clean(filepath.Join(repositoryRoot, configured))
+	}
+	return filepath.Join(repositoryRoot, "target")
+}
+
+func withCargoTargetEnv(env []string, targetDir string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "CARGO_TARGET_DIR=") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, "CARGO_TARGET_DIR="+targetDir)
+}
+
 func buildPolicyArtifact(spec policyArtifactSpec) ([]byte, error) {
 	repositoryRoot, err := hostfixtureRepositoryRoot()
 	if err != nil {
@@ -80,14 +103,29 @@ func buildPolicyArtifact(spec policyArtifactSpec) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	targetDir := resolveCargoTargetDir(repositoryRoot)
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create cargo target dir: %w", err)
+	}
+	lockFile, err := os.OpenFile(filepath.Join(targetDir, ".nre-wasm-build.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open cargo build lock: %w", err)
+	}
+	defer lockFile.Close()
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, fmt.Errorf("acquire cargo build lock: %w", err)
+	}
+	defer syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	command := exec.CommandContext(ctx, cargo, "build", "-p", spec.packageName, "--target", spec.target, "--release", "--locked")
 	command.Dir = repositoryRoot
+	command.Env = withCargoTargetEnv(os.Environ(), targetDir)
 	if output, err := command.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("cargo build: %w\n%s", err, output)
 	}
-	artifactPath := filepath.Join(repositoryRoot, "target", spec.target, "release", spec.fileName)
+	artifactPath := filepath.Join(targetDir, spec.target, "release", spec.fileName)
 	artifact, err := os.ReadFile(artifactPath)
 	if err != nil {
 		return nil, err

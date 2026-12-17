@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -38,6 +39,27 @@ var (
 	chainWAFArtifact  chainWasmArtifact
 )
 
+func resolveChainCargoTargetDir(repoRoot string) string {
+	if configured := strings.TrimSpace(os.Getenv("CARGO_TARGET_DIR")); configured != "" {
+		if filepath.IsAbs(configured) {
+			return filepath.Clean(configured)
+		}
+		return filepath.Clean(filepath.Join(repoRoot, configured))
+	}
+	return filepath.Join(repoRoot, "target")
+}
+
+func withChainCargoTargetEnv(env []string, targetDir string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "CARGO_TARGET_DIR=") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, "CARGO_TARGET_DIR="+targetDir)
+}
+
 func loadChainArtifact(t *testing.T, cache *chainWasmArtifact, pkg, file string) []byte {
 	t.Helper()
 	cache.once.Do(func() {
@@ -56,15 +78,33 @@ func loadChainArtifact(t *testing.T, cache *chainWasmArtifact, pkg, file string)
 			}
 			cargo = filepath.Join(home, ".cargo", "bin", "cargo")
 		}
+		targetDir := resolveChainCargoTargetDir(repoRoot)
+		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+			cache.err = fmt.Errorf("create cargo target dir: %w", err)
+			return
+		}
+		lockFile, err := os.OpenFile(filepath.Join(targetDir, ".nre-wasm-build.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			cache.err = fmt.Errorf("open cargo build lock: %w", err)
+			return
+		}
+		defer lockFile.Close()
+		if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+			cache.err = fmt.Errorf("acquire cargo build lock: %w", err)
+			return
+		}
+		defer syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, cargo, "build", "-p", pkg, "--target", "wasm32-unknown-unknown", "--release", "--locked")
 		cmd.Dir = repoRoot
+		cmd.Env = withChainCargoTargetEnv(os.Environ(), targetDir)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			cache.err = fmt.Errorf("cargo build %s: %w\n%s", pkg, err, out)
 			return
 		}
-		raw, err := os.ReadFile(filepath.Join(repoRoot, "target", "wasm32-unknown-unknown", "release", file))
+		raw, err := os.ReadFile(filepath.Join(targetDir, "wasm32-unknown-unknown", "release", file))
 		if err != nil {
 			cache.err = err
 			return
