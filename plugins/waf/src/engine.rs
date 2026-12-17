@@ -1,13 +1,211 @@
+#[path = "index.rs"]
+pub mod index;
+#[path = "normalize.rs"]
+pub mod normalize;
+#[path = "regex.rs"]
+pub mod regex;
+
 use nre_policy_guest::PolicyAction;
 
-pub const MAX_CUSTOM_RULES: usize = 16;
-pub const MAX_EXCLUSIONS: usize = 16;
+use self::index::{
+    CidrPool, CustomRuleIndex, ExclusionIndex, MAX_CONDITIONS, MAX_CUSTOM_RULES, MAX_EXCLUSIONS,
+    MAX_RATE_RULES, METHOD_MASK_ALL, RegexPool, Span, StringPool, glob_match, method_bit,
+    method_bucket,
+};
+use self::normalize::{NormalizeOptions, normalize_into};
+
+pub const MAX_CONDITIONS_PER_RULE: usize = 8;
+pub const MAX_OVERLAY_EXCLUSIONS: usize = 64;
+pub const MAX_OVERLAY_RATE_RULES: usize = 16;
+pub const MAX_MATCHED_RULE_IDS: usize = 16;
+pub const DEFAULT_BODY_INSPECT_MAX_BYTES: u32 = 8192;
+pub const MIN_BODY_INSPECT_MAX_BYTES: u32 = 4096;
+pub const MAX_BODY_INSPECT_MAX_BYTES: u32 = 65_536;
+pub const MANAGED_RULE_CAP: usize = 160;
+
+const TARGET_MASK_PATH: u8 = 1 << 0;
+const TARGET_MASK_QUERY: u8 = 1 << 1;
+const TARGET_MASK_HEADERS: u8 = 1 << 2;
+const TARGET_MASK_BODY: u8 = 1 << 3;
+const TARGET_MASK_METHOD: u8 = 1 << 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum WafMode {
     Observe = 0,
     Deny = 1,
+    Off = 2,
+}
+
+impl WafMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Observe => "observe",
+            Self::Deny => "deny",
+            Self::Off => "off",
+        }
+    }
+}
+
+/// Protection profile controlling active managed rules and default anomaly threshold.
+/// `Balanced = 0` so all-zero `.bss` defaults to `Balanced`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum WafProfile {
+    Balanced = 0,
+    Relaxed = 1,
+    Strict = 2,
+}
+
+impl WafProfile {
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::Relaxed => 0,
+            Self::Balanced => 1,
+            Self::Strict => 2,
+        }
+    }
+
+    pub const fn default_threshold(self) -> u16 {
+        match self {
+            Self::Relaxed => 8,
+            Self::Balanced => 5,
+            Self::Strict => 3,
+        }
+    }
+
+    pub const fn allows_rule(self, rule_min_profile: Self) -> bool {
+        rule_min_profile.rank() <= self.rank()
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Relaxed => "relaxed",
+            Self::Balanced => "balanced",
+            Self::Strict => "strict",
+        }
+    }
+}
+
+/// Disposition when the inspected request body window is truncated/incomplete and prefix was clean.
+/// `ObserveSkip = 0` preserves v0.2.4 default behavior in all-zero `.bss`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum TruncatedBodyAction {
+    ObserveSkip = 0,
+    AllowSilent = 1,
+    Deny = 2,
+}
+
+impl TruncatedBodyAction {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ObserveSkip => "observe_skip",
+            Self::AllowSilent => "allow_silent",
+            Self::Deny => "deny",
+        }
+    }
+}
+
+/// Canonical managed rule categories + None/Custom.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Category {
+    None = 0,
+    Sqli = 1,
+    Xss = 2,
+    Rce = 3,
+    Lfi = 4,
+    Ssrf = 5,
+    Xxe = 6,
+    Ssti = 7,
+    SensitiveFile = 8,
+    ScannerUa = 9,
+    ProtocolAnomaly = 10,
+    Custom = 11,
+}
+
+impl Category {
+    pub const fn bit(self) -> u16 {
+        match self {
+            Self::None => 0,
+            _ => 1_u16 << (self as u8),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Sqli => "sqli",
+            Self::Xss => "xss",
+            Self::Rce => "rce",
+            Self::Lfi => "lfi",
+            Self::Ssrf => "ssrf",
+            Self::Xxe => "xxe",
+            Self::Ssti => "ssti",
+            Self::SensitiveFile => "sensitive_file",
+            Self::ScannerUa => "scanner_ua",
+            Self::ProtocolAnomaly => "protocol_anomaly",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn parse(raw: &[u8]) -> Option<Self> {
+        if raw.eq_ignore_ascii_case(b"sqli") {
+            Some(Self::Sqli)
+        } else if raw.eq_ignore_ascii_case(b"xss") {
+            Some(Self::Xss)
+        } else if raw.eq_ignore_ascii_case(b"rce") {
+            Some(Self::Rce)
+        } else if raw.eq_ignore_ascii_case(b"lfi")
+            || raw.eq_ignore_ascii_case(b"path-traversal")
+            || raw.eq_ignore_ascii_case(b"path_traversal")
+        {
+            Some(Self::Lfi)
+        } else if raw.eq_ignore_ascii_case(b"ssrf") {
+            Some(Self::Ssrf)
+        } else if raw.eq_ignore_ascii_case(b"xxe") {
+            Some(Self::Xxe)
+        } else if raw.eq_ignore_ascii_case(b"ssti") {
+            Some(Self::Ssti)
+        } else if raw.eq_ignore_ascii_case(b"sensitive_file")
+            || raw.eq_ignore_ascii_case(b"sensitive-file")
+        {
+            Some(Self::SensitiveFile)
+        } else if raw.eq_ignore_ascii_case(b"scanner_ua") || raw.eq_ignore_ascii_case(b"scanner-ua")
+        {
+            Some(Self::ScannerUa)
+        } else if raw.eq_ignore_ascii_case(b"protocol_anomaly")
+            || raw.eq_ignore_ascii_case(b"protocol-anomaly")
+        {
+            Some(Self::ProtocolAnomaly)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum OverrideMode {
+    Inherit = 0,
+    Deny = 1,
+    Observe = 2,
+    Off = 3,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RuleOverride {
+    pub mode: OverrideMode,
+    /// Optional score override (`0` = inherit managed default).
+    pub score: u8,
+}
+
+impl RuleOverride {
+    pub const INHERIT: Self = Self {
+        mode: OverrideMode::Inherit,
+        score: 0,
+    };
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,6 +217,137 @@ pub enum Target {
     Body = 3,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum CondField {
+    Path = 0,
+    Query = 1,
+    Uri = 2,
+    Headers = 3,
+    Header = 4,
+    Cookie = 5,
+    UserAgent = 6,
+    Body = 7,
+    Method = 8,
+    Host = 9,
+    Ip = 10,
+}
+
+impl CondField {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Path => "path",
+            Self::Query => "query",
+            Self::Uri => "uri",
+            Self::Headers => "headers",
+            Self::Header => "header",
+            Self::Cookie => "cookie",
+            Self::UserAgent => "user_agent",
+            Self::Body => "body",
+            Self::Method => "method",
+            Self::Host => "host",
+            Self::Ip => "ip",
+        }
+    }
+
+    pub fn parse(raw: &[u8]) -> Option<Self> {
+        if raw.eq_ignore_ascii_case(b"path") {
+            Some(Self::Path)
+        } else if raw.eq_ignore_ascii_case(b"query") {
+            Some(Self::Query)
+        } else if raw.eq_ignore_ascii_case(b"uri") {
+            Some(Self::Uri)
+        } else if raw.eq_ignore_ascii_case(b"headers") {
+            Some(Self::Headers)
+        } else if raw.eq_ignore_ascii_case(b"header") {
+            Some(Self::Header)
+        } else if raw.eq_ignore_ascii_case(b"cookie") {
+            Some(Self::Cookie)
+        } else if raw.eq_ignore_ascii_case(b"user_agent")
+            || raw.eq_ignore_ascii_case(b"user-agent")
+            || raw.eq_ignore_ascii_case(b"ua")
+        {
+            Some(Self::UserAgent)
+        } else if raw.eq_ignore_ascii_case(b"body") {
+            Some(Self::Body)
+        } else if raw.eq_ignore_ascii_case(b"method") {
+            Some(Self::Method)
+        } else if raw.eq_ignore_ascii_case(b"host") {
+            Some(Self::Host)
+        } else if raw.eq_ignore_ascii_case(b"ip") || raw.eq_ignore_ascii_case(b"source_ip") {
+            Some(Self::Ip)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum CondOp {
+    Contains = 0,
+    Equals = 1,
+    Prefix = 2,
+    Suffix = 3,
+    Glob = 4,
+    Regex = 5,
+    Cidr = 6,
+    Gt = 7,
+    Lt = 8,
+}
+
+impl CondOp {
+    pub fn parse(raw: &[u8]) -> Option<Self> {
+        if raw.eq_ignore_ascii_case(b"contains") {
+            Some(Self::Contains)
+        } else if raw.eq_ignore_ascii_case(b"equals") || raw.eq_ignore_ascii_case(b"exact") {
+            Some(Self::Equals)
+        } else if raw.eq_ignore_ascii_case(b"prefix") {
+            Some(Self::Prefix)
+        } else if raw.eq_ignore_ascii_case(b"suffix") {
+            Some(Self::Suffix)
+        } else if raw.eq_ignore_ascii_case(b"glob") {
+            Some(Self::Glob)
+        } else if raw.eq_ignore_ascii_case(b"regex") {
+            Some(Self::Regex)
+        } else if raw.eq_ignore_ascii_case(b"cidr") {
+            Some(Self::Cidr)
+        } else if raw.eq_ignore_ascii_case(b"gt") {
+            Some(Self::Gt)
+        } else if raw.eq_ignore_ascii_case(b"lt") {
+            Some(Self::Lt)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum RuleAction {
+    Deny = 0,
+    Observe = 1,
+    AllowSkip = 2,
+    Score = 3,
+}
+
+impl RuleAction {
+    pub fn parse(raw: &[u8]) -> Option<Self> {
+        if raw.eq_ignore_ascii_case(b"deny") {
+            Some(Self::Deny)
+        } else if raw.eq_ignore_ascii_case(b"observe") {
+            Some(Self::Observe)
+        } else if raw.eq_ignore_ascii_case(b"allow_skip") || raw.eq_ignore_ascii_case(b"allow") {
+            Some(Self::AllowSkip)
+        } else if raw.eq_ignore_ascii_case(b"score") {
+            Some(Self::Score)
+        } else {
+            None
+        }
+    }
+}
+
+/// Legacy v0.2.4 custom rule input type (preserved for `prepare_config` compatibility).
 #[derive(Clone, Copy, Debug)]
 pub struct CustomRule<'a> {
     pub id: &'a str,
@@ -26,12 +355,14 @@ pub struct CustomRule<'a> {
     pub needle: &'a [u8],
 }
 
+/// Legacy v0.2.4 exclusion input type (preserved for `prepare_config` compatibility).
 #[derive(Clone, Copy, Debug)]
 pub struct Exclusion<'a> {
     pub rule_id: &'a str,
     pub path_prefix: &'a [u8],
 }
 
+/// Legacy v0.2.4 config input type (preserved for `prepare_config` compatibility).
 #[derive(Clone, Copy, Debug)]
 pub struct WafConfig<'a> {
     pub mode: WafMode,
@@ -43,119 +374,435 @@ pub struct WafConfig<'a> {
 pub enum ConfigError {
     TooManyRules,
     TooManyExclusions,
+    TooManyConditions,
+    TooManyRateRules,
     InvalidRuleId,
     InvalidNeedle,
     InvalidPathPrefix,
     DuplicateRuleId,
     UnknownExcludedRule,
+    UnknownRuleGroup,
+    UnknownRuleOverride,
+    InvalidThreshold,
+    InvalidBodyLimit,
+    InvalidRegex,
+    InvalidCondition,
+    InvalidCidr,
+    InvalidBlockResponse,
+    InvalidRateRule,
+    InvalidAdaptiveBan,
+    PoolExhausted,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct FixedBytes<const N: usize> {
-    bytes: [u8; N],
-    len: u8,
+#[derive(Clone, Copy)]
+pub struct CompiledCondition {
+    pub field: CondField,
+    pub op: CondOp,
+    pub negate: bool,
+    pub raw_view: bool,
+    pub header_name: Span,
+    pub value: Span,
+    /// Index into `RegexPool` (for `Regex`) or `CidrPool` (for `Cidr`); `u16::MAX` otherwise.
+    pub aux_idx: u16,
+    pub _pad: u16,
+    /// For `Gt`/`Lt`: parsed `i64` threshold; for literal `Contains`: 64-bit folded ASCII mask.
+    pub num_or_mask64: u64,
 }
 
-impl<const N: usize> FixedBytes<N> {
-    const EMPTY: Self = Self {
-        bytes: [0; N],
-        len: 0,
+impl CompiledCondition {
+    pub const EMPTY: Self = Self {
+        field: CondField::Path,
+        op: CondOp::Contains,
+        negate: false,
+        raw_view: false,
+        header_name: Span::EMPTY,
+        value: Span::EMPTY,
+        aux_idx: 0,
+        _pad: 0,
+        num_or_mask64: 0,
+    };
+}
+
+#[derive(Clone, Copy)]
+pub struct CompiledCustomRule {
+    pub id: Span,
+    pub skip_rule_id: Span,
+    pub cond_start: u16,
+    pub priority: i16,
+    pub method_mask: u16,
+    pub skip_group_mask: u16,
+    pub cond_count: u8,
+    /// `true` = `all` (AND), `false` = `any` (OR).
+    pub logic_all: bool,
+    pub action: RuleAction,
+    pub score: u8,
+    pub enabled: bool,
+    pub uses_body: bool,
+}
+
+impl CompiledCustomRule {
+    pub const EMPTY: Self = Self {
+        id: Span::EMPTY,
+        skip_rule_id: Span::EMPTY,
+        cond_start: 0,
+        priority: 0,
+        method_mask: 0,
+        skip_group_mask: 0,
+        cond_count: 0,
+        logic_all: false,
+        action: RuleAction::Deny,
+        score: 0,
+        enabled: false,
+        uses_body: false,
+    };
+}
+
+pub const EXCL_FLAG_ENABLED: u8 = 1 << 0;
+pub const EXCL_FLAG_EXACT_PATH: u8 = 1 << 1;
+pub const EXCL_FLAG_ALL_RULES: u8 = 1 << 2;
+
+#[derive(Clone, Copy)]
+pub struct CompiledExclusion {
+    pub rule_id: Span,
+    pub path: Span,
+    pub entry_id: Span,
+    pub host: Span,
+    pub group_mask: u16,
+    pub method_mask: u16,
+    pub flags: u8,
+    pub _pad: [u8; 3],
+}
+
+impl CompiledExclusion {
+    pub const EMPTY: Self = Self {
+        rule_id: Span::EMPTY,
+        path: Span::EMPTY,
+        entry_id: Span::EMPTY,
+        host: Span::EMPTY,
+        group_mask: 0,
+        method_mask: 0,
+        flags: 0,
+        _pad: [0; 3],
     };
 
-    fn new(value: &[u8]) -> Option<Self> {
-        if value.is_empty() || value.len() > N {
+    #[inline]
+    pub const fn is_enabled(&self) -> bool {
+        (self.flags & EXCL_FLAG_ENABLED) != 0
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct CompiledRateRule {
+    pub id: Span,
+    pub path_prefix: Span,
+    pub entry_id: Span,
+    pub method_mask: u16,
+    pub enabled: bool,
+    pub observe_only: bool,
+    pub qps: u32,
+    pub burst: u32,
+    pub global_qps: u32,
+    pub global_burst: u32,
+    pub penalty_factor: u16,
+    pub ban_tier_count: u8,
+    pub _pad: u8,
+    pub ban_durations_sec: [u32; 4],
+}
+
+impl CompiledRateRule {
+    pub const EMPTY: Self = Self {
+        id: Span::EMPTY,
+        path_prefix: Span::EMPTY,
+        entry_id: Span::EMPTY,
+        method_mask: 0,
+        enabled: false,
+        observe_only: false,
+        qps: 0,
+        burst: 0,
+        global_qps: 0,
+        global_burst: 0,
+        penalty_factor: 0,
+        ban_tier_count: 0,
+        _pad: 0,
+        ban_durations_sec: [0; 4],
+    };
+}
+
+#[derive(Clone, Copy)]
+pub struct AdaptiveBanConfig {
+    pub enabled: bool,
+    pub ban_tier_count: u8,
+    pub slowdown_factor: u16,
+    pub window_sec: u32,
+    pub score_threshold: u32,
+    pub violation_threshold: u32,
+    pub ban_durations_sec: [u32; 4],
+}
+
+impl AdaptiveBanConfig {
+    pub const EMPTY: Self = Self {
+        enabled: false,
+        ban_tier_count: 0,
+        slowdown_factor: 0,
+        window_sec: 0,
+        score_threshold: 0,
+        violation_threshold: 0,
+        ban_durations_sec: [0; 4],
+    };
+}
+
+/// Compact 8 KiB string arena for per-request structured entry overlays.
+pub const OVERLAY_POOL_BYTES: usize = 8192;
+
+#[derive(Clone, Copy)]
+pub struct OverlayStringPool {
+    data: [u8; OVERLAY_POOL_BYTES],
+    used: u16,
+}
+
+impl OverlayStringPool {
+    pub const EMPTY: Self = Self {
+        data: [0; OVERLAY_POOL_BYTES],
+        used: 0,
+    };
+
+    pub fn push(&mut self, bytes: &[u8]) -> Option<Span> {
+        if bytes.is_empty() {
+            return Some(Span::EMPTY);
+        }
+        let start = self.used as usize;
+        let end = start.checked_add(bytes.len())?;
+        if end > OVERLAY_POOL_BYTES {
             return None;
         }
-        let mut fixed = Self::EMPTY;
-        copy_bounded(&mut fixed.bytes, value)?;
-        fixed.len = value.len() as u8;
-        Some(fixed)
+        let span = Span::new(start, bytes.len())?;
+        let dst = self.data.get_mut(start..end)?;
+        copy_slice(dst, bytes);
+        self.used = end as u16;
+        Some(span)
     }
 
-    fn new_ascii_lowercase(value: &[u8]) -> Option<Self> {
-        if value.is_empty() || value.len() > N {
+    pub fn push_ascii_lowercase(&mut self, bytes: &[u8]) -> Option<Span> {
+        if bytes.is_empty() {
+            return Some(Span::EMPTY);
+        }
+        let start = self.used as usize;
+        let end = start.checked_add(bytes.len())?;
+        if end > OVERLAY_POOL_BYTES {
             return None;
         }
-        let mut fixed = Self::EMPTY;
-        for (dst, &src) in fixed.bytes.iter_mut().zip(value.iter()) {
-            *dst = src.to_ascii_lowercase();
+        let span = Span::new(start, bytes.len())?;
+        let dst = self.data.get_mut(start..end)?;
+        for (d, &s) in dst.iter_mut().zip(bytes.iter()) {
+            *d = s.to_ascii_lowercase();
         }
-        fixed.len = value.len() as u8;
-        Some(fixed)
+        self.used = end as u16;
+        Some(span)
     }
 
     #[inline]
-    fn as_slice(&self) -> &[u8] {
-        self.bytes.get(..self.len as usize).unwrap_or(&[])
+    pub fn get(&self, span: Span) -> &[u8] {
+        if span.is_empty() {
+            return &[];
+        }
+        let start = span.offset();
+        let end = start + span.len();
+        self.data.get(start..end).unwrap_or(&[])
     }
 }
 
+/// Structured per-entry policy overlay (up to 32 KiB JSON input).
 #[derive(Clone, Copy)]
-struct PreparedRule {
-    id: FixedBytes<32>,
-    target: Target,
-    needle: FixedBytes<64>,
-    mask_lo: u64,
-    mask_hi: u64,
+pub struct EntryOverlay {
+    pub mode: Option<WafMode>,
+    pub profile: Option<WafProfile>,
+    pub anomaly_threshold: Option<u16>,
+    pub body_inspect_max_bytes: Option<u32>,
+    pub body_truncated_action: Option<TruncatedBodyAction>,
+    pub disabled_groups_mask: u16,
+    pub has_rule_overrides: bool,
+    pub rule_overrides: [RuleOverride; MANAGED_RULE_CAP],
+    pub extra_exclusions: [CompiledExclusion; MAX_OVERLAY_EXCLUSIONS],
+    pub extra_exclusion_count: u8,
+    pub rate_rules: [CompiledRateRule; MAX_OVERLAY_RATE_RULES],
+    pub rate_rule_count: u8,
+    pub block_status_code: Option<u16>,
+    pub block_message: Span,
+    pub strings: OverlayStringPool,
 }
 
-impl PreparedRule {
-    const EMPTY: Self = Self {
-        id: FixedBytes::EMPTY,
-        target: Target::Path,
-        needle: FixedBytes::EMPTY,
-        mask_lo: 0,
-        mask_hi: 0,
+impl EntryOverlay {
+    pub const EMPTY: Self = Self {
+        mode: None,
+        profile: None,
+        anomaly_threshold: None,
+        body_inspect_max_bytes: None,
+        body_truncated_action: None,
+        disabled_groups_mask: 0,
+        has_rule_overrides: false,
+        rule_overrides: [RuleOverride::INHERIT; MANAGED_RULE_CAP],
+        extra_exclusions: [CompiledExclusion::EMPTY; MAX_OVERLAY_EXCLUSIONS],
+        extra_exclusion_count: 0,
+        rate_rules: [CompiledRateRule::EMPTY; MAX_OVERLAY_RATE_RULES],
+        rate_rule_count: 0,
+        block_status_code: None,
+        block_message: Span::EMPTY,
+        strings: OverlayStringPool::EMPTY,
     };
 }
 
+/// Fixed-capacity arena holding custom rules, exclusions, rate rules, regex/CIDR pools,
+/// string pool, and precompiled indexes. All-zero `const EMPTY` for `.bss` placement.
 #[derive(Clone, Copy)]
-struct PreparedExclusion {
-    rule_id: FixedBytes<32>,
-    path_prefix: FixedBytes<96>,
+pub(crate) struct PreparedArena {
+    pub(crate) group_overrides: [OverrideMode; 16],
+    pub(crate) rule_overrides: [RuleOverride; MANAGED_RULE_CAP],
+    pub(crate) custom_count: u16,
+    pub(crate) condition_count: u16,
+    pub(crate) exclusion_count: u16,
+    pub(crate) rate_rule_count: u16,
+    pub(crate) custom_rules: [CompiledCustomRule; MAX_CUSTOM_RULES],
+    pub(crate) conditions: [CompiledCondition; MAX_CONDITIONS],
+    pub(crate) exclusions: [CompiledExclusion; MAX_EXCLUSIONS],
+    pub(crate) rate_rules: [CompiledRateRule; MAX_RATE_RULES],
+    pub(crate) adaptive_ban: AdaptiveBanConfig,
+    pub(crate) strings: StringPool,
+    pub(crate) regexes: RegexPool,
+    pub(crate) cidrs: CidrPool,
+    pub(crate) custom_index: CustomRuleIndex,
+    pub(crate) exclusion_index: ExclusionIndex,
 }
 
-impl PreparedExclusion {
-    const EMPTY: Self = Self {
-        rule_id: FixedBytes::EMPTY,
-        path_prefix: FixedBytes::EMPTY,
+impl PreparedArena {
+    pub const EMPTY: Self = Self {
+        group_overrides: [OverrideMode::Inherit; 16],
+        rule_overrides: [RuleOverride::INHERIT; MANAGED_RULE_CAP],
+        custom_count: 0,
+        condition_count: 0,
+        exclusion_count: 0,
+        rate_rule_count: 0,
+        custom_rules: [CompiledCustomRule::EMPTY; MAX_CUSTOM_RULES],
+        conditions: [CompiledCondition::EMPTY; MAX_CONDITIONS],
+        exclusions: [CompiledExclusion::EMPTY; MAX_EXCLUSIONS],
+        rate_rules: [CompiledRateRule::EMPTY; MAX_RATE_RULES],
+        adaptive_ban: AdaptiveBanConfig::EMPTY,
+        strings: StringPool::EMPTY,
+        regexes: RegexPool::EMPTY,
+        cidrs: CidrPool::EMPTY,
+        custom_index: CustomRuleIndex::EMPTY,
+        exclusion_index: ExclusionIndex::EMPTY,
     };
+
+    pub fn reset(&mut self) {
+        self.group_overrides = [OverrideMode::Inherit; 16];
+        self.rule_overrides = [RuleOverride::INHERIT; MANAGED_RULE_CAP];
+        self.custom_count = 0;
+        self.condition_count = 0;
+        self.exclusion_count = 0;
+        self.rate_rule_count = 0;
+        self.adaptive_ban = AdaptiveBanConfig::EMPTY;
+        self.strings.reset();
+        self.regexes.reset();
+        self.cidrs.reset();
+        self.custom_index.reset();
+        self.exclusion_index.reset();
+    }
 }
 
-#[derive(Clone, Copy)]
+#[cfg(not(target_arch = "wasm32"))]
+static EMPTY_ARENA: PreparedArena = PreparedArena::EMPTY;
+
+/// Fixed-capacity compiled WAF configuration.
+///
+/// On `wasm32` (`no_std`), `arena` is stored inline with all-zero `const` defaults so
+/// static instances reside in `.bss` (0 bytes in the compiled `.wasm` binary).
+/// On native targets, `arena` is heap-boxed on demand so stack frames stay tiny.
+#[cfg_attr(target_arch = "wasm32", derive(Clone, Copy))]
+#[cfg_attr(not(target_arch = "wasm32"), derive(Clone))]
 pub struct PreparedConfig {
-    mode: WafMode,
-    custom_count: u8,
-    exclusion_count: u8,
-    has_non_body_custom: bool,
-    has_body_custom: bool,
-    custom: [PreparedRule; MAX_CUSTOM_RULES],
-    exclusions: [PreparedExclusion; MAX_EXCLUSIONS],
+    pub(crate) mode: WafMode,
+    pub(crate) profile: WafProfile,
+    pub(crate) body_truncated_action: TruncatedBodyAction,
+    /// Explicit anomaly threshold (`0` = inherit profile default).
+    pub(crate) anomaly_threshold: u16,
+    /// Explicit block response HTTP status code (`0` = default 403).
+    pub(crate) block_status_code: u16,
+    /// Explicit body inspection window byte cap (`0` = default 8192).
+    pub(crate) body_inspect_max_bytes: u32,
+    pub(crate) block_message: Span,
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) arena: PreparedArena,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) arena: Option<Box<PreparedArena>>,
 }
 
 impl PreparedConfig {
+    /// Create a managed-only default config. For `WafMode::Observe`, every byte is zero (`.bss`).
     pub const fn managed_only(mode: WafMode) -> Self {
         Self {
             mode,
-            custom_count: 0,
-            exclusion_count: 0,
-            has_non_body_custom: false,
-            has_body_custom: false,
-            custom: [PreparedRule::EMPTY; MAX_CUSTOM_RULES],
-            exclusions: [PreparedExclusion::EMPTY; MAX_EXCLUSIONS],
+            profile: WafProfile::Balanced,
+            body_truncated_action: TruncatedBodyAction::ObserveSkip,
+            anomaly_threshold: 0,
+            block_status_code: 0,
+            body_inspect_max_bytes: 0,
+            block_message: Span::EMPTY,
+            #[cfg(target_arch = "wasm32")]
+            arena: PreparedArena::EMPTY,
+            #[cfg(not(target_arch = "wasm32"))]
+            arena: None,
         }
     }
 
-    pub const fn with_mode(self, mode: WafMode) -> Self {
-        Self {
-            mode,
-            custom_count: self.custom_count,
-            exclusion_count: self.exclusion_count,
-            has_non_body_custom: self.has_non_body_custom,
-            has_body_custom: self.has_body_custom,
-            custom: self.custom,
-            exclusions: self.exclusions,
+    #[inline]
+    pub(crate) fn arena(&self) -> &PreparedArena {
+        #[cfg(target_arch = "wasm32")]
+        {
+            &self.arena
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.arena.as_deref().unwrap_or(&EMPTY_ARENA)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn arena_mut(&mut self) -> &mut PreparedArena {
+        #[cfg(target_arch = "wasm32")]
+        {
+            &mut self.arena
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.arena
+                .get_or_insert_with(|| Box::new(PreparedArena::EMPTY))
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.mode = WafMode::Observe;
+        self.profile = WafProfile::Balanced;
+        self.body_truncated_action = TruncatedBodyAction::ObserveSkip;
+        self.anomaly_threshold = 0;
+        self.block_status_code = 0;
+        self.body_inspect_max_bytes = 0;
+        self.block_message = Span::EMPTY;
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.arena.reset();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(arena) = self.arena.as_deref_mut() {
+                arena.reset();
+            }
+        }
+    }
+
+    pub fn with_mode(&self, mode: WafMode) -> Self {
+        let mut cloned = self.clone();
+        cloned.mode = mode;
+        cloned
     }
 
     #[inline]
@@ -164,11 +811,260 @@ impl PreparedConfig {
     }
 
     #[inline]
-    pub const fn has_exclusions(&self) -> bool {
-        self.exclusion_count != 0
+    pub const fn profile(&self) -> WafProfile {
+        self.profile
+    }
+
+    #[inline]
+    pub const fn effective_anomaly_threshold(&self) -> u16 {
+        if self.anomaly_threshold == 0 {
+            self.profile.default_threshold()
+        } else {
+            self.anomaly_threshold
+        }
+    }
+
+    #[inline]
+    pub const fn effective_body_inspect_max_bytes(&self) -> u32 {
+        if self.body_inspect_max_bytes == 0 {
+            DEFAULT_BODY_INSPECT_MAX_BYTES
+        } else {
+            self.body_inspect_max_bytes
+        }
+    }
+
+    #[inline]
+    pub const fn truncated_body_action(&self) -> TruncatedBodyAction {
+        self.body_truncated_action
+    }
+
+    #[inline]
+    pub fn has_exclusions(&self) -> bool {
+        self.arena().exclusion_count != 0
+    }
+
+    #[inline]
+    pub fn custom_rule_count(&self) -> usize {
+        self.arena().custom_count as usize
+    }
+
+    #[inline]
+    pub fn exclusion_count(&self) -> usize {
+        self.arena().exclusion_count as usize
+    }
+
+    #[inline]
+    pub fn rate_rule_count(&self) -> usize {
+        self.arena().rate_rule_count as usize
+    }
+
+    #[inline]
+    pub const fn managed_rule_count() -> usize {
+        MANAGED_RULE_COUNT
+    }
+
+    pub fn rate_rules(&self) -> &[CompiledRateRule] {
+        let arena = self.arena();
+        arena
+            .rate_rules
+            .get(..arena.rate_rule_count as usize)
+            .unwrap_or(&[])
+    }
+
+    pub fn adaptive_ban(&self) -> &AdaptiveBanConfig {
+        &self.arena().adaptive_ban
+    }
+
+    pub fn pool_bytes(&self, span: Span) -> &[u8] {
+        self.arena().strings.get(span)
+    }
+
+    pub fn managed_rule_index(id: &str) -> Option<usize> {
+        let mut lo = 0_usize;
+        let mut hi = MANAGED_RULES.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let Some(rule) = MANAGED_RULES.get(mid) else {
+                break;
+            };
+            match rule.id.as_bytes().cmp(id.as_bytes()) {
+                core::cmp::Ordering::Equal => return Some(mid),
+                core::cmp::Ordering::Less => lo = mid + 1,
+                core::cmp::Ordering::Greater => hi = mid,
+            }
+        }
+        None
+    }
+
+    pub fn has_custom_rule_id(&self, id: &[u8]) -> bool {
+        let arena = self.arena();
+        let count = arena.custom_count as usize;
+        for rule in arena.custom_rules.iter().take(count) {
+            if arena.strings.get(rule.id) == id {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Validate a regex pattern under the linear-time Thompson NFA rules.
+    pub fn validate_regex(pattern: &[u8]) -> Result<(), ConfigError> {
+        regex::Regex::compile(pattern)
+            .map(|_| ())
+            .map_err(|_| ConfigError::InvalidRegex)
+    }
+
+    /// Compile and test a pattern against `haystack` (helper for integration tests).
+    pub fn regex_is_match(pattern: &[u8], haystack: &[u8]) -> Result<bool, ConfigError> {
+        let compiled = regex::Regex::compile(pattern).map_err(|_| ConfigError::InvalidRegex)?;
+        Ok(compiled.is_match(haystack))
+    }
+
+    /// Compile and locate leftmost match `(start, end)` in `haystack`.
+    pub fn regex_find_first(
+        pattern: &[u8],
+        haystack: &[u8],
+    ) -> Result<Option<(usize, usize)>, ConfigError> {
+        let compiled = regex::Regex::compile(pattern).map_err(|_| ConfigError::InvalidRegex)?;
+        Ok(compiled.find_first(haystack))
+    }
+
+    /// Normalize a query/body string into `out` and return bytes written.
+    pub fn normalize_query_preview(input: &[u8], out: &mut [u8]) -> usize {
+        normalize_into(input, out, NormalizeOptions::QUERY).len
+    }
+
+    /// Normalize a path string into canonical form in `out` and return bytes written.
+    pub fn normalize_path_preview(input: &[u8], out: &mut [u8]) -> usize {
+        normalize_into(input, out, NormalizeOptions::PATH_CANONICAL).len
+    }
+
+    /// Build priority-sorted custom rule buckets and O(1) exclusion hash indexes.
+    pub fn rebuild_indexes(&mut self) {
+        let arena = self.arena_mut();
+        arena.custom_index.reset();
+        arena.exclusion_index.reset();
+
+        let count = core::cmp::min(arena.custom_count as usize, MAX_CUSTOM_RULES);
+        // 1. Stable insertion sort of custom rule indices by `(priority, original_index)`.
+        for i in 0..count {
+            if let Some(slot) = arena.custom_index.rank_to_rule.get_mut(i) {
+                *slot = i as u16;
+            }
+        }
+        for i in 1..count {
+            let Some(&key_idx) = arena.custom_index.rank_to_rule.get(i) else {
+                break;
+            };
+            let key_prio = arena
+                .custom_rules
+                .get(key_idx as usize)
+                .map_or(0, |r| r.priority);
+            let mut j = i;
+            while j > 0 {
+                let prev_idx = arena
+                    .custom_index
+                    .rank_to_rule
+                    .get(j - 1)
+                    .copied()
+                    .unwrap_or(0);
+                let prev_prio = arena
+                    .custom_rules
+                    .get(prev_idx as usize)
+                    .map_or(0, |r| r.priority);
+                if prev_prio > key_prio {
+                    if let Some(slot) = arena.custom_index.rank_to_rule.get_mut(j) {
+                        *slot = prev_idx;
+                    }
+                    j -= 1;
+                } else {
+                    break;
+                }
+            }
+            if let Some(slot) = arena.custom_index.rank_to_rule.get_mut(j) {
+                *slot = key_idx;
+            }
+        }
+
+        // 2. Populate per-method, exact-path, general, body, and allow_skip bitsets by rank.
+        let mut enabled_count = 0_u16;
+        for rank in 0..count {
+            let Some(&rule_idx_u16) = arena.custom_index.rank_to_rule.get(rank) else {
+                break;
+            };
+            let Some(&rule) = arena.custom_rules.get(rule_idx_u16 as usize) else {
+                continue;
+            };
+            if !rule.enabled || rule.cond_count == 0 {
+                continue;
+            }
+            enabled_count += 1;
+
+            let mm = if rule.method_mask == 0 {
+                METHOD_MASK_ALL
+            } else {
+                rule.method_mask
+            };
+            for mb in 0..8 {
+                if (mm & (1_u16 << mb)) != 0 {
+                    if let Some(bucket) = arena.custom_index.method_buckets.get_mut(mb) {
+                        bucket.set(rank);
+                    }
+                }
+            }
+            if rule.uses_body {
+                arena.custom_index.body_rules.set(rank);
+            }
+            if rule.action == RuleAction::AllowSkip {
+                arena.custom_index.allow_skip_rules.set(rank);
+            }
+
+            let mut exact_path_span = Span::EMPTY;
+            if rule.logic_all {
+                let cstart = rule.cond_start as usize;
+                let cend = cstart + rule.cond_count as usize;
+                for ci in cstart..cend {
+                    if let Some(&cond) = arena.conditions.get(ci) {
+                        if cond.field == CondField::Path
+                            && cond.op == CondOp::Equals
+                            && !cond.negate
+                            && !cond.value.is_empty()
+                        {
+                            exact_path_span = cond.value;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !exact_path_span.is_empty() {
+                let path_bytes = arena.strings.get(exact_path_span);
+                arena.custom_index.insert_exact_path(rank, path_bytes);
+            } else {
+                arena.custom_index.general_rules.set(rank);
+            }
+        }
+        arena.custom_index.enabled_count = enabled_count;
+
+        // 3. Build O(1) exclusion index.
+        let excl_count = core::cmp::min(arena.exclusion_count as usize, MAX_EXCLUSIONS);
+        for idx in 0..excl_count {
+            let Some(&excl) = arena.exclusions.get(idx) else {
+                break;
+            };
+            if !excl.is_enabled() {
+                continue;
+            }
+            if (excl.flags & EXCL_FLAG_ALL_RULES) != 0 || excl.rule_id.is_empty() {
+                arena.exclusion_index.insert_group_or_all(idx);
+            } else {
+                let rid = arena.strings.get(excl.rule_id);
+                arena.exclusion_index.insert_rule_id(idx, rid);
+            }
+        }
     }
 }
 
+/// Prepare a legacy v0.2.4 `WafConfig` into a `PreparedConfig`.
 pub fn prepare_config(config: WafConfig<'_>) -> Result<PreparedConfig, ConfigError> {
     if config.custom_rules.len() > MAX_CUSTOM_RULES {
         return Err(ConfigError::TooManyRules);
@@ -177,71 +1073,130 @@ pub fn prepare_config(config: WafConfig<'_>) -> Result<PreparedConfig, ConfigErr
         return Err(ConfigError::TooManyExclusions);
     }
     let mut prepared = PreparedConfig::managed_only(config.mode);
-    for (index, rule) in config.custom_rules.iter().enumerate() {
-        if !valid_id(rule.id.as_bytes()) {
-            return Err(ConfigError::InvalidRuleId);
-        }
-        if rule.needle.len() < 2 || !rule.needle.is_ascii() {
-            return Err(ConfigError::InvalidNeedle);
-        }
-        for prior in config.custom_rules.iter().take(index) {
-            if prior.id == rule.id {
-                return Err(ConfigError::DuplicateRuleId);
+    if config.custom_rules.is_empty() && config.exclusions.is_empty() {
+        return Ok(prepared);
+    }
+    {
+        let arena = prepared.arena_mut();
+        for (idx, rule) in config.custom_rules.iter().enumerate() {
+            if !valid_id(rule.id.as_bytes()) {
+                return Err(ConfigError::InvalidRuleId);
             }
+            if rule.needle.len() < 2 || rule.needle.len() > 256 || !rule.needle.is_ascii() {
+                return Err(ConfigError::InvalidNeedle);
+            }
+            for prior in config.custom_rules.iter().take(idx) {
+                if prior.id == rule.id {
+                    return Err(ConfigError::DuplicateRuleId);
+                }
+            }
+            let id_span = arena
+                .strings
+                .push(rule.id.as_bytes())
+                .ok_or(ConfigError::PoolExhausted)?;
+            let val_span = arena
+                .strings
+                .push_ascii_lowercase(rule.needle)
+                .ok_or(ConfigError::PoolExhausted)?;
+            let (mask_lo, mask_hi) = ascii_mask(arena.strings.get(val_span));
+            let mask64 = mask_lo | mask_hi;
+            let field = match rule.target {
+                Target::Path => CondField::Path,
+                Target::Query => CondField::Query,
+                Target::Headers => CondField::Headers,
+                Target::Body => CondField::Body,
+            };
+            let cond_idx = arena.condition_count as usize;
+            if cond_idx >= MAX_CONDITIONS {
+                return Err(ConfigError::TooManyConditions);
+            }
+            let cond_slot = arena
+                .conditions
+                .get_mut(cond_idx)
+                .ok_or(ConfigError::TooManyConditions)?;
+            *cond_slot = CompiledCondition {
+                field,
+                op: CondOp::Contains,
+                negate: false,
+                raw_view: false,
+                header_name: Span::EMPTY,
+                value: val_span,
+                aux_idx: u16::MAX,
+                _pad: 0,
+                num_or_mask64: mask64,
+            };
+            arena.condition_count += 1;
+            let rule_slot = arena
+                .custom_rules
+                .get_mut(idx)
+                .ok_or(ConfigError::TooManyRules)?;
+            *rule_slot = CompiledCustomRule {
+                id: id_span,
+                skip_rule_id: Span::EMPTY,
+                cond_start: cond_idx as u16,
+                priority: 0,
+                method_mask: METHOD_MASK_ALL,
+                skip_group_mask: 0,
+                cond_count: 1,
+                logic_all: true,
+                action: RuleAction::Deny,
+                score: 5,
+                enabled: true,
+                uses_body: rule.target == Target::Body,
+            };
         }
-        let needle =
-            FixedBytes::new_ascii_lowercase(rule.needle).ok_or(ConfigError::InvalidNeedle)?;
-        let (mask_lo, mask_hi) = ascii_mask(needle.as_slice());
-        *prepared
-            .custom
-            .get_mut(index)
-            .ok_or(ConfigError::TooManyRules)? = PreparedRule {
-            id: FixedBytes::new(rule.id.as_bytes()).ok_or(ConfigError::InvalidRuleId)?,
-            target: rule.target,
-            needle,
-            mask_lo,
-            mask_hi,
-        };
-        if rule.target == Target::Body {
-            prepared.has_body_custom = true;
-        } else {
-            prepared.has_non_body_custom = true;
+        arena.custom_count = config.custom_rules.len() as u16;
+
+        for (idx, exclusion) in config.exclusions.iter().enumerate() {
+            if !valid_id(exclusion.rule_id.as_bytes()) {
+                return Err(ConfigError::InvalidRuleId);
+            }
+            if exclusion.path_prefix.first() != Some(&b'/')
+                || exclusion.path_prefix.len() > 256
+                || !exclusion.path_prefix.is_ascii()
+            {
+                return Err(ConfigError::InvalidPathPrefix);
+            }
+            let known = PreparedConfig::managed_rule_index(exclusion.rule_id).is_some()
+                || config
+                    .custom_rules
+                    .iter()
+                    .any(|r| r.id == exclusion.rule_id);
+            if !known {
+                return Err(ConfigError::UnknownExcludedRule);
+            }
+            let rid_span = arena
+                .strings
+                .push(exclusion.rule_id.as_bytes())
+                .ok_or(ConfigError::PoolExhausted)?;
+            let path_span = arena
+                .strings
+                .push(exclusion.path_prefix)
+                .ok_or(ConfigError::PoolExhausted)?;
+            let excl_slot = arena
+                .exclusions
+                .get_mut(idx)
+                .ok_or(ConfigError::TooManyExclusions)?;
+            *excl_slot = CompiledExclusion {
+                rule_id: rid_span,
+                path: path_span,
+                entry_id: Span::EMPTY,
+                host: Span::EMPTY,
+                group_mask: 0,
+                method_mask: METHOD_MASK_ALL,
+                flags: EXCL_FLAG_ENABLED,
+                _pad: [0; 3],
+            };
         }
+        arena.exclusion_count = config.exclusions.len() as u16;
     }
-    prepared.custom_count = config.custom_rules.len() as u8;
-    for (index, exclusion) in config.exclusions.iter().enumerate() {
-        if !valid_id(exclusion.rule_id.as_bytes()) {
-            return Err(ConfigError::InvalidRuleId);
-        }
-        if exclusion.path_prefix.first() != Some(&b'/') || !exclusion.path_prefix.is_ascii() {
-            return Err(ConfigError::InvalidPathPrefix);
-        }
-        if !known_rule(config.custom_rules, exclusion.rule_id) {
-            return Err(ConfigError::UnknownExcludedRule);
-        }
-        *prepared
-            .exclusions
-            .get_mut(index)
-            .ok_or(ConfigError::TooManyExclusions)? = PreparedExclusion {
-            rule_id: FixedBytes::new(exclusion.rule_id.as_bytes())
-                .ok_or(ConfigError::InvalidRuleId)?,
-            path_prefix: FixedBytes::new(exclusion.path_prefix)
-                .ok_or(ConfigError::InvalidPathPrefix)?,
-        };
-    }
-    prepared.exclusion_count = config.exclusions.len() as u8;
+    prepared.rebuild_indexes();
     Ok(prepared)
 }
 
-fn known_rule(custom: &[CustomRule<'_>], id: &str) -> bool {
-    MANAGED_NON_BODY_RULES.iter().any(|rule| rule.id == id)
-        || MANAGED_BODY_RULES.iter().any(|rule| rule.id == id)
-        || custom.iter().any(|rule| rule.id == id)
-}
-
-fn valid_id(value: &[u8]) -> bool {
+pub(crate) fn valid_id(value: &[u8]) -> bool {
     !value.is_empty()
-        && value.len() <= 32
+        && value.len() <= 48
         && value.first().is_some_and(u8::is_ascii_lowercase)
         && value
             .iter()
@@ -261,6 +1216,7 @@ pub enum BodyWindow<'a> {
     Unavailable,
 }
 
+/// Legacy v0.2.4 request struct (preserved unchanged for compatibility).
 #[derive(Clone, Copy, Debug)]
 pub struct NormalizedRequest<'a> {
     pub path: &'a [u8],
@@ -270,12 +1226,53 @@ pub struct NormalizedRequest<'a> {
     pub body: BodyWindow<'a>,
 }
 
+/// Full request inspection context including HTTP method, Host, and entry ID.
+#[derive(Clone, Copy, Debug)]
+pub struct RequestContext<'a> {
+    pub method: &'a [u8],
+    pub path: &'a [u8],
+    pub query: &'a [u8],
+    pub headers: &'a [u8],
+    pub host: &'a [u8],
+    pub entry_id: &'a [u8],
+    pub trusted_source: TrustedSource<'a>,
+    pub body: BodyWindow<'a>,
+}
+
+/// Reusable `.bss`-friendly normalization scratch workspace for full request evaluation.
+pub const PATH_SCRATCH_BYTES: usize = 4096;
+pub const QUERY_SCRATCH_BYTES: usize = 4096;
+pub const HEADERS_SCRATCH_BYTES: usize = 16_384;
+pub const BODY_SCRATCH_BYTES: usize = 65_536;
+
+pub struct EvalScratch {
+    pub path_norm: [u8; PATH_SCRATCH_BYTES],
+    pub path_canon: [u8; PATH_SCRATCH_BYTES],
+    pub query_norm: [u8; QUERY_SCRATCH_BYTES],
+    pub headers_norm: [u8; HEADERS_SCRATCH_BYTES],
+    pub body_norm: [u8; BODY_SCRATCH_BYTES],
+}
+
+impl EvalScratch {
+    pub const fn new_zeroed() -> Self {
+        Self {
+            path_norm: [0; PATH_SCRATCH_BYTES],
+            path_canon: [0; PATH_SCRATCH_BYTES],
+            query_norm: [0; QUERY_SCRATCH_BYTES],
+            headers_norm: [0; HEADERS_SCRATCH_BYTES],
+            body_norm: [0; BODY_SCRATCH_BYTES],
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DecisionReason {
     Clean,
     RuleMatched,
     BodyWindowSkipped,
     TrustedSourceUnavailable,
+    BodyTruncatedDenied,
+    OffBypass,
 }
 
 impl DecisionReason {
@@ -285,22 +1282,113 @@ impl DecisionReason {
             Self::RuleMatched => "rule_matched",
             Self::BodyWindowSkipped => "body_window_skipped",
             Self::TrustedSourceUnavailable => "trusted_source_unavailable",
+            Self::BodyTruncatedDenied => "body_truncated_denied",
+            Self::OffBypass => "off_bypass",
         }
     }
 }
 
 #[derive(Clone, Copy, Debug)]
+struct FixedBytes<const N: usize> {
+    bytes: [u8; N],
+    len: u16,
+}
+
+impl<const N: usize> FixedBytes<N> {
+    const EMPTY: Self = Self {
+        bytes: [0; N],
+        len: 0,
+    };
+
+    fn from_truncated(value: &[u8]) -> Self {
+        let mut out = Self::EMPTY;
+        let take = core::cmp::min(value.len(), N);
+        if let (Some(dst), Some(src)) = (out.bytes.get_mut(..take), value.get(..take)) {
+            copy_slice(dst, src);
+            out.len = take as u16;
+        }
+        out
+    }
+
+    fn push_csv(&mut self, item: &[u8]) {
+        if item.is_empty() {
+            return;
+        }
+        let cur = self.len as usize;
+        let sep = if cur > 0 { 1 } else { 0 };
+        if cur + sep + item.len() > N {
+            return;
+        }
+        if sep == 1 {
+            if let Some(slot) = self.bytes.get_mut(cur) {
+                *slot = b',';
+            }
+        }
+        let start = cur + sep;
+        if let Some(dst) = self.bytes.get_mut(start..start + item.len()) {
+            copy_slice(dst, item);
+            self.len = (start + item.len()) as u16;
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        self.bytes.get(..self.len as usize).unwrap_or(&[])
+    }
+}
+
+/// Rich deterministic WAF evaluation outcome.
+#[derive(Clone, Copy, Debug)]
 pub struct Evaluation {
     pub action: PolicyAction,
     pub status_code: u16,
     pub reason: DecisionReason,
-    rule_id: FixedBytes<32>,
     pub source_digest: u64,
+    effective_mode: WafMode,
+    category: Category,
+    target_name: &'static str,
+    score: u16,
+    rule_id: FixedBytes<48>,
+    rule_ids: FixedBytes<256>,
+    matched_sample: FixedBytes<160>,
+    block_message: FixedBytes<256>,
 }
 
 impl Evaluation {
     pub fn rule_id(&self) -> &[u8] {
         self.rule_id.as_slice()
+    }
+
+    pub fn rule_ids(&self) -> &[u8] {
+        self.rule_ids.as_slice()
+    }
+
+    pub const fn effective_mode(&self) -> WafMode {
+        self.effective_mode
+    }
+
+    pub const fn category(&self) -> Category {
+        self.category
+    }
+
+    pub const fn category_str(&self) -> &'static str {
+        self.category.as_str()
+    }
+
+    pub const fn target_str(&self) -> &'static str {
+        self.target_name
+    }
+
+    pub const fn score(&self) -> u16 {
+        self.score
+    }
+
+    pub fn matched_sample(&self) -> &[u8] {
+        self.matched_sample.as_slice()
+    }
+
+    pub fn block_message(&self) -> &[u8] {
+        self.block_message.as_slice()
     }
 
     pub fn write_event(&self, site: &str, output: &mut [u8]) -> Option<usize> {
@@ -341,52 +1429,76 @@ impl Evaluation {
     }
 
     #[inline]
+    #[allow(dead_code)]
     pub(crate) const fn clean_lazy() -> Self {
+        Self::clean_with_mode(WafMode::Observe, 0)
+    }
+
+    #[inline]
+    const fn clean_with_mode(mode: WafMode, score: u16) -> Self {
         Self {
             action: PolicyAction::Allow,
             status_code: 0,
             reason: DecisionReason::Clean,
+            source_digest: 0,
+            effective_mode: mode,
+            category: Category::None,
+            target_name: "",
+            score,
             rule_id: FixedBytes::EMPTY,
-            source_digest: 0,
+            rule_ids: FixedBytes::EMPTY,
+            matched_sample: FixedBytes::EMPTY,
+            block_message: FixedBytes::EMPTY,
         }
     }
 
     #[inline]
-    fn matched_lazy(mode: WafMode, id: &[u8]) -> Self {
-        let deny = mode == WafMode::Deny;
+    const fn off_bypass() -> Self {
         Self {
-            action: if deny {
-                PolicyAction::Deny
-            } else {
-                PolicyAction::Observe
-            },
-            status_code: if deny { 403 } else { 0 },
-            reason: DecisionReason::RuleMatched,
-            rule_id: FixedBytes::new(id).unwrap_or(FixedBytes::EMPTY),
+            action: PolicyAction::Allow,
+            status_code: 0,
+            reason: DecisionReason::OffBypass,
             source_digest: 0,
+            effective_mode: WafMode::Off,
+            category: Category::None,
+            target_name: "",
+            score: 0,
+            rule_id: FixedBytes::EMPTY,
+            rule_ids: FixedBytes::EMPTY,
+            matched_sample: FixedBytes::EMPTY,
+            block_message: FixedBytes::EMPTY,
         }
     }
 
     #[inline]
-    const fn visible_skip_lazy(reason: DecisionReason) -> Self {
+    const fn visible_skip_lazy(mode: WafMode, reason: DecisionReason) -> Self {
         Self {
             action: PolicyAction::Observe,
             status_code: 0,
             reason,
-            rule_id: FixedBytes::EMPTY,
             source_digest: 0,
+            effective_mode: mode,
+            category: Category::None,
+            target_name: "",
+            score: 0,
+            rule_id: FixedBytes::EMPTY,
+            rule_ids: FixedBytes::EMPTY,
+            matched_sample: FixedBytes::EMPTY,
+            block_message: FixedBytes::EMPTY,
         }
     }
 }
 
-struct LoweredSlice<'a> {
+/// Precomputed byte view with 128-bit ASCII character presence bitmask.
+#[derive(Clone, Copy)]
+struct ViewSlice<'a> {
     bytes: &'a [u8],
     lowered: bool,
     mask_lo: u64,
     mask_hi: u64,
 }
 
-impl<'a> LoweredSlice<'a> {
+impl<'a> ViewSlice<'a> {
     const EMPTY: Self = Self {
         bytes: &[],
         lowered: true,
@@ -395,41 +1507,27 @@ impl<'a> LoweredSlice<'a> {
     };
 
     #[inline]
-    fn prepare(src: &'a [u8], scratch: &'a mut [u8]) -> Self {
-        if src.is_empty() {
+    fn from_normalized(bytes: &'a [u8]) -> Self {
+        if bytes.is_empty() {
             return Self::EMPTY;
         }
-        let mut lo = 0_u64;
-        let mut hi = 0_u64;
-        if let Some(dst) = scratch.get_mut(..src.len()) {
-            for (d, &s) in dst.iter_mut().zip(src.iter()) {
-                let b = s.to_ascii_lowercase();
-                *d = b;
-                if b < 64 {
-                    lo |= 1_u64 << b;
-                } else if b < 128 {
-                    hi |= 1_u64 << (b - 64);
-                }
-            }
-            Self {
-                bytes: dst,
-                lowered: true,
-                mask_lo: lo,
-                mask_hi: hi,
-            }
-        } else {
-            Self::unbuffered(src)
+        let (lo, hi) = ascii_mask(bytes);
+        Self {
+            bytes,
+            lowered: true,
+            mask_lo: lo,
+            mask_hi: hi,
         }
     }
 
     #[inline]
-    fn unbuffered(src: &'a [u8]) -> Self {
-        if src.is_empty() {
+    fn from_raw(bytes: &'a [u8]) -> Self {
+        if bytes.is_empty() {
             return Self::EMPTY;
         }
         let mut lo = 0_u64;
         let mut hi = 0_u64;
-        for &s in src {
+        for &s in bytes {
             let b = s.to_ascii_lowercase();
             if b < 64 {
                 lo |= 1_u64 << b;
@@ -438,7 +1536,7 @@ impl<'a> LoweredSlice<'a> {
             }
         }
         Self {
-            bytes: src,
+            bytes,
             lowered: false,
             mask_lo: lo,
             mask_hi: hi,
@@ -446,18 +1544,185 @@ impl<'a> LoweredSlice<'a> {
     }
 
     #[inline]
-    fn matches_lowered(&self, needle: &[u8], mask_lo: u64, mask_hi: u64) -> bool {
-        if needle.len() > self.bytes.len() {
-            return false;
+    fn find_literal(&self, lower_needle: &[u8], mask_lo: u64, mask_hi: u64) -> Option<usize> {
+        if lower_needle.is_empty() || lower_needle.len() > self.bytes.len() {
+            return None;
         }
         if (self.mask_lo & mask_lo) != mask_lo || (self.mask_hi & mask_hi) != mask_hi {
-            return false;
+            return None;
         }
         if self.lowered {
-            contains_bytes(self.bytes, needle)
+            find_bytes(self.bytes, lower_needle)
         } else {
-            contains_ascii_fold_lowered(self.bytes, needle)
+            find_bytes_ascii_fold(self.bytes, lower_needle)
         }
+    }
+
+    #[inline]
+    fn find_literal_mask64(&self, lower_needle: &[u8], mask64: u64) -> Option<usize> {
+        if lower_needle.is_empty() || lower_needle.len() > self.bytes.len() {
+            return None;
+        }
+        if ((self.mask_lo | self.mask_hi) & mask64) != mask64 {
+            return None;
+        }
+        if self.lowered {
+            find_bytes(self.bytes, lower_needle)
+        } else {
+            find_bytes_ascii_fold(self.bytes, lower_needle)
+        }
+    }
+
+    #[inline]
+    fn find_tokens(&self, tokens: &[&[u8]], mask_lo: u64, mask_hi: u64) -> Option<(usize, usize)> {
+        if (self.mask_lo & mask_lo) != mask_lo || (self.mask_hi & mask_hi) != mask_hi {
+            return None;
+        }
+        let mut search_from = 0_usize;
+        let mut first_start = 0_usize;
+        for (i, &tok) in tokens.iter().enumerate() {
+            let rem = self.bytes.get(search_from..)?;
+            let rel = if self.lowered {
+                find_bytes(rem, tok)?
+            } else {
+                find_bytes_ascii_fold(rem, tok)?
+            };
+            let abs = search_from + rel;
+            if i == 0 {
+                first_start = abs;
+            }
+            search_from = abs + tok.len();
+        }
+        Some((first_start, search_from))
+    }
+}
+
+struct EffectivePolicy<'a> {
+    mode: WafMode,
+    profile: WafProfile,
+    threshold: u16,
+    truncated_action: TruncatedBodyAction,
+    block_status_code: u16,
+    block_message: &'a [u8],
+    overlay: Option<&'a EntryOverlay>,
+}
+
+struct PreparedViews<'a> {
+    method: &'a [u8],
+    host: &'a [u8],
+    entry_id: &'a [u8],
+    client_ip: &'a [u8],
+    user_agent: &'a [u8],
+    cookie: &'a [u8],
+    path_raw: ViewSlice<'a>,
+    path_norm: ViewSlice<'a>,
+    path_canon: ViewSlice<'a>,
+    query_raw: ViewSlice<'a>,
+    query_norm: ViewSlice<'a>,
+    headers_raw: ViewSlice<'a>,
+    headers_norm: ViewSlice<'a>,
+    body_raw: ViewSlice<'a>,
+    body_norm: ViewSlice<'a>,
+}
+
+struct MatchAccumulator {
+    total_score: u16,
+    hit_count: usize,
+    any_deny_eligible: bool,
+    primary_score: u16,
+    primary_rule_id: FixedBytes<48>,
+    primary_category: Category,
+    primary_target: &'static str,
+    primary_sample: FixedBytes<160>,
+    rule_ids: FixedBytes<256>,
+    custom_observe_hit: bool,
+    custom_observe_id: FixedBytes<48>,
+    custom_observe_target: &'static str,
+    custom_observe_sample: FixedBytes<160>,
+}
+
+impl MatchAccumulator {
+    const fn new() -> Self {
+        Self {
+            total_score: 0,
+            hit_count: 0,
+            any_deny_eligible: false,
+            primary_score: 0,
+            primary_rule_id: FixedBytes::EMPTY,
+            primary_category: Category::None,
+            primary_target: "",
+            primary_sample: FixedBytes::EMPTY,
+            rule_ids: FixedBytes::EMPTY,
+            custom_observe_hit: false,
+            custom_observe_id: FixedBytes::EMPTY,
+            custom_observe_target: "",
+            custom_observe_sample: FixedBytes::EMPTY,
+        }
+    }
+
+    fn record_hit(
+        &mut self,
+        rule_id: &[u8],
+        category: Category,
+        target: &'static str,
+        score: u16,
+        deny_eligible: bool,
+        sample: FixedBytes<160>,
+    ) {
+        self.total_score = self.total_score.saturating_add(score);
+        if deny_eligible {
+            self.any_deny_eligible = true;
+        }
+        if self.hit_count < MAX_MATCHED_RULE_IDS {
+            self.rule_ids.push_csv(rule_id);
+        }
+        self.hit_count += 1;
+        // Prefer highest score; tie-break by first matched (deterministic alphabetical/priority order).
+        if self.primary_rule_id.as_slice().is_empty() || score > self.primary_score {
+            self.primary_score = score;
+            self.primary_rule_id = FixedBytes::from_truncated(rule_id);
+            self.primary_category = category;
+            self.primary_target = target;
+            self.primary_sample = sample;
+        }
+    }
+}
+
+struct SkipFilter {
+    group_mask: u16,
+    rule_ids: [FixedBytes<48>; 8],
+    rule_id_count: usize,
+}
+
+impl SkipFilter {
+    const fn new() -> Self {
+        Self {
+            group_mask: 0,
+            rule_ids: [FixedBytes::EMPTY; 8],
+            rule_id_count: 0,
+        }
+    }
+
+    fn add(&mut self, group_mask: u16, rule_id: &[u8]) {
+        self.group_mask |= group_mask;
+        if !rule_id.is_empty() {
+            if let Some(slot) = self.rule_ids.get_mut(self.rule_id_count) {
+                *slot = FixedBytes::from_truncated(rule_id);
+                self.rule_id_count += 1;
+            }
+        }
+    }
+
+    fn is_skipped(&self, rule_id: &[u8], category: Category) -> bool {
+        if (self.group_mask & category.bit()) != 0 {
+            return true;
+        }
+        for item in self.rule_ids.iter().take(self.rule_id_count) {
+            if item.as_slice() == rule_id {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -470,64 +1735,340 @@ impl<'a> WafEngine<'a> {
         Self { config }
     }
 
+    fn resolve_policy<'b>(
+        &'b self,
+        mode_override: Option<WafMode>,
+        overlay: Option<&'b EntryOverlay>,
+    ) -> EffectivePolicy<'b> {
+        let mode = mode_override
+            .or_else(|| overlay.and_then(|o| o.mode))
+            .unwrap_or(self.config.mode);
+        let profile = overlay
+            .and_then(|o| o.profile)
+            .unwrap_or(self.config.profile);
+        let threshold = overlay
+            .and_then(|o| o.anomaly_threshold)
+            .or(if self.config.anomaly_threshold > 0 {
+                Some(self.config.anomaly_threshold)
+            } else {
+                None
+            })
+            .unwrap_or_else(|| profile.default_threshold());
+        let truncated_action = overlay
+            .and_then(|o| o.body_truncated_action)
+            .unwrap_or(self.config.body_truncated_action);
+        let block_status_code = overlay
+            .and_then(|o| o.block_status_code)
+            .or(if self.config.block_status_code > 0 {
+                Some(self.config.block_status_code)
+            } else {
+                None
+            })
+            .unwrap_or(403);
+        let block_message = if let Some(ov) = overlay {
+            if !ov.block_message.is_empty() {
+                ov.strings.get(ov.block_message)
+            } else {
+                self.config.arena().strings.get(self.config.block_message)
+            }
+        } else {
+            self.config.arena().strings.get(self.config.block_message)
+        };
+        EffectivePolicy {
+            mode,
+            profile,
+            threshold,
+            truncated_action,
+            block_status_code,
+            block_message,
+            overlay,
+        }
+    }
+
+    /// Full evaluation pipeline with structured `RequestContext`, optional `EntryOverlay`,
+    /// and caller-provided `EvalScratch` (for `.bss` zero-copy use in WASM).
+    pub fn evaluate_request(
+        &self,
+        req: &RequestContext<'_>,
+        overlay: Option<&EntryOverlay>,
+        scratch: &mut EvalScratch,
+    ) -> Evaluation {
+        let policy = self.resolve_policy(None, overlay);
+        if policy.mode == WafMode::Off {
+            return Evaluation::off_bypass();
+        }
+        if !req.trusted_source.authenticated {
+            let mut ev = Evaluation::visible_skip_lazy(
+                policy.mode,
+                DecisionReason::TrustedSourceUnavailable,
+            );
+            ev.source_digest = source_digest(req.trusted_source.address);
+            return ev;
+        }
+
+        let body_bytes = match req.body {
+            BodyWindow::Complete(v) | BodyWindow::Truncated(v) => v,
+            BodyWindow::Unavailable => &[],
+        };
+        let body_cap = overlay
+            .and_then(|o| o.body_inspect_max_bytes)
+            .unwrap_or_else(|| self.config.effective_body_inspect_max_bytes())
+            as usize;
+        let inspected_body = body_bytes
+            .get(..core::cmp::min(body_bytes.len(), body_cap))
+            .unwrap_or(body_bytes);
+
+        let path_norm_res = normalize_into(
+            req.path,
+            &mut scratch.path_norm,
+            NormalizeOptions::PATH_DECODED,
+        );
+        let path_canon_res = normalize_into(
+            req.path,
+            &mut scratch.path_canon,
+            NormalizeOptions::PATH_CANONICAL,
+        );
+        let query_norm_res =
+            normalize_into(req.query, &mut scratch.query_norm, NormalizeOptions::QUERY);
+        let headers_norm_res = normalize_into(
+            req.headers,
+            &mut scratch.headers_norm,
+            NormalizeOptions::HEADERS,
+        );
+        let body_norm_res = normalize_into(
+            inspected_body,
+            &mut scratch.body_norm,
+            NormalizeOptions::BODY,
+        );
+
+        let effective_host = if !req.host.is_empty() {
+            req.host
+        } else {
+            extract_header_value(req.headers, b"host").unwrap_or(&[])
+        };
+        let user_agent = extract_header_value(req.headers, b"user-agent").unwrap_or(&[]);
+        let cookie = extract_header_value(req.headers, b"cookie").unwrap_or(&[]);
+        let method = if req.method.is_empty() {
+            b"GET".as_slice()
+        } else {
+            req.method
+        };
+
+        let views = PreparedViews {
+            method,
+            host: effective_host,
+            entry_id: req.entry_id,
+            client_ip: req.trusted_source.address,
+            user_agent,
+            cookie,
+            path_raw: ViewSlice::from_raw(req.path),
+            path_norm: ViewSlice::from_normalized(
+                scratch.path_norm.get(..path_norm_res.len).unwrap_or(&[]),
+            ),
+            path_canon: ViewSlice::from_normalized(
+                scratch.path_canon.get(..path_canon_res.len).unwrap_or(&[]),
+            ),
+            query_raw: ViewSlice::from_raw(req.query),
+            query_norm: ViewSlice::from_normalized(
+                scratch.query_norm.get(..query_norm_res.len).unwrap_or(&[]),
+            ),
+            headers_raw: ViewSlice::from_raw(req.headers),
+            headers_norm: ViewSlice::from_normalized(
+                scratch
+                    .headers_norm
+                    .get(..headers_norm_res.len)
+                    .unwrap_or(&[]),
+            ),
+            body_raw: ViewSlice::from_raw(inspected_body),
+            body_norm: ViewSlice::from_normalized(
+                scratch.body_norm.get(..body_norm_res.len).unwrap_or(&[]),
+            ),
+        };
+
+        let mut acc = MatchAccumulator::new();
+        let mut skips = SkipFilter::new();
+
+        // Phase 1: Custom rules in priority order via bucketed index.
+        if let Some(short_circuit) =
+            self.eval_custom_rules(&views, &policy, true, &mut acc, &mut skips)
+        {
+            let mut ev = short_circuit;
+            ev.source_digest = source_digest(req.trusted_source.address);
+            return ev;
+        }
+
+        // Phase 2: Managed rules with profile, overrides, exclusions, and anomaly scoring.
+        self.eval_managed_rules(&views, &policy, None, &mut acc, &skips);
+
+        // Phase 3: Final disposition & truncated body policy.
+        let mut ev = self.finalize_evaluation(&views, &policy, req.body, &acc);
+        ev.source_digest = source_digest(req.trusted_source.address);
+        ev
+    }
+
+    /// Convenience helper accepting raw HTTP parts + optional JSON overlay (usable from integration tests).
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_http(
+        &self,
+        method: &[u8],
+        path: &[u8],
+        query: &[u8],
+        headers: &[u8],
+        host: &[u8],
+        entry_id: &[u8],
+        trusted_source: TrustedSource<'_>,
+        body: BodyWindow<'_>,
+        overlay_json: &[u8],
+    ) -> Result<Evaluation, crate::ConfigDecodeError> {
+        let overlay = crate::config_json::decode_entry_overlay(overlay_json)?;
+        let req = RequestContext {
+            method,
+            path,
+            query,
+            headers,
+            host,
+            entry_id,
+            trusted_source,
+            body,
+        };
+        let mut scratch = EvalScratch::new_zeroed();
+        Ok(self.evaluate_request(&req, overlay.as_ref(), &mut scratch))
+    }
+
+    /// Legacy v0.2.4 evaluation entrypoint (preserves exact API & behavior).
     pub fn evaluate(&self, request: NormalizedRequest<'_>) -> Evaluation {
         self.evaluate_with_mode(request, self.config.mode)
     }
 
+    /// Legacy v0.2.4 evaluation entrypoint with explicit mode override.
     pub fn evaluate_with_mode(&self, request: NormalizedRequest<'_>, mode: WafMode) -> Evaluation {
+        let policy = self.resolve_policy(Some(mode), None);
+        if policy.mode == WafMode::Off {
+            return Evaluation::off_bypass();
+        }
         if !request.trusted_source.authenticated {
-            return self.visible_skip(
-                request.trusted_source.address,
+            let mut ev = Evaluation::visible_skip_lazy(
+                policy.mode,
                 DecisionReason::TrustedSourceUnavailable,
             );
+            ev.source_digest = source_digest(request.trusted_source.address);
+            return ev;
         }
-        let path_l = LoweredSlice::unbuffered(request.path);
-        let query_l = LoweredSlice::unbuffered(request.query);
-        let headers_l = LoweredSlice::unbuffered(request.headers);
-        let body_bytes = match request.body {
-            BodyWindow::Complete(value) | BodyWindow::Truncated(value) => value,
-            BodyWindow::Unavailable => &[],
+        let mut scratch = EvalScratch::new_zeroed();
+        let req = RequestContext {
+            method: b"GET",
+            path: request.path,
+            query: request.query,
+            headers: request.headers,
+            host: &[],
+            entry_id: &[],
+            trusted_source: request.trusted_source,
+            body: request.body,
         };
-        let body_l = LoweredSlice::unbuffered(body_bytes);
-
-        for rule in MANAGED_RULES {
-            let haystack = match rule.target {
-                Target::Path => &path_l,
-                Target::Query => &query_l,
-                Target::Headers => &headers_l,
-                Target::Body => &body_l,
-            };
-            if haystack.matches_lowered(rule.needle, rule.mask_lo, rule.mask_hi)
-                && !self.excluded(rule.id.as_bytes(), request.path)
-            {
-                return self.matched(mode, rule.id.as_bytes(), request.trusted_source.address);
-            }
-        }
-        let custom_count = self.config.custom_count as usize;
-        if let Some(custom) = self.config.custom.get(..custom_count) {
-            for rule in custom {
-                let haystack = match rule.target {
-                    Target::Path => &path_l,
-                    Target::Query => &query_l,
-                    Target::Headers => &headers_l,
-                    Target::Body => &body_l,
-                };
-                if haystack.matches_lowered(rule.needle.as_slice(), rule.mask_lo, rule.mask_hi)
-                    && !self.excluded(rule.id.as_slice(), request.path)
-                {
-                    return self.matched(mode, rule.id.as_slice(), request.trusted_source.address);
-                }
-            }
-        }
-        if self.requires_body(request.path) && !matches!(request.body, BodyWindow::Complete(_)) {
-            return self.visible_skip(
-                request.trusted_source.address,
-                DecisionReason::BodyWindowSkipped,
-            );
-        }
-        Evaluation::clean_lazy()
+        let mut ev = self.evaluate_request_with_policy(&req, &policy, &mut scratch);
+        ev.source_digest = source_digest(request.trusted_source.address);
+        ev
     }
 
+    fn evaluate_request_with_policy(
+        &self,
+        req: &RequestContext<'_>,
+        policy: &EffectivePolicy<'_>,
+        scratch: &mut EvalScratch,
+    ) -> Evaluation {
+        let body_bytes = match req.body {
+            BodyWindow::Complete(v) | BodyWindow::Truncated(v) => v,
+            BodyWindow::Unavailable => &[],
+        };
+        let body_cap = policy
+            .overlay
+            .and_then(|o| o.body_inspect_max_bytes)
+            .unwrap_or_else(|| self.config.effective_body_inspect_max_bytes())
+            as usize;
+        let inspected_body = body_bytes
+            .get(..core::cmp::min(body_bytes.len(), body_cap))
+            .unwrap_or(body_bytes);
+
+        let path_norm_res = normalize_into(
+            req.path,
+            &mut scratch.path_norm,
+            NormalizeOptions::PATH_DECODED,
+        );
+        let path_canon_res = normalize_into(
+            req.path,
+            &mut scratch.path_canon,
+            NormalizeOptions::PATH_CANONICAL,
+        );
+        let query_norm_res =
+            normalize_into(req.query, &mut scratch.query_norm, NormalizeOptions::QUERY);
+        let headers_norm_res = normalize_into(
+            req.headers,
+            &mut scratch.headers_norm,
+            NormalizeOptions::HEADERS,
+        );
+        let body_norm_res = normalize_into(
+            inspected_body,
+            &mut scratch.body_norm,
+            NormalizeOptions::BODY,
+        );
+
+        let effective_host = if !req.host.is_empty() {
+            req.host
+        } else {
+            extract_header_value(req.headers, b"host").unwrap_or(&[])
+        };
+        let user_agent = extract_header_value(req.headers, b"user-agent").unwrap_or(&[]);
+        let cookie = extract_header_value(req.headers, b"cookie").unwrap_or(&[]);
+        let method = if req.method.is_empty() {
+            b"GET".as_slice()
+        } else {
+            req.method
+        };
+
+        let views = PreparedViews {
+            method,
+            host: effective_host,
+            entry_id: req.entry_id,
+            client_ip: req.trusted_source.address,
+            user_agent,
+            cookie,
+            path_raw: ViewSlice::from_raw(req.path),
+            path_norm: ViewSlice::from_normalized(
+                scratch.path_norm.get(..path_norm_res.len).unwrap_or(&[]),
+            ),
+            path_canon: ViewSlice::from_normalized(
+                scratch.path_canon.get(..path_canon_res.len).unwrap_or(&[]),
+            ),
+            query_raw: ViewSlice::from_raw(req.query),
+            query_norm: ViewSlice::from_normalized(
+                scratch.query_norm.get(..query_norm_res.len).unwrap_or(&[]),
+            ),
+            headers_raw: ViewSlice::from_raw(req.headers),
+            headers_norm: ViewSlice::from_normalized(
+                scratch
+                    .headers_norm
+                    .get(..headers_norm_res.len)
+                    .unwrap_or(&[]),
+            ),
+            body_raw: ViewSlice::from_raw(inspected_body),
+            body_norm: ViewSlice::from_normalized(
+                scratch.body_norm.get(..body_norm_res.len).unwrap_or(&[]),
+            ),
+        };
+
+        let mut acc = MatchAccumulator::new();
+        let mut skips = SkipFilter::new();
+        if let Some(short_circuit) =
+            self.eval_custom_rules(&views, policy, true, &mut acc, &mut skips)
+        {
+            return short_circuit;
+        }
+        self.eval_managed_rules(&views, policy, None, &mut acc, &skips);
+        self.finalize_evaluation(&views, policy, req.body, &acc)
+    }
+
+    /// Legacy v0.2.4 two-pass non-body evaluation (used by existing `lib.rs`).
+    #[allow(clippy::too_many_arguments)]
     pub fn evaluate_non_body_with_mode(
         &self,
         path: &[u8],
@@ -539,50 +2080,78 @@ impl<'a> WafEngine<'a> {
         query_scratch: &mut [u8],
         headers_scratch: &mut [u8],
     ) -> Evaluation {
+        let policy = self.resolve_policy(Some(mode), None);
+        if policy.mode == WafMode::Off {
+            return Evaluation::off_bypass();
+        }
         if !trusted_source_authenticated {
-            return Evaluation::visible_skip_lazy(DecisionReason::TrustedSourceUnavailable);
+            return Evaluation::visible_skip_lazy(
+                policy.mode,
+                DecisionReason::TrustedSourceUnavailable,
+            );
         }
-        let path_l = LoweredSlice::prepare(path, path_scratch);
-        let query_l = LoweredSlice::prepare(query, query_scratch);
-        let headers_l = LoweredSlice::prepare(headers, headers_scratch);
+        let path_norm_res = normalize_into(path, path_scratch, NormalizeOptions::PATH_DECODED);
+        let mut canon_buf = [0_u8; 512];
+        let path_canon_slice = if path.len() <= canon_buf.len() {
+            let res = normalize_into(path, &mut canon_buf, NormalizeOptions::PATH_CANONICAL);
+            canon_buf.get(..res.len).unwrap_or(&[])
+        } else {
+            path_scratch.get(..path_norm_res.len).unwrap_or(&[])
+        };
+        let query_norm_res = normalize_into(query, query_scratch, NormalizeOptions::QUERY);
+        let headers_norm_res = normalize_into(headers, headers_scratch, NormalizeOptions::HEADERS);
 
-        for rule in MANAGED_NON_BODY_RULES {
-            let haystack = match rule.target {
-                Target::Path => &path_l,
-                Target::Query => &query_l,
-                Target::Headers => &headers_l,
-                Target::Body => continue,
-            };
-            if haystack.matches_lowered(rule.needle, rule.mask_lo, rule.mask_hi)
-                && !self.excluded(rule.id.as_bytes(), path)
-            {
-                return Evaluation::matched_lazy(mode, rule.id.as_bytes());
-            }
+        let effective_host = extract_header_value(headers, b"host").unwrap_or(&[]);
+        let user_agent = extract_header_value(headers, b"user-agent").unwrap_or(&[]);
+        let cookie = extract_header_value(headers, b"cookie").unwrap_or(&[]);
+
+        let views = PreparedViews {
+            method: b"GET",
+            host: effective_host,
+            entry_id: &[],
+            client_ip: &[],
+            user_agent,
+            cookie,
+            path_raw: ViewSlice::from_raw(path),
+            path_norm: ViewSlice::from_normalized(
+                path_scratch.get(..path_norm_res.len).unwrap_or(&[]),
+            ),
+            path_canon: ViewSlice::from_normalized(path_canon_slice),
+            query_raw: ViewSlice::from_raw(query),
+            query_norm: ViewSlice::from_normalized(
+                query_scratch.get(..query_norm_res.len).unwrap_or(&[]),
+            ),
+            headers_raw: ViewSlice::from_raw(headers),
+            headers_norm: ViewSlice::from_normalized(
+                headers_scratch.get(..headers_norm_res.len).unwrap_or(&[]),
+            ),
+            body_raw: ViewSlice::EMPTY,
+            body_norm: ViewSlice::EMPTY,
+        };
+
+        let mut acc = MatchAccumulator::new();
+        let mut skips = SkipFilter::new();
+        if let Some(short_circuit) =
+            self.eval_custom_rules(&views, &policy, false, &mut acc, &mut skips)
+        {
+            return short_circuit;
         }
-        if self.config.has_non_body_custom {
-            let custom_count = self.config.custom_count as usize;
-            if let Some(custom) = self.config.custom.get(..custom_count) {
-                for rule in custom {
-                    let haystack = match rule.target {
-                        Target::Path => &path_l,
-                        Target::Query => &query_l,
-                        Target::Headers => &headers_l,
-                        Target::Body => continue,
-                    };
-                    if haystack.matches_lowered(rule.needle.as_slice(), rule.mask_lo, rule.mask_hi)
-                        && !self.excluded(rule.id.as_slice(), path)
-                    {
-                        return Evaluation::matched_lazy(mode, rule.id.as_slice());
-                    }
-                }
-            }
+        self.eval_managed_rules(&views, &policy, Some(false), &mut acc, &skips);
+
+        if acc.total_score >= policy.threshold {
+            return build_matched_evaluation(&policy, &acc);
         }
-        if self.requires_body(path) {
-            return Evaluation::visible_skip_lazy(DecisionReason::BodyWindowSkipped);
+        if acc.custom_observe_hit {
+            return build_custom_observe_evaluation(&policy, &acc);
         }
-        Evaluation::clean_lazy()
+        if self.requires_body_internal(path, path_canon_slice, b"GET", effective_host, &[], &policy)
+        {
+            return Evaluation::visible_skip_lazy(policy.mode, DecisionReason::BodyWindowSkipped);
+        }
+        Evaluation::clean_with_mode(policy.mode, acc.total_score)
     }
 
+    /// Legacy v0.2.4 two-pass body evaluation (used by existing `lib.rs`).
     pub fn evaluate_body_with_mode(
         &self,
         path: &[u8],
@@ -590,58 +2159,149 @@ impl<'a> WafEngine<'a> {
         mode: WafMode,
         body_scratch: &mut [u8],
     ) -> Evaluation {
+        let policy = self.resolve_policy(Some(mode), None);
+        if policy.mode == WafMode::Off {
+            return Evaluation::off_bypass();
+        }
         let body_bytes = match body {
             BodyWindow::Complete(value) | BodyWindow::Truncated(value) => value,
             BodyWindow::Unavailable => &[],
         };
+        let mut acc = MatchAccumulator::new();
+        let mut skips = SkipFilter::new();
+        let mut canon_buf = [0_u8; 512];
+        let canon_len = if path.len() <= canon_buf.len() {
+            normalize_into(path, &mut canon_buf, NormalizeOptions::PATH_CANONICAL).len
+        } else {
+            0
+        };
+        let path_canon_slice = if canon_len > 0 {
+            canon_buf.get(..canon_len).unwrap_or(path)
+        } else {
+            path
+        };
+
         if !body_bytes.is_empty() {
-            let body_l = LoweredSlice::prepare(body_bytes, body_scratch);
-            for rule in MANAGED_BODY_RULES {
-                if body_l.matches_lowered(rule.needle, rule.mask_lo, rule.mask_hi)
-                    && !self.excluded(rule.id.as_bytes(), path)
-                {
-                    return Evaluation::matched_lazy(mode, rule.id.as_bytes());
-                }
+            let body_norm_res = normalize_into(body_bytes, body_scratch, NormalizeOptions::BODY);
+            let views = PreparedViews {
+                method: b"POST",
+                host: &[],
+                entry_id: &[],
+                client_ip: &[],
+                user_agent: &[],
+                cookie: &[],
+                path_raw: ViewSlice::from_raw(path),
+                path_norm: ViewSlice::from_raw(path),
+                path_canon: ViewSlice::from_normalized(path_canon_slice),
+                query_raw: ViewSlice::EMPTY,
+                query_norm: ViewSlice::EMPTY,
+                headers_raw: ViewSlice::EMPTY,
+                headers_norm: ViewSlice::EMPTY,
+                body_raw: ViewSlice::from_raw(body_bytes),
+                body_norm: ViewSlice::from_normalized(
+                    body_scratch.get(..body_norm_res.len).unwrap_or(&[]),
+                ),
+            };
+            if let Some(short_circuit) =
+                self.eval_custom_rules(&views, &policy, true, &mut acc, &mut skips)
+            {
+                return short_circuit;
             }
-            if self.config.has_body_custom {
-                let custom_count = self.config.custom_count as usize;
-                if let Some(custom) = self.config.custom.get(..custom_count) {
-                    for rule in custom {
-                        if rule.target == Target::Body
-                            && body_l.matches_lowered(
-                                rule.needle.as_slice(),
-                                rule.mask_lo,
-                                rule.mask_hi,
-                            )
-                            && !self.excluded(rule.id.as_slice(), path)
-                        {
-                            return Evaluation::matched_lazy(mode, rule.id.as_slice());
-                        }
-                    }
-                }
+            self.eval_managed_rules(&views, &policy, Some(true), &mut acc, &skips);
+            if acc.total_score >= policy.threshold {
+                return build_matched_evaluation(&policy, &acc);
+            }
+            if acc.custom_observe_hit {
+                return build_custom_observe_evaluation(&policy, &acc);
             }
         }
         if !matches!(body, BodyWindow::Complete(_)) {
-            return Evaluation::visible_skip_lazy(DecisionReason::BodyWindowSkipped);
+            return handle_truncated_body(&policy, acc.total_score);
         }
-        Evaluation::clean_lazy()
+        Evaluation::clean_with_mode(policy.mode, acc.total_score)
     }
 
-    #[inline]
-    fn requires_body(&self, path: &[u8]) -> bool {
-        if self.config.exclusion_count == 0 {
-            return !MANAGED_BODY_RULES.is_empty() || self.config.has_body_custom;
+    pub fn requires_body_for_request(
+        &self,
+        path: &[u8],
+        method: &[u8],
+        host: &[u8],
+        entry_id: &[u8],
+        overlay: Option<&EntryOverlay>,
+    ) -> bool {
+        let policy = self.resolve_policy(None, overlay);
+        if policy.mode == WafMode::Off {
+            return false;
         }
-        for rule in MANAGED_BODY_RULES {
-            if !self.excluded(rule.id.as_bytes(), path) {
+        let mut canon_buf = [0_u8; 512];
+        let canon = if path.len() <= canon_buf.len() {
+            let res = normalize_into(path, &mut canon_buf, NormalizeOptions::PATH_CANONICAL);
+            canon_buf.get(..res.len).unwrap_or(path)
+        } else {
+            path
+        };
+        self.requires_body_internal(path, canon, method, host, entry_id, &policy)
+    }
+
+    fn requires_body_internal(
+        &self,
+        raw_path: &[u8],
+        canon_path: &[u8],
+        method: &[u8],
+        host: &[u8],
+        entry_id: &[u8],
+        policy: &EffectivePolicy<'_>,
+    ) -> bool {
+        for &idx in MANAGED_BODY_INDICES {
+            let Some(rule) = MANAGED_RULES.get(idx as usize) else {
+                continue;
+            };
+            if self.managed_rule_effective_mode(idx as usize, rule, policy) == OverrideMode::Off {
+                continue;
+            }
+            if !self.is_excluded(
+                rule.id.as_bytes(),
+                rule.category,
+                raw_path,
+                canon_path,
+                method,
+                host,
+                entry_id,
+                policy.overlay,
+            ) {
                 return true;
             }
         }
-        if self.config.has_body_custom {
-            let custom_count = self.config.custom_count as usize;
-            if let Some(custom) = self.config.custom.get(..custom_count) {
-                for rule in custom {
-                    if rule.target == Target::Body && !self.excluded(rule.id.as_slice(), path) {
+        let arena = self.config.arena();
+        if !arena.custom_index.body_rules.is_empty() {
+            let mb = method_bucket(method);
+            let Some(method_set) = arena.custom_index.method_buckets.get(mb) else {
+                return false;
+            };
+            let candidates = arena.custom_index.body_rules.and_with(method_set);
+            for (word_idx, &word) in candidates.words.iter().enumerate() {
+                let mut w = word;
+                while w != 0 {
+                    let bit = w.trailing_zeros() as usize;
+                    w &= w - 1;
+                    let rank = (word_idx << 6) | bit;
+                    let Some(&rule_idx) = arena.custom_index.rank_to_rule.get(rank) else {
+                        continue;
+                    };
+                    let Some(rule) = arena.custom_rules.get(rule_idx as usize) else {
+                        continue;
+                    };
+                    let rid = arena.strings.get(rule.id);
+                    if !self.is_excluded(
+                        rid,
+                        Category::Custom,
+                        raw_path,
+                        canon_path,
+                        method,
+                        host,
+                        entry_id,
+                        policy.overlay,
+                    ) {
                         return true;
                     }
                 }
@@ -650,104 +2310,1198 @@ impl<'a> WafEngine<'a> {
         false
     }
 
-    fn matched(&self, mode: WafMode, id: &[u8], source: &[u8]) -> Evaluation {
-        let mut evaluation = Evaluation::matched_lazy(mode, id);
-        evaluation.source_digest = source_digest(source);
-        evaluation
+    /// Evaluate indexed custom rules in strict priority order.
+    /// Returns `Some(Evaluation)` when a rule short-circuits (`AllowSkip` all or `Deny`).
+    fn eval_custom_rules(
+        &self,
+        views: &PreparedViews<'_>,
+        policy: &EffectivePolicy<'_>,
+        include_body: bool,
+        acc: &mut MatchAccumulator,
+        skips: &mut SkipFilter,
+    ) -> Option<Evaluation> {
+        let arena = self.config.arena();
+        if arena.custom_index.enabled_count == 0 {
+            return None;
+        }
+        let candidates = arena.custom_index.candidates_for_request(
+            views.method,
+            views.path_raw.bytes,
+            views.path_canon.bytes,
+        );
+        if candidates.is_empty() {
+            return None;
+        }
+
+        for (word_idx, &word) in candidates.words.iter().enumerate() {
+            let mut w = word;
+            while w != 0 {
+                let bit = w.trailing_zeros() as usize;
+                w &= w - 1;
+                let rank = (word_idx << 6) | bit;
+                let Some(&rule_idx) = arena.custom_index.rank_to_rule.get(rank) else {
+                    continue;
+                };
+                let Some(rule) = arena.custom_rules.get(rule_idx as usize) else {
+                    continue;
+                };
+                if !include_body && rule.uses_body {
+                    continue;
+                }
+                let rid = arena.strings.get(rule.id);
+                if skips.is_skipped(rid, Category::Custom) {
+                    continue;
+                }
+                let Some((matched_field, sample)) = self.eval_custom_rule_conditions(rule, views)
+                else {
+                    continue;
+                };
+                if self.is_excluded(
+                    rid,
+                    Category::Custom,
+                    views.path_raw.bytes,
+                    views.path_canon.bytes,
+                    views.method,
+                    views.host,
+                    views.entry_id,
+                    policy.overlay,
+                ) {
+                    continue;
+                }
+
+                match rule.action {
+                    RuleAction::AllowSkip => {
+                        let skip_rid = arena.strings.get(rule.skip_rule_id);
+                        if rule.skip_group_mask == 0 && skip_rid.is_empty() {
+                            return Some(Evaluation::clean_with_mode(policy.mode, acc.total_score));
+                        }
+                        skips.add(rule.skip_group_mask, skip_rid);
+                    }
+                    RuleAction::Deny => {
+                        let score = if rule.score > 0 {
+                            u16::from(rule.score)
+                        } else {
+                            policy.threshold
+                        };
+                        acc.record_hit(
+                            rid,
+                            Category::Custom,
+                            matched_field.as_str(),
+                            score,
+                            true,
+                            sample,
+                        );
+                        let mut ev = build_matched_evaluation(policy, acc);
+                        // Ensure primary ID is this direct-deny custom rule.
+                        ev.rule_id = FixedBytes::from_truncated(rid);
+                        ev.category = Category::Custom;
+                        ev.target_name = matched_field.as_str();
+                        ev.matched_sample = sample;
+                        return Some(ev);
+                    }
+                    RuleAction::Observe => {
+                        if !acc.custom_observe_hit {
+                            acc.custom_observe_hit = true;
+                            acc.custom_observe_id = FixedBytes::from_truncated(rid);
+                            acc.custom_observe_target = matched_field.as_str();
+                            acc.custom_observe_sample = sample;
+                        }
+                        if acc.hit_count < MAX_MATCHED_RULE_IDS {
+                            acc.rule_ids.push_csv(rid);
+                            acc.hit_count += 1;
+                        }
+                    }
+                    RuleAction::Score => {
+                        let score = if rule.score > 0 {
+                            u16::from(rule.score)
+                        } else {
+                            5
+                        };
+                        acc.record_hit(
+                            rid,
+                            Category::Custom,
+                            matched_field.as_str(),
+                            score,
+                            true,
+                            sample,
+                        );
+                    }
+                }
+            }
+        }
+        None
     }
 
-    fn visible_skip(&self, source: &[u8], reason: DecisionReason) -> Evaluation {
-        let mut evaluation = Evaluation::visible_skip_lazy(reason);
-        evaluation.source_digest = source_digest(source);
-        evaluation
+    fn eval_custom_rule_conditions(
+        &self,
+        rule: &CompiledCustomRule,
+        views: &PreparedViews<'_>,
+    ) -> Option<(CondField, FixedBytes<160>)> {
+        let start = rule.cond_start as usize;
+        let count = rule.cond_count as usize;
+        let mut first_hit: Option<(CondField, FixedBytes<160>)> = None;
+
+        let arena = self.config.arena();
+        for ci in start..start + count {
+            let Some(cond) = arena.conditions.get(ci) else {
+                break;
+            };
+            let res = self.eval_single_condition(cond, views);
+            let matched = if cond.negate {
+                res.is_none()
+            } else {
+                res.is_some()
+            };
+            if matched && first_hit.is_none() {
+                let sample = res.unwrap_or(FixedBytes::EMPTY);
+                first_hit = Some((cond.field, sample));
+            }
+            if rule.logic_all && !matched {
+                return None;
+            }
+            if !rule.logic_all && matched {
+                return first_hit;
+            }
+        }
+
+        if rule.logic_all { first_hit } else { None }
+    }
+
+    fn eval_single_condition(
+        &self,
+        cond: &CompiledCondition,
+        views: &PreparedViews<'_>,
+    ) -> Option<FixedBytes<160>> {
+        let arena = self.config.arena();
+        // Fast CIDR evaluation for IP field.
+        if cond.op == CondOp::Cidr {
+            if cond.field != CondField::Ip || views.client_ip.is_empty() {
+                return None;
+            }
+            return if arena.cidrs.matches(cond.aux_idx, views.client_ip) {
+                Some(sanitize_sample(
+                    views.client_ip,
+                    0,
+                    views.client_ip.len(),
+                    false,
+                ))
+            } else {
+                None
+            };
+        }
+
+        // Handle URI (path + '?' + query) using a small stack buffer when needed.
+        let mut uri_buf = [0_u8; 4096];
+        let (view, is_header_sensitive) = match cond.field {
+            CondField::Path => {
+                let v = if cond.raw_view {
+                    views.path_raw
+                } else if cond.op == CondOp::Equals || cond.op == CondOp::Prefix {
+                    views.path_canon
+                } else {
+                    views.path_norm
+                };
+                (v, false)
+            }
+            CondField::Query => {
+                let v = if cond.raw_view {
+                    views.query_raw
+                } else {
+                    views.query_norm
+                };
+                (v, false)
+            }
+            CondField::Uri => {
+                let p = if cond.raw_view {
+                    views.path_raw.bytes
+                } else {
+                    views.path_norm.bytes
+                };
+                let q = if cond.raw_view {
+                    views.query_raw.bytes
+                } else {
+                    views.query_norm.bytes
+                };
+                let len = build_uri(p, q, &mut uri_buf);
+                let uri_slice = uri_buf.get(..len).unwrap_or(&[]);
+                let v = if cond.raw_view {
+                    ViewSlice::from_raw(uri_slice)
+                } else {
+                    ViewSlice::from_normalized(uri_slice)
+                };
+                (v, false)
+            }
+            CondField::Headers => {
+                let v = if cond.raw_view {
+                    views.headers_raw
+                } else {
+                    views.headers_norm
+                };
+                (v, true)
+            }
+            CondField::Header => {
+                let hname = arena.strings.get(cond.header_name);
+                let hval = extract_header_value(views.headers_raw.bytes, hname).unwrap_or(&[]);
+                let sensitive = is_sensitive_header_name(hname);
+                (ViewSlice::from_raw(hval), sensitive)
+            }
+            CondField::Cookie => (ViewSlice::from_raw(views.cookie), true),
+            CondField::UserAgent => (ViewSlice::from_raw(views.user_agent), false),
+            CondField::Body => {
+                let v = if cond.raw_view {
+                    views.body_raw
+                } else {
+                    views.body_norm
+                };
+                (v, false)
+            }
+            CondField::Method => (ViewSlice::from_raw(views.method), false),
+            CondField::Host => (ViewSlice::from_raw(views.host), false),
+            CondField::Ip => (ViewSlice::from_raw(views.client_ip), false),
+        };
+
+        let expected = arena.strings.get(cond.value);
+        let range = match cond.op {
+            CondOp::Contains => {
+                let pos = view.find_literal_mask64(expected, cond.num_or_mask64)?;
+                (pos, pos + expected.len())
+            }
+            CondOp::Equals => {
+                if view.bytes.len() == expected.len() && eq_ignore_ascii_lower(view.bytes, expected)
+                {
+                    (0, view.bytes.len())
+                } else {
+                    return None;
+                }
+            }
+            CondOp::Prefix => {
+                if view
+                    .bytes
+                    .get(..expected.len())
+                    .is_some_and(|head| eq_ignore_ascii_lower(head, expected))
+                {
+                    (0, expected.len())
+                } else {
+                    return None;
+                }
+            }
+            CondOp::Suffix => {
+                if view.bytes.len() >= expected.len() {
+                    let start = view.bytes.len() - expected.len();
+                    if view
+                        .bytes
+                        .get(start..)
+                        .is_some_and(|tail| eq_ignore_ascii_lower(tail, expected))
+                    {
+                        (start, view.bytes.len())
+                    } else {
+                        return None;
+                    }
+                } else {
+                    return None;
+                }
+            }
+            CondOp::Glob => {
+                if glob_match(expected, view.bytes) {
+                    (0, core::cmp::min(view.bytes.len(), 160))
+                } else {
+                    return None;
+                }
+            }
+            CondOp::Regex => arena.regexes.find_first(cond.aux_idx, view.bytes)?,
+            CondOp::Gt => {
+                let lhs = parse_numeric_or_len(view.bytes)?;
+                let rhs = cond.num_or_mask64 as i64;
+                if lhs > rhs {
+                    (0, view.bytes.len())
+                } else {
+                    return None;
+                }
+            }
+            CondOp::Lt => {
+                let lhs = parse_numeric_or_len(view.bytes)?;
+                let rhs = cond.num_or_mask64 as i64;
+                if lhs < rhs {
+                    (0, view.bytes.len())
+                } else {
+                    return None;
+                }
+            }
+            CondOp::Cidr => return None,
+        };
+
+        let sample = if is_header_sensitive && cond.field != CondField::Headers {
+            FixedBytes::from_truncated(b"[REDACTED]")
+        } else {
+            sanitize_sample(
+                view.bytes,
+                range.0,
+                range.1,
+                cond.field == CondField::Headers,
+            )
+        };
+        Some(sample)
+    }
+
+    /// Evaluate managed rules (`body_filter`: `None` = all, `Some(false)` = non-body, `Some(true)` = body).
+    fn eval_managed_rules(
+        &self,
+        views: &PreparedViews<'_>,
+        policy: &EffectivePolicy<'_>,
+        body_filter: Option<bool>,
+        acc: &mut MatchAccumulator,
+        skips: &SkipFilter,
+    ) {
+        let count = match body_filter {
+            None => MANAGED_RULES.len(),
+            Some(false) => MANAGED_NON_BODY_INDICES.len(),
+            Some(true) => MANAGED_BODY_INDICES.len(),
+        };
+
+        for pos in 0..count {
+            let rule_idx = match body_filter {
+                None => pos,
+                Some(false) => match MANAGED_NON_BODY_INDICES.get(pos) {
+                    Some(&i) => i as usize,
+                    None => break,
+                },
+                Some(true) => match MANAGED_BODY_INDICES.get(pos) {
+                    Some(&i) => i as usize,
+                    None => break,
+                },
+            };
+            let Some(rule) = MANAGED_RULES.get(rule_idx) else {
+                continue;
+            };
+            let eff_mode = self.managed_rule_effective_mode(rule_idx, rule, policy);
+            if eff_mode == OverrideMode::Off {
+                continue;
+            }
+            if skips.is_skipped(rule.id.as_bytes(), rule.category) {
+                continue;
+            }
+            let effective_mask = match body_filter {
+                None => rule.target_mask,
+                Some(false) => rule.target_mask & !TARGET_MASK_BODY,
+                Some(true) => rule.target_mask & TARGET_MASK_BODY,
+            };
+            if effective_mask == 0 {
+                continue;
+            }
+
+            let Some((target_name, sample)) = match_managed_rule(rule, effective_mask, views)
+            else {
+                continue;
+            };
+            if self.is_excluded(
+                rule.id.as_bytes(),
+                rule.category,
+                views.path_raw.bytes,
+                views.path_canon.bytes,
+                views.method,
+                views.host,
+                views.entry_id,
+                policy.overlay,
+            ) {
+                continue;
+            }
+
+            let score = self.managed_rule_effective_score(rule_idx, rule, policy);
+            let deny_eligible = eff_mode != OverrideMode::Observe;
+            acc.record_hit(
+                rule.id.as_bytes(),
+                rule.category,
+                target_name,
+                score,
+                deny_eligible,
+                sample,
+            );
+            // Stop scanning once threshold is met and we have collected rich telemetry (up to 8 IDs).
+            if acc.total_score >= policy.threshold && acc.hit_count >= 8 {
+                break;
+            }
+        }
     }
 
     #[inline]
-    fn excluded(&self, rule_id: &[u8], path: &[u8]) -> bool {
-        let count = self.config.exclusion_count as usize;
-        if count == 0 {
-            return false;
-        }
-        let Some(exclusions) = self.config.exclusions.get(..count) else {
-            return false;
-        };
-        for exclusion in exclusions {
-            if exclusion.rule_id.as_slice() == rule_id
-                && path.starts_with(exclusion.path_prefix.as_slice())
-            {
-                return true;
+    fn managed_rule_effective_mode(
+        &self,
+        rule_idx: usize,
+        rule: &ManagedRule,
+        policy: &EffectivePolicy<'_>,
+    ) -> OverrideMode {
+        // 1. Entry overlay per-rule override.
+        if let Some(ov) = policy.overlay {
+            if ov.has_rule_overrides {
+                if let Some(ro) = ov.rule_overrides.get(rule_idx) {
+                    if ro.mode != OverrideMode::Inherit {
+                        return ro.mode;
+                    }
+                }
+            }
+            if (ov.disabled_groups_mask & rule.category.bit()) != 0 {
+                return OverrideMode::Off;
             }
         }
+        let arena = self.config.arena();
+        // 2. Global per-rule override.
+        if let Some(ro) = arena.rule_overrides.get(rule_idx) {
+            if ro.mode != OverrideMode::Inherit {
+                return ro.mode;
+            }
+        }
+        // 3. Global group override.
+        let group_ov = arena
+            .group_overrides
+            .get(rule.category as usize)
+            .copied()
+            .unwrap_or(OverrideMode::Inherit);
+        if group_ov == OverrideMode::Off {
+            return OverrideMode::Off;
+        }
+        // 4. Profile gate (unless group explicitly forced active with Deny/Observe).
+        if group_ov == OverrideMode::Inherit && !policy.profile.allows_rule(rule.min_profile) {
+            return OverrideMode::Off;
+        }
+        group_ov
+    }
+
+    #[inline]
+    fn managed_rule_effective_score(
+        &self,
+        rule_idx: usize,
+        rule: &ManagedRule,
+        policy: &EffectivePolicy<'_>,
+    ) -> u16 {
+        if let Some(ov) = policy.overlay {
+            if ov.has_rule_overrides {
+                if let Some(ro) = ov.rule_overrides.get(rule_idx) {
+                    if ro.score > 0 {
+                        return u16::from(ro.score);
+                    }
+                }
+            }
+        }
+        if let Some(ro) = self.config.arena().rule_overrides.get(rule_idx) {
+            if ro.score > 0 {
+                return u16::from(ro.score);
+            }
+        }
+        u16::from(rule.score)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn is_excluded(
+        &self,
+        rule_id: &[u8],
+        category: Category,
+        raw_path: &[u8],
+        canon_path: &[u8],
+        method: &[u8],
+        host: &[u8],
+        entry_id: &[u8],
+        overlay: Option<&EntryOverlay>,
+    ) -> bool {
+        let mb_bit = method_bit(method);
+
+        // 1. Check global exclusions via O(1) hash bucket for exact `rule_id`.
+        let arena = self.config.arena();
+        if arena.exclusion_count > 0 {
+            let mut head = arena.exclusion_index.head_for_rule(rule_id);
+            while head != 0 {
+                let idx = (head - 1) as usize;
+                let Some(excl) = arena.exclusions.get(idx) else {
+                    break;
+                };
+                if exclusion_matches(
+                    excl,
+                    &arena.strings,
+                    rule_id,
+                    category,
+                    raw_path,
+                    canon_path,
+                    mb_bit,
+                    host,
+                    entry_id,
+                ) {
+                    return true;
+                }
+                head = arena.exclusion_index.next_for_rule(idx);
+            }
+            for &idx in arena.exclusion_index.group_or_all_slice() {
+                let Some(excl) = arena.exclusions.get(idx as usize) else {
+                    continue;
+                };
+                if exclusion_matches(
+                    excl,
+                    &arena.strings,
+                    rule_id,
+                    category,
+                    raw_path,
+                    canon_path,
+                    mb_bit,
+                    host,
+                    entry_id,
+                ) {
+                    return true;
+                }
+            }
+        }
+
+        // 2. Check entry overlay extra exclusions.
+        if let Some(ov) = overlay {
+            let count = ov.extra_exclusion_count as usize;
+            for idx in 0..count {
+                let Some(excl) = ov.extra_exclusions.get(idx) else {
+                    break;
+                };
+                if overlay_exclusion_matches(
+                    excl,
+                    &ov.strings,
+                    rule_id,
+                    category,
+                    raw_path,
+                    canon_path,
+                    mb_bit,
+                    host,
+                    entry_id,
+                ) {
+                    return true;
+                }
+            }
+        }
+
         false
+    }
+
+    fn finalize_evaluation(
+        &self,
+        views: &PreparedViews<'_>,
+        policy: &EffectivePolicy<'_>,
+        body: BodyWindow<'_>,
+        acc: &MatchAccumulator,
+    ) -> Evaluation {
+        if acc.total_score >= policy.threshold {
+            return build_matched_evaluation(policy, acc);
+        }
+        if acc.custom_observe_hit {
+            return build_custom_observe_evaluation(policy, acc);
+        }
+        if !matches!(body, BodyWindow::Complete(_))
+            && self.requires_body_internal(
+                views.path_raw.bytes,
+                views.path_canon.bytes,
+                views.method,
+                views.host,
+                views.entry_id,
+                policy,
+            )
+        {
+            return handle_truncated_body(policy, acc.total_score);
+        }
+        Evaluation::clean_with_mode(policy.mode, acc.total_score)
     }
 }
 
-fn ascii_mask(bytes: &[u8]) -> (u64, u64) {
+fn build_matched_evaluation(policy: &EffectivePolicy<'_>, acc: &MatchAccumulator) -> Evaluation {
+    let deny = policy.mode == WafMode::Deny && acc.any_deny_eligible;
+    Evaluation {
+        action: if deny {
+            PolicyAction::Deny
+        } else {
+            PolicyAction::Observe
+        },
+        status_code: if deny { policy.block_status_code } else { 0 },
+        reason: DecisionReason::RuleMatched,
+        source_digest: 0,
+        effective_mode: policy.mode,
+        category: acc.primary_category,
+        target_name: acc.primary_target,
+        score: acc.total_score,
+        rule_id: acc.primary_rule_id,
+        rule_ids: acc.rule_ids,
+        matched_sample: acc.primary_sample,
+        block_message: if deny {
+            FixedBytes::from_truncated(policy.block_message)
+        } else {
+            FixedBytes::EMPTY
+        },
+    }
+}
+
+fn build_custom_observe_evaluation(
+    policy: &EffectivePolicy<'_>,
+    acc: &MatchAccumulator,
+) -> Evaluation {
+    Evaluation {
+        action: PolicyAction::Observe,
+        status_code: 0,
+        reason: DecisionReason::RuleMatched,
+        source_digest: 0,
+        effective_mode: policy.mode,
+        category: Category::Custom,
+        target_name: acc.custom_observe_target,
+        score: acc.total_score,
+        rule_id: acc.custom_observe_id,
+        rule_ids: acc.rule_ids,
+        matched_sample: acc.custom_observe_sample,
+        block_message: FixedBytes::EMPTY,
+    }
+}
+
+fn handle_truncated_body(policy: &EffectivePolicy<'_>, score: u16) -> Evaluation {
+    match policy.truncated_action {
+        TruncatedBodyAction::AllowSilent => Evaluation::clean_with_mode(policy.mode, score),
+        TruncatedBodyAction::ObserveSkip => {
+            let mut ev =
+                Evaluation::visible_skip_lazy(policy.mode, DecisionReason::BodyWindowSkipped);
+            ev.target_name = "body";
+            ev.score = score;
+            ev
+        }
+        TruncatedBodyAction::Deny => {
+            let deny = policy.mode == WafMode::Deny;
+            let mut ids = FixedBytes::EMPTY;
+            ids.push_csv(b"waf-body-truncated");
+            Evaluation {
+                action: if deny {
+                    PolicyAction::Deny
+                } else {
+                    PolicyAction::Observe
+                },
+                status_code: if deny { policy.block_status_code } else { 0 },
+                reason: DecisionReason::BodyTruncatedDenied,
+                source_digest: 0,
+                effective_mode: policy.mode,
+                category: Category::ProtocolAnomaly,
+                target_name: "body",
+                score,
+                rule_id: FixedBytes::from_truncated(b"waf-body-truncated"),
+                rule_ids: ids,
+                matched_sample: FixedBytes::EMPTY,
+                block_message: if deny {
+                    FixedBytes::from_truncated(policy.block_message)
+                } else {
+                    FixedBytes::EMPTY
+                },
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exclusion_matches(
+    excl: &CompiledExclusion,
+    pool: &StringPool,
+    rule_id: &[u8],
+    category: Category,
+    raw_path: &[u8],
+    canon_path: &[u8],
+    method_bit_val: u16,
+    host: &[u8],
+    entry_id: &[u8],
+) -> bool {
+    if !excl.is_enabled() {
+        return false;
+    }
+    if (excl.flags & EXCL_FLAG_ALL_RULES) == 0 {
+        let mut rule_matched = false;
+        if !excl.rule_id.is_empty() && pool.get(excl.rule_id) == rule_id {
+            rule_matched = true;
+        }
+        if excl.group_mask != 0 && (excl.group_mask & category.bit()) != 0 {
+            rule_matched = true;
+        }
+        if !rule_matched {
+            return false;
+        }
+    }
+    if excl.method_mask != 0 && (excl.method_mask & method_bit_val) == 0 {
+        return false;
+    }
+    if !excl.path.is_empty() {
+        let p = pool.get(excl.path);
+        let exact = (excl.flags & EXCL_FLAG_EXACT_PATH) != 0;
+        let path_ok = if exact {
+            raw_path == p || canon_path == p
+        } else {
+            raw_path.starts_with(p) || canon_path.starts_with(p)
+        };
+        if !path_ok {
+            return false;
+        }
+    }
+    if !excl.entry_id.is_empty() && pool.get(excl.entry_id) != entry_id {
+        return false;
+    }
+    if !excl.host.is_empty() && !eq_ignore_ascii_lower(host, pool.get(excl.host)) {
+        return false;
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn overlay_exclusion_matches(
+    excl: &CompiledExclusion,
+    pool: &OverlayStringPool,
+    rule_id: &[u8],
+    category: Category,
+    raw_path: &[u8],
+    canon_path: &[u8],
+    method_bit_val: u16,
+    host: &[u8],
+    entry_id: &[u8],
+) -> bool {
+    if !excl.is_enabled() {
+        return false;
+    }
+    if (excl.flags & EXCL_FLAG_ALL_RULES) == 0 {
+        let mut rule_matched = false;
+        if !excl.rule_id.is_empty() && pool.get(excl.rule_id) == rule_id {
+            rule_matched = true;
+        }
+        if excl.group_mask != 0 && (excl.group_mask & category.bit()) != 0 {
+            rule_matched = true;
+        }
+        if !rule_matched {
+            return false;
+        }
+    }
+    if excl.method_mask != 0 && (excl.method_mask & method_bit_val) == 0 {
+        return false;
+    }
+    if !excl.path.is_empty() {
+        let p = pool.get(excl.path);
+        let exact = (excl.flags & EXCL_FLAG_EXACT_PATH) != 0;
+        let path_ok = if exact {
+            raw_path == p || canon_path == p
+        } else {
+            raw_path.starts_with(p) || canon_path.starts_with(p)
+        };
+        if !path_ok {
+            return false;
+        }
+    }
+    if !excl.entry_id.is_empty() && pool.get(excl.entry_id) != entry_id {
+        return false;
+    }
+    if !excl.host.is_empty() && !eq_ignore_ascii_lower(host, pool.get(excl.host)) {
+        return false;
+    }
+    true
+}
+
+fn match_managed_rule(
+    rule: &ManagedRule,
+    target_mask: u8,
+    views: &PreparedViews<'_>,
+) -> Option<(&'static str, FixedBytes<160>)> {
+    if (target_mask & TARGET_MASK_PATH) != 0 {
+        if let Some((view, s, e)) = match_managed_on_target(
+            rule,
+            views.path_raw,
+            views.path_norm,
+            Some(views.path_canon),
+        ) {
+            return Some(("path", sanitize_sample(view.bytes, s, e, false)));
+        }
+    }
+    if (target_mask & TARGET_MASK_QUERY) != 0 {
+        if let Some((view, s, e)) =
+            match_managed_on_target(rule, views.query_raw, views.query_norm, None)
+        {
+            return Some(("query", sanitize_sample(view.bytes, s, e, false)));
+        }
+    }
+    if (target_mask & TARGET_MASK_HEADERS) != 0 {
+        if let Some((view, s, e)) =
+            match_managed_on_target(rule, views.headers_raw, views.headers_norm, None)
+        {
+            return Some(("headers", sanitize_sample(view.bytes, s, e, true)));
+        }
+    }
+    if (target_mask & TARGET_MASK_BODY) != 0 {
+        if let Some((view, s, e)) =
+            match_managed_on_target(rule, views.body_raw, views.body_norm, None)
+        {
+            return Some(("body", sanitize_sample(view.bytes, s, e, false)));
+        }
+    }
+    if (target_mask & TARGET_MASK_METHOD) != 0 {
+        let mv = ViewSlice::from_raw(views.method);
+        if let Some((s, e)) = run_managed_matcher(rule, mv) {
+            return Some(("method", sanitize_sample(mv.bytes, s, e, false)));
+        }
+    }
+    None
+}
+
+fn match_managed_on_target<'a>(
+    rule: &ManagedRule,
+    raw: ViewSlice<'a>,
+    norm: ViewSlice<'a>,
+    canon: Option<ViewSlice<'a>>,
+) -> Option<(ViewSlice<'a>, usize, usize)> {
+    match rule.view {
+        InspectView::Raw => run_managed_matcher(rule, raw).map(|(s, e)| (raw, s, e)),
+        InspectView::Normalized => run_managed_matcher(rule, norm).map(|(s, e)| (norm, s, e)),
+        InspectView::Canonical => {
+            let v = canon.unwrap_or(norm);
+            run_managed_matcher(rule, v).map(|(s, e)| (v, s, e))
+        }
+        InspectView::Both => {
+            if let Some((s, e)) = run_managed_matcher(rule, raw) {
+                return Some((raw, s, e));
+            }
+            if let Some((s, e)) = run_managed_matcher(rule, norm) {
+                return Some((norm, s, e));
+            }
+            if let Some(c) = canon {
+                if let Some((s, e)) = run_managed_matcher(rule, c) {
+                    return Some((c, s, e));
+                }
+            }
+            None
+        }
+    }
+}
+
+#[inline]
+fn run_managed_matcher(rule: &ManagedRule, view: ViewSlice<'_>) -> Option<(usize, usize)> {
+    if view.bytes.is_empty() {
+        return None;
+    }
+    match rule.matcher {
+        ManagedMatcher::Literal(needle) => {
+            let start = view.find_literal(needle, rule.mask_lo, rule.mask_hi)?;
+            Some((start, start + needle.len()))
+        }
+        ManagedMatcher::Tokens(tokens) => view.find_tokens(tokens, rule.mask_lo, rule.mask_hi),
+        ManagedMatcher::Regex {
+            inst_start,
+            inst_len,
+            class_start,
+            class_len,
+            start_anchored,
+        } => {
+            let insts = MANAGED_REGEX_INSTS.get(inst_start..inst_start + inst_len)?;
+            let classes = MANAGED_REGEX_CLASSES.get(class_start..class_start + class_len)?;
+            regex::eval_find_first(insts, classes, start_anchored, view.bytes)
+        }
+    }
+}
+
+fn build_uri(path: &[u8], query: &[u8], out: &mut [u8]) -> usize {
+    let p_len = core::cmp::min(path.len(), out.len());
+    if let (Some(dst), Some(src)) = (out.get_mut(..p_len), path.get(..p_len)) {
+        copy_slice(dst, src);
+    }
+    let mut len = p_len;
+    if !query.is_empty() && len + 1 < out.len() {
+        if let Some(slot) = out.get_mut(len) {
+            *slot = b'?';
+            len += 1;
+        }
+        let q_len = core::cmp::min(query.len(), out.len().saturating_sub(len));
+        if let (Some(dst), Some(src)) = (out.get_mut(len..len + q_len), query.get(..q_len)) {
+            copy_slice(dst, src);
+            len += q_len;
+        }
+    }
+    len
+}
+
+fn extract_header_value<'a>(headers: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    if headers.is_empty() || name.is_empty() {
+        return None;
+    }
+    let mut start = 0_usize;
+    while start < headers.len() {
+        let mut end = start;
+        while end < headers.len() && headers.get(end) != Some(&b'\n') {
+            end += 1;
+        }
+        let mut line = headers.get(start..end).unwrap_or(&[]);
+        if line.ends_with(b"\r") {
+            line = line.get(..line.len() - 1).unwrap_or(&[]);
+        }
+        if let Some(colon) = line.iter().position(|&b| b == b':') {
+            let hname = trim_hws(line.get(..colon).unwrap_or(&[]));
+            if hname.eq_ignore_ascii_case(name) {
+                return Some(trim_hws(line.get(colon + 1..).unwrap_or(&[])));
+            }
+        }
+        start = if end < headers.len() { end + 1 } else { end };
+    }
+    None
+}
+
+fn is_sensitive_header_name(name: &[u8]) -> bool {
+    name.eq_ignore_ascii_case(b"authorization")
+        || name.eq_ignore_ascii_case(b"proxy-authorization")
+        || name.eq_ignore_ascii_case(b"cookie")
+        || name.eq_ignore_ascii_case(b"set-cookie")
+        || name.eq_ignore_ascii_case(b"x-api-key")
+        || name.eq_ignore_ascii_case(b"x-auth-token")
+        || name.eq_ignore_ascii_case(b"x-access-token")
+        || name.eq_ignore_ascii_case(b"x-csrf-token")
+}
+
+/// Extract a bounded (<= 160B) sanitized snippet around `(match_start..match_end)`.
+/// Strictly redacts sensitive header values (`Authorization`, `Cookie`, etc.) and
+/// sensitive query/body secret fields (`password`, `token`, `secret`, `api_key`).
+fn sanitize_sample(
+    haystack: &[u8],
+    match_start: usize,
+    match_end: usize,
+    is_headers_block: bool,
+) -> FixedBytes<160> {
+    if haystack.is_empty() {
+        return FixedBytes::EMPTY;
+    }
+    let mut redacted_buf = [0_u8; 256];
+    let source = if is_headers_block {
+        let n = extract_sanitized_header_window(haystack, match_start, &mut redacted_buf);
+        redacted_buf.get(..n).unwrap_or(&[])
+    } else {
+        let win_start = match_start.saturating_sub(32);
+        let win_end = core::cmp::min(
+            haystack.len(),
+            core::cmp::max(match_end + 64, win_start + 160),
+        );
+        let raw_window = haystack.get(win_start..win_end).unwrap_or(&[]);
+        let n = redact_kv_secrets(raw_window, &mut redacted_buf);
+        redacted_buf.get(..n).unwrap_or(&[])
+    };
+
+    let mut out = FixedBytes::<160>::EMPTY;
+    let mut w = 0_usize;
+    for &b in source {
+        let Some(slot) = out.bytes.get_mut(w) else {
+            break;
+        };
+        *slot = if b < 0x20 || b == 0x7f { b' ' } else { b };
+        w += 1;
+    }
+    while w > 0 && core::str::from_utf8(out.bytes.get(..w).unwrap_or(&[])).is_err() {
+        w -= 1;
+    }
+    out.len = w as u16;
+    out
+}
+
+fn extract_sanitized_header_window(headers: &[u8], match_offset: usize, out: &mut [u8]) -> usize {
+    let clamped = core::cmp::min(match_offset, headers.len());
+    let mut line_start = clamped;
+    while line_start > 0 && headers.get(line_start - 1) != Some(&b'\n') {
+        line_start -= 1;
+    }
+    let mut line_end = clamped;
+    while line_end < headers.len() && headers.get(line_end) != Some(&b'\n') {
+        line_end += 1;
+    }
+    let mut line = headers.get(line_start..line_end).unwrap_or(&[]);
+    if line.ends_with(b"\r") {
+        line = line.get(..line.len() - 1).unwrap_or(&[]);
+    }
+    if let Some(colon) = line.iter().position(|&b| b == b':') {
+        let hname = trim_hws(line.get(..colon).unwrap_or(&[]));
+        if is_sensitive_header_name(hname) {
+            let mut w = 0_usize;
+            for &b in hname {
+                if let Some(slot) = out.get_mut(w) {
+                    *slot = b;
+                    w += 1;
+                }
+            }
+            for &b in b": [REDACTED]" {
+                if let Some(slot) = out.get_mut(w) {
+                    *slot = b;
+                    w += 1;
+                }
+            }
+            return w;
+        }
+    }
+    let take = core::cmp::min(line.len(), out.len());
+    if let (Some(dst), Some(src)) = (out.get_mut(..take), line.get(..take)) {
+        copy_slice(dst, src);
+    }
+    take
+}
+
+fn redact_kv_secrets(input: &[u8], out: &mut [u8]) -> usize {
+    const SECRET_KEYS: &[&[u8]] = &[
+        b"password=",
+        b"passwd=",
+        b"token=",
+        b"access_token=",
+        b"secret=",
+        b"api_key=",
+        b"apikey=",
+        b"authorization=",
+        b"cookie=",
+    ];
+    let mut r = 0_usize;
+    let mut w = 0_usize;
+    while r < input.len() && w < out.len() {
+        let rem = input.get(r..).unwrap_or(&[]);
+        let mut matched_key: Option<usize> = None;
+        for &key in SECRET_KEYS {
+            if rem
+                .get(..key.len())
+                .is_some_and(|head| eq_ignore_ascii_lower(head, key))
+            {
+                matched_key = Some(key.len());
+                break;
+            }
+        }
+        if let Some(klen) = matched_key {
+            let copy = core::cmp::min(klen, out.len().saturating_sub(w));
+            if let (Some(dst), Some(src)) = (out.get_mut(w..w + copy), rem.get(..copy)) {
+                copy_slice(dst, src);
+                w += copy;
+            }
+            r += klen;
+            for &b in b"[REDACTED]" {
+                if let Some(slot) = out.get_mut(w) {
+                    *slot = b;
+                    w += 1;
+                }
+            }
+            while r < input.len()
+                && !matches!(
+                    input.get(r),
+                    Some(&b'&' | &b';' | &b' ' | &b'\n' | &b'\r' | &b'"')
+                )
+            {
+                r += 1;
+            }
+            continue;
+        }
+        if let (Some(dst), Some(&src)) = (out.get_mut(w), input.get(r)) {
+            *dst = src;
+            w += 1;
+        }
+        r += 1;
+    }
+    w
+}
+
+fn parse_numeric_or_len(bytes: &[u8]) -> Option<i64> {
+    let trimmed = trim_hws(bytes);
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(n) = parse_i64_ascii(trimmed) {
+        Some(n)
+    } else {
+        Some(trimmed.len() as i64)
+    }
+}
+
+pub(crate) fn parse_i64_ascii(bytes: &[u8]) -> Option<i64> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let (neg, digits) = if bytes.first() == Some(&b'-') {
+        (true, bytes.get(1..)?)
+    } else {
+        (false, bytes)
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let mut acc: i64 = 0;
+    for &b in digits {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc.checked_mul(10)?.checked_add(i64::from(b - b'0'))?;
+    }
+    if neg { acc.checked_neg() } else { Some(acc) }
+}
+
+#[inline]
+fn trim_hws(bytes: &[u8]) -> &[u8] {
+    let mut s = 0;
+    let mut e = bytes.len();
+    while s < e && matches!(bytes.get(s), Some(&b' ' | &b'\t' | &b'\r' | &b'\n')) {
+        s += 1;
+    }
+    while e > s && matches!(bytes.get(e - 1), Some(&b' ' | &b'\t' | &b'\r' | &b'\n')) {
+        e -= 1;
+    }
+    bytes.get(s..e).unwrap_or(&[])
+}
+
+#[inline]
+fn eq_ignore_ascii_lower(a: &[u8], lower_b: &[u8]) -> bool {
+    a.len() == lower_b.len()
+        && a.iter()
+            .zip(lower_b.iter())
+            .all(|(x, y)| x.to_ascii_lowercase() == y.to_ascii_lowercase())
+}
+
+pub(crate) fn ascii_mask(bytes: &[u8]) -> (u64, u64) {
     let mut lo = 0_u64;
     let mut hi = 0_u64;
     for &byte in bytes {
-        if byte < 64 {
-            lo |= 1_u64 << byte;
-        } else if byte < 128 {
-            hi |= 1_u64 << (byte - 64);
+        let b = byte.to_ascii_lowercase();
+        if b < 64 {
+            lo |= 1_u64 << b;
+        } else if b < 128 {
+            hi |= 1_u64 << (b - 64);
         }
     }
     (lo, hi)
 }
 
 #[inline]
-fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    let Some((&first, rest)) = needle.split_first() else {
-        return false;
-    };
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let (&first, rest) = needle.split_first()?;
     let nlen = needle.len();
     if nlen > haystack.len() {
-        return false;
+        return None;
     }
     let limit = haystack.len() - nlen;
     let mut offset = 0;
     while offset <= limit {
-        let Some(&byte) = haystack.get(offset) else {
-            return false;
-        };
-        if byte == first
+        if haystack.get(offset) == Some(&first)
             && haystack
                 .get(offset + 1..offset + nlen)
                 .is_some_and(|tail| tail == rest)
         {
-            return true;
+            return Some(offset);
         }
         offset += 1;
     }
-    false
+    None
 }
 
-fn contains_ascii_fold_lowered(haystack: &[u8], lower_needle: &[u8]) -> bool {
-    let Some((&first, rest)) = lower_needle.split_first() else {
-        return false;
-    };
+fn find_bytes_ascii_fold(haystack: &[u8], lower_needle: &[u8]) -> Option<usize> {
+    let (&first, rest) = lower_needle.split_first()?;
     let nlen = lower_needle.len();
     if nlen > haystack.len() {
-        return false;
+        return None;
     }
     let limit = haystack.len() - nlen;
     let mut offset = 0;
     while offset <= limit {
-        let Some(&byte) = haystack.get(offset) else {
-            return false;
-        };
-        if byte.to_ascii_lowercase() == first
+        if haystack
+            .get(offset)
+            .is_some_and(|b| b.to_ascii_lowercase() == first)
             && haystack.get(offset + 1..offset + nlen).is_some_and(|tail| {
                 tail.iter()
                     .zip(rest.iter())
-                    .all(|(left, right)| left.to_ascii_lowercase() == *right)
+                    .all(|(l, r)| l.to_ascii_lowercase() == *r)
             })
         {
-            return true;
+            return Some(offset);
         }
         offset += 1;
     }
-    false
+    None
 }
 
 fn source_digest(source: &[u8]) -> u64 {
@@ -785,25 +3539,50 @@ fn join_event(output: &mut [u8], fields: &[&[u8]]) -> Option<usize> {
             *output.get_mut(cursor)? = b'|';
             cursor += 1;
         }
-        copy_bounded(output.get_mut(cursor..cursor + field.len())?, field)?;
+        copy_slice(output.get_mut(cursor..cursor + field.len())?, field);
         cursor += field.len();
     }
     Some(cursor)
 }
 
-fn copy_bounded(output: &mut [u8], input: &[u8]) -> Option<()> {
-    if output.len() < input.len() {
-        return None;
+#[inline]
+fn copy_slice(dst: &mut [u8], src: &[u8]) {
+    let n = core::cmp::min(dst.len(), src.len());
+    // SAFETY: `n <= dst.len()` and `n <= src.len()`, and `&mut [u8]` / `&[u8]` cannot alias.
+    unsafe {
+        core::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr(), n);
     }
-    // SAFETY: the slices are equally sized and non-overlapping at every call site.
-    unsafe { core::ptr::copy_nonoverlapping(input.as_ptr(), output.as_mut_ptr(), input.len()) };
-    Some(())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum InspectView {
+    Normalized,
+    Raw,
+    Canonical,
+    Both,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ManagedMatcher {
+    Literal(&'static [u8]),
+    Tokens(&'static [&'static [u8]]),
+    Regex {
+        inst_start: usize,
+        inst_len: usize,
+        class_start: usize,
+        class_len: usize,
+        start_anchored: bool,
+    },
 }
 
 pub(crate) struct ManagedRule {
     pub id: &'static str,
-    pub target: Target,
-    pub needle: &'static [u8],
+    pub category: Category,
+    pub score: u8,
+    pub min_profile: WafProfile,
+    pub target_mask: u8,
+    pub view: InspectView,
+    pub matcher: ManagedMatcher,
     pub mask_lo: u64,
     pub mask_hi: u64,
 }

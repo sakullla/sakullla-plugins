@@ -1,49 +1,153 @@
-# Deterministic ASCII substring rules compiled into the guest.
-# This set is intentionally not CRS/PCRE and does not use scoring or PCRE.
+# Managed WAF Ruleset (v0.3.0)
+# Format: 12 tab-separated columns (UTF-8, LF line endings):
+# id	category	score	min_profile	targets	view	match_kind	pattern	name_zh	name_en	desc_zh	desc_en
 #
-# Path traversal
-managed-path-traversal|Path|../
-managed-path-backslash|Path|..\
-managed-path-encoded-slash|Path|..%2f
-managed-path-encoded-bslash|Path|..%5c
-managed-path-encoded-dotdot|Path|%2e%2e
-managed-path-etc-passwd|Path|/etc/passwd
-managed-path-windows|Path|c:\windows
-managed-path-proc-self|Path|/proc/self
-managed-query-traversal|Query|../
-managed-query-encoded-dotdot|Query|%2e%2e
+# Categories (10):
+#   sqli, xss, rce, lfi, ssrf, xxe, ssti, sensitive_file, scanner_ua, protocol_anomaly
+# Profiles (3):
+#   relaxed (default threshold 8), balanced (default threshold 5), strict (default threshold 3)
+# Targets (comma-separated):
+#   path, query, headers, body, method
+# Views:
+#   norm (multi-layer normalized), raw (ASCII-lowercased raw), canon (canonical path), both (raw + norm)
+# Match kinds:
+#   lit (ASCII-lowercased substring), tokens (ordered &&-separated substrings), regex (linear-time Thompson NFA)
 #
-# Injection
-managed-sqli-union|Query|union select
-managed-sqli-union-body|Body|union select
-managed-sqli-or-quote|Query|' or '
-managed-sqli-or-1equal|Query|or 1=1
-managed-sqli-sleep|Query|sleep(
-managed-sqli-benchmark|Query|benchmark(
-managed-sqli-waitfor|Query|waitfor delay
-managed-sqli-schema|Query|information_schema
-managed-sqli-xp-cmd|Query|xp_cmdshell
-managed-cmd-bin-sh|Query|/bin/sh
-managed-cmd-bin-bash|Query|/bin/bash
-managed-cmd-cmd-exe|Query|cmd.exe
-managed-cmd-powershell|Query|powershell
+# === LFI & Path Traversal (lfi) ===
+managed-path-traversal	lfi	8	relaxed	path,query	both	lit	../	路径穿越序列	Path Traversal Dot-Dot Slash	检测路径或查询参数中的 ../ 目录穿越序列	Detects ../ directory traversal sequences in path or query
+managed-path-backslash	lfi	8	relaxed	path,query	raw	lit	..\	反斜杠路径穿越	Backslash Path Traversal	检测 Windows 风格的 ..\ 目录穿越序列	Detects Windows-style ..\ directory traversal sequences
+managed-path-encoded-slash	lfi	8	relaxed	path,query	raw	lit	..%2f	编码斜杠路径穿越	Encoded Slash Traversal	检测经 URL 编码的 ..%2f 路径穿越载荷	Detects URL-encoded ..%2f traversal payloads
+managed-path-encoded-bslash	lfi	8	relaxed	path,query	raw	lit	..%5c	编码反斜杠路径穿越	Encoded Backslash Traversal	检测经 URL 编码的 ..%5c 路径穿越载荷	Detects URL-encoded ..%5c traversal payloads
+managed-path-encoded-dotdot	lfi	8	relaxed	path,query	raw	lit	%2e%2e	编码点段路径穿越	Encoded Dot-Dot Traversal	检测经 URL 编码的 %2e%2e 路径穿越载荷	Detects URL-encoded %2e%2e directory traversal payloads
+managed-path-etc-passwd	lfi	8	relaxed	path,query,body	both	lit	/etc/passwd	访问 Linux 口令文件	Linux /etc/passwd Access	检测尝试读取系统 /etc/passwd 文件的请求	Detects attempts to read /etc/passwd
+managed-path-windows	lfi	8	relaxed	path,query,body	raw	lit	c:\windows	访问 Windows 系统目录	Windows System Directory Access	检测尝试访问 c:\windows 系统路径的请求	Detects attempts to access c:\windows paths
+managed-path-proc-self	lfi	8	relaxed	path,query,body	both	lit	/proc/self	访问进程敏感信息	Linux /proc/self Access	检测尝试读取 /proc/self 进程环境或内存信息的请求	Detects attempts to inspect /proc/self process files
+managed-query-traversal	lfi	5	balanced	query	both	lit	../	查询参数路径穿越	Query Path Traversal	检测查询参数中包含 ../ 的文件包含尝试	Detects ../ traversal sequences in query parameters
+managed-query-encoded-dotdot	lfi	5	balanced	query	raw	lit	%2e%2e	查询参数编码穿越	Query Encoded Dot-Dot	检测查询参数中包含 %2e%2e 的编码穿越尝试	Detects %2e%2e encoded traversal sequences in query parameters
+managed-php-wrapper	lfi	8	relaxed	query,body,path	norm	lit	php://	PHP 流包装器利用	PHP Stream Wrapper	检测 php://filter 或 php://input 等本地文件包含包装器	Detects php:// stream wrapper abuse for LFI/RCE
+managed-lfi-etc-shadow	lfi	8	relaxed	path,query,body	both	lit	/etc/shadow	访问 Linux 影子口令文件	Linux /etc/shadow Access	检测尝试读取 /etc/shadow 密码哈希文件的请求	Detects attempts to access /etc/shadow
+managed-lfi-win-ini	lfi	8	relaxed	path,query,body	norm	lit	win.ini	读取 Windows win.ini	Windows win.ini Access	检测尝试读取 Windows win.ini 配置文件的请求	Detects attempts to read Windows win.ini
+managed-lfi-boot-ini	lfi	5	balanced	path,query,body	norm	lit	boot.ini	读取 Windows boot.ini	Windows boot.ini Access	检测尝试读取 Windows boot.ini 启动配置的请求	Detects attempts to read Windows boot.ini
+managed-lfi-windows-sys	lfi	8	relaxed	path,query,body	norm	lit	windows/system32	访问 Windows System32	Windows System32 Access	检测尝试读取 Windows System32 系统目录的请求	Detects attempts to access Windows System32 directory
+managed-lfi-body-traversal	lfi	5	balanced	body	norm	lit	../../	请求体多级路径穿越	Body Directory Traversal	检测请求体中的多级 ../../ 目录穿越载荷	Detects multi-level ../../ directory traversal payloads in request body
+managed-lfi-expect-wrapper	lfi	8	relaxed	query,body	norm	lit	expect://	PHP Expect 包装器	PHP expect:// Wrapper	检测利用 expect:// 包装器执行系统命令的请求	Detects expect:// stream wrapper exploitation
+managed-lfi-phar-wrapper	lfi	5	balanced	query,body	norm	lit	phar://	PHP Phar 反序列化包装器	PHP phar:// Wrapper	检测通过 phar:// 触发反序列化或文件包含的载荷	Detects phar:// stream wrapper deserialization payloads
 #
-# Cross-site scripting
-managed-xss-script|Body|<script
-managed-xss-script-query|Query|<script
-managed-xss-javascript|Query|javascript:
-managed-xss-onerror|Query|onerror=
-managed-xss-onload|Query|onload=
-managed-xss-iframe|Body|<iframe
-managed-xss-svg|Body|<svg
-managed-xss-img|Query|<img
+# === SQL Injection (sqli) ===
+managed-sqli-union	sqli	8	relaxed	query	norm	lit	union select	SQL 联合查询注入	SQLi UNION SELECT	检测查询参数中的 UNION SELECT 联合查询注入	Detects UNION SELECT SQL injection in query parameters
+managed-sqli-union-body	sqli	8	relaxed	body	norm	lit	union select	请求体 SQL 联合注入	Body SQLi UNION SELECT	检测请求体中的 UNION SELECT 联合查询注入	Detects UNION SELECT SQL injection in request body
+managed-sqli-or-quote	sqli	5	balanced	query,body	norm	lit	' or '	SQL 单引号恒真注入	SQLi Quoted OR Injection	检测利用引号闭合构造的 ' or ' 逻辑注入	Detects quote-based ' or ' SQL injection
+managed-sqli-or-1equal	sqli	5	balanced	query,body	norm	lit	or 1=1	SQL 恒真条件注入	SQLi OR 1=1 Tautology	检测经典的 or 1=1 SQL 认证绕过载荷	Detects classic or 1=1 SQL tautology payloads
+managed-sqli-sleep	sqli	5	balanced	query,body	norm	lit	sleep(	SQL 时间盲注 SLEEP	SQLi Time-Based SLEEP	检测利用 sleep() 函数实施的 SQL 时间盲注	Detects time-based blind SQLi using sleep()
+managed-sqli-benchmark	sqli	5	balanced	query,body	norm	lit	benchmark(	SQL 时间盲注 BENCHMARK	SQLi Time-Based BENCHMARK	检测利用 MySQL benchmark() 实施的盲注或拒绝服务	Detects MySQL benchmark() blind SQL injection
+managed-sqli-waitfor	sqli	5	balanced	query,body	norm	lit	waitfor delay	MSSQL 时间盲注 WAITFOR	MSSQL WAITFOR DELAY	检测利用 MSSQL WAITFOR DELAY 实施的时间盲注	Detects MSSQL WAITFOR DELAY time-based blind SQLi
+managed-sqli-schema	sqli	5	balanced	query,body	norm	lit	information_schema	探测数据库元数据	SQLi information_schema Probe	检测查询 information_schema 窃取表结构的 SQL 注入	Detects SQLi probing information_schema metadata
+managed-sqli-xp-cmd	sqli	8	relaxed	query,body	norm	lit	xp_cmdshell	MSSQL xp_cmdshell 执行	MSSQL xp_cmdshell Abuse	检测调用 MSSQL xp_cmdshell 扩展存储过程的攻击	Detects MSSQL xp_cmdshell command execution attempts
+managed-sqli-union-all	sqli	8	relaxed	query,body	norm	lit	union all select	SQL UNION ALL 注入	SQLi UNION ALL SELECT	检测 UNION ALL SELECT 联合查询 SQL 注入	Detects UNION ALL SELECT SQL injection payloads
+managed-sqli-pg-sleep	sqli	5	balanced	query,body	norm	lit	pg_sleep(	PostgreSQL 时间盲注	PostgreSQL pg_sleep() SQLi	检测利用 PostgreSQL pg_sleep() 实施的时间盲注	Detects PostgreSQL pg_sleep() blind SQL injection
+managed-sqli-load-file	sqli	8	relaxed	query,body	norm	lit	load_file(	SQL 读取服务器文件	MySQL load_file() SQLi	检测利用 MySQL load_file() 读取本地文件的注入	Detects MySQL load_file() arbitrary file read via SQLi
+managed-sqli-into-outfile	sqli	8	relaxed	query,body	norm	lit	into outfile	SQL 写入服务器文件	MySQL INTO OUTFILE SQLi	检测利用 INTO OUTFILE 写入 Webshell 的注入	Detects MySQL INTO OUTFILE file write via SQLi
+managed-sqli-into-dumpfile	sqli	8	relaxed	query,body	norm	lit	into dumpfile	SQL 导出二进制文件	MySQL INTO DUMPFILE SQLi	检测利用 INTO DUMPFILE 写入恶意文件的注入	Detects MySQL INTO DUMPFILE file write via SQLi
+managed-sqli-extractvalue	sqli	5	balanced	query,body	norm	lit	extractvalue(	MySQL 报错注入 extractvalue	MySQL extractvalue() SQLi	检测利用 extractvalue() 触发报错回显数据的 SQL 注入	Detects error-based SQLi using extractvalue()
+managed-sqli-updatexml	sqli	5	balanced	query,body	norm	lit	updatexml(	MySQL 报错注入 updatexml	MySQL updatexml() SQLi	检测利用 updatexml() 触发报错回显数据的 SQL 注入	Detects error-based SQLi using updatexml()
+managed-sqli-tautology-regex	sqli	5	balanced	query,body	norm	regex	(?i)(?:'|")\s*(?:or|and)\s+[0-9a-z_]+\s*=\s*[0-9a-z_]+	SQL 恒等表达式注入	SQLi Boolean Tautology	检测单双引号后紧跟 OR/AND 恒等比较的布尔注入	Detects quote-escaped OR/AND equality tautology SQLi
+managed-sqli-stacked-drop	sqli	8	relaxed	query,body	norm	regex	(?i);\s*(?:drop|truncate|alter)\s+(?:table|database)	SQL 堆叠删表注入	SQLi Stacked Destructive Query	检测利用分号堆叠 DROP/TRUNCATE/ALTER 的破坏性注入	Detects stacked destructive DROP/TRUNCATE/ALTER SQL queries
+managed-sqli-comment-probe	sqli	3	balanced	query,body	norm	regex	(?i)(?:'|"|\))\s*(?:--|#|;)	SQL 注释截断探测	SQLi Comment Truncation Probe	检测引号或括号后的 SQL 注释符截断特征（异常评分）	Detects SQL comment truncation probes after quote or paren
+managed-sqli-select-from	sqli	3	balanced	query,body	norm	regex	(?i)\bselect\s+[a-z0-9_\*,\(\) ]+\s+from\b	SQL SELECT FROM 语句特征	SQLi SELECT ... FROM Pattern	检测参数或正文中嵌入的 SELECT ... FROM 语句特征（异常评分）	Detects embedded SELECT ... FROM SQL clause patterns
+managed-sqli-hex-char	sqli	2	strict	query,body	norm	regex	(?i)\b(?:char|concat|group_concat)\s*\(	SQL 字符拼接函数特征	SQLi Function Concatenation Heuristic	严格模式下检测 char()/concat()/group_concat() 等混淆函数	Detects char()/concat()/group_concat() obfuscation functions in strict mode
 #
-# Dangerous request features
-managed-shell-user-agent|Headers|() {
-managed-log4j-jndi|Headers|${jndi:
-managed-log4j-jndi-query|Query|${jndi:
-managed-php-wrapper|Query|php://
-managed-file-wrapper|Query|file://
-managed-null-byte|Path|%00
-managed-method-override|Headers|x-http-method-override
-managed-git-config|Path|/.git/
+# === Cross-Site Scripting (xss) ===
+managed-xss-script	xss	8	relaxed	body	norm	lit	<script	请求体 Script 标签注入	Body XSS <script> Tag	检测请求体中嵌入的 <script 脚本标签	Detects <script tags embedded in request body
+managed-xss-script-query	xss	8	relaxed	query,path	norm	lit	<script	URL Script 标签注入	URL XSS <script> Tag	检测路径或查询参数中的 <script 脚本注入	Detects <script tags in path or query string
+managed-xss-javascript	xss	5	balanced	query,body	norm	lit	javascript:	JavaScript 伪协议注入	XSS javascript: URI	检测利用 javascript: 伪协议触发脚本执行的 XSS	Detects javascript: pseudo-protocol XSS vectors
+managed-xss-onerror	xss	5	balanced	query,body	norm	lit	onerror=	HTML onerror 事件注入	XSS onerror= Handler	检测 HTML onerror= 内联事件处理器 XSS 载荷	Detects inline onerror= XSS event handlers
+managed-xss-onload	xss	5	balanced	query,body	norm	lit	onload=	HTML onload 事件注入	XSS onload= Handler	检测 HTML onload= 内联事件处理器 XSS 载荷	Detects inline onload= XSS event handlers
+managed-xss-iframe	xss	5	balanced	body,query	norm	lit	<iframe	内联 iframe 标签注入	XSS <iframe> Injection	检测恶意注入 <iframe 标签的跨站脚本攻击	Detects malicious <iframe> tag injection
+managed-xss-svg	xss	5	balanced	body,query	norm	lit	<svg	恶意 SVG 标签注入	XSS <svg> Injection	检测利用 <svg 标签触发事件脚本的 XSS 载荷	Detects <svg tag XSS payloads
+managed-xss-img	xss	5	balanced	query,body	norm	lit	<img	恶意 IMG 标签注入	XSS <img> Injection	检测在参数或正文中注入 <img 标签的 XSS 尝试	Detects <img> tag injection attempts
+managed-xss-event-handler	xss	5	balanced	query,body	norm	regex	(?i)\bon(?:click|mouseover|focus|blur|submit|input|animationstart|toggle)\s*=	HTML 交互事件处理器注入	XSS DOM Event Handler	检测 onclick/onmouseover/onfocus 等常见 DOM 事件 XSS	Detects inline DOM event handler XSS vectors
+managed-xss-vbscript	xss	5	balanced	query,body	norm	lit	vbscript:	VBScript 伪协议注入	XSS vbscript: URI	检测利用 vbscript: 伪协议触发脚本执行的 XSS	Detects vbscript: pseudo-protocol XSS vectors
+managed-xss-data-html	xss	5	balanced	query,body	norm	lit	data:text/html	Data URI HTML 注入	XSS data:text/html URI	检测利用 data:text/html 嵌入恶意脚本页面的 XSS	Detects data:text/html embedded XSS payloads
+managed-xss-document-cookie	xss	5	balanced	query,body	norm	lit	document.cookie	窃取浏览器 Cookie 脚本	XSS document.cookie Access	检测访问 document.cookie 窃取会话凭据的脚本载荷	Detects XSS payloads reading document.cookie
+managed-xss-eval-call	xss	3	balanced	query,body	norm	regex	(?i)\b(?:eval|settimeout|setinterval|fromcharcode)\s*\(	动态脚本求值函数特征	XSS Dynamic Eval Heuristic	检测 eval()/fromCharCode() 等动态执行函数（异常评分）	Detects eval()/fromCharCode() dynamic execution heuristics
+managed-xss-object-embed	xss	3	balanced	query,body	norm	regex	(?i)<(?:object|embed|applet|base|meta)\b	危险 HTML 嵌入标签	XSS Dangerous HTML Tag	检测 <object>/<embed>/<base>/<meta> 等危险嵌入标签（异常评分）	Detects dangerous <object>/<embed>/<base>/<meta> HTML tags
+managed-xss-expression	xss	2	strict	query,body	norm	lit	expression(	CSS Expression 脚本特征	CSS expression() Heuristic	严格模式下检测旧式 CSS expression() 注入特征	Detects legacy CSS expression() XSS heuristic in strict mode
+#
+# === Remote Code & Command Execution (rce) ===
+managed-cmd-bin-sh	rce	8	relaxed	query,body,headers	norm	lit	/bin/sh	调用 /bin/sh 命令解释器	Command Injection /bin/sh	检测引用 /bin/sh 执行系统命令的载荷	Detects /bin/sh shell invocation payloads
+managed-cmd-bin-bash	rce	8	relaxed	query,body,headers	norm	lit	/bin/bash	调用 /bin/bash 命令解释器	Command Injection /bin/bash	检测引用 /bin/bash 执行系统命令的载荷	Detects /bin/bash shell invocation payloads
+managed-cmd-cmd-exe	rce	8	relaxed	query,body	norm	lit	cmd.exe	调用 Windows cmd.exe	Command Injection cmd.exe	检测调用 Windows cmd.exe 执行系统命令的载荷	Detects Windows cmd.exe command execution attempts
+managed-cmd-powershell	rce	5	balanced	query,body,headers	norm	lit	powershell	调用 PowerShell 执行器	PowerShell Execution Attempt	检测调用 PowerShell 执行远程脚本或命令的载荷	Detects PowerShell invocation payloads
+managed-shell-user-agent	rce	8	relaxed	headers	raw	lit	() {	Shellshock 环境变量注入	Shellshock Bash Exploit	检测请求头中的 Shellshock () { 恶意函数定义	Detects Shellshock () { function definitions in headers
+managed-log4j-jndi	rce	8	relaxed	headers	norm	lit	${jndi:	请求头 Log4Shell JNDI 注入	Header Log4Shell JNDI Injection	检测请求头中的 ${jndi: 远程代码执行载荷	Detects Log4Shell ${jndi: lookup payloads in headers
+managed-log4j-jndi-query	rce	8	relaxed	query,body	norm	lit	${jndi:	参数或正文 Log4Shell 注入	Query/Body Log4Shell JNDI	检测查询参数或请求体中的 ${jndi: 远程代码执行载荷	Detects Log4Shell ${jndi: lookup payloads in query or body
+managed-rce-shell-pipe	rce	5	balanced	query,body	norm	regex	(?i)(?:;|\||&&|\x60)\s*(?:id|whoami|uname|cat|wget|curl|nc|bash|sh|python3?|perl|php)\b	Shell 管道命令注入	Shell Command Separator RCE	检测利用分号、管道、反引号拼接常见系统命令的 RCE 载荷	Detects OS commands chained via ;, |, &&, or backticks
+managed-rce-subshell	rce	5	balanced	query,body	norm	regex	(?i)\$\((?:id|whoami|uname|cat|wget|curl|nc|sh|bash)\b	Shell 子命令替换注入	Subshell Command Substitution	检测 $(whoami) 等 Shell 子命令替换执行载荷	Detects $(...) subshell command substitution RCE payloads
+managed-rce-php-exec	rce	5	balanced	query,body	norm	regex	(?i)\b(?:system|passthru|shell_exec|proc_open|popen)\s*\(	PHP 系统命令执行函数	PHP Command Execution Function	检测 PHP system()/shell_exec()/passthru() 等代码执行函数	Detects PHP system/shell_exec/passthru execution calls
+managed-rce-java-runtime	rce	8	relaxed	query,body,headers	norm	lit	runtime.getruntime	Java Runtime 代码执行	Java Runtime.getRuntime RCE	检测 Java Runtime.getRuntime 表达式或反序列化 RCE 载荷	Detects Java Runtime.getRuntime RCE payloads
+managed-rce-ognl-exec	rce	8	relaxed	query,body,headers	norm	lit	processbuilder	Java ProcessBuilder 执行	Java ProcessBuilder RCE	检测利用 Java ProcessBuilder 执行系统命令的载荷	Detects Java ProcessBuilder RCE payloads
+managed-rce-ifs-bypass	rce	5	balanced	query,body	norm	lit	${ifs}	Shell IFS 空格绕过	Shell ${IFS} Space Bypass	检测利用 ${IFS} 环境变量绕过空格过滤的命令注入	Detects ${IFS} space-bypass command injection payloads
+managed-rce-python-os	rce	5	balanced	query,body	norm	lit	__import__('os')	Python OS 模块动态执行	Python __import__('os') RCE	检测利用 Python __import__('os') 执行系统命令的载荷	Detects Python __import__('os') RCE payloads
+#
+# === Server-Side Request Forgery (ssrf) ===
+managed-file-wrapper	ssrf	8	relaxed	query,body	norm	lit	file://	本地 file:// 协议探测	SSRF file:// Protocol	检测利用 file:// 协议读取服务端本地文件的 SSRF 载荷	Detects file:// URI scheme abuse for local file access
+managed-ssrf-aws-meta	ssrf	8	relaxed	query,body,headers	norm	lit	169.254.169.254	云元数据地址探测 (AWS/通用)	Cloud Metadata IP SSRF	检测探测 169.254.169.254 云实例元数据接口的 SSRF	Detects SSRF targeting 169.254.169.254 cloud metadata
+managed-ssrf-alibaba-meta	ssrf	8	relaxed	query,body,headers	norm	lit	100.100.100.200	阿里云元数据地址探测	Alibaba Cloud Metadata SSRF	检测探测 100.100.100.200 阿里云元数据接口的 SSRF	Detects SSRF targeting 100.100.100.200 Alibaba Cloud metadata
+managed-ssrf-gcp-meta	ssrf	8	relaxed	query,body,headers	norm	lit	metadata.google.internal	GCP 元数据域名探测	GCP Metadata Domain SSRF	检测探测 metadata.google.internal 的云元数据 SSRF	Detects SSRF targeting metadata.google.internal
+managed-ssrf-azure-meta	ssrf	5	balanced	query,body	norm	lit	metadata/instance	Azure 元数据路径探测	Azure Metadata Path SSRF	检测访问 Azure IMDS metadata/instance 路径的 SSRF	Detects SSRF targeting Azure IMDS metadata/instance path
+managed-ssrf-gopher	ssrf	8	relaxed	query,body	norm	lit	gopher://	Gopher 协议内网攻击	SSRF gopher:// Protocol	检测利用 gopher:// 协议攻击内网 Redis/FastCGI 的 SSRF	Detects gopher:// protocol SSRF exploitation
+managed-ssrf-dict	ssrf	8	relaxed	query,body	norm	lit	dict://	Dict 协议内网探测	SSRF dict:// Protocol	检测利用 dict:// 协议探测或操作内网服务的 SSRF	Detects dict:// protocol SSRF exploitation
+managed-ssrf-loopback-url	ssrf	5	balanced	query,body	norm	regex	(?i)https?://(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]|2130706433)(?:[:/]|$)	回环地址 SSRF 探测	SSRF Loopback URL Target	检测指向 127.0.0.1/localhost/[::1] 回环地址的 SSRF URL	Detects SSRF URLs targeting loopback addresses
+managed-ssrf-private-ip-url	ssrf	3	balanced	query,body	norm	regex	(?i)https?://(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?:[:/]|$)	内网私有地址 SSRF 探测	SSRF RFC1918 Private IP URL	检测指向 RFC1918 内网私有网段的 URL（异常评分）	Detects SSRF URLs targeting RFC1918 private networks
+managed-ssrf-ipv6-mapped	ssrf	5	balanced	query,body	norm	lit	::ffff:127.0.0.1	IPv6 映射回环 SSRF	IPv6-Mapped Loopback SSRF	检测利用 ::ffff:127.0.0.1 绕过回环地址过滤的 SSRF	Detects ::ffff:127.0.0.1 loopback bypass SSRF payloads
+#
+# === XML External Entity (xxe) ===
+managed-xxe-entity-system	xxe	8	relaxed	body,query	norm	tokens	<!entity&&system	XXE SYSTEM 外部实体注入	XXE SYSTEM External Entity	检测 XML 中声明 SYSTEM 外部实体的 XXE 攻击	Detects XML external entity declarations using SYSTEM
+managed-xxe-entity-public	xxe	8	relaxed	body,query	norm	tokens	<!entity&&public	XXE PUBLIC 外部实体注入	XXE PUBLIC External Entity	检测 XML 中声明 PUBLIC 外部实体的 XXE 攻击	Detects XML external entity declarations using PUBLIC
+managed-xxe-doctype-entity	xxe	8	relaxed	body,query	norm	tokens	<!doctype&&<!entity	XXE DOCTYPE 内联实体声明	XXE DOCTYPE Entity Declaration	检测结合 <!DOCTYPE 与 <!ENTITY 的 XXE 注入载荷	Detects combined <!DOCTYPE and <!ENTITY XXE payloads
+managed-xxe-param-entity	xxe	5	balanced	body,query	norm	regex	(?i)<!entity\s+%	XXE 参数实体注入	XXE Parameter Entity	检测利用 <!ENTITY % 声明参数实体的带外 XXE 攻击	Detects out-of-band XXE parameter entity declarations
+managed-xxe-xinclude	xxe	5	balanced	body	norm	lit	xi:include	XML XInclude 文件包含	XML XInclude Injection	检测利用 xi:include 指令包含外部或本地文件的攻击	Detects XML xi:include external resource inclusion
+managed-xxe-doctype-body	xxe	3	balanced	body	norm	lit	<!doctype	请求体 XML DOCTYPE 声明	XML DOCTYPE in Body	检测请求体中出现 <!DOCTYPE 声明（异常评分）	Detects <!DOCTYPE declarations in request body
+#
+# === Server-Side Template Injection (ssti) ===
+managed-ssti-jinja-mro	ssti	8	relaxed	query,body	norm	lit	__mro__	Python 模板 __mro__ 逃逸	SSTI Python __mro__ Escape	检测 Jinja2/Python 模板注入中的 __mro__ 沙箱逃逸	Detects Python/Jinja2 SSTI __mro__ sandbox escapes
+managed-ssti-jinja-subclasses	ssti	8	relaxed	query,body	norm	lit	__subclasses__	Python 模板 __subclasses__ 逃逸	SSTI Python __subclasses__	检测利用 __subclasses__ 枚举危险类的模板注入	Detects Python SSTI __subclasses__ gadget enumeration
+managed-ssti-jinja-globals	ssti	8	relaxed	query,body	norm	lit	__globals__	Python 模板 __globals__ 逃逸	SSTI Python __globals__	检测利用 __globals__ 获取系统模块的模板注入	Detects Python SSTI __globals__ module access
+managed-ssti-jinja-builtins	ssti	8	relaxed	query,body	norm	lit	__builtins__	Python 模板 __builtins__ 逃逸	SSTI Python __builtins__	检测利用 __builtins__ 执行任意代码的模板注入	Detects Python SSTI __builtins__ code execution
+managed-ssti-freemarker-exec	ssti	8	relaxed	query,body	norm	lit	freemarker.template.utility.execute	FreeMarker 模板命令执行	FreeMarker Execute SSTI	检测利用 FreeMarker Execute 工具类的模板注入攻击	Detects FreeMarker template utility Execute SSTI
+managed-ssti-spring-spel	ssti	8	relaxed	query,body,headers	norm	lit	t(java.lang.runtime)	Spring SpEL 表达式注入	Spring SpEL Runtime SSTI	检测利用 T(java.lang.Runtime) 的 Spring SpEL 代码执行	Detects Spring SpEL T(java.lang.Runtime) injection
+managed-ssti-expr-math	ssti	5	balanced	query,body	norm	regex	(?:\{\{|\$\{|#\{|<%)\s*\d+\s*[\*\+\-]\s*\d+\s*(?:\}\}|\}|%>)	模板算术探测表达式	SSTI Arithmetic Probe	检测 {{7*7}}、${7*7}、#{7*7}、<%=7*7%> 等模板注入探测	Detects {{7*7}}, ${7*7}, #{7*7}, <% 7*7 %> SSTI probes
+managed-ssti-mustache-probe	ssti	2	strict	query,body	norm	regex	\{\{[^\}]+\}\}	双花括号模板表达式特征	Double-Brace Template Heuristic	严格模式下检测请求中的 {{...}} 模板表达式特征	Detects {{...}} template syntax heuristics in strict mode
+#
+# === Sensitive Files & Configuration Exposure (sensitive_file) ===
+managed-git-config	sensitive_file	8	relaxed	path	canon	lit	/.git/	暴露 Git 仓库目录	Exposed .git Directory	拦截访问 /.git/ 版本控制元数据的请求	Blocks access to exposed /.git/ repository metadata
+managed-sensitive-env	sensitive_file	8	relaxed	path	canon	regex	(?i)(?:^|/)\.env(?:\.[a-z0-9_-]+)?$	暴露环境变量文件 .env	Exposed .env File	拦截探测 /.env 或 .env.production 密钥配置文件的请求	Blocks probes for exposed .env environment files
+managed-sensitive-svn	sensitive_file	8	relaxed	path	canon	lit	/.svn/	暴露 SVN 仓库目录	Exposed .svn Directory	拦截访问 /.svn/ 版本控制目录的请求	Blocks access to exposed /.svn/ repository metadata
+managed-sensitive-hg	sensitive_file	5	balanced	path	canon	lit	/.hg/	暴露 Mercurial 仓库目录	Exposed .hg Directory	拦截访问 /.hg/ 版本控制目录的请求	Blocks access to exposed /.hg/ repository metadata
+managed-sensitive-htaccess	sensitive_file	5	balanced	path	canon	lit	/.htaccess	暴露 Apache .htaccess	Exposed .htaccess File	拦截访问 /.htaccess 服务器配置文件的请求	Blocks access to exposed /.htaccess files
+managed-sensitive-htpasswd	sensitive_file	8	relaxed	path	canon	lit	/.htpasswd	暴露认证口令文件 .htpasswd	Exposed .htpasswd File	拦截访问 /.htpasswd 认证密码文件的请求	Blocks access to exposed /.htpasswd password files
+managed-sensitive-ds-store	sensitive_file	5	balanced	path	canon	lit	/.ds_store	暴露 macOS .DS_Store	Exposed .DS_Store File	拦截探测 /.DS_Store 目录结构泄露文件的请求	Blocks probes for exposed /.DS_Store files
+managed-sensitive-wp-config	sensitive_file	8	relaxed	path	canon	lit	wp-config.php	探测 WordPress 配置文件	WordPress wp-config.php Probe	拦截直接探测 wp-config.php 数据库凭据文件的请求	Blocks direct probes for wp-config.php credentials
+managed-sensitive-sql-dump	sensitive_file	5	balanced	path	canon	regex	(?i)/(?:backup|dump|db|database|site)\.(?:sql|bak|tar\.gz|zip)$	探测数据库备份归档	Database Backup Archive Probe	拦截探测网站根目录常见数据库备份或压缩包的请求	Blocks probes for common database/site backup archives
+managed-sensitive-ssh-key	sensitive_file	8	relaxed	path	canon	lit	/.ssh/	探测 SSH 私钥目录	Exposed .ssh Directory	拦截访问 /.ssh/ 密钥目录的请求	Blocks access to exposed /.ssh/ key directories
+managed-sensitive-actuator	sensitive_file	3	balanced	path	canon	regex	(?i)^/actuator/(?:env|heapdump|threaddump|mappings|beans)	Spring Boot Actuator 敏感端点	Spring Boot Actuator Sensitive Endpoint	检测探测 Spring Actuator env/heapdump 等敏感端点（异常评分）	Detects probes to sensitive Spring Boot Actuator endpoints
+#
+# === Vulnerability Scanners & Malicious Crawlers (scanner_ua) ===
+managed-scanner-sqlmap	scanner_ua	8	relaxed	headers	norm	lit	sqlmap	SQLMap 自动化注入扫描器	SQLMap Scanner User-Agent	拦截携带 sqlmap 特征的自动化 SQL 注入工具请求	Blocks requests from the sqlmap SQL injection scanner
+managed-scanner-nikto	scanner_ua	8	relaxed	headers	norm	lit	nikto	Nikto Web 漏洞扫描器	Nikto Scanner User-Agent	拦截携带 Nikto 特征的 Web 漏洞扫描请求	Blocks requests from the Nikto web vulnerability scanner
+managed-scanner-nmap	scanner_ua	8	relaxed	headers	norm	lit	nmap scripting engine	Nmap 脚本引擎扫描	Nmap NSE User-Agent	拦截 Nmap Scripting Engine 自动化探测请求	Blocks requests from Nmap Scripting Engine probes
+managed-scanner-masscan	scanner_ua	8	relaxed	headers	norm	lit	masscan	Masscan 端口扫描器	Masscan User-Agent	拦截 Masscan 高速扫描探测请求	Blocks requests from Masscan scanner
+managed-scanner-nuclei	scanner_ua	8	relaxed	headers	norm	lit	nuclei	Nuclei 漏洞模板扫描器	Nuclei Scanner User-Agent	拦截携带 Nuclei 特征的自动化漏洞探测请求	Blocks requests from the Nuclei vulnerability scanner
+managed-scanner-acunetix	scanner_ua	8	relaxed	headers	norm	lit	acunetix	Acunetix 漏洞扫描器	Acunetix Scanner User-Agent	拦截 Acunetix (AWVS) 商业漏洞扫描器探测	Blocks requests from the Acunetix vulnerability scanner
+managed-scanner-dirbuster	scanner_ua	5	balanced	headers	norm	regex	(?i)\b(?:dirbuster|gobuster|ffuf|wfuzz|feroxbuster)\b	目录爆破扫描工具	Directory Brute-Force Scanner	拦截 DirBuster/Gobuster/ffuf/wfuzz 等目录爆破工具	Blocks directory brute-force tools (DirBuster/Gobuster/ffuf/wfuzz)
+managed-scanner-generic-cli	scanner_ua	2	strict	headers	norm	regex	(?i)user-agent:\s*(?:zgrab|havij|netsparker|appscan|w3af|wpscan)	通用安全扫描工具特征	Security Scanner UA Heuristic	严格模式下拦截 zgrab/havij/w3af/wpscan 等扫描工具	Blocks zgrab/havij/w3af/wpscan scanners in strict mode
+#
+# === HTTP Protocol & Method Anomalies (protocol_anomaly) ===
+managed-null-byte	protocol_anomaly	8	relaxed	path,query	raw	lit	%00	空字节截断攻击	Null Byte Injection (%00)	拦截路径或查询参数中的 %00 空字节截断载荷	Blocks %00 null-byte truncation payloads in path or query
+managed-method-override	protocol_anomaly	5	balanced	headers	norm	lit	x-http-method-override	HTTP 方法覆写头滥用	X-HTTP-Method-Override Header	检测可能导致访问控制绕过的 X-HTTP-Method-Override 请求头	Detects X-HTTP-Method-Override headers that can bypass ACLs
+managed-proto-crlf-inject	protocol_anomaly	8	relaxed	path,query	raw	regex	(?i)%0[da]|%250[da]	HTTP 响应拆分 CRLF 注入	CRLF Header Injection	拦截路径或参数中的编码回车换行符 (%0d/%0a) 注入	Blocks encoded CR/LF (%0d/%0a) header injection payloads
+managed-proto-smuggle-te	protocol_anomaly	8	relaxed	headers	raw	regex	(?i)transfer-encoding\s*:[^\n]*\ntransfer-encoding\s*:	重复 Transfer-Encoding 走私	Duplicate Transfer-Encoding Smuggling	拦截包含重复 Transfer-Encoding 头的 HTTP 请求走私攻击	Blocks HTTP request smuggling with duplicate Transfer-Encoding headers
+managed-proto-original-url	protocol_anomaly	3	balanced	headers	norm	lit	x-original-url:	X-Original-URL 路由覆写探测	X-Original-URL Override Header	检测 X-Original-URL 路径绕过探测头（异常评分）	Detects X-Original-URL path override headers
+managed-proto-rewrite-url	protocol_anomaly	3	balanced	headers	norm	lit	x-rewrite-url:	X-Rewrite-URL 路由覆写探测	X-Rewrite-URL Override Header	检测 X-Rewrite-URL 路径绕过探测头（异常评分）	Detects X-Rewrite-URL path override headers
+managed-proto-host-inject	protocol_anomaly	5	balanced	headers	raw	regex	(?i)(?:^|\n)host:[ \t]*[^\n]*[@\\]	Host 请求头注入攻击	Host Header Injection	检测 Host 请求头中包含 @ 或反斜杠的投毒与重定向注入	Detects Host header injection containing @ or backslash
+managed-proto-trace-track	protocol_anomaly	5	balanced	method	raw	regex	(?i)^(?:trace|track|debug)$	危险 HTTP 调试方法	Dangerous HTTP Method (TRACE/TRACK/DEBUG)	拦截 TRACE/TRACK/DEBUG 等危险或信息泄露 HTTP 方法	Blocks TRACE, TRACK, and DEBUG HTTP methods
