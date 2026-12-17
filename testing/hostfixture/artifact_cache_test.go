@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -86,7 +85,7 @@ func resolveCargoTargetDir(repositoryRoot string) string {
 func withCargoTargetEnv(env []string, targetDir string) []string {
 	out := make([]string, 0, len(env)+1)
 	for _, entry := range env {
-		if strings.HasPrefix(entry, "CARGO_TARGET_DIR=") {
+		if key, _, ok := strings.Cut(entry, "="); ok && strings.EqualFold(key, "CARGO_TARGET_DIR") {
 			continue
 		}
 		out = append(out, entry)
@@ -112,10 +111,10 @@ func buildPolicyArtifact(spec policyArtifactSpec) ([]byte, error) {
 		return nil, fmt.Errorf("open cargo build lock: %w", err)
 	}
 	defer lockFile.Close()
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+	if err := lockCargoBuildFile(lockFile); err != nil {
 		return nil, fmt.Errorf("acquire cargo build lock: %w", err)
 	}
-	defer syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+	defer unlockCargoBuildFile(lockFile)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

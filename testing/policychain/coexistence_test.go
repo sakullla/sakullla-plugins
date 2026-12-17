@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -52,7 +51,7 @@ func resolveChainCargoTargetDir(repoRoot string) string {
 func withChainCargoTargetEnv(env []string, targetDir string) []string {
 	out := make([]string, 0, len(env)+1)
 	for _, entry := range env {
-		if strings.HasPrefix(entry, "CARGO_TARGET_DIR=") {
+		if key, _, ok := strings.Cut(entry, "="); ok && strings.EqualFold(key, "CARGO_TARGET_DIR") {
 			continue
 		}
 		out = append(out, entry)
@@ -89,11 +88,11 @@ func loadChainArtifact(t *testing.T, cache *chainWasmArtifact, pkg, file string)
 			return
 		}
 		defer lockFile.Close()
-		if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+		if err := lockChainCargoBuildFile(lockFile); err != nil {
 			cache.err = fmt.Errorf("acquire cargo build lock: %w", err)
 			return
 		}
-		defer syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+		defer unlockChainCargoBuildFile(lockFile)
 
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
