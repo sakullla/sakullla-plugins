@@ -1,0 +1,950 @@
+/* v0.5.0 Modular Console Workbench & Views stylesheet (strictly --ui-* tokens). */
+
+/* ── Primary 4-Section Workbench Navigation ─────────────────────────────── */
+.primary-nav-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+  flex-wrap: wrap;
+}
+
+.primary-nav {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  overflow-x: auto;
+  max-width: 100%;
+  scrollbar-width: none;
+}
+
+.primary-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.primary-nav__tab {
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.primary-nav__badge {
+  margin-left: 0.2rem;
+}
+
+.freshness-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: var(--ui-text-xs);
+  color: var(--ui-text-secondary);
+  background: var(--ui-subtle);
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-full);
+  padding: 0.2rem 0.65rem;
+  white-space: nowrap;
+}
+
+.freshness-pill[data-stale="true"] {
+  background: var(--ui-warning-soft);
+  color: var(--ui-warning-text);
+  border-color: var(--ui-warning);
+}
+
+/* ── Apps Toolbar: Dual View Toggle, Group Filter, Sort, Meta Badges ────── */
+.inventory-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-top: 0.5rem;
+}
+
+.inventory-controls-row .ui-select {
+  min-width: 8.5rem;
+  max-width: 100%;
+}
+
+.view-mode-switch {
+  margin-left: auto;
+}
+
+.app-card-meta-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.35rem;
+}
+
+.app-card-note {
+  margin: 0.3rem 0 0;
+  font-size: var(--ui-text-xs);
+  color: var(--ui-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* ── Inline CPU / Mem Micro-Bars ────────────────────────────────────────── */
+.micro-stats {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  margin-top: 0.4rem;
+  font-size: var(--ui-text-xs);
+  color: var(--ui-text-secondary);
+}
+
+.micro-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.micro-stat__label {
+  color: var(--ui-text-tertiary);
+  font-weight: 500;
+}
+
+.micro-stat__bar {
+  width: 3.25rem;
+  height: 0.32rem;
+  border-radius: var(--ui-radius-full);
+  background: var(--ui-sunken);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.micro-stat__fill {
+  height: 100%;
+  border-radius: var(--ui-radius-full);
+  background: var(--ui-primary);
+  transition: width 0.2s ease;
+}
+
+.micro-stat__fill[data-level="warn"] {
+  background: var(--ui-warning);
+}
+
+.micro-stat__fill[data-level="danger"] {
+  background: var(--ui-danger);
+}
+
+.micro-stat__value {
+  font-family: var(--ui-font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-text);
+}
+
+.micro-stat--na {
+  color: var(--ui-text-tertiary);
+}
+
+/* ── Apps Table View ────────────────────────────────────────────────────── */
+.app-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-xl);
+  background: var(--ui-surface);
+}
+
+.app-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.app-table tr[data-app-row] {
+  cursor: pointer;
+}
+
+.app-table tr[data-app-row]:hover td {
+  background: var(--ui-subtle);
+}
+
+.app-table tr[data-selected="true"] td {
+  background: var(--ui-primary-soft);
+}
+
+.app-table__identity {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 9rem;
+}
+
+.app-table__title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-weight: 600;
+  color: var(--ui-text);
+}
+
+.app-table__sub {
+  font-size: var(--ui-text-xs);
+  color: var(--ui-text-secondary);
+}
+
+.app-table__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+/* ── Detail Single-Service Controls, Stats & Metadata Card ──────────────── */
+.overview-service-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-top: 0.45rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-sunken);
+  font-size: var(--ui-text-xs);
+  color: var(--ui-text-secondary);
+}
+
+.overview-service-lifecycle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.5rem;
+}
+
+.overview-meta-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-xl);
+  background: var(--ui-surface);
+  margin-bottom: 0.9rem;
+  flex-wrap: wrap;
+}
+
+.overview-meta-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+  flex: 1 1 14rem;
+}
+
+.overview-meta-card__note {
+  margin: 0;
+  font-size: var(--ui-text-sm);
+  color: var(--ui-text-secondary);
+}
+
+/* ── Scrubbed Container Inspect Drawer ──────────────────────────────────── */
+.inspect-dialog {
+  max-width: 44rem;
+  width: min(44rem, 100vw);
+}
+
+.inspect-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.inspect-security-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.7rem 0.9rem;
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-primary-soft);
+  color: var(--ui-primary);
+  font-size: var(--ui-text-sm);
+}
+
+.inspect-container-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 1rem;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-xl);
+  background: var(--ui-surface);
+}
+
+.inspect-container-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.inspect-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.5rem 1rem;
+  margin: 0;
+}
+
+.inspect-kv-grid dt {
+  font-size: var(--ui-text-xs);
+  color: var(--ui-text-tertiary);
+}
+
+.inspect-kv-grid dd {
+  margin: 0.1rem 0 0;
+  font-size: var(--ui-text-sm);
+  color: var(--ui-text);
+  word-break: break-all;
+}
+
+.inspect-env-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.inspect-env-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-sunken);
+  border: 1px solid var(--ui-border-subtle);
+  font-family: var(--ui-font-mono);
+  font-size: var(--ui-text-xs);
+}
+
+.inspect-subhead {
+  margin: 0.25rem 0 0.35rem;
+  font-size: var(--ui-text-sm);
+  font-weight: 600;
+  color: var(--ui-text);
+}
+
+/* ── Upgraded Logs Controls ─────────────────────────────────────────────── */
+.logs-options-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.logs-legacy-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 0.85rem;
+  background: var(--ui-warning-soft);
+  color: var(--ui-warning-text);
+  border-bottom: 1px solid var(--ui-border-subtle);
+  font-size: var(--ui-text-xs);
+}
+
+/* ── Code Editor Line-Number Gutter, Error Line & Find/Replace Bar ─────── */
+.code-editor--gutter {
+  display: grid;
+  grid-template-columns: 3.1rem minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.code-editor--gutter > .code-editor__gutter {
+  grid-column: 1;
+  grid-row: 1;
+  padding: 0.85rem 0.45rem 0.85rem 0.25rem;
+  background: var(--ui-sunken);
+  border-right: 1px solid var(--ui-border-subtle);
+  color: var(--ui-text-tertiary);
+  font-family: var(--ui-font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  text-align: right;
+  user-select: none;
+  overflow: hidden;
+}
+
+.code-editor--gutter > .code-editor__highlight,
+.code-editor--gutter > .code-editor__input {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.code-editor__ln {
+  display: block;
+}
+
+.code-editor__ln.is-error {
+  color: var(--ui-danger-text);
+  background: var(--ui-danger-soft);
+  font-weight: 700;
+  border-radius: var(--ui-radius-sm, 4px);
+  padding: 0 0.2rem;
+}
+
+.code-editor__error-line {
+  display: inline-block;
+  min-width: 100%;
+  background: var(--ui-danger-soft);
+  border-radius: 2px;
+}
+
+.code-editor__findbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--ui-sunken);
+  border-bottom: 1px solid var(--ui-border-subtle);
+}
+
+.code-editor__find-input,
+.code-editor__replace-input {
+  flex: 1 1 9rem;
+  min-width: 7rem;
+  max-width: 15rem;
+}
+
+.code-editor__find-count {
+  font-size: var(--ui-text-xs);
+  color: var(--ui-text-secondary);
+  min-width: 4.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Deploy Visual Form Wizard, Custom Templates, One-Stop HTTP Ingress ── */
+.create-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.wizard-form-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 0.9rem;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-xl);
+  background: var(--ui-sunken);
+}
+
+.wizard-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.wizard-section__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.wizard-pair-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.wizard-pair-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.wizard-pair-sep {
+  color: var(--ui-text-tertiary);
+  font-family: var(--ui-font-mono);
+  font-weight: 600;
+}
+
+.wizard-warning-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.85rem 1rem;
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-warning-soft);
+  color: var(--ui-warning-text);
+  border: 1px solid var(--ui-warning);
+  font-size: var(--ui-text-sm);
+}
+
+.wizard-warning-box__actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.create-ingress-panel {
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-xl);
+  background: var(--ui-surface);
+  padding: 0.65rem 0.9rem;
+}
+
+.create-ingress-panel summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: var(--ui-text-sm);
+  color: var(--ui-text);
+}
+
+.create-ingress-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.ingress-retry-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.75rem 1rem;
+  margin-bottom: 0.9rem;
+  border-radius: var(--ui-radius-xl);
+  background: var(--ui-warning-soft);
+  color: var(--ui-warning-text);
+  border: 1px solid var(--ui-warning);
+}
+
+.ingress-retry-banner__actions {
+  display: flex;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.unmanaged-import-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.85rem 1rem;
+  border-radius: var(--ui-radius-xl);
+  background: var(--ui-warning-soft);
+  color: var(--ui-warning-text);
+  border: 1px solid var(--ui-warning);
+  font-size: var(--ui-text-sm);
+}
+
+.unmanaged-import-banner__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.custom-template-card {
+  position: relative;
+}
+
+.custom-template-delete {
+  margin-left: auto;
+}
+
+/* ── Nodes & Resources Top-Level Section ────────────────────────────────── */
+.section-region {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.section-header-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+}
+
+.section-header-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.resources-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.resources-toolbar .ui-input {
+  flex: 1 1 14rem;
+  min-width: 10rem;
+}
+
+.resources-mono {
+  font-family: var(--ui-font-mono);
+  font-size: var(--ui-text-xs);
+  word-break: break-all;
+}
+
+.resources-col-check {
+  width: 2.25rem;
+}
+
+.resources-empty {
+  padding: 2rem 1rem;
+}
+
+.unmanaged-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.85rem;
+}
+
+.unmanaged-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr));
+  gap: 0.85rem;
+}
+
+.unmanaged-card {
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.unmanaged-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.unmanaged-card__head h4 {
+  margin: 0 0 0.25rem;
+  font-size: var(--ui-text-base);
+}
+
+.unmanaged-card__meta {
+  margin: 0;
+  font-size: var(--ui-text-xs);
+  color: var(--ui-text-secondary);
+}
+
+.unmanaged-container-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.unmanaged-container-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  padding: 0.35rem 0.55rem;
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-sunken);
+  font-size: var(--ui-text-xs);
+  flex-wrap: wrap;
+}
+
+/* ── Automation & Schedules Section ─────────────────────────────────────── */
+.auto-card {
+  padding: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  margin-bottom: 1rem;
+}
+
+.auto-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.auto-card__head h3 {
+  margin: 0;
+  font-size: var(--ui-text-base);
+}
+
+.auto-card__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.auto-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.auto-form__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.auto-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+/* ── Activity & Tasks Section ───────────────────────────────────────────── */
+.activity-filters {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.activity-active-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+  gap: 0.75rem;
+}
+
+.activity-active-card {
+  padding: 0.9rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.activity-active-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.activity-active-card__actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.activity-item-details {
+  margin-top: 0.35rem;
+  font-size: var(--ui-text-xs);
+}
+
+.activity-item-details summary {
+  cursor: pointer;
+  color: var(--ui-primary);
+}
+
+.activity-error-text {
+  margin: 0.35rem 0 0;
+  color: var(--ui-danger-text);
+  word-break: break-word;
+}
+
+.activity-batch-items {
+  list-style: none;
+  margin: 0.4rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+/* ── Non-blocking Bottom-Right #task-dock ───────────────────────────────── */
+.task-dock {
+  position: fixed;
+  right: 1rem;
+  bottom: 5.5rem;
+  z-index: 40;
+  width: min(23rem, calc(100vw - 2rem));
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-2xl);
+  box-shadow: var(--ui-shadow-lg);
+  overflow: hidden;
+}
+
+.task-dock__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.65rem 0.9rem;
+  background: var(--ui-sunken);
+  border-bottom: 1px solid var(--ui-border-subtle);
+}
+
+.task-dock__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  background: none;
+  border: 0;
+  color: var(--ui-text);
+  font-weight: 600;
+  font-size: var(--ui-text-sm);
+  cursor: pointer;
+  padding: 0;
+}
+
+.task-dock__head-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.task-dock__body {
+  max-height: 18rem;
+  overflow-y: auto;
+  padding: 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.task-dock-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-surface);
+}
+
+.task-dock-item__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+
+.task-dock-item__title {
+  font-size: var(--ui-text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-dock-progress {
+  width: 100%;
+  height: 0.35rem;
+  border-radius: var(--ui-radius-full);
+  background: var(--ui-sunken);
+  overflow: hidden;
+}
+
+.task-dock-progress__fill {
+  height: 100%;
+  border-radius: var(--ui-radius-full);
+  background: var(--ui-primary);
+  transition: width 0.25s ease;
+}
+
+.task-dock-progress__fill[data-status="succeeded"] {
+  background: var(--ui-success);
+}
+
+.task-dock-progress__fill[data-status="failed"] {
+  background: var(--ui-danger);
+}
+
+.task-dock-progress__fill[data-status="canceled"],
+.task-dock-progress__fill[data-status="skipped"] {
+  background: var(--ui-warning);
+}
+
+.task-dock-item__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.task-dock-item__stage {
+  font-size: var(--ui-text-xs);
+  color: var(--ui-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Pre-Update Backup Option Strip ─────────────────────────────────────── */
+.pre-update-backup-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  margin-top: 0.85rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-sunken);
+}
+
+/* ── Responsive Hardening (768px & 390px, Zero Horizontal Overflow) ─────── */
+@media (max-width: 768px) {
+  .view-mode-switch {
+    margin-left: 0;
+  }
+
+  .wizard-pair-row {
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  }
+
+  .wizard-pair-row > button {
+    grid-column: 1 / -1;
+    justify-self: end;
+  }
+
+  .task-dock {
+    right: 0.75rem;
+    left: 0.75rem;
+    width: auto;
+    bottom: 5.25rem;
+  }
+}
+
+@media (max-width: 420px) {
+  .primary-nav__tab,
+  .inventory-controls-row .ui-select,
+  .inventory-controls-row .ui-segmented__btn,
+  .code-editor__findbar .ui-btn,
+  .task-dock .ui-btn {
+    min-height: var(--app-touch);
+  }
+
+  .code-editor--gutter {
+    grid-template-columns: 2.35rem minmax(0, 1fr);
+  }
+
+  .unmanaged-grid,
+  .activity-active-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

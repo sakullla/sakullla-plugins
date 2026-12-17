@@ -4725,10 +4725,10 @@ func TestAppUIListDetailFilesLogsAndConfirm(t *testing.T) {
 	if !strings.Contains(js, "自动刷新失败，已保留上次快照") {
 		t.Fatal("log refresh failure no longer keeps the previous snapshot copy")
 	}
-	if !strings.Contains(js, "LOG_REFRESH_MS = 4000") || !strings.Contains(js, "setInterval(fetchLogs, LOG_REFRESH_MS)") {
-		t.Fatal("logs do not auto-refresh a snapshot every 4 seconds")
+	if !strings.Contains(js, "LOG_REFRESH_MS = 4000") || !strings.Contains(js, "scheduleNextLogPoll") || !strings.Contains(js, "setTimeout(") {
+		t.Fatal("logs do not auto-refresh with non-overlapping 4s polling")
 	}
-	if !strings.Contains(js, `addEventListener("visibilitychange"`) || !strings.Contains(js, "clearInterval(logsTimer)") {
+	if !strings.Contains(js, `addEventListener("visibilitychange"`) || !strings.Contains(js, "clearTimeout(logsTimer)") {
 		t.Fatal("log polling is not stopped on hide or leave")
 	}
 	resetStart := strings.Index(js, "const resetLogsTerminal = () => {")
@@ -9210,4 +9210,156 @@ func TestConcurrentBatchStartStopPreservesRuntimeStateAndFinalItems(t *testing.T
 		t.Fatalf("GET /api/tasks decode failed: err=%v body=%s", err, taskRec.Body.String())
 	}
 	checkStopItems("GET /api/tasks/{id}", taskResp.Task.Items)
+}
+
+func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
+	t.Parallel()
+	if PluginVersion != "0.5.0" {
+		t.Fatalf("PluginVersion = %q, want 0.5.0", PluginVersion)
+	}
+	manifestBytes, err := os.ReadFile("plugin.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := string(manifestBytes)
+	if !strings.Contains(manifest, "version: 0.5.0") {
+		t.Fatalf("plugin.yaml missing version: 0.5.0")
+	}
+
+	modularAssets := []string{
+		"index.html",
+		"i18n-dict.js",
+		"editor.js",
+		"compose-form.js",
+		"views-resources.js",
+		"views-automation.js",
+		"views-activity.js",
+		"app.js",
+		"style.css",
+		"style-views.css",
+	}
+	controller := newUIController(t)
+	for _, name := range modularAssets {
+		t.Run(name, func(t *testing.T) {
+			if !strings.Contains(manifest, "- assets/ui/"+name) {
+				t.Fatalf("plugin.yaml missing modular asset assets/ui/%s", name)
+			}
+			want, readErr := appUIAssets.ReadFile("assets/ui/" + name)
+			if readErr != nil {
+				t.Fatalf("embedded asset assets/ui/%s missing: %v", name, readErr)
+			}
+			if len(want) == 0 || len(want) >= 1<<20 {
+				t.Fatalf("assets/ui/%s size=%d out of valid (0, 1MiB) range", name, len(want))
+			}
+			reqPath := "/" + name
+			if name == "index.html" {
+				reqPath = "/"
+			}
+			rec := httptest.NewRecorder()
+			controller.ServeHTTP(rec, uiRequest(http.MethodGet, reqPath, ""))
+			if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), want) {
+				t.Fatalf("GET %s status=%d bytes=%d want=%d", reqPath, rec.Code, rec.Body.Len(), len(want))
+			}
+			ct := strings.ToLower(rec.Header().Get("Content-Type"))
+			if strings.HasSuffix(name, ".js") && !strings.Contains(ct, "javascript") {
+				t.Fatalf("GET /%s unexpected Content-Type %q", name, ct)
+			}
+			if strings.HasSuffix(name, ".css") && !strings.Contains(ct, "text/css") {
+				t.Fatalf("GET /%s unexpected Content-Type %q", name, ct)
+			}
+		})
+	}
+
+	readAsset := func(name string) string {
+		t.Helper()
+		b, readErr := appUIAssets.ReadFile("assets/ui/" + name)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		return string(b)
+	}
+
+	html := readAsset("index.html")
+	appJS := readAsset("app.js")
+	i18nJS := readAsset("i18n-dict.js")
+	editorJS := readAsset("editor.js")
+	formJS := readAsset("compose-form.js")
+	resJS := readAsset("views-resources.js")
+	autoJS := readAsset("views-automation.js")
+	actJS := readAsset("views-activity.js")
+	viewsCSS := readAsset("style-views.css")
+
+	for _, want := range []string{
+		`href="style-views.css"`,
+		`src="i18n-dict.js"`,
+		`src="editor.js"`,
+		`src="compose-form.js"`,
+		`src="views-resources.js"`,
+		`src="views-automation.js"`,
+		`src="views-activity.js"`,
+		`id="primary-nav"`,
+		`data-primary-nav="apps"`,
+		`data-primary-nav="resources"`,
+		`data-primary-nav="automation"`,
+		`data-primary-nav="activity"`,
+		`id="view-mode-switch"`,
+		`id="app-table-wrap"`,
+		`id="app-group-filter"`,
+		`id="app-sort"`,
+		`id="logs-tail"`,
+		`id="logs-since"`,
+		`id="logs-timestamps"`,
+		`id="logs-color"`,
+		`id="logs-legacy-banner"`,
+		`id="inspect-dialog"`,
+		`id="app-meta-dialog"`,
+		`id="save-template-dialog"`,
+		`id="create-mode-switch"`,
+		`id="create-ingress-panel"`,
+		`id="ingress-retry-banner"`,
+		`id="create-unmanaged-banner"`,
+		`id="section-resources"`,
+		`id="section-activity"`,
+		`id="task-dock"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("index.html missing v0.5.0 workbench hook %q", want)
+		}
+	}
+	for _, forbidden := range []string{"onclick=", "onchange=", "onsubmit=", ` style="`} {
+		if strings.Contains(html, forbidden) {
+			t.Fatalf("index.html violates strict CSP with %q", forbidden)
+		}
+	}
+
+	if strings.Contains(viewsCSS, "[data-theme=") || strings.Contains(viewsCSS, "--color-") {
+		t.Fatal("style-views.css must use canonical --ui-* tokens without duplicating theme selectors")
+	}
+	for _, want := range []string{".primary-nav", ".task-dock", ".code-editor--gutter", ".code-editor__findbar", ".micro-stats", ".inspect-dialog"} {
+		if !strings.Contains(viewsCSS, want) {
+			t.Fatalf("style-views.css missing rule %q", want)
+		}
+	}
+
+	if !strings.Contains(appJS, "NREUI.i18n.registerPhrases") || !strings.Contains(i18nJS, "window.DockerAppI18n") {
+		t.Fatal("modular i18n registration contract broken")
+	}
+	for _, check := range []struct {
+		name string
+		src  string
+		want []string
+	}{
+		{"editor.js", editorJS, []string{"code-editor__gutter", "setEditorErrorLine", "code-editor__findbar", "openFindBar"}},
+		{"compose-form.js", formJS, []string{"formToYaml", "yamlToForm", "stripEnvValuesToKeys", "mountCreateFormWizard"}},
+		{"views-resources.js", resJS, []string{"api/nodes/resources", "api/nodes/images/remove", "api/nodes/unmanaged", "api/nodes/unmanaged/draft"}},
+		{"views-automation.js", autoJS, []string{"api/schedules", "api/schedules/backup/default", "api/schedules/auto-update", "api/automation/check-updates"}},
+		{"views-activity.js", actJS, []string{"api/activities", "/cancel", "task-dock-item", "visibilitychange"}},
+		{"app.js", appJS, []string{"api/apps/stats", "service-action", "/inspect", "/meta", "api/apps/batch", "api/templates", "api/nodes/unmanaged/stop", "isTransientTransferError"}},
+	} {
+		for _, token := range check.want {
+			if !strings.Contains(check.src, token) {
+				t.Fatalf("%s missing v0.5.0 token %q", check.name, token)
+			}
+		}
+	}
 }
