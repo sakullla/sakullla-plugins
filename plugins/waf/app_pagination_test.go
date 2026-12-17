@@ -1,10 +1,13 @@
 package waf
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 )
 
 func TestManagementEntryPaginationAndSearch(t *testing.T) {
@@ -88,5 +91,74 @@ func TestManagementEventsFilterByPathAndTimeRange(t *testing.T) {
 	controller.ServeHTTP(bad, uiRequest(http.MethodGet, "/api/state?agent_id=agent-1&page_size=10&event_since=not-a-timestamp", ""))
 	if bad.Code != http.StatusBadRequest {
 		t.Fatalf("invalid event_since status = %d, want 400", bad.Code)
+	}
+}
+
+func TestEventsAPICursorPaginationFiltersAggregationsAndLegacyFallback(t *testing.T) {
+	t.Parallel()
+	host := newFakeHostRuntime()
+	host.nextCursor = "next-cur-9"
+	host.events = []pluginsdk.PolicyEvent{
+		{
+			EventID: "ev-1", SourceAddress: "198.51.100.1", Site: "app.example.com",
+			Path: "/api/v1/login", Method: "POST", Target: "body", Category: "sqli",
+			Score: 8, MatchedSample: "q=union select", RequestID: "req-1",
+			RuleID: "managed-sqli-union-body", RuleIDs: "managed-sqli-union-body",
+			Digest: "d1", Disposition: ModeDeny, Reason: "rule_matched",
+			Code: hostWAFRuleMatchCode, CreatedAt: "2026-12-17T10:00:00Z",
+		},
+		{
+			// Legacy event: empty rule_id, reason, digest, category, source_address.
+			Site: "app.example.com", Path: "/legacy", Disposition: ModeObserve,
+			Code: hostWAFRuleMatchCode, CreatedAt: "2026-12-17T10:01:00Z",
+		},
+	}
+	rt := newHostCapabilityRuntime(host)
+	controller := newUIController(t, uiControllerOptions{catalog: rt, events: rt})
+
+	// 1. Unfiltered query returns both enriched R2 event and legacy event cleanly + cursor + aggregations.
+	rec := httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/events?agent_id=agent-1&limit=20&cursor=cur-0", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("events status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Ready           bool              `json:"ready"`
+		EventsAvailable bool              `json:"events_available"`
+		NextCursor      string            `json:"next_cursor"`
+		Events          []SecurityEvent   `json:"events"`
+		Aggregations    EventAggregations `json:"aggregations"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if !payload.Ready || !payload.EventsAvailable || payload.NextCursor != "next-cur-9" || len(payload.Events) != 2 {
+		t.Fatalf("events payload = %+v", payload)
+	}
+	if host.lastEventList.Cursor != "cur-0" || host.lastEventList.Limit != 20 {
+		t.Fatalf("server cursor/limit not forwarded: %+v", host.lastEventList)
+	}
+	if len(payload.Aggregations.TopRules) == 0 || payload.Aggregations.TopRules[0].Key != "managed-sqli-union-body" {
+		t.Fatalf("top_rules = %+v", payload.Aggregations.TopRules)
+	}
+
+	// 2. Filter by category + source + rule_id.
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/events?agent_id=agent-1&category=sqli&source=198.51.100.1&rule_id=sqli-union", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("filtered events status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	payload = struct {
+		Ready           bool              `json:"ready"`
+		EventsAvailable bool              `json:"events_available"`
+		NextCursor      string            `json:"next_cursor"`
+		Events          []SecurityEvent   `json:"events"`
+		Aggregations    EventAggregations `json:"aggregations"`
+	}{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Events) != 1 || payload.Events[0].EventID != "ev-1" {
+		t.Fatalf("filtered events = %+v", payload.Events)
 	}
 }

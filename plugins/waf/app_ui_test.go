@@ -323,8 +323,13 @@ func TestManagementPageShowsMatchAndSkipEvents(t *testing.T) {
 	if listed.Code != http.StatusOK || !strings.Contains(body, `"rule_id":"path-traversal"`) || !strings.Contains(body, `"reason":"body_window_skipped"`) {
 		t.Fatalf("events status=%d body=%s", listed.Code, body)
 	}
-	if strings.Contains(body, "<script") || strings.Contains(body, "127.0.0.1") {
-		t.Fatalf("event payload leaked request content: %s", body)
+	payload := decodeWAFState(t, listed.Body.Bytes())
+	eventsJSON, err := json.Marshal(payload.Events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(eventsJSON), "<script") || strings.Contains(string(eventsJSON), "127.0.0.1") {
+		t.Fatalf("event payload leaked request content: %s", eventsJSON)
 	}
 }
 
@@ -599,13 +604,14 @@ func TestManagementPageRejectsInvalidIDsWithoutPersisting(t *testing.T) {
 }
 
 type uiControllerOptions struct {
-	catalog    HTTPEntryCatalog
-	overlays   OverlayWriter
-	events     EventSource
-	configs    PolicyConfigStore
-	config     string
-	omitConfig bool
-	omitEvents bool
+	catalog     HTTPEntryCatalog
+	overlays    OverlayWriter
+	events      EventSource
+	configs     PolicyConfigStore
+	policyState PolicyStateManager
+	config      string
+	omitConfig  bool
+	omitEvents  bool
 }
 
 func newUIController(t *testing.T, opts uiControllerOptions) *Controller {
@@ -624,7 +630,7 @@ func newUIController(t *testing.T, opts uiControllerOptions) *Controller {
 	}
 	controller, err := NewController(ControllerConfig{
 		PackageDigest: "package", ArtifactDigest: "artifact",
-		Catalog: opts.catalog, Overlays: opts.overlays, Events: events, Configs: configs,
+		Catalog: opts.catalog, Overlays: opts.overlays, Events: events, Configs: configs, PolicyState: opts.policyState,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -691,6 +697,24 @@ func (catalog *memoryCatalog) SetMode(_ context.Context, agentID, ruleRef, mode 
 	for index := range entries {
 		if entries[index].RuleRef == ruleRef {
 			entries[index].Mode = mode
+			catalog.entries[agentID] = entries
+			return nil
+		}
+	}
+	return ErrUnknownEntry
+}
+
+func (catalog *memoryCatalog) SetOverlay(_ context.Context, agentID, ruleRef string, overlay EntryOverlay) error {
+	catalog.mu.Lock()
+	defer catalog.mu.Unlock()
+	entries := catalog.entries[agentID]
+	for index := range entries {
+		if entries[index].RuleRef == ruleRef {
+			cp := cloneEntryOverlay(&overlay)
+			entries[index].Overlay = cp
+			if overlay.Mode != "" {
+				entries[index].Mode = overlay.Mode
+			}
 			catalog.entries[agentID] = entries
 			return nil
 		}

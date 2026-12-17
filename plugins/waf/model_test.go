@@ -1,12 +1,16 @@
 package waf
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
+
+	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 func TestCustomRuleValidateRejectsDigitStartID(t *testing.T) {
@@ -22,10 +26,17 @@ func TestCustomRuleValidateRejectsDigitStartID(t *testing.T) {
 
 func TestExclusionValidateRejectsInvalidRuleID(t *testing.T) {
 	t.Parallel()
-	for _, ruleID := range []string{"1admin", "BAD", "", "not_present", "-leading"} {
+	for _, ruleID := range []string{"1admin", "BAD", "not_present", "-leading"} {
 		if err := (Exclusion{RuleID: ruleID, PathPrefix: "/health"}).Validate(); !errors.Is(err, ErrInvalidExclusion) {
 			t.Fatalf("rule_id %q error=%v", ruleID, err)
 		}
+	}
+	if err := (Exclusion{}).Validate(); !errors.Is(err, ErrInvalidExclusion) {
+		t.Fatalf("empty exclusion error=%v", err)
+	}
+	// Path-only exclusion (empty rule_id) is valid in v0.3.0 as an all-rules path exclusion.
+	if err := (Exclusion{PathPrefix: "/health"}).Validate(); err != nil {
+		t.Fatalf("path-only exclusion error=%v", err)
 	}
 	if err := (Exclusion{RuleID: "managed-path-traversal", PathPrefix: "/health"}).Validate(); err != nil {
 		t.Fatalf("valid exclusion id error=%v", err)
@@ -74,18 +85,33 @@ func TestManagedRuleIDsComeFromManagedRulesFile(t *testing.T) {
 	if _, ok := managedRuleIDs["managed-path-traversal"]; !ok {
 		t.Fatalf("managed ids missing managed-path-traversal: %#v", managedRuleIDs)
 	}
+	categories := map[string]int{}
+	count := 0
 	for _, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		id, _, ok := strings.Cut(line, "|")
-		if !ok {
-			t.Fatalf("unparsed managed rule line %q", line)
+		fields := strings.Split(line, "\t")
+		if len(fields) != 12 {
+			t.Fatalf("unparsed managed rule line %q (fields=%d)", line, len(fields))
 		}
-		if _, known := managedRuleIDs[id]; !known {
+		id := strings.TrimSpace(fields[0])
+		rule, known := managedRuleByID[id]
+		if !known {
 			t.Fatalf("managed id %q missing from parse", id)
 		}
+		if rule.NameZH == "" || rule.NameEN == "" || rule.DescZH == "" || rule.DescEN == "" || len(rule.Targets) == 0 {
+			t.Fatalf("managed rule %q missing metadata: %+v", id, rule)
+		}
+		categories[rule.Category]++
+		count++
+	}
+	if count != len(cachedManagedRules) || count < 100 {
+		t.Fatalf("managed rule count=%d cached=%d", count, len(cachedManagedRules))
+	}
+	if len(categories) != 10 {
+		t.Fatalf("expected 10 managed rule categories, got %d: %v", len(categories), categories)
 	}
 }
 
@@ -123,19 +149,194 @@ func TestConfigSchemaIDPatternRejectsDigitStart(t *testing.T) {
 	if err := json.Unmarshal(raw, &schema); err != nil {
 		t.Fatal(err)
 	}
-	want := `^[a-z][a-z0-9-]{0,31}$`
-	if schema.Properties.CustomRules.Items.Properties.ID.Pattern != want {
+	wantCustom := `^[a-z][a-z0-9-]{0,47}$`
+	if schema.Properties.CustomRules.Items.Properties.ID.Pattern != wantCustom {
 		t.Fatalf("custom id pattern = %q", schema.Properties.CustomRules.Items.Properties.ID.Pattern)
 	}
-	if schema.Properties.Exclusions.Items.Properties.RuleID.Pattern != want {
+	wantExcl := `^(\*|[a-z][a-z0-9-]{0,47})$`
+	if schema.Properties.Exclusions.Items.Properties.RuleID.Pattern != wantExcl {
 		t.Fatalf("exclusion rule_id pattern = %q", schema.Properties.Exclusions.Items.Properties.RuleID.Pattern)
 	}
-	compiled := regexp.MustCompile(want)
+	compiled := regexp.MustCompile(wantCustom)
 	if compiled.MatchString("1admin") || compiled.MatchString("BAD") || compiled.MatchString("") {
 		t.Fatal("schema pattern still matches digit-start or invalid ids")
 	}
 	if !compiled.MatchString("block-admin") || !compiled.MatchString("managed-path-traversal") {
 		t.Fatal("schema pattern rejected valid ids")
+	}
+}
+
+func TestConfigSchemaValidatesDefaultLegacyAndV030Configs(t *testing.T) {
+	t.Parallel()
+	schemaRaw, err := os.ReadFile("config.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(schemaRaw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := jsonschema.NewCompiler()
+	if err := c.AddResource("config.schema.json", doc); err != nil {
+		t.Fatal(err)
+	}
+	compiled, err := c.Compile("config.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defaultRaw, err := os.ReadFile("config.default.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseConfiguration(defaultRaw); err != nil {
+		t.Fatalf("config.default.json failed ParseConfiguration: %v", err)
+	}
+
+	validSamples := map[string][]byte{
+		"default": defaultRaw,
+		"v024_legacy": []byte(`{
+			"mode": "deny",
+			"custom_rules": [{"id": "block-admin", "target": "path", "needle": "/admin"}],
+			"exclusions": [{"rule_id": "block-admin", "path_prefix": "/health"}]
+		}`),
+		"v030_full": []byte(`{
+			"default_mode": "deny",
+			"profile": "strict",
+			"anomaly_threshold": 6,
+			"body_inspect_max_bytes": 16384,
+			"body_truncated_action": "allow_silent",
+			"rule_group_overrides": {"sqli": {"mode": "deny"}, "scanner_ua": "off"},
+			"rule_overrides": {"managed-git-config": {"mode": "observe", "score": 4}},
+			"custom_rules": [{
+				"id": "api-regex-block",
+				"name": "Block API evil header",
+				"description": "Blocks POST requests with malicious header",
+				"logic": "all",
+				"action": "deny",
+				"score": 8,
+				"enabled": true,
+				"priority": 10,
+				"conditions": [
+					{"field": "method", "operator": "equals", "value": "POST"},
+					{"field": "header", "header_name": "x-test", "operator": "regex", "value": "^bad-[0-9]+$"}
+				]
+			}],
+			"exclusions": [
+				{"id": "ex-1", "rule_group": "xss", "path_prefix": "/api/rich", "method": "POST", "enabled": true}
+			],
+			"rate_rules": [{
+				"id": "login-rl",
+				"path_prefix": "/api/login",
+				"methods": ["POST"],
+				"action": "deny",
+				"qps": 5,
+				"burst": 10,
+				"penalty_factor": 2,
+				"ban_durations_sec": [60, 300]
+			}],
+			"adaptive_ban": {
+				"enabled": true,
+				"window_sec": 60,
+				"score_threshold": 20,
+				"violation_threshold": 3,
+				"ban_durations_sec": [60, 300, 1800],
+				"slowdown_factor": 2
+			},
+			"block_response": {
+				"status_code": 403,
+				"message": "Access denied by WAF"
+			}
+		}`),
+	}
+
+	for name, raw := range validSamples {
+		t.Run(name, func(t *testing.T) {
+			inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := compiled.Validate(inst); err != nil {
+				t.Fatalf("schema rejected %s: %v", name, err)
+			}
+			cfg, err := ParseConfiguration(raw)
+			if err != nil {
+				t.Fatalf("ParseConfiguration rejected %s: %v", name, err)
+			}
+			// Canonicalized wire form must also remain valid.
+			wireBytes, err := json.Marshal(cfg.canonicalizeForWire())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ParseConfiguration(wireBytes); err != nil {
+				t.Fatalf("wire round-trip failed for %s: %v (%s)", name, err, wireBytes)
+			}
+		})
+	}
+}
+
+func TestV030ConfigValidationRejectsInvalidFieldsAndRegex(t *testing.T) {
+	t.Parallel()
+	badConfigs := []struct {
+		name string
+		raw  string
+	}{
+		{"invalid_profile", `{"mode":"deny","profile":"ultra"}`},
+		{"zero_threshold", `{"mode":"deny","anomaly_threshold":101}`},
+		{"body_limit_too_small", `{"mode":"deny","body_inspect_max_bytes":100}`},
+		{"body_limit_too_large", `{"mode":"deny","body_inspect_max_bytes":65537}`},
+		{"invalid_truncated_action", `{"mode":"deny","body_truncated_action":"drop"}`},
+		{"unknown_group_override", `{"mode":"deny","rule_group_overrides":{"unknown":"off"}}`},
+		{"unknown_rule_override", `{"mode":"deny","rule_overrides":{"no-such-rule":"off"}}`},
+		{"backref_regex", `{"mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"path","operator":"regex","value":"(a)\\1"}]}]}`},
+		{"lookahead_regex", `{"mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"path","operator":"regex","value":"foo(?=bar)"}]}]}`},
+		{"excessive_rep_regex", `{"mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"path","operator":"regex","value":"a{65}"}]}]}`},
+		{"cidr_non_ip", `{"mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"path","operator":"cidr","value":"10.0.0.0/8"}]}]}`},
+		{"mixed_legacy_and_conditions", `{"mode":"deny","custom_rules":[{"id":"r1","target":"path","needle":"/a","conditions":[{"field":"path","operator":"contains","value":"/a"}]}]}`},
+		{"header_missing_name", `{"mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"header","operator":"contains","value":"abc"}]}]}`},
+		{"excl_both_path_and_prefix", `{"mode":"deny","exclusions":[{"rule_group":"xss","path":"/a","path_prefix":"/a"}]}`},
+		{"rate_rule_zero_qps", `{"mode":"deny","rate_rules":[{"id":"rl-1","path_prefix":"/api"}]}`},
+		{"rate_rule_bad_ban_tier", `{"mode":"deny","rate_rules":[{"id":"rl-1","qps":5,"ban_durations_sec":[0]}]}`},
+		{"block_response_bad_status", `{"mode":"deny","block_response":{"status_code":200}}`},
+	}
+	for _, tc := range badConfigs {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParseConfiguration([]byte(tc.raw)); err == nil {
+				t.Fatalf("expected ParseConfiguration error for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestStructuredEntryOverlaySDKCompatibility(t *testing.T) {
+	t.Parallel()
+	ov := EntryOverlay{
+		Mode:                ModeDeny,
+		Profile:             ProfileStrict,
+		AnomalyThreshold:    4,
+		BodyTruncatedAction: TruncatedBodyAllowSilent,
+		DisabledGroups:      []string{"scanner_ua"},
+		DisabledRules:       []string{"managed-git-config"},
+		ExtraExclusions:     []Exclusion{{RuleGroup: "xss", PathPrefix: "/rich/"}},
+		RateRules:           []RateRule{{ID: "entry-login", PathPrefix: "/login", QPS: 3, Burst: 6, BanDurationsSec: []uint32{60}}},
+		BlockResponse:       &BlockResponseConfig{StatusCode: 403, Message: "Blocked"},
+	}
+	if err := ov.Validate(nil); err != nil {
+		t.Fatalf("overlay Validate error=%v", err)
+	}
+	hostJSON, err := ov.MarshalHostJSON()
+	if err != nil {
+		t.Fatalf("MarshalHostJSON error=%v", err)
+	}
+	if err := pluginsdk.ValidateWAFPolicyOverlay(hostJSON); err != nil {
+		t.Fatalf("SDK ValidateWAFPolicyOverlay rejected host JSON %s: %v", hostJSON, err)
+	}
+	parsed, err := ParseEntryOverlay(hostJSON)
+	if err != nil || parsed == nil || parsed.Profile != ProfileStrict || parsed.Mode != ModeDeny {
+		t.Fatalf("round-trip ParseEntryOverlay=%+v err=%v", parsed, err)
+	}
+	if parsed.RuleOverrides["managed-git-config"].Mode != overrideOff {
+		t.Fatalf("disabled_rules must merge into rule_overrides: %+v", parsed.RuleOverrides)
 	}
 }
 
@@ -159,6 +360,7 @@ func TestParseConfigurationAndOverlayModeFastPaths(t *testing.T) {
 		{`{"mode":"observe"}`, ModeObserve, true},
 		{`{"mode":"deny"}`, ModeDeny, true},
 		{`  { "mode" : "deny" }  `, ModeDeny, true},
+		{`{"mode":"deny","profile":"strict"}`, ModeDeny, true},
 		{`{"mode":"block"}`, "", false},
 		{`{"mode":"deny","extra":1}`, "", false},
 		{`{"mode":"deny"} trailing`, "", false},

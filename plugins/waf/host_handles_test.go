@@ -3,6 +3,7 @@ package waf
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -112,19 +113,26 @@ func TestHostRuntimeFailsVisiblyWhenContractsReject(t *testing.T) {
 }
 
 type fakeHostRuntime struct {
-	mu            sync.Mutex
-	rules         map[string][]pluginsdk.HTTPRuleListItem
-	events        []pluginsdk.PolicyEvent
-	stored        Configuration
-	reject        bool
-	operationIDs  []string
-	lastHTTPRule  pluginsdk.HTTPRuleRequest
-	lastConfig    pluginsdk.InstanceConfigRequest
-	lastEventList pluginsdk.EventListRequest
+	mu                sync.Mutex
+	rules             map[string][]pluginsdk.HTTPRuleListItem
+	events            []pluginsdk.PolicyEvent
+	nextCursor        string
+	bans              map[string][]pluginsdk.PolicyStateEntry
+	stateOffline      bool
+	stored            Configuration
+	reject            bool
+	operationIDs      []string
+	lastHTTPRule      pluginsdk.HTTPRuleRequest
+	lastConfig        pluginsdk.InstanceConfigRequest
+	lastEventList     pluginsdk.EventListRequest
+	lastPolicyStateOp pluginsdk.PolicyStateManageRequest
 }
 
 func newFakeHostRuntime() *fakeHostRuntime {
-	return &fakeHostRuntime{rules: map[string][]pluginsdk.HTTPRuleListItem{}}
+	return &fakeHostRuntime{
+		rules: map[string][]pluginsdk.HTTPRuleListItem{},
+		bans:  map[string][]pluginsdk.PolicyStateEntry{},
+	}
 }
 
 func (host *fakeHostRuntime) Call(_ context.Context, call pluginsdk.HostRuntimeCall, result any) error {
@@ -189,7 +197,50 @@ func (host *fakeHostRuntime) Call(_ context.Context, call pluginsdk.HostRuntimeC
 			return err
 		}
 		host.lastEventList = request
-		return writeFakeHostResult(result, pluginsdk.EventListResponse{Events: append([]pluginsdk.PolicyEvent(nil), host.events...)})
+		return writeFakeHostResult(result, pluginsdk.EventListResponse{
+			Events:     append([]pluginsdk.PolicyEvent(nil), host.events...),
+			NextCursor: host.nextCursor,
+		})
+	case pluginsdk.HostRuntimePolicyStateManage:
+		if host.stateOffline {
+			return ErrNodeOffline
+		}
+		var request pluginsdk.PolicyStateManageRequest
+		if err := json.Unmarshal(call.Payload, &request); err != nil {
+			return err
+		}
+		if err := request.Validate(); err != nil {
+			return err
+		}
+		host.lastPolicyStateOp = request
+		switch request.Action {
+		case pluginsdk.PolicyStateManageActionList:
+			entries := append([]pluginsdk.PolicyStateEntry(nil), host.bans[request.AgentID]...)
+			truncated := false
+			if request.Limit > 0 && len(entries) > request.Limit {
+				entries = entries[:request.Limit]
+				truncated = true
+			}
+			return writeFakeHostResult(result, pluginsdk.PolicyStateManageResponse{
+				Entries:   entries,
+				Truncated: truncated,
+			})
+		case pluginsdk.PolicyStateManageActionDelete:
+			entries := host.bans[request.AgentID]
+			deleted := false
+			kept := make([]pluginsdk.PolicyStateEntry, 0, len(entries))
+			for _, e := range entries {
+				if e.Key == request.Key {
+					deleted = true
+					continue
+				}
+				kept = append(kept, e)
+			}
+			host.bans[request.AgentID] = kept
+			return writeFakeHostResult(result, pluginsdk.PolicyStateManageResponse{Deleted: deleted})
+		default:
+			return ErrUnavailable
+		}
 	default:
 		return ErrUnavailable
 	}
@@ -281,5 +332,139 @@ func TestHostRuntimeOperationIDsAreUniquePerMutationAndDeterministicWithKey(t *t
 	}
 	if len(host.operationIDs) != 3 || host.operationIDs[0] == host.operationIDs[1] || host.operationIDs[0] != host.operationIDs[2] {
 		t.Fatalf("expected distinct per-entry and deterministic retry overlay OperationIDs, got %v", host.operationIDs)
+	}
+}
+
+func TestHostRuntimeStructuredOverlayQueryEventsAndPolicyStateManage(t *testing.T) {
+	t.Parallel()
+	host := newFakeHostRuntime()
+	host.rules["agent-1"] = []pluginsdk.HTTPRuleListItem{{
+		RuleRef: "12", FrontendURL: "https://app.example.com", Enabled: true,
+		PolicyRef: &pluginsdk.PolicyRef{ID: "waf-instance", Overlay: json.RawMessage(`{"mode":"observe"}`)},
+	}}
+	host.events = []pluginsdk.PolicyEvent{
+		{
+			EventID:       "evt-100",
+			SourceAddress: "203.0.113.10",
+			Site:          "app.example.com",
+			Path:          "/api/login",
+			Method:        "POST",
+			Target:        "body",
+			Category:      "sqli",
+			Score:         8,
+			MatchedSample: "q=1 union select [REDACTED]",
+			RequestID:     "req-abc",
+			RuleID:        "managed-sqli-union-body",
+			RuleIDs:       "managed-sqli-union-body,managed-sqli-or-1equal",
+			Digest:        "deadbeef",
+			Disposition:   ModeDeny,
+			Reason:        "rule_matched",
+			Code:          hostWAFRuleMatchCode,
+			CreatedAt:     "2026-12-17T10:00:00Z",
+			AgentID:       "agent-1",
+		},
+		{
+			// Legacy event with empty rule_id, reason, digest, and new fields.
+			Site:        "app.example.com",
+			Disposition: ModeObserve,
+			Code:        hostWAFRuleMatchCode,
+		},
+	}
+	host.nextCursor = "cursor-page-2"
+	host.bans["agent-1"] = []pluginsdk.PolicyStateEntry{
+		{
+			Key:   "waf:ban:global:203.0.113.10",
+			Value: []byte(`{"rule_id":"login-rl","reason":"rate_limited","source":"203.0.113.10","tier":2,"score":15,"expires_at_ms":1700000000000}`),
+			TTLMs: 285000,
+		},
+	}
+
+	runtime := newHostCapabilityRuntime(host)
+
+	// 1. Structured overlay round-trip.
+	ov := EntryOverlay{
+		Mode:                ModeDeny,
+		Profile:             ProfileStrict,
+		AnomalyThreshold:    4,
+		BodyTruncatedAction: TruncatedBodyAllowSilent,
+		DisabledGroups:      []string{"scanner_ua"},
+		DisabledRules:       []string{"managed-git-config"},
+		ExtraExclusions:     []Exclusion{{RuleGroup: "xss", PathPrefix: "/rich/"}},
+	}
+	if err := runtime.SetOverlay(context.Background(), "agent-1", "12", ov); err != nil {
+		t.Fatal(err)
+	}
+	if err := pluginsdk.ValidateWAFPolicyOverlay(host.lastHTTPRule.Overlay); err != nil {
+		t.Fatalf("host overlay failed SDK validation: %v", err)
+	}
+	entries, err := runtime.List(context.Background(), "agent-1")
+	if err != nil || len(entries) != 1 || entries[0].Overlay == nil || entries[0].Overlay.Profile != ProfileStrict || entries[0].OverlayInvalid {
+		t.Fatalf("structured overlay list = %+v err=%v", entries, err)
+	}
+
+	// 2. QueryEvents forwards server-side filters/cursor and projects all R2 fields.
+	page, err := runtime.QueryEvents(context.Background(), EventQuery{
+		AgentID:     "agent-1",
+		Path:        "/api/",
+		Disposition: ModeDeny,
+		Since:       "2026-12-17T00:00:00Z",
+		Until:       "2026-12-18T00:00:00Z",
+		Limit:       25,
+		Cursor:      "cursor-page-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.NextCursor != "cursor-page-2" || len(page.Events) != 2 {
+		t.Fatalf("page=%+v", page)
+	}
+	ev0 := page.Events[0]
+	if ev0.EventID != "evt-100" || ev0.SourceAddress != "203.0.113.10" || ev0.Method != "POST" ||
+		ev0.Target != "body" || ev0.Category != "sqli" || ev0.Score != 8 ||
+		ev0.MatchedSample != "q=1 union select [REDACTED]" || ev0.RequestID != "req-abc" ||
+		ev0.RuleIDs != "managed-sqli-union-body,managed-sqli-or-1equal" {
+		t.Fatalf("projected R2 event = %+v", ev0)
+	}
+	if host.lastEventList.Path != "/api/" || host.lastEventList.Disposition != ModeDeny || host.lastEventList.Limit != 25 || host.lastEventList.Cursor != "cursor-page-1" {
+		t.Fatalf("forwarded EventListRequest = %+v", host.lastEventList)
+	}
+
+	// 3. ListBans & DeleteBan with strict `waf:ban:` prefix enforcement.
+	bans, err := runtime.ListBans(context.Background(), "agent-1", 50)
+	if err != nil || len(bans.Bans) != 1 {
+		t.Fatalf("ListBans=%+v err=%v", bans, err)
+	}
+	b0 := bans.Bans[0]
+	if b0.Key != "waf:ban:global:203.0.113.10" || b0.Scope != "global" || b0.Source != "203.0.113.10" ||
+		b0.RuleID != "login-rl" || b0.Tier != 2 || b0.Score != 15 || b0.TTLMs != 285000 {
+		t.Fatalf("parsed active ban = %+v", b0)
+	}
+	if host.lastPolicyStateOp.Prefix != pluginsdk.PolicyStateManageAllowedKeyPrefix || host.lastPolicyStateOp.Limit != 50 {
+		t.Fatalf("ListBans request = %+v", host.lastPolicyStateOp)
+	}
+	if _, err := runtime.ListBans(context.Background(), "agent-1", 201); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("limit > 200 error = %v, want ErrInvalidConfig", err)
+	}
+	for _, badKey := range []string{"", "waf:ban:", "waf:rl:foo", "other:key", "waf:ban:bad key"} {
+		if _, err := runtime.DeleteBan(context.Background(), "agent-1", badKey); !errors.Is(err, ErrInvalidBanKey) {
+			t.Fatalf("DeleteBan(%q) error = %v, want ErrInvalidBanKey", badKey, err)
+		}
+	}
+	deleted, err := runtime.DeleteBan(context.Background(), "agent-1", "waf:ban:global:203.0.113.10")
+	if err != nil || !deleted {
+		t.Fatalf("DeleteBan valid = (%v, %v)", deleted, err)
+	}
+	after, err := runtime.ListBans(context.Background(), "agent-1", 50)
+	if err != nil || len(after.Bans) != 0 {
+		t.Fatalf("after unban = %+v err=%v", after, err)
+	}
+
+	// 4. Offline node surfaces explicit ErrNodeOffline.
+	host.stateOffline = true
+	if _, err := runtime.ListBans(context.Background(), "agent-1", 50); !errors.Is(err, ErrNodeOffline) {
+		t.Fatalf("offline ListBans error = %v, want ErrNodeOffline", err)
+	}
+	if _, err := runtime.DeleteBan(context.Background(), "agent-1", "waf:ban:global:1.2.3.4"); !errors.Is(err, ErrNodeOffline) {
+		t.Fatalf("offline DeleteBan error = %v, want ErrNodeOffline", err)
 	}
 }

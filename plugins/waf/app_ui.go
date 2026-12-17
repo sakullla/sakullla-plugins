@@ -3,6 +3,7 @@ package waf
 import (
 	"bytes"
 	"context"
+	"embed"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,8 +13,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"embed"
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 )
@@ -30,22 +29,34 @@ const (
 )
 
 type wafAPIResponse struct {
-	ManagedRules    []CustomRule    `json:"managed_rules,omitempty"`
-	Coverage        map[string]int  `json:"coverage,omitempty"`
-	Ready           bool            `json:"ready"`
-	DefaultMode     string          `json:"default_mode,omitempty"`
-	Entries         []HTTPEntry     `json:"entries,omitempty"`
-	CustomRules     []CustomRule    `json:"custom_rules,omitempty"`
-	Exclusions      []Exclusion     `json:"exclusions,omitempty"`
-	Events          []SecurityEvent `json:"events,omitempty"`
-	EventsAvailable bool            `json:"events_available"`
-	EventSummary    map[string]int  `json:"event_summary,omitempty"`
-	RecentEvents    []SecurityEvent `json:"recent_events,omitempty"`
-	EntriesPage     *wafPage        `json:"entries_page,omitempty"`
-	EventsPage      *wafPage        `json:"events_page,omitempty"`
-	Error           string          `json:"error,omitempty"`
-	Notice          string          `json:"notice,omitempty"`
-	Access          struct {
+	ManagedRules              []ManagedRule            `json:"managed_rules,omitempty"`
+	Coverage                  map[string]int           `json:"coverage,omitempty"`
+	Ready                     bool                     `json:"ready"`
+	DefaultMode               string                   `json:"default_mode,omitempty"`
+	Profile                   string                   `json:"profile,omitempty"`
+	AnomalyThreshold          int                      `json:"anomaly_threshold,omitempty"`
+	EffectiveAnomalyThreshold int                      `json:"effective_anomaly_threshold,omitempty"`
+	BodyInspectMaxBytes       int                      `json:"body_inspect_max_bytes,omitempty"`
+	BodyTruncatedAction       string                   `json:"body_truncated_action,omitempty"`
+	RuleGroupOverrides        map[string]GroupOverride `json:"rule_group_overrides,omitempty"`
+	RuleOverrides             map[string]RuleOverride  `json:"rule_overrides,omitempty"`
+	Entries                   []HTTPEntry              `json:"entries,omitempty"`
+	CustomRules               []CustomRule             `json:"custom_rules,omitempty"`
+	Exclusions                []Exclusion              `json:"exclusions,omitempty"`
+	RateRules                 []RateRule               `json:"rate_rules,omitempty"`
+	AdaptiveBan               *AdaptiveBanConfig       `json:"adaptive_ban,omitempty"`
+	BlockResponse             *BlockResponseConfig     `json:"block_response,omitempty"`
+	Presets                   []PresetDefinition       `json:"presets,omitempty"`
+	Events                    []SecurityEvent          `json:"events,omitempty"`
+	EventsAvailable           bool                     `json:"events_available"`
+	EventSummary              map[string]int           `json:"event_summary,omitempty"`
+	EventAggregations         *EventAggregations       `json:"event_aggregations,omitempty"`
+	RecentEvents              []SecurityEvent          `json:"recent_events,omitempty"`
+	EntriesPage               *wafPage                 `json:"entries_page,omitempty"`
+	EventsPage                *wafPage                 `json:"events_page,omitempty"`
+	Error                     string                   `json:"error,omitempty"`
+	Notice                    string                   `json:"notice,omitempty"`
+	Access                    struct {
 		CanRead  bool `json:"can_read"`
 		CanWrite bool `json:"can_write"`
 	} `json:"access,omitempty"`
@@ -58,14 +69,29 @@ type wafStateOptions struct {
 }
 
 type wafWriteRequest struct {
-	AgentID    string `json:"agent_id"`
-	RuleRef    string `json:"rule_ref"`
-	Mode       string `json:"mode"`
-	ID         string `json:"id"`
-	Target     string `json:"target"`
-	Needle     string `json:"needle"`
-	RuleID     string `json:"rule_id"`
-	PathPrefix string `json:"path_prefix"`
+	AgentID     string          `json:"agent_id"`
+	RuleRef     string          `json:"rule_ref"`
+	Mode        string          `json:"mode"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Target      string          `json:"target"`
+	Needle      string          `json:"needle"`
+	Logic       string          `json:"logic"`
+	Action      string          `json:"action"`
+	Score       int             `json:"score"`
+	Enabled     *bool           `json:"enabled"`
+	Priority    int             `json:"priority"`
+	SkipGroups  []string        `json:"skip_groups"`
+	SkipRuleID  string          `json:"skip_rule_id"`
+	Conditions  []RuleCondition `json:"conditions"`
+	RuleID      string          `json:"rule_id"`
+	RuleGroup   string          `json:"rule_group"`
+	Path        string          `json:"path"`
+	PathPrefix  string          `json:"path_prefix"`
+	Method      string          `json:"method"`
+	EntryID     string          `json:"entry_id"`
+	Host        string          `json:"host"`
 }
 
 func (controller *Controller) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -80,22 +106,132 @@ func (controller *Controller) ServeHTTP(writer http.ResponseWriter, request *htt
 	if opKey := strings.TrimSpace(request.Header.Get("X-NRE-Operation-Key")); opKey != "" {
 		request = request.WithContext(withOperationKey(request.Context(), opKey))
 	}
-	switch request.URL.Path {
+
+	path := request.URL.Path
+	switch path {
 	case "/api/state":
 		controller.serveState(writer, request)
+	case "/api/overview":
+		controller.serveOverview(writer, request)
+	case "/api/settings", "/api/config":
+		controller.serveSettings(writer, request)
+	case "/api/presets":
+		controller.servePresets(writer, request)
+	case "/api/presets/apply":
+		controller.servePresetApply(writer, request)
 	case "/api/mode":
 		controller.serveGlobalMode(writer, request)
+	case "/api/entries":
+		controller.serveEntriesList(writer, request)
 	case "/api/entries/mode-all":
 		controller.serveEntryModes(writer, request)
 	case "/api/entries/mode":
 		controller.serveEntryMode(writer, request)
+	case "/api/entries/overlay":
+		controller.serveEntryOverlay(writer, request, "")
+	case "/api/managed-rules":
+		controller.serveManagedRules(writer, request)
 	case "/api/custom-rules":
 		controller.serveCustomRules(writer, request)
+	case "/api/rules":
+		controller.serveRulesCollection(writer, request)
+	case "/api/rules/bulk":
+		controller.serveRulesBulk(writer, request)
+	case "/api/rules/import":
+		controller.serveRulesImport(writer, request)
+	case "/api/rules/export":
+		controller.serveRulesExport(writer, request)
 	case "/api/exclusions":
 		controller.serveExclusions(writer, request)
+	case "/api/exclusions/bulk":
+		controller.serveExclusionsBulk(writer, request)
+	case "/api/exclusions/import":
+		controller.serveExclusionsImport(writer, request)
+	case "/api/exclusions/export":
+		controller.serveExclusionsExport(writer, request)
+	case "/api/rate-rules":
+		controller.serveRateRulesCollection(writer, request)
+	case "/api/adaptive-ban":
+		controller.serveAdaptiveBan(writer, request)
+	case "/api/bans":
+		controller.serveBans(writer, request)
+	case "/api/bans/unban":
+		controller.serveBansUnban(writer, request)
+	case "/api/events":
+		controller.serveEvents(writer, request)
+	case "/api/simulate":
+		controller.serveSimulate(writer, request)
 	default:
+		if controller.serveDynamicRoute(writer, request, path) {
+			return
+		}
 		http.Error(writer, "Web 防火墙页未找到", http.StatusNotFound)
 	}
+}
+
+func (controller *Controller) serveDynamicRoute(writer http.ResponseWriter, request *http.Request, path string) bool {
+	if rawGroup, ok := strings.CutPrefix(path, "/api/managed-rules/groups/"); ok {
+		group, ok := decodeSingleSegment(rawGroup)
+		if !ok {
+			return false
+		}
+		controller.serveManagedRuleGroupOverride(writer, request, group)
+		return true
+	}
+	if rawID, ok := strings.CutPrefix(path, "/api/managed-rules/"); ok {
+		id, ok := decodeSingleSegment(rawID)
+		if !ok {
+			return false
+		}
+		controller.serveManagedRuleOverride(writer, request, id)
+		return true
+	}
+	if rawID, ok := strings.CutPrefix(path, "/api/rules/"); ok {
+		id, ok := decodeSingleSegment(rawID)
+		if !ok {
+			return false
+		}
+		controller.serveRuleItem(writer, request, id)
+		return true
+	}
+	if rawID, ok := strings.CutPrefix(path, "/api/exclusions/"); ok {
+		id, ok := decodeSingleSegment(rawID)
+		if !ok {
+			return false
+		}
+		controller.serveExclusionItem(writer, request, id)
+		return true
+	}
+	if rest, ok := strings.CutPrefix(path, "/api/entries/"); ok {
+		if rawID, ok := strings.CutSuffix(rest, "/overlay"); ok {
+			id, ok := decodeSingleSegment(rawID)
+			if !ok {
+				return false
+			}
+			controller.serveEntryOverlay(writer, request, id)
+			return true
+		}
+	}
+	if rawID, ok := strings.CutPrefix(path, "/api/rate-rules/"); ok {
+		id, ok := decodeSingleSegment(rawID)
+		if !ok {
+			return false
+		}
+		controller.serveRateRuleItem(writer, request, id)
+		return true
+	}
+	return false
+}
+
+func decodeSingleSegment(raw string) (string, bool) {
+	if raw == "" || strings.Contains(raw, "/") {
+		return "", false
+	}
+	decoded, err := url.PathUnescape(raw)
+	if err != nil || strings.TrimSpace(decoded) == "" {
+		return "", false
+	}
+	return decoded, true
 }
 
 func (controller *Controller) serveState(writer http.ResponseWriter, request *http.Request) {
@@ -248,7 +384,10 @@ func paginateWAFState(response *wafAPIResponse, query url.Values, opts wafStateO
 				}
 			}
 			if eventQuery != "" {
-				text := strings.ToLower(strings.Join([]string{event.Site, event.Path, event.RuleID, event.Reason, event.Digest, event.CreatedAt}, " "))
+				text := strings.ToLower(strings.Join([]string{
+					event.Site, event.Path, event.RuleID, event.RuleIDs, event.Category,
+					event.SourceAddress, event.Method, event.Target, event.Reason, event.Digest, event.CreatedAt,
+				}, " "))
 				if !strings.Contains(text, eventQuery) {
 					continue
 				}
@@ -330,7 +469,22 @@ func (controller *Controller) serveCustomRules(writer http.ResponseWriter, reque
 		return
 	}
 	agentID := strings.TrimSpace(body.AgentID)
-	if err := controller.addCustomRule(request.Context(), CustomRule{ID: body.ID, Target: body.Target, Needle: body.Needle}); err != nil {
+	rule := CustomRule{
+		ID:          body.ID,
+		Name:        body.Name,
+		Description: body.Description,
+		Target:      body.Target,
+		Needle:      body.Needle,
+		Logic:       body.Logic,
+		Action:      body.Action,
+		Score:       body.Score,
+		Enabled:     body.Enabled,
+		Priority:    body.Priority,
+		SkipGroups:  body.SkipGroups,
+		SkipRuleID:  body.SkipRuleID,
+		Conditions:  body.Conditions,
+	}
+	if err := controller.addCustomRule(request.Context(), rule); err != nil {
 		writeWAFJSON(writer, wafStatus(err), controller.stateResponse(request.Context(), agentID, publicWAFError(err)))
 		return
 	}
@@ -338,13 +492,17 @@ func (controller *Controller) serveCustomRules(writer http.ResponseWriter, reque
 }
 
 func (controller *Controller) serveExclusions(writer http.ResponseWriter, request *http.Request) {
-	if request.Method != http.MethodPost && request.Method != http.MethodDelete {
-		writer.Header().Set("Allow", "POST, DELETE")
-		writeWAFJSON(writer, http.StatusMethodNotAllowed, wafAPIResponse{Error: "method not allowed"})
-		return
-	}
 	if _, err := controller.uiIdentity(request); err != nil {
 		writeWAFJSON(writer, http.StatusForbidden, wafAPIResponse{Error: deniedMessage})
+		return
+	}
+	if request.Method == http.MethodGet {
+		controller.serveExclusionsList(writer, request)
+		return
+	}
+	if request.Method != http.MethodPost && request.Method != http.MethodDelete {
+		writer.Header().Set("Allow", "GET, POST, DELETE")
+		writeWAFJSON(writer, http.StatusMethodNotAllowed, wafAPIResponse{Error: "method not allowed"})
 		return
 	}
 	body, err := decodeWAFWrite(request)
@@ -353,6 +511,14 @@ func (controller *Controller) serveExclusions(writer http.ResponseWriter, reques
 		return
 	}
 	if request.Method == http.MethodDelete {
+		if body.ID != "" && body.RuleID == "" && body.PathPrefix == "" {
+			if err := controller.removeExclusionByID(request.Context(), body.ID); err != nil {
+				writeWAFJSON(writer, wafStatus(err), wafAPIResponse{Error: publicWAFError(err)})
+				return
+			}
+			writeWAFJSON(writer, http.StatusOK, wafAPIResponse{Ready: true})
+			return
+		}
 		if err := controller.removeExclusion(request.Context(), body.RuleID, body.PathPrefix); err != nil {
 			writeWAFJSON(writer, wafStatus(err), wafAPIResponse{Error: publicWAFError(err)})
 			return
@@ -361,7 +527,18 @@ func (controller *Controller) serveExclusions(writer http.ResponseWriter, reques
 		return
 	}
 	agentID := strings.TrimSpace(body.AgentID)
-	if err := controller.addExclusion(request.Context(), Exclusion{RuleID: body.RuleID, PathPrefix: body.PathPrefix}); err != nil {
+	excl := Exclusion{
+		ID:         body.ID,
+		RuleID:     body.RuleID,
+		RuleGroup:  body.RuleGroup,
+		Path:       body.Path,
+		PathPrefix: body.PathPrefix,
+		Method:     body.Method,
+		EntryID:    body.EntryID,
+		Host:       body.Host,
+		Enabled:    body.Enabled,
+	}
+	if err := controller.addExclusion(request.Context(), excl); err != nil {
 		writeWAFJSON(writer, wafStatus(err), controller.stateResponse(request.Context(), agentID, publicWAFError(err)))
 		return
 	}
@@ -383,10 +560,21 @@ func (controller *Controller) stateResponseWithEvents(ctx context.Context, agent
 func (controller *Controller) stateResponseWithOptions(ctx context.Context, agentID, failed string, opts wafStateOptions) wafAPIResponse {
 	config := controller.currentConfig()
 	response := wafAPIResponse{
-		Ready:       true,
-		DefaultMode: config.Mode,
-		CustomRules: config.CustomRules,
-		Exclusions:  config.Exclusions,
+		Ready:                     true,
+		DefaultMode:               config.EffectiveDefaultMode(),
+		Profile:                   config.EffectiveProfile(),
+		AnomalyThreshold:          config.AnomalyThreshold,
+		EffectiveAnomalyThreshold: config.EffectiveAnomalyThreshold(),
+		BodyInspectMaxBytes:       config.EffectiveBodyInspectMaxBytes(),
+		BodyTruncatedAction:       config.EffectiveTruncatedBodyAction(),
+		RuleGroupOverrides:        config.RuleGroupOverrides,
+		RuleOverrides:             config.RuleOverrides,
+		CustomRules:               config.CustomRules,
+		Exclusions:                config.Exclusions,
+		RateRules:                 config.RateRules,
+		AdaptiveBan:               config.AdaptiveBan,
+		BlockResponse:             config.BlockResponse,
+		Presets:                   builtInPresets(),
 	}
 	if opts.includeManaged {
 		response.ManagedRules = managedRuleCatalog()
@@ -471,6 +659,7 @@ func (controller *Controller) stateResponseWithOptions(ctx context.Context, agen
 		response.Error = publicWAFError(eventsErr)
 		return response
 	}
+	events = enrichSecurityEvents(events, config)
 	response.Events = events
 	response.EventsAvailable = true
 	response.EventSummary = map[string]int{"deny": 0, "observe": 0, "skip": 0}
@@ -483,6 +672,8 @@ func (controller *Controller) stateResponseWithOptions(ctx context.Context, agen
 		}
 		response.EventSummary[mode]++
 	}
+	aggs := computeEventAggregations(events, config)
+	response.EventAggregations = &aggs
 	response.RecentEvents = events[:min(5, len(events))]
 	return response
 }
@@ -577,6 +768,7 @@ func (controller *Controller) setGlobalMode(ctx context.Context, agentID, mode s
 	}
 	config := controller.currentConfig()
 	config.Mode = mode
+	config.DefaultMode = ""
 	return controller.replaceConfig(ctx, config)
 }
 
@@ -593,7 +785,7 @@ func (controller *Controller) addCustomRule(ctx context.Context, rule CustomRule
 			return ErrDuplicateRule
 		}
 	}
-	config.CustomRules = append(config.CustomRules, rule)
+	config.CustomRules = append(config.CustomRules, rule.canonicalize())
 	return controller.replaceConfig(ctx, config)
 }
 
@@ -605,7 +797,11 @@ func (controller *Controller) addExclusion(ctx context.Context, exclusion Exclus
 	if len(config.Exclusions) >= MaxExclusions {
 		return ErrBoundExceeded
 	}
-	config.Exclusions = append(config.Exclusions, exclusion)
+	canonical := exclusion.canonicalize()
+	if canonical.ID == "" {
+		canonical.ID = nextExclusionID(config.Exclusions)
+	}
+	config.Exclusions = append(config.Exclusions, canonical)
 	return controller.replaceConfig(ctx, config)
 }
 
@@ -642,6 +838,7 @@ func wafStatus(err error) int {
 	case errors.Is(err, ErrUnauthorized):
 		return http.StatusForbidden
 	case errors.Is(err, ErrInvalidMode), errors.Is(err, ErrInvalidRule), errors.Is(err, ErrInvalidExclusion),
+		errors.Is(err, ErrInvalidRateRule), errors.Is(err, ErrInvalidBanKey), errors.Is(err, ErrPresetNotFound),
 		errors.Is(err, ErrInvalidConfig), errors.Is(err, ErrBoundExceeded), errors.Is(err, ErrDuplicateRule),
 		errors.Is(err, ErrUnknownEntry), errors.Is(err, ErrAgentRequired):
 		return http.StatusBadRequest
@@ -656,9 +853,10 @@ func publicWAFError(err error) string {
 		return ""
 	case errors.Is(err, ErrUnauthorized):
 		return deniedMessage
-	case errors.Is(err, ErrPolicyUnavailable), errors.Is(err, ErrUnavailable):
+	case errors.Is(err, ErrPolicyUnavailable), errors.Is(err, ErrUnavailable), errors.Is(err, ErrNodeOffline):
 		return err.Error()
 	case errors.Is(err, ErrInvalidMode), errors.Is(err, ErrInvalidRule), errors.Is(err, ErrInvalidExclusion),
+		errors.Is(err, ErrInvalidRateRule), errors.Is(err, ErrInvalidBanKey), errors.Is(err, ErrPresetNotFound),
 		errors.Is(err, ErrInvalidConfig), errors.Is(err, ErrBoundExceeded), errors.Is(err, ErrDuplicateRule),
 		errors.Is(err, ErrUnknownEntry), errors.Is(err, ErrAgentRequired):
 		return err.Error()

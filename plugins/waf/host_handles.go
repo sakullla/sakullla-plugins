@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -46,11 +47,12 @@ func operationKeyFromContext(ctx context.Context) string {
 }
 
 const (
-	hostHTTPRuleOperation  = pluginsdk.HostRuntimeHTTPRule
-	hostHTTPRuleActionList = pluginsdk.HTTPRuleActionList
-	hostInstanceConfigOp   = pluginsdk.HostRuntimeInstanceConfig
-	hostEventListOp        = pluginsdk.HostRuntimeEventList
-	hostWAFRuleMatchCode   = "waf.rule_match"
+	hostHTTPRuleOperation   = pluginsdk.HostRuntimeHTTPRule
+	hostHTTPRuleActionList  = pluginsdk.HTTPRuleActionList
+	hostInstanceConfigOp    = pluginsdk.HostRuntimeInstanceConfig
+	hostEventListOp         = pluginsdk.HostRuntimeEventList
+	hostPolicyStateManageOp = pluginsdk.HostRuntimePolicyStateManage
+	hostWAFRuleMatchCode    = "waf.rule_match"
 )
 
 type hostRuntimeCaller interface {
@@ -105,13 +107,21 @@ func projectHostHTTPEntry(item pluginsdk.HTTPRuleListItem, ref string) HTTPEntry
 		return entry
 	}
 	entry.Attached = true
-	mode, ok := parseOverlayMode(item.PolicyRef.Overlay)
-	if !ok {
+	overlay, err := ParseEntryOverlay(item.PolicyRef.Overlay)
+	if err != nil {
 		entry.OverlayInvalid = true
 		entry.Notice = invalidOverlayNotice
 		return entry
 	}
-	entry.Mode = mode
+	if overlay != nil {
+		if overlay.Mode != "" && !validMode(overlay.Mode) {
+			entry.OverlayInvalid = true
+			entry.Notice = invalidOverlayNotice
+			return entry
+		}
+		entry.Mode = overlay.Mode
+		entry.Overlay = overlay
+	}
 	return entry
 }
 
@@ -149,11 +159,44 @@ func (runtime *hostCapabilityRuntime) SetMode(ctx context.Context, agentID, rule
 	return nil
 }
 
+func (runtime *hostCapabilityRuntime) SetOverlay(ctx context.Context, agentID, ruleRef string, overlay EntryOverlay) error {
+	if runtime == nil || runtime.client == nil {
+		return ErrUnavailable
+	}
+	if !validAgentID(agentID) {
+		return ErrAgentRequired
+	}
+	if strings.TrimSpace(ruleRef) == "" {
+		return ErrUnknownEntry
+	}
+	if err := overlay.Validate(nil); err != nil {
+		return err
+	}
+	encoded, err := overlay.MarshalHostJSON()
+	if err != nil {
+		return err
+	}
+	request := pluginsdk.HTTPRuleRequest{
+		Action:  pluginsdk.HTTPRuleActionCutover,
+		AgentID: agentID,
+		RuleRef: ruleRef,
+		Overlay: encoded,
+	}
+	if err := request.Validate(); err != nil {
+		return ErrInvalidConfig
+	}
+	if err := callHost(ctx, runtime.client, overlayOperationID(ctx, agentID, ruleRef, string(encoded)), hostHTTPRuleOperation, request, nil); err != nil {
+		return ErrUnavailable
+	}
+	return nil
+}
+
 func (runtime *hostCapabilityRuntime) StoreConfig(ctx context.Context, config Configuration) error {
 	if runtime == nil || runtime.client == nil {
 		return ErrUnavailable
 	}
-	encoded, err := json.Marshal(config)
+	wire := config.canonicalizeForWire()
+	encoded, err := json.Marshal(wire)
 	if err != nil {
 		return ErrUnavailable
 	}
@@ -172,19 +215,36 @@ func (runtime *hostCapabilityRuntime) StoreConfig(ctx context.Context, config Co
 }
 
 func (runtime *hostCapabilityRuntime) ListEvents(ctx context.Context, agentID string) ([]SecurityEvent, error) {
+	page, err := runtime.QueryEvents(ctx, EventQuery{AgentID: agentID})
+	if err != nil {
+		return nil, err
+	}
+	return page.Events, nil
+}
+
+func (runtime *hostCapabilityRuntime) QueryEvents(ctx context.Context, query EventQuery) (EventPageResult, error) {
 	if runtime == nil || runtime.client == nil {
-		return nil, ErrUnavailable
+		return EventPageResult{}, ErrUnavailable
 	}
-	if !validAgentID(agentID) {
-		return nil, ErrAgentRequired
+	if !validAgentID(query.AgentID) {
+		return EventPageResult{}, ErrAgentRequired
 	}
-	request := pluginsdk.EventListRequest{AgentID: agentID, Code: hostWAFRuleMatchCode}
+	request := pluginsdk.EventListRequest{
+		AgentID:     query.AgentID,
+		Code:        hostWAFRuleMatchCode,
+		Path:        strings.TrimSpace(query.Path),
+		Disposition: strings.TrimSpace(query.Disposition),
+		Since:       strings.TrimSpace(query.Since),
+		Until:       strings.TrimSpace(query.Until),
+		Limit:       query.Limit,
+		Cursor:      strings.TrimSpace(query.Cursor),
+	}
 	if err := request.Validate(); err != nil {
-		return nil, ErrUnavailable
+		return EventPageResult{}, ErrInvalidConfig
 	}
 	var response pluginsdk.EventListResponse
 	if err := callHost(ctx, runtime.client, "", hostEventListOp, request, &response); err != nil {
-		return nil, ErrUnavailable
+		return EventPageResult{}, ErrUnavailable
 	}
 	events := make([]SecurityEvent, 0, len(response.Events))
 	for _, item := range response.Events {
@@ -192,7 +252,10 @@ func (runtime *hostCapabilityRuntime) ListEvents(ctx context.Context, agentID st
 			events = append(events, event)
 		}
 	}
-	return events, nil
+	return EventPageResult{
+		Events:     events,
+		NextCursor: strings.TrimSpace(response.NextCursor),
+	}, nil
 }
 
 func projectHostPolicyEvent(item pluginsdk.PolicyEvent) (SecurityEvent, bool) {
@@ -208,14 +271,142 @@ func projectHostPolicyEvent(item pluginsdk.PolicyEvent) (SecurityEvent, bool) {
 		return SecurityEvent{}, false
 	}
 	return SecurityEvent{
-		Site:        strings.TrimSpace(item.Site),
-		Path:        strings.TrimSpace(item.Path),
-		RuleID:      strings.TrimSpace(item.RuleID),
-		Digest:      strings.TrimSpace(item.Digest),
-		Disposition: disposition,
-		Reason:      strings.TrimSpace(item.Reason),
-		CreatedAt:   strings.TrimSpace(item.CreatedAt),
+		EventID:       strings.TrimSpace(item.EventID),
+		SourceAddress: strings.TrimSpace(item.SourceAddress),
+		Site:          strings.TrimSpace(item.Site),
+		Path:          strings.TrimSpace(item.Path),
+		Method:        strings.TrimSpace(item.Method),
+		Target:        strings.TrimSpace(item.Target),
+		Category:      strings.TrimSpace(item.Category),
+		Score:         item.Score,
+		MatchedSample: strings.TrimSpace(item.MatchedSample),
+		RequestID:     strings.TrimSpace(item.RequestID),
+		RuleID:        strings.TrimSpace(item.RuleID),
+		RuleIDs:       strings.TrimSpace(item.RuleIDs),
+		Digest:        strings.TrimSpace(item.Digest),
+		Disposition:   disposition,
+		Reason:        strings.TrimSpace(item.Reason),
+		CreatedAt:     strings.TrimSpace(item.CreatedAt),
+		AgentID:       strings.TrimSpace(item.AgentID),
 	}, true
+}
+
+func validateBanKey(key string) error {
+	trimmed := strings.TrimSpace(key)
+	if trimmed != key || !strings.HasPrefix(key, pluginsdk.PolicyStateManageAllowedKeyPrefix) {
+		return ErrInvalidBanKey
+	}
+	if len(key) <= len(pluginsdk.PolicyStateManageAllowedKeyPrefix) || len(key) > pluginsdk.PolicyStateManageMaxKeyBytes {
+		return ErrInvalidBanKey
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] <= 0x20 || key[i] >= 0x7f {
+			return ErrInvalidBanKey
+		}
+	}
+	return nil
+}
+
+func (runtime *hostCapabilityRuntime) ListBans(ctx context.Context, agentID string, limit int) (BanListResult, error) {
+	if runtime == nil || runtime.client == nil {
+		return BanListResult{}, ErrUnavailable
+	}
+	if !validAgentID(agentID) {
+		return BanListResult{}, ErrAgentRequired
+	}
+	if limit == 0 {
+		limit = pluginsdk.PolicyStateManageMaxListLimit
+	}
+	if limit < 0 || limit > pluginsdk.PolicyStateManageMaxListLimit {
+		return BanListResult{}, ErrInvalidConfig
+	}
+	request := pluginsdk.PolicyStateManageRequest{
+		Action:  pluginsdk.PolicyStateManageActionList,
+		AgentID: agentID,
+		Prefix:  pluginsdk.PolicyStateManageAllowedKeyPrefix,
+		Limit:   limit,
+	}
+	if err := request.Validate(); err != nil {
+		return BanListResult{}, ErrInvalidConfig
+	}
+	var response pluginsdk.PolicyStateManageResponse
+	if err := callHostRaw(ctx, runtime.client, "", hostPolicyStateManageOp, request, &response); err != nil {
+		return BanListResult{}, fmt.Errorf("%w: %v", ErrNodeOffline, err)
+	}
+	bans := make([]ActiveBan, 0, len(response.Entries))
+	for _, entry := range response.Entries {
+		if !strings.HasPrefix(entry.Key, pluginsdk.PolicyStateManageAllowedKeyPrefix) {
+			continue
+		}
+		bans = append(bans, projectActiveBan(entry))
+	}
+	return BanListResult{
+		Bans:      bans,
+		Truncated: response.Truncated,
+	}, nil
+}
+
+func (runtime *hostCapabilityRuntime) DeleteBan(ctx context.Context, agentID, key string) (bool, error) {
+	if runtime == nil || runtime.client == nil {
+		return false, ErrUnavailable
+	}
+	if !validAgentID(agentID) {
+		return false, ErrAgentRequired
+	}
+	if err := validateBanKey(key); err != nil {
+		return false, err
+	}
+	request := pluginsdk.PolicyStateManageRequest{
+		Action:  pluginsdk.PolicyStateManageActionDelete,
+		AgentID: agentID,
+		Key:     key,
+	}
+	if err := request.Validate(); err != nil {
+		return false, ErrInvalidBanKey
+	}
+	var response pluginsdk.PolicyStateManageResponse
+	if err := callHostRaw(ctx, runtime.client, banOperationID(ctx, agentID, key), hostPolicyStateManageOp, request, &response); err != nil {
+		return false, fmt.Errorf("%w: %v", ErrNodeOffline, err)
+	}
+	return response.Deleted, nil
+}
+
+func projectActiveBan(entry pluginsdk.PolicyStateEntry) ActiveBan {
+	ban := ActiveBan{
+		Key:   entry.Key,
+		TTLMs: entry.TTLMs,
+	}
+	// Parse `waf:ban:<scope>:<source>` suffix.
+	suffix := strings.TrimPrefix(entry.Key, pluginsdk.PolicyStateManageAllowedKeyPrefix)
+	if scope, src, ok := strings.Cut(suffix, ":"); ok {
+		ban.Scope = scope
+		ban.Source = src
+	} else {
+		ban.Source = suffix
+	}
+	if len(entry.Value) > 0 {
+		var rec struct {
+			RuleID      string `json:"rule_id"`
+			Reason      string `json:"reason"`
+			Source      string `json:"source"`
+			Tier        uint8  `json:"tier"`
+			Score       uint32 `json:"score"`
+			ExpiresAtMs uint64 `json:"expires_at_ms"`
+		}
+		if err := json.Unmarshal(entry.Value, &rec); err == nil {
+			ban.RuleID = rec.RuleID
+			ban.Reason = rec.Reason
+			if rec.Source != "" {
+				ban.Source = rec.Source
+			}
+			ban.Tier = rec.Tier
+			ban.Score = rec.Score
+			ban.ExpiresAtMs = rec.ExpiresAtMs
+		} else {
+			ban.RawValue = string(entry.Value)
+		}
+	}
+	return ban
 }
 
 func bindProductionHostCapabilities(config ControllerConfig) ControllerConfig {
@@ -236,6 +427,9 @@ func bindProductionHostCapabilities(config ControllerConfig) ControllerConfig {
 	if config.Configs == nil {
 		config.Configs = runtime
 	}
+	if config.PolicyState == nil {
+		config.PolicyState = runtime
+	}
 	return config
 }
 
@@ -255,23 +449,38 @@ func configOperationID(ctx context.Context) string {
 	return "waf.config." + wafOperationBootNonce + "." + strconv.FormatUint(wafOperationSeq.Add(1), 10)
 }
 
+func banOperationID(ctx context.Context, agentID, key string) string {
+	if opKey := operationKeyFromContext(ctx); opKey != "" {
+		sum := sha256.Sum256([]byte(opKey + "\x00" + strings.TrimSpace(agentID) + "\x00" + key))
+		return "waf.ban.key." + hex.EncodeToString(sum[:12])
+	}
+	return "waf.ban." + wafOperationBootNonce + "." + strconv.FormatUint(wafOperationSeq.Add(1), 10)
+}
+
 func callHost(ctx context.Context, client hostRuntimeCaller, operationID, operation string, payload any, result any) error {
+	if err := callHostRaw(ctx, client, operationID, operation, payload, result); err != nil {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+func callHostRaw(ctx context.Context, client hostRuntimeCaller, operationID, operation string, payload any, result any) error {
 	if client == nil {
 		return ErrUnavailable
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return ErrUnavailable
+		return err
 	}
 	var raw json.RawMessage
 	if err := client.Call(ctx, pluginsdk.HostRuntimeCall{Operation: operation, OperationID: operationID, Payload: encoded}, &raw); err != nil {
-		return ErrUnavailable
+		return err
 	}
 	if result == nil || len(raw) == 0 {
 		return nil
 	}
 	if err := json.Unmarshal(raw, result); err != nil {
-		return ErrUnavailable
+		return err
 	}
 	return nil
 }

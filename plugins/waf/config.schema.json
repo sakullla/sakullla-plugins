@@ -5,41 +5,400 @@
   "properties": {
     "mode": {
       "type": "string",
-      "enum": ["deny", "observe"],
+      "enum": ["deny", "observe", "off"],
       "default": "observe",
       "hostInjected": true,
       "description": "由专用管理页写入，不作为通用配置表单。"
     },
+    "default_mode": {
+      "type": "string",
+      "enum": ["deny", "observe", "off"],
+      "default": "observe",
+      "hostInjected": true,
+      "description": "由专用管理页写入，不作为通用配置表单。"
+    },
+    "profile": {
+      "type": "string",
+      "enum": ["relaxed", "balanced", "strict"],
+      "default": "balanced",
+      "hostInjected": true,
+      "description": "由专用管理页写入，不作为通用配置表单。"
+    },
+    "anomaly_threshold": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100,
+      "hostInjected": true,
+      "description": "由专用管理页写入，不作为通用配置表单。"
+    },
+    "body_inspect_max_bytes": {
+      "type": "integer",
+      "minimum": 4096,
+      "maximum": 65536,
+      "default": 8192,
+      "hostInjected": true,
+      "description": "由专用管理页写入，不作为通用配置表单。"
+    },
+    "body_truncated_action": {
+      "type": "string",
+      "enum": ["allow_silent", "observe_skip", "deny"],
+      "default": "observe_skip",
+      "hostInjected": true,
+      "description": "由专用管理页写入，不作为通用配置表单。"
+    },
+    "truncated_body_action": {
+      "type": "string",
+      "enum": ["allow_silent", "observe_skip", "deny"],
+      "hostInjected": true,
+      "description": "由专用管理页写入，不作为通用配置表单。"
+    },
+    "rule_group_overrides": {
+      "type": "object",
+      "hostInjected": true,
+      "description": "由专用管理页写入，不作为通用配置表单。",
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": ["deny", "enabled", "observe", "off", "disabled"]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": ["deny", "enabled", "observe", "off", "disabled"]
+              },
+              "enabled": {
+                "type": "boolean"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "rule_overrides": {
+      "type": "object",
+      "hostInjected": true,
+      "description": "由专用管理页写入，不作为通用配置表单。",
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": ["deny", "enabled", "observe", "off", "disabled"]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": ["deny", "enabled", "observe", "off", "disabled"]
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "score": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10
+              }
+            }
+          }
+        ]
+      }
+    },
     "custom_rules": {
       "type": "array",
-      "maxItems": 16,
+      "maxItems": 1024,
       "default": [],
       "hostInjected": true,
       "description": "由专用管理页写入，不作为通用配置表单。",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "target", "needle"],
+        "required": ["id"],
         "properties": {
-          "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$"},
-          "target": {"type": "string", "enum": ["path", "query", "headers", "body"]},
-          "needle": {"type": "string", "minLength": 2, "maxLength": 64}
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,47}$"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "target": {
+            "type": "string",
+            "enum": ["path", "query", "uri", "headers", "header", "cookie", "user_agent", "body", "method", "host", "ip"]
+          },
+          "needle": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 256
+          },
+          "logic": {
+            "type": "string",
+            "enum": ["all", "and", "any", "or"]
+          },
+          "action": {
+            "type": "string",
+            "enum": ["deny", "observe", "allow_skip", "allow", "score"]
+          },
+          "score": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "priority": {
+            "type": "integer",
+            "minimum": -10000,
+            "maximum": 10000
+          },
+          "skip_groups": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["sqli", "xss", "rce", "lfi", "ssrf", "xxe", "ssti", "sensitive_file", "scanner_ua", "protocol_anomaly"]
+            }
+          },
+          "skip_rule_id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,47}$"
+          },
+          "conditions": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "enum": ["path", "query", "uri", "headers", "header", "cookie", "user_agent", "body", "method", "host", "ip"]
+                },
+                "target": {
+                  "type": "string",
+                  "enum": ["path", "query", "uri", "headers", "header", "cookie", "user_agent", "body", "method", "host", "ip"]
+                },
+                "operator": {
+                  "type": "string",
+                  "enum": ["contains", "equals", "exact", "prefix", "suffix", "glob", "regex", "cidr", "gt", "lt"]
+                },
+                "op": {
+                  "type": "string",
+                  "enum": ["contains", "equals", "exact", "prefix", "suffix", "glob", "regex", "cidr", "gt", "lt"]
+                },
+                "header_name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "value": {
+                  "type": ["string", "integer"],
+                  "maxLength": 512
+                },
+                "negate": {
+                  "type": "boolean"
+                },
+                "raw": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
         }
       }
     },
     "exclusions": {
       "type": "array",
-      "maxItems": 16,
+      "maxItems": 1024,
       "default": [],
       "hostInjected": true,
       "description": "由专用管理页写入，不作为通用配置表单。",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["rule_id", "path_prefix"],
         "properties": {
-          "rule_id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "maxLength": 32},
-          "path_prefix": {"type": "string", "minLength": 1, "maxLength": 96}
+          "id": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "rule_id": {
+            "type": "string",
+            "pattern": "^(\\*|[a-z][a-z0-9-]{0,47})$",
+            "maxLength": 48
+          },
+          "rule_group": {
+            "type": "string",
+            "enum": ["*", "sqli", "xss", "rce", "lfi", "ssrf", "xxe", "ssti", "sensitive_file", "scanner_ua", "protocol_anomaly"]
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "path_prefix": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "method": {
+            "type": "string",
+            "maxLength": 16
+          },
+          "entry_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "host": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "rate_rules": {
+      "type": "array",
+      "maxItems": 128,
+      "default": [],
+      "hostInjected": true,
+      "description": "由专用管理页写入，不作为通用配置表单。",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,47}$"
+          },
+          "path_prefix": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "entry_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "method": {
+            "type": "string",
+            "maxLength": 16
+          },
+          "methods": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 16
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "action": {
+            "type": "string",
+            "enum": ["deny", "observe"]
+          },
+          "qps": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "burst": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "global_qps": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "global_burst": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "penalty_factor": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "ban_durations_sec": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 604800
+            }
+          }
+        }
+      }
+    },
+    "adaptive_ban": {
+      "type": "object",
+      "additionalProperties": false,
+      "hostInjected": true,
+      "description": "由专用管理页写入，不作为通用配置表单。",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "window_sec": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400
+        },
+        "score_threshold": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "violation_threshold": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ban_durations_sec": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 604800
+          }
+        },
+        "slowdown_factor": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000
+        }
+      }
+    },
+    "block_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "hostInjected": true,
+      "description": "由专用管理页写入，不作为通用配置表单。",
+      "properties": {
+        "status_code": {
+          "type": "integer",
+          "enum": [400, 403, 406, 429, 451]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 256
         }
       }
     }

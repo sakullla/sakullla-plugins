@@ -20,12 +20,25 @@ type OverlayWriter interface {
 	SetMode(context.Context, string, string, string) error
 }
 
+type StructuredOverlayWriter interface {
+	SetOverlay(context.Context, string, string, EntryOverlay) error
+}
+
 type EventSource interface {
 	ListEvents(context.Context, string) ([]SecurityEvent, error)
 }
 
+type EventQuerySource interface {
+	QueryEvents(context.Context, EventQuery) (EventPageResult, error)
+}
+
 type PolicyConfigStore interface {
 	StoreConfig(context.Context, Configuration) error
+}
+
+type PolicyStateManager interface {
+	ListBans(context.Context, string, int) (BanListResult, error)
+	DeleteBan(context.Context, string, string) (bool, error)
 }
 
 type ControllerConfig struct {
@@ -35,18 +48,20 @@ type ControllerConfig struct {
 	Overlays                                                   OverlayWriter
 	Events                                                     EventSource
 	Configs                                                    PolicyConfigStore
+	PolicyState                                                PolicyStateManager
 }
 
 type Controller struct {
 	*rpcplugin.Adapter
-	mu        sync.RWMutex
-	config    Configuration
-	epoch     *commitEpoch
-	commit    *rpcplugin.Handle[*commitEpoch]
-	catalog   HTTPEntryCatalog
-	overlaysW OverlayWriter
-	events    EventSource
-	configs   PolicyConfigStore
+	mu          sync.RWMutex
+	config      Configuration
+	epoch       *commitEpoch
+	commit      *rpcplugin.Handle[*commitEpoch]
+	catalog     HTTPEntryCatalog
+	overlaysW   OverlayWriter
+	events      EventSource
+	configs     PolicyConfigStore
+	policyState PolicyStateManager
 }
 
 type commitEpoch struct {
@@ -57,10 +72,11 @@ type commitEpoch struct {
 func NewController(config ControllerConfig) (*Controller, error) {
 	timeouts := (rpcplugin.Timeouts{Prepare: config.PrepareTimeout, Activate: config.ActivateTimeout, Stop: config.StopTimeout, Drain: config.DrainTimeout}).WithDefaults(rpcplugin.UniformTimeouts(time.Second))
 	controller := &Controller{
-		catalog:   config.Catalog,
-		overlaysW: config.Overlays,
-		events:    config.Events,
-		configs:   config.Configs,
+		catalog:     config.Catalog,
+		overlaysW:   config.Overlays,
+		events:      config.Events,
+		configs:     config.Configs,
+		policyState: config.PolicyState,
 	}
 	adapter, err := rpcplugin.NewAdapter(rpcplugin.Config{
 		PluginID: PluginID, PluginVersion: PluginVersion, PackageDigest: config.PackageDigest, ArtifactDigest: config.ArtifactDigest,
@@ -143,21 +159,22 @@ func (controller *Controller) currentConfig() Configuration {
 func (controller *Controller) currentMode() string {
 	controller.mu.RLock()
 	defer controller.mu.RUnlock()
-	return controller.config.Mode
+	return controller.config.EffectiveDefaultMode()
 }
 
 func (controller *Controller) replaceConfig(ctx context.Context, next Configuration) error {
 	if err := next.Validate(); err != nil {
 		return err
 	}
+	wire := next.canonicalizeForWire()
 	if controller.configs == nil {
 		return ErrUnavailable
 	}
-	if err := controller.configs.StoreConfig(ctx, next); err != nil {
+	if err := controller.configs.StoreConfig(ctx, wire); err != nil {
 		return err
 	}
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
-	controller.config = cloneConfiguration(next)
+	controller.config = cloneConfiguration(wire)
 	return nil
 }
