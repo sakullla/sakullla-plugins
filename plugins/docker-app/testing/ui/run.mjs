@@ -134,7 +134,7 @@ const requests = [];
 const operationsState = createOperationsState();
 const resourcesState = createResourcesState();
 const v050State = createV050State();
-const composeState = { previewError: "", saveError: "", listError: false, risk: false, riskItems: null, yamlError: null, portConflicts: null, previewCount: 0, saveCount: 0, lastSave: null, file: "original\n", fileError: false, fileListError: false, httpRuleError: "", httpRuleCalls: [] };
+const composeState = { previewError: "", saveError: "", listError: false, risk: false, riskItems: null, yamlError: null, portConflicts: null, previewCount: 0, saveCount: 0, lastSave: null, file: "original\n", fileError: false, fileListError: false, httpRuleError: "", httpRuleCalls: [], asyncDeploy: null, deployStatusHandler: null, deployStatusCalls: 0, pendingDeployApp: null };
 const gates = new Map();
 // The workspace suite uses this to prove a failed refresh keeps the rows that
 // were already on screen instead of clearing the list.
@@ -191,6 +191,22 @@ const server = createServer(async (request, response) => {
         return json({ preview: { digest: "fixture-digest", items: riskItems }, port_conflicts: portConflicts });
       }
       if (url.pathname === "/api/apps" || url.pathname === "/api/deploy-jobs") {
+        if (url.pathname === "/api/deploy-jobs" && body.action === "status") {
+          composeState.deployStatusCalls += 1;
+          const next = typeof composeState.deployStatusHandler === "function"
+            ? composeState.deployStatusHandler(body)
+            : { phase: "succeeded", message: "部署完成。", logs: "Compose 已应用。\n" };
+          if (next.phase === "succeeded" && composeState.pendingDeployApp) {
+            const pending = composeState.pendingDeployApp;
+            composeState.pendingDeployApp = null;
+            apps = [...apps.filter((item) => item.id !== pending.id), pending];
+          }
+          return json({ deploy: { app_id: body.id, ...next } });
+        }
+        if (url.pathname === "/api/deploy-jobs" && body.action === "cancel") {
+          composeState.pendingDeployApp = null;
+          return json({ deploy: { app_id: body.id, phase: "cancelled", message: "已停止这次部署。", logs: "" } });
+        }
         composeState.saveCount += 1;
         composeState.lastSave = body;
         if (composeState.saveError) return json({error:composeState.saveError}, 422);
@@ -199,6 +215,10 @@ const server = createServer(async (request, response) => {
         const app = makeApp(body.id, body.agent_id, {
           compose:body.compose, env:body.env || existing?.env || "", auto_update:body.auto_update,
         });
+        if (url.pathname === "/api/deploy-jobs" && composeState.asyncDeploy) {
+          composeState.pendingDeployApp = app;
+          return json({ deploy: { app_id: app.id, ...composeState.asyncDeploy } });
+        }
         apps = [...apps.filter((item) => item.id !== body.id), app];
         return json({apps:[appSummary(app)], deploy:{app_id:app.id, phase:"succeeded", message:"部署完成。", logs:"Compose 已应用。\n"}});
       }

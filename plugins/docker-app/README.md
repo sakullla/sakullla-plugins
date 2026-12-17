@@ -174,7 +174,11 @@ keyboard focus) and a freshness indicator (`#workspace-freshness`):
    live cancelable background tasks (backups, restores, batch operations,
    update checks) alongside filterable persistent activity history (status,
    source, kind). A floating bottom-right `#task-dock` surfaces active task
-   progress across all views without locking unrelated controls.
+   progress across all views without locking unrelated controls. Active
+   deployments also stream real-time plain Compose pull/start logs (via
+   `dockerproxy` NDJSON streaming when supported by the Agent) and can be
+   minimized into `#task-dock` (`#task-dock-deploy`) without blocking other
+   workspace controls, then reopened at any time until completion.
 
 ### Live Container Runtime, Single-Service Ops, Stats & Scrubbed Inspect
 

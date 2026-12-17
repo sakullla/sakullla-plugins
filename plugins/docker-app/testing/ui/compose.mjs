@@ -16,7 +16,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await page.send("Input.insertText", { text: content });
   };
   const reset = async () => {
-    Object.assign(state, { previewError:"", saveError:"", listError:false, detailError:false, risk:false, riskItems:null, yamlError:null, portConflicts:null, fileError:false, fileListError:false });
+    Object.assign(state, { previewError:"", saveError:"", listError:false, detailError:false, risk:false, riskItems:null, yamlError:null, portConflicts:null, fileError:false, fileListError:false, asyncDeploy:null, deployStatusHandler:null, deployStatusCalls:0, pendingDeployApp:null });
     await navigate("?agent_id=node-a"); await page.waitVisible('[data-id="alpha"]');
   };
   const create = async () => { await page.click("#deploy-toggle"); await page.waitVisible("#create-form"); };
@@ -245,9 +245,11 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     assert.equal(await value('#compose-form textarea[name="env"]'), "FIXTURE_VALUE=compose-memory-marker");
     assert.equal(await page.visible("#compose-dirty"), false);
     state.listError = false;
+    const alphaRefreshes = requests.filter((r) => r.path === "/api/apps/alpha" && r.refresh === "1").length;
     await page.click("#workspace-refresh");
-    await eventually(() => page.evaluate(`document.querySelector('#app-stale')?.hidden === true`), "refresh cleared stale banner");
+    await eventually(async () => (await page.evaluate(`document.querySelector('#app-stale')?.hidden === true`)) && requests.filter((r) => r.path === "/api/apps/alpha" && r.refresh === "1").length > alphaRefreshes, "refresh cleared stale banner");
     await page.waitVisible("#compose-form");
+    await eventually(() => page.evaluate(`document.querySelector('#compose-submit')?.disabled === false`), "compose submit ready");
     await fill('#compose-form textarea[name="env"]', "");
     await page.click("#compose-submit"); await confirmDiff(true); await eventually(() => state.saveCount === saves + 2, "second save with blank env");
     assert.equal(state.lastSave.env, "", "blank env is forwarded for server-side reuse");
@@ -699,5 +701,56 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await eventually(async () => !(await page.visible("#ingress-retry-banner")), "ingress retry succeeded and hid banner");
     assert.equal(state.httpRuleCalls.length, 2);
     assert.deepEqual(state.httpRuleCalls[1].body, { domain: "onestop.example.test", port: 8095 });
+  });
+
+  await test("non-blocking deploy minimize docks to #task-dock-deploy, reopens modal, and completes via polling", async () => {
+    await reset();
+    await detail();
+    let allowFinish = false;
+    state.asyncDeploy = {
+      phase: "pulling",
+      message: "正在拉取镜像…",
+      logs: "web Pulling\nweb Downloading 12MB/40MB\n",
+    };
+    state.deployStatusHandler = () => (allowFinish
+      ? { phase: "succeeded", message: "部署完成。", logs: "web Pulling\nweb Pulled\nContainer web Started\n" }
+      : { phase: "pulling", message: "正在拉取镜像…", logs: "web Pulling\nweb Downloading 28MB/40MB\n" });
+
+    await fill('#compose-form textarea[name="compose"]', draftYAML);
+    await page.click("#compose-submit");
+    await confirmDiff(true);
+    await page.waitVisible("#deploy-progress");
+    await page.waitVisible("#deploy-progress-hide");
+    assert.match(await text("#deploy-progress-log"), /web Pulling/);
+    assert.equal(await page.visible("#deploy-progress-close"), false, "close button stays hidden while deploy is active");
+
+    // Minimize deploy to background: dialog closes, #task-dock-deploy appears, global busy lock releases.
+    await page.click("#deploy-progress-hide");
+    await eventually(async () => !(await page.visible("#deploy-progress")), "deploy progress minimized");
+    await page.waitVisible("#task-dock");
+    await page.waitVisible('#task-dock-deploy [data-deploy-dock="alpha"]');
+    const dockText = await text("#task-dock-deploy");
+    assert.match(dockText, /正在部署/);
+    assert.match(dockText, /alpha/);
+    assert.equal(await page.evaluate(`document.querySelector('#workspace-refresh').disabled`), false, "minimizing deploy releases global busy lock");
+    assert.equal(await page.evaluate(`document.querySelector('.agent-search-select__trigger').disabled`), false, "node picker stays usable while deploy runs in background");
+
+    // Unrelated workspace navigation remains interactive while minimized deploy stays docked.
+    await page.click('#detail-nav [data-section="overview"]');
+    await page.waitVisible('#detail-overview');
+    assert.equal(await page.visible('#task-dock-deploy [data-deploy-dock="alpha"]'), true, "deploy dock stays visible while browsing other sections");
+
+    // Reopen deploy progress dialog from #task-dock-deploy and allow completion.
+    await page.click('#task-dock-deploy [data-deploy-dock-open="true"]');
+    await page.waitVisible("#deploy-progress");
+    assert.equal(await page.evaluate(`document.querySelector('#task-dock-deploy')?.childElementCount || 0`), 0, "reopening dialog clears deploy dock item");
+    allowFinish = true;
+    await eventually(() => page.visible("#deploy-progress-close"), "minimized/reopened deploy finishes via polling");
+    assert.ok(state.deployStatusCalls >= 1, "deploy status polling fetched updates");
+    assert.match(await text("#deploy-progress-title"), /部署完成/);
+    assert.match(await text("#deploy-progress-log"), /Container web Started/);
+    assert.equal(await page.evaluate(`document.querySelector('#task-dock-deploy')?.childElementCount || 0`), 0, "completed deploy leaves no stale dock item");
+    await closeDeployProgress();
+    await eventually(() => page.evaluate(`document.querySelector('#app-status').dataset.state === 'succeeded'`), "deploy completion status reported");
   });
 }

@@ -704,6 +704,8 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
     await page.click("#logs-timestamps");
     await page.click("#logs-color");
     await eventually(() => state.logsCalls.some((c) => c.tail === 500 && c.since === "1h" && c.timestamps === true && c.color === true), "upgraded log options sent");
+    // Wait for the response to render in #logs-view before checking escaping and timestamps.
+    await eventually(() => page.evaluate(`(document.querySelector('#logs-view')?.textContent || '').includes('<script>alert(1)</script>') && (Boolean(document.querySelector('#logs-view .log-time')) || (document.querySelector('#logs-view')?.textContent || '').includes('2026-12-07T10:00:00Z'))`), "upgraded logs rendered");
     // Verify HTML/script content in ANSI logs is escaped as safe text (zero <script> elements).
     const safeCheck = await page.evaluate(`({
       scripts: document.querySelectorAll('#logs-view script').length,
