@@ -20,7 +20,7 @@ var managedRulesSource string
 
 const (
 	PluginID      = "waf"
-	PluginVersion = "0.3.0"
+	PluginVersion = "0.3.1"
 
 	MaxRules             = 1024
 	MaxConditions        = 2048

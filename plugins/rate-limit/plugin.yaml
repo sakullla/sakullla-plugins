@@ -1,6 +1,6 @@
 schema_version: 1
 id: rate-limit
-version: 0.3.0
+version: 0.3.1
 name: 速率限制
 description: 用专用管理页配置本节点 HTTP 来源、规则全局和新建四层连接的速率限制
 compatibility:
