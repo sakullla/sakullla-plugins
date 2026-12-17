@@ -709,18 +709,23 @@ impl PreparedArena {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 static EMPTY_ARENA: PreparedArena = PreparedArena::EMPTY;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm_arena {
     use core::cell::UnsafeCell;
 
-    use super::{EMPTY_ARENA, PreparedArena};
+    use super::PreparedArena;
 
     struct Shared<T>(UnsafeCell<T>);
 
     // SAFETY: A WASM policy instance is single-threaded and entered serially by its host.
     unsafe impl<T> Sync for Shared<T> {}
+
+    // All-zero `.bss` empty sentinel (wrapped in `UnsafeCell` so LLVM places it in `.bss`
+    // rather than `.rodata`, saving ~780 KiB in the compiled `.wasm` binary; never mutated).
+    static EMPTY_ARENA: Shared<PreparedArena> = Shared(UnsafeCell::new(PreparedArena::EMPTY));
 
     // Two `.bss` slots (active + staging) allow atomic `decode_config` / `decode_config_into`
     // without touching the previously active config on error, while keeping `PreparedConfig`
@@ -739,7 +744,10 @@ mod wasm_arena {
                 // SAFETY: host serializes calls into a single policy instance.
                 unsafe { &(*SLOTS.0.get())[1] }
             }
-            _ => &EMPTY_ARENA,
+            _ => {
+                // SAFETY: `EMPTY_ARENA` is never mutated after zero-initialization in `.bss`.
+                unsafe { &*EMPTY_ARENA.0.get() }
+            }
         }
     }
 
@@ -2637,7 +2645,7 @@ impl<'a> WafEngine<'a> {
             let sensitive =
                 cond.field == CondField::Cookie || is_sensitive_header_name(target_hname);
             let raw_headers = views.headers_raw.bytes;
-            let mut val_norm_buf = [0_u8; 2048];
+            let mut val_norm_buf = [0_u8; 4096];
             let mut found_any = false;
             let mut start = 0_usize;
             while start < raw_headers.len() {
@@ -3397,10 +3405,57 @@ fn run_managed_matcher(rule: &ManagedRule, view: ViewSlice<'_>) -> Option<(usize
             class_start,
             class_len,
             start_anchored,
+            start_bytes,
+            empty_match_possible,
+            start_mask_lo,
+            start_mask_hi,
+            prefilter_any,
+            prefilter_is_prefix,
         } => {
+            // 1. O(1) required ASCII character mask check (provably required by every match).
+            if (view.mask_lo & rule.mask_lo) != rule.mask_lo
+                || (view.mask_hi & rule.mask_hi) != rule.mask_hi
+            {
+                return None;
+            }
+            // 2. O(1) start-byte presence check when every start byte is ASCII.
+            if (start_mask_lo | start_mask_hi) != 0
+                && (view.mask_lo & start_mask_lo) == 0
+                && (view.mask_hi & start_mask_hi) == 0
+            {
+                return None;
+            }
+            // 3. Fast SWAR literal prefilter (100% sound: every match must contain one stem).
+            let mut initial_pos = 0_usize;
+            if !prefilter_any.is_empty() {
+                let mut found_hit: Option<usize> = None;
+                for &stem in prefilter_any {
+                    let hit = if view.lowered {
+                        find_bytes(view.bytes, stem)
+                    } else {
+                        find_bytes_ascii_fold(view.bytes, stem)
+                    };
+                    if let Some(pos) = hit {
+                        found_hit = Some(pos);
+                        break;
+                    }
+                }
+                let hit_pos = found_hit?;
+                if prefilter_is_prefix && prefilter_any.len() == 1 {
+                    initial_pos = hit_pos;
+                }
+            }
             let insts = MANAGED_REGEX_INSTS.get(inst_start..inst_start + inst_len)?;
             let classes = MANAGED_REGEX_CLASSES.get(class_start..class_start + class_len)?;
-            regex::eval_find_first(insts, classes, start_anchored, view.bytes)
+            regex::eval_find_first_with_start(
+                insts,
+                classes,
+                start_anchored,
+                &start_bytes,
+                empty_match_possible,
+                view.bytes,
+                initial_pos,
+            )
         }
     }
 }
@@ -4011,34 +4066,111 @@ pub(crate) fn ascii_mask(bytes: &[u8]) -> (u64, u64) {
 }
 
 #[inline]
+fn byte_rarity_rank(b: u8) -> u8 {
+    if !b.is_ascii_alphanumeric() && b != b' ' {
+        0
+    } else if matches!(
+        b,
+        b'q' | b'x'
+            | b'z'
+            | b'j'
+            | b'k'
+            | b'v'
+            | b'w'
+            | b'y'
+            | b'f'
+            | b'b'
+            | b'g'
+            | b'h'
+            | b'p'
+            | b'm'
+            | b'u'
+    ) {
+        1
+    } else if b.is_ascii_digit() {
+        2
+    } else {
+        3
+    }
+}
+
+#[inline]
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    let (&first, rest) = needle.split_first()?;
     let nlen = needle.len();
-    if nlen > haystack.len() {
+    if nlen == 0 || nlen > haystack.len() {
         return None;
     }
-    let limit = haystack.len() - nlen;
-    let mut offset = 0;
-    while offset <= limit {
-        if haystack.get(offset) == Some(&first)
-            && haystack
-                .get(offset + 1..offset + nlen)
-                .is_some_and(|tail| tail == rest)
-        {
-            return Some(offset);
+    let first = needle.first().copied()?;
+    if nlen == 1 {
+        return regex::find_byte_swar(haystack, first);
+    }
+    let mut anchor_idx = 0_usize;
+    let mut anchor_byte = first;
+    let mut best_rank = byte_rarity_rank(first);
+    for (i, &b) in needle.iter().enumerate().skip(1) {
+        let r = byte_rarity_rank(b);
+        if r < best_rank {
+            best_rank = r;
+            anchor_idx = i;
+            anchor_byte = b;
+            if r == 0 {
+                break;
+            }
         }
-        offset += 1;
+    }
+    let last_idx = nlen - 1;
+    let last = needle.get(last_idx).copied()?;
+    let limit = haystack.len() - nlen;
+    let mut pos = 0_usize;
+    while pos <= limit {
+        let search_slice = haystack.get(pos + anchor_idx..=limit + anchor_idx)?;
+        let rel = regex::find_byte_swar(search_slice, anchor_byte)?;
+        let idx = pos + rel;
+        if haystack.get(idx) == Some(&first)
+            && haystack.get(idx + last_idx) == Some(&last)
+            && haystack.get(idx..idx + nlen) == Some(needle)
+        {
+            return Some(idx);
+        }
+        pos = idx + 1;
     }
     None
 }
 
 fn find_bytes_ascii_fold(haystack: &[u8], lower_needle: &[u8]) -> Option<usize> {
-    let (&first, rest) = lower_needle.split_first()?;
     let nlen = lower_needle.len();
-    if nlen > haystack.len() {
+    if nlen == 0 || nlen > haystack.len() {
         return None;
     }
+    // If the needle contains a case-invariant byte (punctuation/digit/space), anchor SWAR scan on it.
+    let mut non_alpha_anchor: Option<(usize, u8)> = None;
+    for (i, &b) in lower_needle.iter().enumerate() {
+        if !b.is_ascii_alphabetic() {
+            non_alpha_anchor = Some((i, b));
+            if !b.is_ascii_alphanumeric() && b != b' ' {
+                break;
+            }
+        }
+    }
     let limit = haystack.len() - nlen;
+    if let Some((anchor_idx, anchor_byte)) = non_alpha_anchor {
+        let mut pos = 0_usize;
+        while pos <= limit {
+            let search_slice = haystack.get(pos + anchor_idx..=limit + anchor_idx)?;
+            let rel = regex::find_byte_swar(search_slice, anchor_byte)?;
+            let idx = pos + rel;
+            if haystack.get(idx..idx + nlen).is_some_and(|cand| {
+                cand.iter()
+                    .zip(lower_needle.iter())
+                    .all(|(l, r)| l.to_ascii_lowercase() == *r)
+            }) {
+                return Some(idx);
+            }
+            pos = idx + 1;
+        }
+        return None;
+    }
+    let (&first, rest) = lower_needle.split_first()?;
     let mut offset = 0;
     while offset <= limit {
         if haystack
@@ -4125,6 +4257,12 @@ pub(crate) enum ManagedMatcher {
         class_start: usize,
         class_len: usize,
         start_anchored: bool,
+        start_bytes: regex::CharClass,
+        empty_match_possible: bool,
+        start_mask_lo: u64,
+        start_mask_hi: u64,
+        prefilter_any: &'static [&'static [u8]],
+        prefilter_is_prefix: bool,
     },
 }
 

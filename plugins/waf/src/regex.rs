@@ -168,6 +168,8 @@ pub struct Regex {
     classes: [CharClass; MAX_REGEX_CLASSES],
     class_len: u8,
     start_anchored: bool,
+    start_bytes: CharClass,
+    empty_match_possible: bool,
 }
 
 impl Regex {
@@ -179,12 +181,20 @@ impl Regex {
             classes: [CharClass::EMPTY; MAX_REGEX_CLASSES],
             class_len: 0,
             start_anchored: false,
+            start_bytes: CharClass::EMPTY,
+            empty_match_possible: false,
         };
         let (inst_len, class_len, start_anchored) =
             compile_into(pattern, &mut regex.insts, &mut regex.classes)?;
         regex.inst_len = inst_len;
         regex.class_len = class_len;
         regex.start_anchored = start_anchored;
+        let (start_bytes, empty_match_possible) = compute_start_bytes(
+            regex.insts.get(..inst_len as usize).unwrap_or(&[]),
+            regex.classes.get(..usize::from(class_len)).unwrap_or(&[]),
+        );
+        regex.start_bytes = start_bytes;
+        regex.empty_match_possible = empty_match_possible;
         Ok(regex)
     }
 
@@ -204,15 +214,124 @@ impl Regex {
         self.start_anchored
     }
 
+    /// Sound 256-bit bitmap of all bytes that can begin a match.
+    #[allow(dead_code)]
+    pub const fn start_bytes(&self) -> CharClass {
+        self.start_bytes
+    }
+
+    /// Whether the compiled regex can match the empty string.
+    #[allow(dead_code)]
+    pub const fn empty_match_possible(&self) -> bool {
+        self.empty_match_possible
+    }
+
     /// Return true if the pattern matches anywhere in `haystack`.
     pub fn is_match(&self, haystack: &[u8]) -> bool {
-        eval_is_match(self.insts(), self.classes(), self.start_anchored, haystack)
+        eval_is_match_with_start(
+            self.insts(),
+            self.classes(),
+            self.start_anchored,
+            &self.start_bytes,
+            self.empty_match_possible,
+            haystack,
+        )
     }
 
     /// Return the leftmost match `(start, end)` byte range in `haystack`, if any.
     pub fn find_first(&self, haystack: &[u8]) -> Option<(usize, usize)> {
-        eval_find_first(self.insts(), self.classes(), self.start_anchored, haystack)
+        eval_find_first_with_start(
+            self.insts(),
+            self.classes(),
+            self.start_anchored,
+            &self.start_bytes,
+            self.empty_match_possible,
+            haystack,
+            0,
+        )
     }
+}
+
+/// Compute a 100% sound 256-bit bitmap of all bytes that can start a match from `pc = 0`,
+/// plus a boolean indicating whether `Op::Match` is reachable via zero-width transitions alone.
+pub fn compute_start_bytes(insts: &[Inst], classes: &[CharClass]) -> (CharClass, bool) {
+    if insts.is_empty() || insts.len() > MAX_REGEX_STATES {
+        return (CharClass::EMPTY, false);
+    }
+    let mut start_bytes = CharClass::EMPTY;
+    let mut empty_match_possible = false;
+    let mut visited = [0_u64; 4];
+    let mut stack = [0_u8; MAX_REGEX_STATES];
+    bit_set(&mut visited, 0);
+    stack[0] = 0;
+    let mut sp = 1_usize;
+
+    while sp > 0 {
+        sp -= 1;
+        let pc = stack.get(sp).copied().unwrap_or(0) as usize;
+        let Some(&inst) = insts.get(pc) else {
+            continue;
+        };
+        match inst.op {
+            Op::Jump => {
+                let target = inst.b as usize;
+                if target < insts.len() && !bit_is_set(&visited, target) {
+                    bit_set(&mut visited, target);
+                    if let Some(slot) = stack.get_mut(sp) {
+                        *slot = target as u8;
+                        sp += 1;
+                    }
+                }
+            }
+            Op::Split => {
+                let t2 = inst.b as usize;
+                let t1 = inst.a as usize;
+                if t2 < insts.len() && !bit_is_set(&visited, t2) {
+                    bit_set(&mut visited, t2);
+                    if let Some(slot) = stack.get_mut(sp) {
+                        *slot = t2 as u8;
+                        sp += 1;
+                    }
+                }
+                if t1 < insts.len() && !bit_is_set(&visited, t1) {
+                    bit_set(&mut visited, t1);
+                    if let Some(slot) = stack.get_mut(sp) {
+                        *slot = t1 as u8;
+                        sp += 1;
+                    }
+                }
+            }
+            Op::AnchorStart | Op::AnchorEnd | Op::WordBoundary | Op::NotWordBoundary => {
+                let next_pc = pc + 1;
+                if next_pc < insts.len() && !bit_is_set(&visited, next_pc) {
+                    bit_set(&mut visited, next_pc);
+                    if let Some(slot) = stack.get_mut(sp) {
+                        *slot = next_pc as u8;
+                        sp += 1;
+                    }
+                }
+            }
+            Op::Byte => {
+                start_bytes.set_byte(inst.a, inst.b != 0);
+            }
+            Op::Any => {
+                let mut any = CharClass { bits: [!0_u64; 4] };
+                any.bits[0] &= !(1_u64 << b'\n');
+                start_bytes.union_with(&any);
+            }
+            Op::Class => {
+                if let Some(cls) = classes.get(inst.a as usize) {
+                    start_bytes.union_with(cls);
+                }
+            }
+            Op::Match => {
+                empty_match_possible = true;
+                start_bytes = CharClass { bits: [!0_u64; 4] };
+            }
+        }
+    }
+
+    (start_bytes, empty_match_possible)
 }
 
 /// Compile `pattern` directly into caller-provided instruction and character-class buffers.
@@ -986,29 +1105,228 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum StartScanner {
+    None,
+    Single(u8),
+    Pair(u8, u8),
+    Bitmap,
+    All,
+}
+
+impl StartScanner {
+    #[inline]
+    fn from_class(cls: &CharClass) -> Self {
+        let pop = cls.bits[0].count_ones()
+            + cls.bits[1].count_ones()
+            + cls.bits[2].count_ones()
+            + cls.bits[3].count_ones();
+        if pop == 0 {
+            return Self::None;
+        }
+        if pop == 256 {
+            return Self::All;
+        }
+        if pop == 1 || pop == 2 {
+            let mut found = [0_u8; 2];
+            let mut n = 0_usize;
+            for (wi, &word) in cls.bits.iter().enumerate() {
+                let mut w = word;
+                while w != 0 {
+                    let bit = w.trailing_zeros() as usize;
+                    w &= w - 1;
+                    if let Some(slot) = found.get_mut(n) {
+                        *slot = ((wi << 6) | bit) as u8;
+                        n += 1;
+                    }
+                }
+            }
+            return if n == 1 {
+                Self::Single(found[0])
+            } else {
+                Self::Pair(found[0], found[1])
+            };
+        }
+        Self::Bitmap
+    }
+
+    #[inline]
+    fn next_pos(self, haystack: &[u8], from: usize, cls: &CharClass) -> usize {
+        let Some(slice) = haystack.get(from..) else {
+            return haystack.len();
+        };
+        match self {
+            Self::None => haystack.len(),
+            Self::All => from,
+            Self::Single(b1) => match find_byte_swar(slice, b1) {
+                Some(rel) => from + rel,
+                None => haystack.len(),
+            },
+            Self::Pair(b1, b2) => match find_byte2_swar(slice, b1, b2) {
+                Some(rel) => from + rel,
+                None => haystack.len(),
+            },
+            Self::Bitmap => {
+                for (i, &b) in slice.iter().enumerate() {
+                    if cls.contains(b) {
+                        return from + i;
+                    }
+                }
+                haystack.len()
+            }
+        }
+    }
+}
+
+#[inline]
+pub(crate) fn find_byte_swar(haystack: &[u8], needle: u8) -> Option<usize> {
+    let broadcast = u64::from_ne_bytes([needle; 8]);
+    let mut chunks = haystack.chunks_exact(8);
+    let mut offset = 0_usize;
+    for chunk in chunks.by_ref() {
+        if let Ok(arr) = <[u8; 8]>::try_from(chunk) {
+            let word = u64::from_ne_bytes(arr);
+            let x = word ^ broadcast;
+            let has_zero = x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080;
+            if has_zero != 0 {
+                #[cfg(target_endian = "little")]
+                let lane = (has_zero.trailing_zeros() >> 3) as usize;
+                #[cfg(target_endian = "big")]
+                let lane = (has_zero.leading_zeros() >> 3) as usize;
+                return Some(offset + lane);
+            }
+        }
+        offset += 8;
+    }
+    for (i, &b) in chunks.remainder().iter().enumerate() {
+        if b == needle {
+            return Some(offset + i);
+        }
+    }
+    None
+}
+
+#[inline]
+fn find_byte2_swar(haystack: &[u8], b1: u8, b2: u8) -> Option<usize> {
+    let m1 = u64::from_ne_bytes([b1; 8]);
+    let m2 = u64::from_ne_bytes([b2; 8]);
+    let mut chunks = haystack.chunks_exact(8);
+    let mut offset = 0_usize;
+    for chunk in chunks.by_ref() {
+        if let Ok(arr) = <[u8; 8]>::try_from(chunk) {
+            let word = u64::from_ne_bytes(arr);
+            let x1 = word ^ m1;
+            let z1 = x1.wrapping_sub(0x0101_0101_0101_0101) & !x1 & 0x8080_8080_8080_8080;
+            let x2 = word ^ m2;
+            let z2 = x2.wrapping_sub(0x0101_0101_0101_0101) & !x2 & 0x8080_8080_8080_8080;
+            let has = z1 | z2;
+            if has != 0 {
+                #[cfg(target_endian = "little")]
+                let lane = (has.trailing_zeros() >> 3) as usize;
+                #[cfg(target_endian = "big")]
+                let lane = (has.leading_zeros() >> 3) as usize;
+                return Some(offset + lane);
+            }
+        }
+        offset += 8;
+    }
+    for (i, &b) in chunks.remainder().iter().enumerate() {
+        if b == b1 || b == b2 {
+            return Some(offset + i);
+        }
+    }
+    None
+}
+
 /// Linear-time Thompson NFA boolean match (zero recursion, zero heap allocation).
+#[allow(dead_code)]
 pub fn eval_is_match(
     insts: &[Inst],
     classes: &[CharClass],
     start_anchored: bool,
     haystack: &[u8],
 ) -> bool {
+    let (start_bytes, empty_match_possible) = compute_start_bytes(insts, classes);
+    eval_is_match_with_start(
+        insts,
+        classes,
+        start_anchored,
+        &start_bytes,
+        empty_match_possible,
+        haystack,
+    )
+}
+
+/// Linear-time Thompson NFA boolean match accelerated by precomputed `start_bytes`.
+#[allow(dead_code)]
+pub fn eval_is_match_with_start(
+    insts: &[Inst],
+    classes: &[CharClass],
+    start_anchored: bool,
+    start_bytes: &CharClass,
+    empty_match_possible: bool,
+    haystack: &[u8],
+) -> bool {
     if insts.is_empty() || insts.len() > MAX_REGEX_STATES {
         return false;
     }
+    if !empty_match_possible && haystack.is_empty() {
+        return false;
+    }
+
+    let scanner = if empty_match_possible {
+        StartScanner::All
+    } else {
+        StartScanner::from_class(start_bytes)
+    };
+    if matches!(scanner, StartScanner::None) {
+        return false;
+    }
+
+    let match_pc = insts.len() - 1;
+    let fast_match_pc = insts.get(match_pc).is_some_and(|i| i.op == Op::Match);
 
     let mut curr = [0_u64; 4];
     let mut stack = [0_u8; MAX_REGEX_STATES];
+    let mut pos = 0_usize;
 
-    for pos in 0..=haystack.len() {
-        if pos == 0 || !start_anchored {
+    while pos <= haystack.len() {
+        if (curr[0] | curr[1] | curr[2] | curr[3]) == 0 {
+            if start_anchored && pos > 0 {
+                return false;
+            }
+            if !empty_match_possible && !start_anchored {
+                pos = scanner.next_pos(haystack, pos, start_bytes);
+                if pos >= haystack.len() {
+                    return false;
+                }
+            }
+        }
+
+        let can_start_here = (pos == 0 || !start_anchored)
+            && (empty_match_possible
+                || haystack
+                    .get(pos)
+                    .copied()
+                    .is_some_and(|b| start_bytes.contains(b)));
+        if can_start_here {
             add_epsilon_closure(insts, haystack, pos, 0, &mut curr, &mut stack);
-        } else if (curr[0] | curr[1] | curr[2] | curr[3]) == 0 {
-            return false;
+        }
+
+        if (curr[0] | curr[1] | curr[2] | curr[3]) == 0 {
+            if start_anchored {
+                return false;
+            }
+            pos += 1;
+            continue;
         }
 
         // Check if any active state is Match.
-        if has_match_state(insts, &curr) {
+        if fast_match_pc {
+            if bit_is_set(&curr, match_pc) {
+                return true;
+            }
+        } else if has_match_state(insts, &curr) {
             return true;
         }
 
@@ -1042,35 +1360,102 @@ pub fn eval_is_match(
             }
         }
         curr = next;
+        pos += 1;
     }
 
     false
 }
 
 /// Linear-time Thompson NFA leftmost match finder returning `(start, end)` byte offsets.
+#[allow(dead_code)]
 pub fn eval_find_first(
     insts: &[Inst],
     classes: &[CharClass],
     start_anchored: bool,
     haystack: &[u8],
 ) -> Option<(usize, usize)> {
+    let (start_bytes, empty_match_possible) = compute_start_bytes(insts, classes);
+    eval_find_first_with_start(
+        insts,
+        classes,
+        start_anchored,
+        &start_bytes,
+        empty_match_possible,
+        haystack,
+        0,
+    )
+}
+
+/// Linear-time Thompson NFA leftmost match finder accelerated by precomputed `start_bytes`,
+/// zero-copy start-offset buffer swapping, and optional `initial_pos` lower-bound hint.
+pub fn eval_find_first_with_start(
+    insts: &[Inst],
+    classes: &[CharClass],
+    start_anchored: bool,
+    start_bytes: &CharClass,
+    empty_match_possible: bool,
+    haystack: &[u8],
+    initial_pos: usize,
+) -> Option<(usize, usize)> {
     if insts.is_empty() || insts.len() > MAX_REGEX_STATES {
         return None;
     }
+    if !empty_match_possible && haystack.is_empty() {
+        return None;
+    }
+    if start_anchored && initial_pos > 0 {
+        return None;
+    }
+
+    let scanner = if empty_match_possible {
+        StartScanner::All
+    } else {
+        StartScanner::from_class(start_bytes)
+    };
+    if matches!(scanner, StartScanner::None) {
+        return None;
+    }
+
+    let match_pc = insts.len() - 1;
+    let fast_match_pc = insts.get(match_pc).is_some_and(|i| i.op == Op::Match);
 
     let mut curr = [0_u64; 4];
-    let mut curr_starts = [u32::MAX; MAX_REGEX_STATES];
-    let mut next_starts = [u32::MAX; MAX_REGEX_STATES];
+    let mut starts_a = [u32::MAX; MAX_REGEX_STATES];
+    let mut starts_b = [u32::MAX; MAX_REGEX_STATES];
+    let mut curr_starts: &mut [u32; MAX_REGEX_STATES] = &mut starts_a;
+    let mut next_starts: &mut [u32; MAX_REGEX_STATES] = &mut starts_b;
     let mut stack = [0_u8; MAX_REGEX_STATES];
     let mut best: Option<(usize, usize)> = None;
+    let mut pos = core::cmp::min(initial_pos, haystack.len());
 
-    for pos in 0..=haystack.len() {
-        // Only inject new start threads if we haven't already found an earlier start.
+    while pos <= haystack.len() {
+        let curr_empty = (curr[0] | curr[1] | curr[2] | curr[3]) == 0;
+        if curr_empty {
+            if best.is_some() || (start_anchored && pos > 0) {
+                return best;
+            }
+            if !empty_match_possible && !start_anchored {
+                pos = scanner.next_pos(haystack, pos, start_bytes);
+                if pos >= haystack.len() {
+                    return best;
+                }
+            }
+        }
+
+        // Only inject new start threads if we haven't already found an earlier start
+        // and the current byte can actually begin a match.
         let allow_new_start = match best {
             Some((best_start, _)) => pos <= best_start,
             None => true,
         };
-        if allow_new_start && (pos == 0 || !start_anchored) {
+        let can_start_here = allow_new_start
+            && (pos == 0 || !start_anchored)
+            && (empty_match_possible
+                || haystack
+                    .get(pos)
+                    .copied()
+                    .is_some_and(|b| start_bytes.contains(b)));
+        if can_start_here {
             add_epsilon_closure_with_start(
                 insts,
                 haystack,
@@ -1078,7 +1463,7 @@ pub fn eval_find_first(
                 0,
                 pos as u32,
                 &mut curr,
-                &mut curr_starts,
+                curr_starts,
                 &mut stack,
             );
         }
@@ -1087,22 +1472,38 @@ pub fn eval_find_first(
             if best.is_some() || start_anchored {
                 return best;
             }
+            pos += 1;
+            continue;
         }
 
-        // Check active Match states.
-        for (word_idx, &word) in curr.iter().enumerate() {
-            let mut w = word;
-            while w != 0 {
-                let bit = w.trailing_zeros() as usize;
-                w &= w - 1;
-                let pc = (word_idx << 6) | bit;
-                if insts.get(pc).is_some_and(|i| i.op == Op::Match) {
-                    let s = curr_starts.get(pc).copied().unwrap_or(0) as usize;
-                    match best {
-                        None => best = Some((s, pos)),
-                        Some((bs, be)) => {
-                            if s < bs || (s == bs && pos > be) {
-                                best = Some((s, pos));
+        // Check active Match state(s).
+        if fast_match_pc {
+            if bit_is_set(&curr, match_pc) {
+                let s = curr_starts.get(match_pc).copied().unwrap_or(0) as usize;
+                match best {
+                    None => best = Some((s, pos)),
+                    Some((bs, be)) => {
+                        if s < bs || (s == bs && pos > be) {
+                            best = Some((s, pos));
+                        }
+                    }
+                }
+            }
+        } else {
+            for (word_idx, &word) in curr.iter().enumerate() {
+                let mut w = word;
+                while w != 0 {
+                    let bit = w.trailing_zeros() as usize;
+                    w &= w - 1;
+                    let pc = (word_idx << 6) | bit;
+                    if insts.get(pc).is_some_and(|i| i.op == Op::Match) {
+                        let s = curr_starts.get(pc).copied().unwrap_or(0) as usize;
+                        match best {
+                            None => best = Some((s, pos)),
+                            Some((bs, be)) => {
+                                if s < bs || (s == bs && pos > be) {
+                                    best = Some((s, pos));
+                                }
                             }
                         }
                     }
@@ -1142,7 +1543,7 @@ pub fn eval_find_first(
                         (pc + 1) as u8,
                         thread_start,
                         &mut next,
-                        &mut next_starts,
+                        next_starts,
                         &mut stack,
                     );
                     any_next = true;
@@ -1150,10 +1551,12 @@ pub fn eval_find_first(
             }
         }
         curr = next;
-        curr_starts = next_starts;
-        if !any_next && best.is_some() {
+        if any_next {
+            core::mem::swap(&mut curr_starts, &mut next_starts);
+        } else if best.is_some() {
             return best;
         }
+        pos += 1;
     }
 
     best
@@ -1518,5 +1921,62 @@ mod tests {
         let scoped = Regex::compile(br"(?:(?i)foo|bar)baz").unwrap();
         assert!(scoped.is_match(b"BARbaz"));
         assert!(!scoped.is_match(b"BARBAZ"));
+    }
+
+    #[test]
+    fn start_bytes_and_swar_scanners_preserve_exact_semantics() {
+        // Empty-matchable regex must never skip empty matches.
+        let opt = Regex::compile(br"a*").unwrap();
+        assert!(opt.empty_match_possible());
+        assert_eq!(opt.find_first(b""), Some((0, 0)));
+        assert_eq!(opt.find_first(b"bbb"), Some((0, 0)));
+        assert_eq!(opt.find_first(b"aaab"), Some((0, 3)));
+
+        // Single-byte start scanner (`;`).
+        let single = Regex::compile(br";\s*drop\s+table").unwrap();
+        assert!(!single.empty_match_possible());
+        assert!(single.start_bytes().contains(b';'));
+        assert!(!single.start_bytes().contains(b'a'));
+        let mut hay = vec![b'x'; 60_000];
+        hay.extend_from_slice(b"; drop table users");
+        assert_eq!(single.find_first(&hay), Some((60_000, 60_012)));
+
+        // Pair start scanner (`s`/`S` for `(?i)\bselect\s+\w+\s+from\b`) + `initial_pos` hint.
+        let pair = Regex::compile(br"(?i)\bselect\s+[a-z0-9_]+\s+from\b").unwrap();
+        assert!(pair.start_bytes().contains(b's'));
+        assert!(pair.start_bytes().contains(b'S'));
+        assert!(!pair.start_bytes().contains(b'x'));
+        let sample = b"abcselect x from y; SELECT id FROM users";
+        assert_eq!(pair.find_first(sample), Some((20, 34)));
+        // With `initial_pos` at the first `"select"` (offset 3), word boundary must reject offset 3
+        // and still find the real match at offset 20.
+        assert_eq!(
+            eval_find_first_with_start(
+                pair.insts(),
+                pair.classes(),
+                pair.is_start_anchored(),
+                &pair.start_bytes(),
+                pair.empty_match_possible(),
+                sample,
+                3,
+            ),
+            Some((20, 34))
+        );
+
+        // Start-anchored regex with non-zero initial_pos must return None.
+        let anchored = Regex::compile(br"^/admin").unwrap();
+        assert_eq!(anchored.find_first(b"/admin/ok"), Some((0, 6)));
+        assert_eq!(
+            eval_find_first_with_start(
+                anchored.insts(),
+                anchored.classes(),
+                anchored.is_start_anchored(),
+                &anchored.start_bytes(),
+                anchored.empty_match_possible(),
+                b"/admin/ok",
+                1,
+            ),
+            None
+        );
     }
 }

@@ -2306,7 +2306,7 @@ fn long_and_truncated_paths_cannot_bypass_exclusions_across_all_entrypoints() {
 
         // 4. `requires_body_for_request`
         assert!(
-            engine.requires_body_for_request(b"POST", path, b"app.test", b"e1", None),
+            engine.requires_body_for_request(path, b"POST", b"app.test", b"e1", None),
             "{label}: requires_body_for_request must NOT skip body due to /public exclusion"
         );
     }
@@ -2400,5 +2400,101 @@ fn oversized_jwt_tail_and_camelcase_json_secrets_never_leak_in_matched_sample() 
             !c_sample.contains(secret),
             "camelCase JSON secret `{secret}` leaked in matched_sample: {c_sample}"
         );
+    }
+}
+
+#[test]
+fn large_header_value_up_to_4kib_and_64kib_body_late_regex_hits_are_detected() {
+    // 1. 3,500-byte User-Agent header value (exceeding old 2048B val_norm_buf, within 4096B).
+    let cfg_hdr = decode_config(
+        br#"{
+            "default_mode":"deny",
+            "custom_rules":[{
+                "id":"deny-long-ua",
+                "action":"deny",
+                "conditions":[{"field":"user_agent","operator":"contains","value":"badbot"}]
+            }]
+        }"#,
+    )
+    .expect("decode");
+    let hdr_engine = WafEngine::new(&cfg_hdr);
+    let mut long_ua = String::from("user-agent: ");
+    long_ua.push_str(&"a".repeat(3200));
+    long_ua.push_str("%62adbot\nhost: app.test");
+    let ev_ua = eval_http_ok(
+        &hdr_engine,
+        b"GET",
+        b"/home",
+        b"",
+        long_ua.as_bytes(),
+        b"app.test",
+        b"e1",
+        BodyWindow::Complete(b""),
+        b"",
+    );
+    assert_eq!(ev_ua.action, PolicyAction::Deny);
+    assert_eq!(ev_ua.rule_id(), b"deny-long-ua");
+
+    // 2. 64 KiB JSON body: clean passes, late regex hits at ~60 KiB are caught accurately.
+    let cfg_body = decode_config(
+        br#"{"default_mode":"deny","profile":"balanced","body_inspect_max_bytes":65536}"#,
+    )
+    .expect("decode");
+    let body_engine = WafEngine::new(&cfg_body);
+
+    let mut clean_64k = String::with_capacity(65_536);
+    clean_64k.push_str(r#"{"items":["#);
+    while clean_64k.len() < 64_500 {
+        clean_64k.push_str(r#"{"name":"normal_item","desc":"safe text payload 12345"},"#);
+    }
+    clean_64k.push_str(r#"{"name":"last","desc":"end"}]}"#);
+    let ev_clean = eval_http_ok(
+        &body_engine,
+        b"POST",
+        b"/api/bulk",
+        b"",
+        b"content-type: application/json",
+        b"app.test",
+        b"e1",
+        BodyWindow::Complete(clean_64k.as_bytes()),
+        b"",
+    );
+    assert_eq!(ev_clean.action, PolicyAction::Allow);
+
+    for (payload, expected_rule) in [
+        (
+            r#"; DROP TABLE users"#,
+            b"managed-sqli-stacked-drop".as_slice(),
+        ),
+        (r#"{{7*7}}"#, b"managed-ssti-expr-math".as_slice()),
+        (r#"$(whoami)"#, b"managed-rce-subshell".as_slice()),
+        (
+            r#"http://127.0.0.1:8080/admin"#,
+            b"managed-ssrf-loopback-url".as_slice(),
+        ),
+    ] {
+        let mut hit_64k = String::with_capacity(65_536);
+        hit_64k.push_str(r#"{"pad":""#);
+        hit_64k.push_str(&"a".repeat(61_440));
+        hit_64k.push_str(r#"","payload":""#);
+        hit_64k.push_str(payload);
+        hit_64k.push_str(r#""}"#);
+        let ev_hit = eval_http_ok(
+            &body_engine,
+            b"POST",
+            b"/api/bulk",
+            b"",
+            b"content-type: application/json",
+            b"app.test",
+            b"e1",
+            BodyWindow::Complete(hit_64k.as_bytes()),
+            b"",
+        );
+        assert_eq!(
+            ev_hit.action,
+            PolicyAction::Deny,
+            "64KiB body late hit `{payload}` must be denied"
+        );
+        assert_eq!(ev_hit.rule_id(), expected_rule);
     }
 }

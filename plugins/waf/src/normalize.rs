@@ -156,9 +156,37 @@ pub fn normalize_into(input: &[u8], out: &mut [u8], options: NormalizeOptions) -
     } else {
         input.len()
     };
+
+    // Fast single-pass path when no path-segment resolution is requested and the input
+    // contains no URL-encoding, HTML-entity, or SQL-comment triggers.
+    if !options.collapse_path_dots && !options.resolve_parent_segments {
+        if let (Some(src), Some(dst)) = (input.get(..copy_len), out.get_mut(..copy_len)) {
+            if let Some((fast_len, saw_null)) = try_normalize_single_pass(src, dst, options) {
+                result.len = fast_len;
+                result.had_null_byte = saw_null;
+                return result;
+            }
+        }
+    }
+
+    let mut has_pct = false;
+    let mut has_plus = false;
+    let mut has_amp = false;
+    let mut has_slash_star = false;
     if let (Some(dst), Some(src)) = (out.get_mut(..copy_len), input.get(..copy_len)) {
+        let mut prev = 0_u8;
         for (d, &s) in dst.iter_mut().zip(src.iter()) {
             *d = s;
+            if s == b'%' {
+                has_pct = true;
+            } else if s == b'+' {
+                has_plus = true;
+            } else if s == b'&' {
+                has_amp = true;
+            } else if s == b'*' && prev == b'/' {
+                has_slash_star = true;
+            }
+            prev = s;
         }
     }
     let mut len = copy_len;
@@ -170,22 +198,26 @@ pub fn normalize_into(input: &[u8], out: &mut [u8], options: NormalizeOptions) -
         options.max_url_passes
     };
     let mut pass = 0_u8;
-    while pass < max_passes {
-        let Some(slice) = out.get_mut(..len) else {
-            break;
-        };
-        let (new_len, changed) = url_decode_in_place(slice, options.plus_to_space && pass == 0);
-        len = new_len;
-        if changed {
-            result.url_decode_passes += 1;
-        } else {
-            break;
+    if has_pct || (options.plus_to_space && has_plus) {
+        while pass < max_passes {
+            let Some(slice) = out.get_mut(..len) else {
+                break;
+            };
+            let (new_len, changed) = url_decode_in_place(slice, options.plus_to_space && pass == 0);
+            len = new_len;
+            if changed {
+                result.url_decode_passes += 1;
+            } else {
+                break;
+            }
+            pass += 1;
         }
-        pass += 1;
     }
 
     // 2. HTML entity decoding (strictly shrinking, in-place).
-    if options.decode_html_entities {
+    let mut html_ran = false;
+    if options.decode_html_entities && (has_amp || result.url_decode_passes > 0) {
+        html_ran = true;
         if let Some(slice) = out.get_mut(..len) {
             let (new_len, saw_null) = decode_html_entities_in_place(slice);
             len = new_len;
@@ -196,7 +228,7 @@ pub fn normalize_into(input: &[u8], out: &mut [u8], options: NormalizeOptions) -
     }
 
     // 3. SQL inline comment stripping (strictly shrinking, in-place).
-    if options.strip_sql_comments {
+    if options.strip_sql_comments && (has_slash_star || result.url_decode_passes > 0 || html_ran) {
         if let Some(slice) = out.get_mut(..len) {
             len = strip_sql_comments_in_place(slice);
         }
@@ -228,6 +260,75 @@ pub fn normalize_into(input: &[u8], out: &mut [u8], options: NormalizeOptions) -
 
     result.len = len;
     result
+}
+
+/// Fast single-pass normalization for inputs without `%`, `+` (when enabled), `&` (when enabled),
+/// or `/*` (when enabled). Returns `None` to fall back to the multi-pass pipeline on any trigger.
+fn try_normalize_single_pass(
+    src: &[u8],
+    dst: &mut [u8],
+    options: NormalizeOptions,
+) -> Option<(usize, bool)> {
+    let check_pct = options.max_url_passes > 0;
+    let check_plus = options.plus_to_space && options.max_url_passes > 0;
+    let check_amp = options.decode_html_entities;
+    let check_comment = options.strip_sql_comments;
+    let norm_bs = options.normalize_backslashes;
+    let collapse_ws = options.collapse_whitespace;
+    let preserve_nl = options.preserve_newlines;
+
+    let mut write = 0_usize;
+    let mut saw_null = false;
+    let mut prev_space = false;
+    let mut prev_slash = false;
+
+    for &raw in src {
+        if (check_pct && raw == b'%')
+            || (check_plus && raw == b'+')
+            || (check_amp && raw == b'&')
+            || (check_comment && prev_slash && raw == b'*')
+        {
+            return None;
+        }
+        prev_slash = raw == b'/';
+
+        if raw == 0 {
+            saw_null = true;
+            continue;
+        }
+        let b = if norm_bs && raw == b'\\' {
+            b'/'
+        } else {
+            raw.to_ascii_lowercase()
+        };
+        if collapse_ws {
+            if preserve_nl && b == b'\n' {
+                if let Some(slot) = dst.get_mut(write) {
+                    *slot = b'\n';
+                    write += 1;
+                }
+                prev_space = false;
+                continue;
+            }
+            if is_ascii_ws(b) {
+                if !prev_space {
+                    if let Some(slot) = dst.get_mut(write) {
+                        *slot = b' ';
+                        write += 1;
+                    }
+                    prev_space = true;
+                }
+                continue;
+            }
+            prev_space = false;
+        }
+        if let Some(slot) = dst.get_mut(write) {
+            *slot = b;
+            write += 1;
+        }
+    }
+
+    Some((write, saw_null))
 }
 
 /// Convenience wrapper for canonical path normalization (`//`, `\`, `/./`, `/../`).
@@ -777,5 +878,47 @@ mod tests {
         let res = normalize_path(path.as_bytes(), &mut buf);
         assert_eq!(&buf[..res.len], expected.as_bytes());
         assert!(res.had_traversal);
+    }
+
+    #[test]
+    fn single_pass_fast_path_matches_multi_pass_on_clean_and_mixed_inputs() {
+        let cases: &[(&[u8], NormalizeOptions, &[u8], bool)] = &[
+            (
+                br#"{"User":"Alice","Msg":"Hello   World\t\nLine2"}"#,
+                NormalizeOptions::BODY,
+                br#"{"user":"alice","msg":"hello world\t\nline2"}"#,
+                false,
+            ),
+            (
+                b"Hello\0World   Foo\t\tBar",
+                NormalizeOptions::BODY,
+                b"helloworld foo bar",
+                true,
+            ),
+            (
+                b"Host:  Example.COM\nUser-Agent:   Foo\tBar\nX-Test: A\r\n",
+                NormalizeOptions::HEADERS,
+                b"host: example.com\nuser-agent: foo bar\nx-test: a \n",
+                false,
+            ),
+            (
+                b"clean/path/without/comment",
+                NormalizeOptions::BODY,
+                b"clean/path/without/comment",
+                false,
+            ),
+            (
+                b"SELECT/*c*/id+FROM+users%20&lt;ok&gt;",
+                NormalizeOptions::BODY,
+                b"select id from users <ok>",
+                false,
+            ),
+        ];
+        for (input, opts, expected, expected_null) in cases {
+            let mut buf = [0_u8; 256];
+            let res = normalize_into(input, &mut buf, *opts);
+            assert_eq!(&buf[..res.len], *expected);
+            assert_eq!(res.had_null_byte, *expected_null);
+        }
     }
 }

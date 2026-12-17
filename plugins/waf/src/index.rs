@@ -126,6 +126,8 @@ pub struct RegexHeader {
     pub class_start: u16,
     pub class_len: u8,
     pub start_anchored: bool,
+    pub empty_match_possible: bool,
+    pub start_bytes: CharClass,
 }
 
 impl RegexHeader {
@@ -135,6 +137,8 @@ impl RegexHeader {
         class_start: 0,
         class_len: 0,
         start_anchored: false,
+        empty_match_possible: false,
+        start_bytes: CharClass::EMPTY,
     };
 }
 
@@ -209,6 +213,10 @@ impl RegexPool {
                 *d = s;
             }
         }
+        let (start_bytes, empty_match_possible) = regex::compute_start_bytes(
+            tmp_insts.get(..inst_len as usize).unwrap_or(&[]),
+            tmp_classes.get(..usize::from(class_len)).unwrap_or(&[]),
+        );
         if let Some(h) = self.headers.get_mut(idx) {
             *h = RegexHeader {
                 inst_start: inst_start as u16,
@@ -216,6 +224,8 @@ impl RegexPool {
                 class_start: class_start as u16,
                 class_len,
                 start_anchored,
+                empty_match_possible,
+                start_bytes,
             };
         }
         self.header_count += 1;
@@ -241,7 +251,14 @@ impl RegexPool {
             .classes
             .get(h.class_start as usize..(h.class_start + u16::from(h.class_len)) as usize)
             .unwrap_or(&[]);
-        regex::eval_is_match(insts, classes, h.start_anchored, haystack)
+        regex::eval_is_match_with_start(
+            insts,
+            classes,
+            h.start_anchored,
+            &h.start_bytes,
+            h.empty_match_possible,
+            haystack,
+        )
     }
 
     #[inline]
@@ -256,7 +273,15 @@ impl RegexPool {
         let classes = self
             .classes
             .get(h.class_start as usize..(h.class_start + u16::from(h.class_len)) as usize)?;
-        regex::eval_find_first(insts, classes, h.start_anchored, haystack)
+        regex::eval_find_first_with_start(
+            insts,
+            classes,
+            h.start_anchored,
+            &h.start_bytes,
+            h.empty_match_possible,
+            haystack,
+            0,
+        )
     }
 }
 
