@@ -108,6 +108,7 @@
       "error.network": "网络连接失败，无法访问速率限制管理接口。",
       "error.saveFailed": "保存配置失败：{message}",
       "error.resetFailed": "恢复默认配置失败：{message}",
+      "error.diagnosticsFailed": "加载诊断数据失败：{message}",
       "scope.title": "本节点局部限流作用域",
       "scope.desc":
         "计数器独立维护在每个节点的本地固定容量原子状态中，不提供跨节点集群全局配额。停用或代际切换时自动确定性清理；键容量耗尽或单调时钟异常时严格 fail-closed。",
@@ -283,6 +284,8 @@
       "reset.rowHttpSource": "HTTP 单源限速",
       "reset.rowHttpGlobal": "HTTP 规则总限速",
       "reset.rowL4Source": "L4 单源限速",
+      "reset.bucketValue": "{rate} · 突发 {burst}（{ns} ns）",
+      "reset.globalValue": "{status}（{rate} · 突发 {burst}）",
       "eventDetail.title": "限流诊断事件详情",
       "eventDetail.closeAria": "关闭事件详情",
       "eventDetail.time": "发生时间",
@@ -347,6 +350,7 @@
       "error.network": "Network error while contacting the rate-limit management API.",
       "error.saveFailed": "Failed to save configuration: {message}",
       "error.resetFailed": "Failed to reset configuration: {message}",
+      "error.diagnosticsFailed": "Failed to load diagnostics: {message}",
       "scope.title": "Per-Node Local Scope",
       "scope.desc":
         "Counters live strictly in each node's local fixed-capacity atomic state (no cluster-global quota claims). Disable or generation switches clear buckets deterministically; capacity exhaustion or monotonic clock regression fails closed.",
@@ -545,6 +549,8 @@
       "reset.rowHttpSource": "HTTP Per-Source",
       "reset.rowHttpGlobal": "HTTP Rule-Global",
       "reset.rowL4Source": "L4 New Connections",
+      "reset.bucketValue": "{rate} · Burst {burst} ({ns} ns)",
+      "reset.globalValue": "{status} ({rate} · Burst {burst})",
       "eventDetail.title": "Diagnostic Event Details",
       "eventDetail.closeAria": "Close event details",
       "eventDetail.time": "Timestamp",
@@ -807,7 +813,8 @@
     events: [],
     eventsAvailable: false,
     eventsLoaded: false,
-    issues: [],
+    policyIssues: [],
+    diagnosticsIssues: [],
     access: { can_read: true, can_write: true },
     agents: [],
     selectedNode: initialAgent,
@@ -944,6 +951,42 @@
     return Object.values(state.validation).every(Boolean);
   }
 
+  function allIssues() {
+    const merged = [];
+    const seen = new Set();
+    for (const item of [...state.policyIssues, ...state.diagnosticsIssues]) {
+      const text = String(item || "").trim();
+      if (!text || seen.has(text)) continue;
+      seen.add(text);
+      merged.push(text);
+    }
+    return merged;
+  }
+
+  function syncWritableControls() {
+    const readonly = !state.access.can_write;
+    const controls = [
+      el.cfgEnabledOverview,
+      el.cfgEnabled,
+      el.cfgMaxKeys,
+      el.cfgMaxKeysRange,
+      el.httpSourceRate,
+      el.httpSourceUnit,
+      el.httpSourceBurst,
+      el.httpGlobalEnabled,
+      el.httpGlobalRate,
+      el.httpGlobalUnit,
+      el.httpGlobalBurst,
+      el.l4SourceRate,
+      el.l4SourceUnit,
+      el.l4SourceBurst,
+      ...el.quickCapacityBtns,
+    ];
+    for (const ctrl of controls) {
+      if (ctrl) ctrl.disabled = readonly;
+    }
+  }
+
   function setPageViewState(mode, detailMessage) {
     el.loading.hidden = mode !== "loading";
     el.unavailable.hidden = mode !== "unavailable";
@@ -986,6 +1029,7 @@
     for (const [name, panel] of Object.entries(el.views)) {
       panel.hidden = name !== tabName;
     }
+    renderSaveBar();
     if (tabName === "diagnostics" && (!state.entriesLoaded || !state.eventsLoaded)) {
       loadDiagnostics();
     }
@@ -1052,6 +1096,10 @@
   }
 
   function validateMaxKeysInput() {
+    if (!state.access.can_write) {
+      syncEditorInputsFromDraft();
+      return;
+    }
     const raw = String(el.cfgMaxKeys.value || "").trim();
     const num = Number(raw);
     const valid = raw !== "" && Number.isInteger(num) && num >= MIN_MAX_KEYS && num <= MAX_MAX_KEYS;
@@ -1072,6 +1120,10 @@
   }
 
   function validateBucketInputs(bucketKey) {
+    if (!state.access.can_write) {
+      syncEditorInputsFromDraft();
+      return;
+    }
     const map = {
       httpSource: {
         rateInput: el.httpSourceRate,
@@ -1135,7 +1187,8 @@
 
   function renderHeaderAndBadges() {
     const enabled = state.draft.enabled;
-    const hasIssues = state.issues.length > 0;
+    const issues = allIssues();
+    const hasIssues = issues.length > 0;
     if (el.app.dataset.state === "ready") {
       if (!enabled) {
         setHeaderBadge("status.disabled", "ui-badge--warning");
@@ -1163,7 +1216,7 @@
 
     if (hasIssues) {
       el.issuesList.innerHTML = "";
-      for (const issue of state.issues) {
+      for (const issue of issues) {
         const li = document.createElement("li");
         li.textContent = translateServerText(issue);
         el.issuesList.appendChild(li);
@@ -1465,10 +1518,13 @@
   }
 
   function renderSaveBar() {
+    syncWritableControls();
+
     const dirty = isDirty();
     const valid = isFormValid();
     const canWrite = state.access.can_write;
 
+    el.saveBar.hidden = state.activeTab === "diagnostics" && !dirty && valid;
     el.saveBar.classList.toggle("is-dirty", dirty && valid);
     el.saveBar.classList.toggle("is-invalid", !valid);
 
@@ -1496,15 +1552,27 @@
       [t("reset.rowMaxKeys"), formatNumber(DEFAULT_CONFIG.max_keys)],
       [
         t("reset.rowHttpSource"),
-        `${formatRate(DEFAULT_CONFIG.http.source.emission_interval_ns, false)} · Burst ${formatNumber(DEFAULT_CONFIG.http.source.burst)} (${DEFAULT_CONFIG.http.source.emission_interval_ns} ns)`,
+        t("reset.bucketValue", {
+          rate: formatRate(DEFAULT_CONFIG.http.source.emission_interval_ns, false),
+          burst: formatNumber(DEFAULT_CONFIG.http.source.burst),
+          ns: DEFAULT_CONFIG.http.source.emission_interval_ns,
+        }),
       ],
       [
         t("reset.rowHttpGlobal"),
-        `${t("status.off")} (${formatRate(DEFAULT_CONFIG.http.global.emission_interval_ns, false)} · Burst ${formatNumber(DEFAULT_CONFIG.http.global.burst)})`,
+        t("reset.globalValue", {
+          status: t("status.off"),
+          rate: formatRate(DEFAULT_CONFIG.http.global.emission_interval_ns, false),
+          burst: formatNumber(DEFAULT_CONFIG.http.global.burst),
+        }),
       ],
       [
         t("reset.rowL4Source"),
-        `${formatRate(DEFAULT_CONFIG.l4.source.emission_interval_ns, true)} · Burst ${formatNumber(DEFAULT_CONFIG.l4.source.burst)} (${DEFAULT_CONFIG.l4.source.emission_interval_ns} ns)`,
+        t("reset.bucketValue", {
+          rate: formatRate(DEFAULT_CONFIG.l4.source.emission_interval_ns, true),
+          burst: formatNumber(DEFAULT_CONFIG.l4.source.burst),
+          ns: DEFAULT_CONFIG.l4.source.emission_interval_ns,
+        }),
       ],
     ];
     for (const [label, value] of rows) {
@@ -1855,7 +1923,16 @@
     }
   }
 
-  function applyStatePayload(data, { updateDraft = true, mergeDiagnostics = false } = {}) {
+  const DIAGNOSTICS_ISSUE_SET = new Set([
+    "入口列表暂不可用",
+    "诊断事件暂不可用",
+    "事件筛选参数无效",
+  ]);
+
+  function applyStatePayload(
+    data,
+    { updateDraft = true, mergeDiagnostics = false, includesPolicy = true } = {}
+  ) {
     if (data.access && typeof data.access === "object") {
       state.access = {
         can_read: data.access.can_read !== false,
@@ -1872,7 +1949,14 @@
       state.policy = data.policy || null;
     }
     if (Array.isArray(data.issues)) {
-      state.issues = data.issues.slice();
+      if (includesPolicy && !mergeDiagnostics) {
+        state.policyIssues = data.issues.slice();
+      } else if (!includesPolicy && mergeDiagnostics) {
+        state.diagnosticsIssues = data.issues.slice();
+      } else if (includesPolicy && mergeDiagnostics) {
+        state.policyIssues = data.issues.filter((item) => !DIAGNOSTICS_ISSUE_SET.has(item));
+        state.diagnosticsIssues = data.issues.filter((item) => DIAGNOSTICS_ISSUE_SET.has(item));
+      }
     }
     if (data.config && updateDraft) {
       const next = cloneConfig(data.config);
@@ -1904,11 +1988,15 @@
       if (!resp.ok) return;
       const body = await resp.json();
       if (body && Array.isArray(body.agents)) {
+        const prevNode = state.selectedNode;
         state.agents = body.agents;
         if (!state.selectedNode && state.agents.length > 0 && state.agents[0].id) {
           state.selectedNode = state.agents[0].id;
         }
         renderNodeSelectOptions();
+        if (!prevNode && state.selectedNode && state.activeTab === "diagnostics") {
+          loadDiagnostics();
+        }
       }
     } catch (_err) {
       /* Optional host panel endpoint; ignore when absent. */
@@ -1938,7 +2026,8 @@
         params.set("include_entries", "true");
         params.set("include_events", "true");
         if (state.eventDisposition) params.set("disposition", state.eventDisposition);
-        if (state.eventQuery.trim()) params.set("path", state.eventQuery.trim());
+        const queryPath = state.eventQuery.trim();
+        if (queryPath.startsWith("/")) params.set("path", queryPath);
         params.set("limit", "100");
       }
       if (state.selectedNode) {
@@ -1970,6 +2059,7 @@
       applyStatePayload(data, {
         updateDraft: !preserveDraft || !isDirty(),
         mergeDiagnostics: state.activeTab === "diagnostics",
+        includesPolicy: true,
       });
       setPageViewState("ready");
       renderAll();
@@ -1979,9 +2069,9 @@
     } finally {
       if (state.loadController === controller) {
         state.loadController = null;
-      }
-      if (window.NREUI && window.NREUI.setBusy) {
-        window.NREUI.setBusy(el.refreshBtn, false);
+        if (!state.diagController && window.NREUI && window.NREUI.setBusy) {
+          window.NREUI.setBusy(el.refreshBtn, false);
+        }
       }
     }
   }
@@ -1992,6 +2082,25 @@
     }
     const controller = new AbortController();
     state.diagController = controller;
+    if (window.NREUI && window.NREUI.setBusy) {
+      window.NREUI.setBusy(el.refreshBtn, true);
+    }
+
+    const markDiagnosticsUnavailable = (msg) => {
+      state.entries = [];
+      state.entriesAvailable = false;
+      state.entriesLoaded = true;
+      state.events = [];
+      state.eventsAvailable = false;
+      state.eventsLoaded = true;
+      state.diagnosticsIssues = [msg];
+      renderEntries();
+      renderEvents();
+      renderHeaderAndBadges();
+      if (window.NREUI && window.NREUI.toast) {
+        window.NREUI.toast(t("error.diagnosticsFailed", { message: msg }), "danger");
+      }
+    };
 
     try {
       const params = new URLSearchParams({
@@ -2015,16 +2124,34 @@
         credentials: "same-origin",
         signal: controller.signal,
       });
-      if (!response.ok) return;
-      const data = await response.json();
-      if (!data || !data.ready) return;
+      let data = null;
+      try {
+        data = await response.json();
+      } catch (_err) {
+        data = null;
+      }
+
+      if (response.status === 403) {
+        setPageViewState("denied");
+        return;
+      }
+      if (!response.ok || !data || !data.ready) {
+        const msg = translateServerText((data && data.error) || `HTTP ${response.status}`);
+        markDiagnosticsUnavailable(msg);
+        return;
+      }
 
       const prevNode = state.selectedNode;
-      applyStatePayload(data, { updateDraft: false, mergeDiagnostics: true });
+      applyStatePayload(data, {
+        updateDraft: false,
+        mergeDiagnostics: true,
+        includesPolicy: false,
+      });
       renderNodeSelectOptions();
       renderEntries();
       renderEvents();
       renderHeaderAndBadges();
+      renderSaveBar();
 
       // If entries discovered a node when none was selected, immediately fetch events for it.
       if (!prevNode && state.selectedNode && !state.eventsAvailable) {
@@ -2032,9 +2159,13 @@
       }
     } catch (error) {
       if (error && error.name === "AbortError") return;
+      markDiagnosticsUnavailable(t("error.network"));
     } finally {
       if (state.diagController === controller) {
         state.diagController = null;
+        if (!state.loadController && window.NREUI && window.NREUI.setBusy) {
+          window.NREUI.setBusy(el.refreshBtn, false);
+        }
       }
     }
   }
@@ -2204,6 +2335,10 @@
     el.eventDialogDone.addEventListener("click", closeEventDialog);
 
     const syncEnabled = (checked) => {
+      if (!state.access.can_write) {
+        syncEditorInputsFromDraft();
+        return;
+      }
       state.draft.enabled = Boolean(checked);
       el.cfgEnabledOverview.checked = state.draft.enabled;
       el.cfgEnabled.checked = state.draft.enabled;
@@ -2214,11 +2349,16 @@
 
     el.cfgMaxKeys.addEventListener("input", validateMaxKeysInput);
     el.cfgMaxKeysRange.addEventListener("input", () => {
+      if (!state.access.can_write) {
+        syncEditorInputsFromDraft();
+        return;
+      }
       el.cfgMaxKeys.value = el.cfgMaxKeysRange.value;
       validateMaxKeysInput();
     });
     for (const chip of el.quickCapacityBtns) {
       chip.addEventListener("click", () => {
+        if (!state.access.can_write) return;
         el.cfgMaxKeys.value = chip.dataset.maxKeys;
         validateMaxKeysInput();
       });
@@ -2228,6 +2368,10 @@
       rateInput.addEventListener("input", () => validateBucketInputs(bucketKey));
       burstInput.addEventListener("input", () => validateBucketInputs(bucketKey));
       unitSelect.addEventListener("change", () => {
+        if (!state.access.can_write) {
+          syncEditorInputsFromDraft();
+          return;
+        }
         const nextUnit = unitSelect.value;
         const spec = specGetter();
         rateInput.value = nsToUnitDisplay(spec.emission_interval_ns, nextUnit);
@@ -2258,6 +2402,10 @@
     );
 
     el.httpGlobalEnabled.addEventListener("change", () => {
+      if (!state.access.can_write) {
+        syncEditorInputsFromDraft();
+        return;
+      }
       state.draft.http.global.enabled = el.httpGlobalEnabled.checked;
       renderDerived();
     });
@@ -2319,7 +2467,7 @@
     });
 
     window.addEventListener("beforeunload", (event) => {
-      if (isDirty()) {
+      if (state.access.can_write && isDirty()) {
         event.preventDefault();
         event.returnValue = "";
       }

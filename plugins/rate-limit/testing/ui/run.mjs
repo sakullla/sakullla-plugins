@@ -270,7 +270,11 @@ const events = [
 
 let config = defaultConfig();
 let stateStatus = 0;
+let diagStatus = 0;
+let canWrite = true;
 let stateIssues = [];
+let diagIssues = [];
+let agentsDelayMs = 0;
 const apiCalls = [];
 let lastPostedConfig = null;
 let resetCount = 0;
@@ -284,6 +288,7 @@ const server = createServer(async (req, res) => {
     };
 
     if (url.pathname === "/panel-api/agents") {
+      if (agentsDelayMs > 0) await delay(agentsDelayMs);
       return json(200, {
         agents: [
           { id: "edge-hk", name: "edge-hk", online: true },
@@ -294,10 +299,12 @@ const server = createServer(async (req, res) => {
 
     if (url.pathname === "/api/state") {
       apiCalls.push({ path: url.pathname, query: Object.fromEntries(url.searchParams) });
-      if (stateStatus === 403) {
+      const includePolicy = url.searchParams.get("include_policy") !== "false";
+      const activeStatus = !includePolicy && diagStatus ? diagStatus : stateStatus;
+      if (activeStatus === 403) {
         return json(403, { ready: false, error: "无权管理速率限制。" });
       }
-      if (stateStatus === 503) {
+      if (activeStatus === 503) {
         return json(503, { ready: false, error: "暂时无法管理速率限制。" });
       }
       const includeEntries = url.searchParams.get("include_entries") !== "false";
@@ -311,13 +318,13 @@ const server = createServer(async (req, res) => {
         ready: true,
         config,
         presets,
-        policy: { instance_id: "rl-inst-1", stage: { kind: "rate" } },
+        policy: includePolicy ? { instance_id: "rl-inst-1", stage: { kind: "rate" } } : undefined,
         entries: includeEntries ? entries : [],
         entries_available: includeEntries,
         events: includeEvents && agentId ? filteredEvents : [],
         events_available: includeEvents && Boolean(agentId),
-        issues: stateIssues,
-        access: { can_read: true, can_write: true },
+        issues: includePolicy ? stateIssues : diagIssues,
+        access: { can_read: true, can_write: canWrite },
       });
     }
 
@@ -391,7 +398,11 @@ try {
       `--user-data-dir=${profile}`,
       "about:blank",
     ],
-    { stdio: "ignore", windowsHide: true }
+    {
+      stdio: "ignore",
+      windowsHide: true,
+      env: { ...process.env, LANG: "zh_CN.UTF-8", LC_ALL: "zh_CN.UTF-8" },
+    }
   );
 
   let debugPort;
@@ -415,6 +426,11 @@ try {
   const page = new Page(ws);
   await page.send("Runtime.enable");
   await page.send("Page.enable");
+  const currentUA = await page.evaluate("navigator.userAgent");
+  await page.send("Emulation.setUserAgentOverride", {
+    userAgent: currentUA,
+    acceptLanguage: "zh-CN,zh;q=0.9",
+  });
   await page.send("Emulation.setDeviceMetricsOverride", {
     width: 1440,
     height: 900,
@@ -446,6 +462,16 @@ try {
   // 3. Limits Config: rate/unit/burst conversion, validation, max_keys, and Save
   await page.click("#tab-limits");
   await page.waitVisible("#view-limits #http-source-rate");
+
+  // Fractional rate 0.5 req/sec => 2,000,000,000 ns without HTML5 rangeUnderflow
+  await page.select("#http-source-unit", "sec");
+  await page.fill("#http-source-rate", "0.5");
+  assert.equal(
+    await page.evaluate("document.querySelector('#http-source-rate').validity.valid"),
+    true,
+    "fractional rate 0.5 must pass HTML5 validity"
+  );
+  assert.equal(await page.evaluate("document.querySelector('#http-source-ns').textContent.trim()"), "2000000000 ns");
 
   // Convert HTTP source to 120 req/min => 500,000,000 ns, burst 15
   await page.select("#http-source-unit", "min");
@@ -522,6 +548,11 @@ try {
     true,
     "focus must move inside #reset-dialog"
   );
+  assert.equal(
+    await page.evaluate("document.querySelector('#reset-summary-list').textContent.includes('Burst')"),
+    false,
+    "zh-CN Reset dialog summary must not mix English 'Burst'"
+  );
 
   await page.pressKey("Escape");
   await eventually(() => page.evaluate("!document.querySelector('#reset-dialog')?.open"), "reset dialog closed by Escape");
@@ -539,10 +570,11 @@ try {
   assert.equal(await page.evaluate("document.querySelector('#cfg-max-keys').value"), "4096");
   console.log("PASS 4: guarded Reset modal Tab/Enter/Escape keyboard cycle + POST /api/reset");
 
-  // 5. Entries & Diagnostics lazy-load, filtering, empty states, and event detail drawer
+  // 5. Entries & Diagnostics lazy-load, filtering, empty states, save-bar hiding, and event detail drawer
   await page.click("#tab-diagnostics");
   await page.waitVisible("#entries-body tr");
   await page.waitVisible("#events-body tr");
+  assert.equal(await page.evaluate("document.querySelector('#save-bar').hidden"), true, "save bar hidden on clean diagnostics tab");
   assert.equal(await page.evaluate("document.querySelectorAll('#entries-body tr').length"), 2);
   assert.equal(await page.evaluate("document.querySelectorAll('#events-body tr').length"), 1);
 
@@ -559,29 +591,37 @@ try {
   await page.waitVisible("#entries-empty");
   await page.fill("#event-search", "no-such-event");
   await page.waitVisible("#events-empty");
-  console.log("PASS 5: entries & diagnostics lazy-load, filters, .ui-empty states, event drawer");
 
-  // 6. All 6 kit component categories check
+  // Non-path search keyword must NOT be forwarded as backend `path` filter on refresh
+  const callsBeforeRefresh = apiCalls.length;
+  await page.click("#refresh-btn");
+  await eventually(() => apiCalls.length > callsBeforeRefresh, "diagnostics refresh call");
+  assert.equal(apiCalls[apiCalls.length - 1].query.path, undefined, "non-slash query must not be sent as path");
+  console.log("PASS 5: entries & diagnostics lazy-load, filters, .ui-empty states, save-bar hidden, event drawer");
+
+  // 6. All 6 kit component categories check (canonical .ui-btn without undefined --primary)
   await page.click("#tab-overview");
   await page.waitVisible("#view-overview");
   const kitCheck = await page.evaluate(`(() => {
-    const hasPrimary = Boolean(document.querySelector('.ui-btn.ui-btn--primary'));
+    const hasPrimary = Boolean(document.querySelector('.ui-btn:not(.ui-btn--secondary):not(.ui-btn--ghost):not(.ui-btn--danger):not(.ui-btn--danger-soft):not(.ui-btn--icon)'));
+    const hasUndefinedPrimary = Boolean(document.querySelector('.ui-btn--primary'));
     const hasInput = Boolean(document.querySelector('.ui-input'));
     const hasTable = Boolean(document.querySelector('.ui-table th'));
     const hasBadge = Boolean(document.querySelector('.ui-badge'));
     const hasDialog = Boolean(document.querySelector('dialog.ui-dialog[data-ui-dialog]'));
     const hasEmpty = Boolean(document.querySelector('.ui-empty .ui-empty__title'));
-    return { hasPrimary, hasInput, hasTable, hasBadge, hasDialog, hasEmpty };
+    return { hasPrimary, hasUndefinedPrimary, hasInput, hasTable, hasBadge, hasDialog, hasEmpty };
   })()`);
   assert.deepEqual(kitCheck, {
     hasPrimary: true,
+    hasUndefinedPrimary: false,
     hasInput: true,
     hasTable: true,
     hasBadge: true,
     hasDialog: true,
     hasEmpty: true,
   });
-  console.log("PASS 6: all 6 kit component categories present");
+  console.log("PASS 6: all 6 kit component categories present (canonical .ui-btn)");
 
   // 7. Full en-US i18n check (ZERO CJK leaks across all tabs, dialogs, and degraded backend issues!)
   stateIssues = ["策略状态暂不可用", "入口列表暂不可用"];
@@ -681,7 +721,7 @@ try {
   }
   console.log("PASS 8: all 5 host themes resolved cleanly");
 
-  // 9. Responsive widths (1440, 768, 390): zero horizontal overflow across all tabs
+  // 9. Responsive widths (1440, 768, 390): zero horizontal overflow + 390px switch labels stay single-line
   for (const width of [1440, 768, 390]) {
     await page.send("Emulation.setDeviceMetricsOverride", {
       width,
@@ -700,11 +740,106 @@ try {
         overflow.scrollWidth <= overflow.innerWidth,
         `width=${width} ${tabSel} horizontal overflow: scrollWidth=${overflow.scrollWidth} > innerWidth=${overflow.innerWidth}`
       );
+      if (width === 390 && tabSel === "#tab-limits") {
+        const switchBoxes = await page.evaluate(`(() => {
+          return Array.from(document.querySelectorAll('#view-limits .ui-switch__label')).map((node) => {
+            const r = node.getBoundingClientRect();
+            return { text: node.textContent.trim(), width: r.width, height: r.height };
+          });
+        })()`);
+        assert.ok(switchBoxes.length >= 2, "expected switch labels on limits tab");
+        for (const box of switchBoxes) {
+          assert.ok(
+            box.height <= 30 && box.width > box.height,
+            `390px switch label crushed vertically: ${JSON.stringify(box)}`
+          );
+        }
+      }
     }
   }
-  console.log("PASS 9: responsive layouts at 1440px, 768px, 390px have zero horizontal overflow");
+  await page.send("Emulation.setDeviceMetricsOverride", {
+    width: 1440,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  console.log("PASS 9: responsive layouts at 1440px, 768px, 390px (zero overflow + single-line switch labels)");
 
-  // 10. Error (503) & Denied (403) states
+  // 10. Diagnostics P1 regressions: preserve policyIssues, surface 503 toast+unavailable, 403 -> denied, agent-discovery race
+  stateIssues = ["策略状态暂不可用"];
+  diagIssues = [];
+  await page.navigate(`${origin}/?agent_id=edge-hk`);
+  await page.waitVisible('#rl-app[data-ready="true"]');
+  await page.waitVisible("#issues-banner");
+  await page.click("#tab-diagnostics");
+  await page.waitVisible("#entries-body tr");
+  assert.equal(
+    await page.evaluate("!document.querySelector('#issues-banner').hidden && document.querySelector('#issues-list').textContent.includes('策略状态暂不可用')"),
+    true,
+    "diagnostics refresh with include_policy=false must preserve prior policy issues"
+  );
+
+  // Diagnostics 503 error -> actionable danger toast + unavailable empty state (not swallowed)
+  diagStatus = 503;
+  await page.click("#refresh-btn");
+  await page.waitVisible(".ui-toast--danger");
+  await page.waitVisible("#entries-empty");
+  await page.waitVisible("#events-empty");
+  assert.ok(
+    await page.evaluate("document.querySelector('#entries-empty-title').textContent.includes('暂不可用')"),
+    "503 diagnostics failure should mark entries unavailable"
+  );
+
+  // Diagnostics 403 -> transitions to denied state
+  diagStatus = 403;
+  await page.click("#refresh-btn");
+  await page.waitVisible("#app-denied");
+  diagStatus = 0;
+  stateIssues = [];
+
+  // Agent-discovery race: no ?agent_id= in URL, delayed /panel-api/agents while on diagnostics tab
+  agentsDelayMs = 250;
+  await page.navigate(`${origin}/`);
+  await page.waitVisible('#rl-app[data-ready="true"]');
+  await page.click("#tab-diagnostics");
+  await eventually(
+    () => page.evaluate("document.querySelector('#diag-node-select').value === 'edge-hk' && document.querySelectorAll('#events-body tr').length === 1"),
+    "delayed agent discovery triggers diagnostics load"
+  );
+  agentsDelayMs = 0;
+  console.log("PASS 10: diagnostics P1 regressions (policyIssues preserved, 503 toast/unavailable, 403 denied, agent-discovery race)");
+
+  // 11. Read-only mode (can_write=false) locks all config controls and prevents dirty/beforeunload
+  canWrite = false;
+  await page.navigate(`${origin}/?agent_id=edge-hk`);
+  await page.waitVisible('#rl-app[data-ready="true"]');
+  await page.waitVisible("#readonly-badge");
+  await page.click("#tab-limits");
+  await page.waitVisible("#view-limits");
+  const readonlyCheck = await page.evaluate(`(() => {
+    const ids = [
+      "cfg-enabled-overview", "cfg-enabled", "cfg-max-keys", "cfg-max-keys-range",
+      "http-source-rate", "http-source-unit", "http-source-burst",
+      "http-global-enabled", "http-global-rate", "http-global-unit", "http-global-burst",
+      "l4-source-rate", "l4-source-unit", "l4-source-burst", "reset-btn", "save-btn", "discard-btn"
+    ];
+    const notDisabled = ids.filter((id) => !document.getElementById(id)?.disabled);
+    const chipsEnabled = Array.from(document.querySelectorAll("[data-max-keys]")).filter((b) => !b.disabled).length;
+    const presetsEnabled = Array.from(document.querySelectorAll("[data-preset-id]")).filter((b) => !b.disabled).length;
+    const unloadEvent = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unloadEvent);
+    return { notDisabled, chipsEnabled, presetsEnabled, beforeunloadPrevented: unloadEvent.defaultPrevented };
+  })()`);
+  assert.deepEqual(readonlyCheck, {
+    notDisabled: [],
+    chipsEnabled: 0,
+    presetsEnabled: 0,
+    beforeunloadPrevented: false,
+  });
+  canWrite = true;
+  console.log("PASS 11: read-only mode disables all config inputs/selects/switches/sliders/chips/presets");
+
+  // 12. Initial Error (503) & Denied (403) states
   stateStatus = 503;
   await page.navigate(`${origin}/?agent_id=edge-hk`);
   await page.waitVisible("#app-unavailable");
@@ -716,7 +851,7 @@ try {
   await page.navigate(`${origin}/?agent_id=edge-hk`);
   await page.waitVisible("#app-denied");
   stateStatus = 0;
-  console.log("PASS 10: 503 unavailable + retry recovery & 403 denied guard");
+  console.log("PASS 12: initial 503 unavailable + retry recovery & 403 denied guard");
 
   assert.deepEqual(page.errors, [], `unexpected runtime JS errors: ${JSON.stringify(page.errors)}`);
   console.log("ALL RATE-LIMIT UI CHECKS PASSED");

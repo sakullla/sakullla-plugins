@@ -435,7 +435,17 @@
   overflow-wrap: anywhere;
 }
 
-/* Sticky save bar */
+/* Sticky save bar: static when synced so full-page captures stay clean; sticky when dirty/invalid. */
+.rl-page .ui-save-bar {
+  position: static;
+}
+
+.rl-page .ui-save-bar.is-dirty,
+.rl-page .ui-save-bar.is-invalid {
+  position: sticky;
+  bottom: 0;
+}
+
 .rl-save-bar__info {
   min-width: 0;
   flex: 1 1 14rem;
@@ -449,10 +459,31 @@
   border-color: var(--ui-danger);
 }
 
-/* Keep toasts in the top-right so they never obscure the sticky Save/Discard bar. */
+/* Keep card headers & switches readable on narrow mobile viewports (e.g. 390px). */
+.rl-page .ui-card__head {
+  flex-wrap: wrap;
+}
+
+.rl-page .ui-card__head > :first-child {
+  flex: 1 1 15rem;
+  min-width: 0;
+}
+
+.rl-page .ui-switch {
+  flex: 0 0 auto;
+}
+
+.rl-page .ui-switch__label {
+  white-space: nowrap;
+}
+
+/* Keep toasts top-center so they never obscure header actions or the sticky Save/Discard bar. */
 .ui-toast-region {
   top: var(--ui-space-4);
+  left: 50%;
+  right: auto;
   bottom: auto;
+  transform: translateX(-50%);
 }
 
 /* Dialog detail lists */
