@@ -117,6 +117,7 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "取消": "Cancel",
       "添加规则": "Add Rule",
       "仅排除指定规则在匹配路径下的检查。": "Excludes only the specified rule on matching request paths.",
+      "请选择要排除的内置或自定义规则": "Select a built-in or custom rule to exclude",
       "路径前缀": "Path Prefix",
       "请尽量缩小排除范围，避免放过不相关请求。": "Keep the path prefix as narrow as possible to avoid bypassing unrelated traffic.",
       "添加排除": "Add Exclusion",
@@ -1568,6 +1569,61 @@ const requestRuleDialogClose = async () => {
   closeRuleDialog();
 };
 
+const syncExclusionRuleOptions = (preferredRuleID = "") => {
+  const select = exclusionForm?.elements?.rule_id;
+  if (!select || select.tagName !== "SELECT") return;
+  const previous = String(preferredRuleID || select.value || "").trim();
+  const managed = latestState?.managed_rules || managedRulesCache || [];
+  const customRules = Array.isArray(latestState?.custom_rules)
+    ? latestState.custom_rules
+    : [];
+  const seen = new Set();
+  select.replaceChildren();
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.disabled = true;
+  placeholder.textContent = "请选择要排除的内置或自定义规则";
+  select.append(placeholder);
+  if (customRules.length > 0) {
+    const groupEl = document.createElement("optgroup");
+    groupEl.label = "自定义规则";
+    customRules.forEach((rule) => {
+      const id = String(rule && rule.id || "").trim();
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      const opt = document.createElement("option");
+      opt.value = id;
+      const target = targetLabel(rule.target);
+      opt.textContent = rule.needle ? `${id} · ${target} · ${rule.needle}` : `${id} · ${target}`;
+      groupEl.append(opt);
+    });
+    if (groupEl.children.length > 0) select.append(groupEl);
+  }
+  ruleGroups(managed).forEach((group) => {
+    const groupEl = document.createElement("optgroup");
+    groupEl.label = group.name;
+    group.rules.forEach((rule) => {
+      const id = String(rule && rule.id || "").trim();
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      const opt = document.createElement("option");
+      opt.value = id;
+      const target = targetLabel(rule.target);
+      opt.textContent = rule.needle ? `${id} · ${target} · ${rule.needle}` : `${id} · ${target}`;
+      groupEl.append(opt);
+    });
+    if (groupEl.children.length > 0) select.append(groupEl);
+  });
+  if (previous && !seen.has(previous)) {
+    const fallback = document.createElement("option");
+    fallback.value = previous;
+    fallback.textContent = previous;
+    select.append(fallback);
+    seen.add(previous);
+  }
+  select.value = previous && seen.has(previous) ? previous : "";
+};
+
 const openRuleDialog = (kind, event = null) => {
   if (!ruleDialog) return;
   const custom = kind === "custom";
@@ -1588,9 +1644,12 @@ const openRuleDialog = (kind, event = null) => {
   exclusionForm?.reset();
   clearFormFieldErrors(customForm);
   clearFormFieldErrors(exclusionForm);
-  if (!custom && event && exclusionForm) {
-    exclusionForm.elements.rule_id.value = event.rule_id;
-    exclusionForm.elements.path_prefix.value = exclusionPathPrefill(event.path);
+  if (!custom && exclusionForm) {
+    syncExclusionRuleOptions(event?.rule_id || "");
+    if (event) {
+      exclusionForm.elements.rule_id.value = event.rule_id || "";
+      exclusionForm.elements.path_prefix.value = exclusionPathPrefill(event.path);
+    }
   }
   markFormClean(customForm);
   markFormClean(exclusionForm);
@@ -1921,6 +1980,7 @@ const updateQuotaMeter = (kind, count, maxCount) => {
 const renderRules = () => {
   const managed = latestState?.managed_rules || managedRulesCache || [];
   if ($("#managed-count")) $("#managed-count").textContent = managed.length;
+  syncExclusionRuleOptions();
   const managedSignature = managed
     .map((rule) => `${rule.id}|${rule.target}|${rule.needle}`)
     .join("\n");

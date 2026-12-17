@@ -650,17 +650,16 @@
           </div>
         </form>
         <form id="exclusion-form" class="ui-stack" hidden>
-          <p class="ui-help-text">仅排除指定规则在匹配路径下的检查。</p>
           <div class="ui-field">
             <label class="ui-label" for="exclusion-rule-id">规则 ID</label>
-            <input
-              class="ui-input"
+            <select
+              class="ui-select"
               id="exclusion-rule-id"
               name="rule_id"
-              maxlength="32"
-              placeholder="输入内置或自定义规则 ID"
               required
-            />
+            >
+              <option value="" disabled selected>请选择要排除的内置或自定义规则</option>
+            </select>
           </div>
           <div class="ui-field">
             <label class="ui-label" for="exclusion-path">路径前缀</label>
