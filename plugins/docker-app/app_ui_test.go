@@ -6839,32 +6839,54 @@ func TestAppUIBackupRunRestoreDeletedAppAndDelete(t *testing.T) {
 	uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27\n    ports:\n      - \"8080:80\"\n")
 	controller.setBackupSettings(backupRunTestSettings())
 
-	// 1. Run backup via top-level /api/backup/run with note.
+	// 1. Run backup via top-level /api/backup/run with note (async 202 + task).
 	recorder := httptest.NewRecorder()
 	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/run", `{"app_id":"media","repository_id":"primary","note":"发布前"}`))
-	if recorder.Code != http.StatusOK {
+	if recorder.Code != http.StatusAccepted {
 		t.Fatalf("backup run status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var runResp appAPIResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &runResp); err != nil || runResp.Task == nil || runResp.Task.ID == "" {
+		t.Fatalf("backup run task response invalid: err=%v body=%s", err, recorder.Body.String())
+	}
+	runResult, waitErr := controller.asyncJobs.WaitForTask(context.Background(), runResp.Task.ID)
+	if waitErr != nil || runResult.Record.Status != ActivityStatusSucceeded {
+		t.Fatalf("backup run task failed: err=%v result=%#v", waitErr, runResult)
 	}
 	if len(backup.runCalls) != 1 || backup.runCalls[0].RepoID != "primary" || backup.runCalls[0].Note != "发布前" {
 		t.Fatalf("run calls = %#v", backup.runCalls)
 	}
+	// Polling GET /api/tasks/{id} returns the finished task and backup_record.
+	taskRec := httptest.NewRecorder()
+	controller.ServeHTTP(taskRec, uiRequest(http.MethodGet, "/api/tasks/"+runResp.Task.ID, ""))
+	if taskRec.Code != http.StatusOK || !strings.Contains(taskRec.Body.String(), `"backup_record"`) {
+		t.Fatalf("task poll status = %d body=%s", taskRec.Code, taskRec.Body.String())
+	}
 
-	// 2. Overwrite restore without confirm is rejected.
+	// 2. Overwrite restore without confirm is rejected synchronously before queuing.
 	recorder = httptest.NewRecorder()
 	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/restore", `{"record_id":"media-20261022T080910Z.tar.zst","target_agent_id":"agent-1"}`))
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("unconfirmed restore status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
 
-	// 3. Restore deleted app onto a zero-app ready agent succeeds and updates controller.Apps().
+	// 3. Restore deleted app onto a zero-app ready agent succeeds asynchronously and updates controller.Apps().
 	backup.requireConf = false
 	backup.restoredApps = map[string]App{
 		"deleted-app-20261022T080910Z.tar.zst": {ID: "deleted-app", Compose: backupRunTestCompose},
 	}
 	recorder = httptest.NewRecorder()
 	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/restore", `{"record_id":"deleted-app-20261022T080910Z.tar.zst","target_agent_id":"agent-2"}`))
-	if recorder.Code != http.StatusOK {
+	if recorder.Code != http.StatusAccepted {
 		t.Fatalf("deleted-app restore status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var restoreResp appAPIResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &restoreResp); err != nil || restoreResp.Task == nil || restoreResp.Task.ID == "" {
+		t.Fatalf("restore task response invalid: err=%v body=%s", err, recorder.Body.String())
+	}
+	restoreResult, waitErr := controller.asyncJobs.WaitForTask(context.Background(), restoreResp.Task.ID)
+	if waitErr != nil || restoreResult.Record.Status != ActivityStatusSucceeded {
+		t.Fatalf("restore task failed: err=%v result=%#v", waitErr, restoreResult)
 	}
 	if restored, ok := controller.appByID("deleted-app"); !ok || restored.AgentID != "agent-2" {
 		t.Fatalf("controller did not adopt restored deleted-app: ok=%v app=%#v", ok, restored)
@@ -7746,4 +7768,292 @@ func TestDrainNextPendingImageObservationSkipsAlreadyCachedApps(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatal("drainNextPendingImageObservation exited after skipping already-cached app without launching app-queued")
+}
+
+type uiStubContainerInspector struct {
+	serviceRes ContainerInspectResult
+	byIDRes    ContainerInspectResult
+}
+
+func (s *uiStubContainerInspector) InspectServiceContainers(context.Context, App, string) (ContainerInspectResult, error) {
+	return s.serviceRes, nil
+}
+
+func (s *uiStubContainerInspector) InspectContainersByID(context.Context, string, []string) (ContainerInspectResult, error) {
+	return s.byIDRes, nil
+}
+
+type uiStubNodeResourcesHandle struct {
+	snap    NodeResourcesSnapshot
+	rmRes   NodeImageRemoveResult
+	removed []string
+}
+
+func (s *uiStubNodeResourcesHandle) ObserveNodeResources(context.Context, string) (NodeResourcesSnapshot, error) {
+	return s.snap, nil
+}
+
+func (s *uiStubNodeResourcesHandle) RemoveUnusedImage(_ context.Context, _ string, imageRef string) (NodeImageRemoveResult, error) {
+	s.removed = append(s.removed, imageRef)
+	return s.rmRes, nil
+}
+
+type uiStubUnmanagedHandle struct {
+	disc    UnmanagedDiscoveryResult
+	stopRes ContainerStopResult
+	stopped [][]string
+}
+
+func (s *uiStubUnmanagedHandle) DiscoverUnmanagedContainers(context.Context, string, []string) (UnmanagedDiscoveryResult, error) {
+	return s.disc, nil
+}
+
+func (s *uiStubUnmanagedHandle) StopContainers(_ context.Context, _ string, ids []string) (ContainerStopResult, error) {
+	s.stopped = append(s.stopped, append([]string(nil), ids...))
+	return s.stopRes, nil
+}
+
+func TestAppUIV050ControlPlaneEndpointsEndToEnd(t *testing.T) {
+	t.Parallel()
+	catalog := NewReportedEngineCatalog()
+	catalog.Replace(AgentEngineReport{AgentID: "agent-1", Online: true, Installed: true, Version: "test"})
+
+	var gotLogOpts LogReadOptions
+	var serviceActionCalls []string
+	var batchStarted []string
+	var batchMu sync.Mutex
+
+	inspector := &uiStubContainerInspector{
+		serviceRes: ContainerInspectResult{
+			Supported: true,
+			Containers: []ScrubbedContainerInspect{
+				{ID: "abcdef1234567890", Name: "media-web-1", Image: "nginx:1.27.0", State: "running", EnvKeys: []string{"TZ", "APP_MODE"}},
+			},
+		},
+		byIDRes: ContainerInspectResult{
+			Supported: true,
+			Containers: []ScrubbedContainerInspect{
+				{
+					ID:      "abcdef1234567890",
+					Name:    "legacy-web",
+					Image:   "nginx:1.27.0",
+					State:   "running",
+					EnvKeys: []string{"TZ", "DB_HOST"},
+					Ports:   []ScrubbedContainerPort{{HostPort: "8090", ContainerPort: "80", Protocol: "tcp"}},
+				},
+			},
+		},
+	}
+	nodeRes := &uiStubNodeResourcesHandle{
+		snap: NodeResourcesSnapshot{
+			AgentID:          "agent-1",
+			Supported:        true,
+			DetailsSupported: true,
+			Images:           []NodeImageItem{{ID: "sha256:1111", Repository: "nginx", Tag: "1.27.0", InUse: false}},
+			Volumes:          []NodeVolumeItem{{Name: "appdata", Driver: "local", InUse: true}},
+			Networks:         []NodeNetworkItem{{ID: "net1", Name: "bridge", Driver: "bridge"}},
+		},
+		rmRes: NodeImageRemoveResult{Accepted: true, Supported: true, Image: "nginx:1.27.0"},
+	}
+	unmanaged := &uiStubUnmanagedHandle{
+		disc: UnmanagedDiscoveryResult{
+			AgentID:   "agent-1",
+			Supported: true,
+			Groups: []UnmanagedGroup{
+				{Key: "container:abcdef1234567890", Kind: UnmanagedGroupKindStandalone, Name: "legacy-web", SuggestedAppID: "legacy-web", TotalCount: 1, RunningCount: 1},
+			},
+		},
+		stopRes: ContainerStopResult{Accepted: true, Supported: true, Stopped: []string{"abcdef1234567890"}},
+	}
+
+	controller := newSchedulerTestController(t, ControllerConfig{
+		UIEngineSource: catalog,
+		UIApply:        AppApplyExecutorFunc(func(context.Context, App) error { return nil }),
+		UIStart: StartExecutorFunc(func(_ context.Context, app App) error {
+			batchMu.Lock()
+			batchStarted = append(batchStarted, app.ID)
+			batchMu.Unlock()
+			return nil
+		}),
+		UIStop:    StopExecutorFunc(func(context.Context, App) error { return nil }),
+		UIRestart: RestartExecutorFunc(func(context.Context, App) error { return nil }),
+		UIRemove:  AppRemoveExecutorFunc(func(context.Context, App) error { return nil }),
+		UIServiceAction: ServiceActionExecutorFunc(func(_ context.Context, _ App, service, action string) (ServiceActionResult, error) {
+			serviceActionCalls = append(serviceActionCalls, service+":"+action)
+			return ServiceActionResult{Accepted: true, Supported: true, Action: action, Service: service}, nil
+		}),
+		UILogOptions: AppLogOptionsReaderFunc(func(_ context.Context, _ App, opts LogReadOptions) (LogReadResult, error) {
+			gotLogOpts = opts
+			return LogReadResult{Logs: "2026-12-17 line1\n", OptionsSupported: true, Tail: opts.Tail, Since: opts.Since, Timestamps: opts.Timestamps, Color: opts.Color}, nil
+		}),
+		UINodeStats: NodeStatsObserverFunc(func(_ context.Context, agentID string, _ []App) (NodeStatsSnapshot, error) {
+			return NodeStatsSnapshot{
+				AgentID:   agentID,
+				Supported: true,
+				Available: true,
+				Apps: map[string]AppStatsSnapshot{
+					"media": {AppID: "media", Services: []ContainerResourceStat{{Service: "web", CPUPercent: 12.5, MemUsageBytes: 64 << 20}}},
+				},
+			}, nil
+		}),
+		UIContainerInspect: inspector,
+		UINodeResources:    nodeRes,
+		UIUnmanaged:        unmanaged,
+		UIImageObserver: &fakeSchedulerImageObserver{
+			tagsByImage: map[string][]string{"nginx:1.27.0": {"1.27.0", "1.27.1"}},
+		},
+	})
+	uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27.0\n")
+	uiDeployCompose(t, controller, "blog", "agent-1", "services:\n  web:\n    image: nginx:1.27.0\n")
+
+	// 1. Single-service action.
+	rec := httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/apps/media/service-action", `{"service":"web","action":"restart"}`))
+	if rec.Code != http.StatusOK || len(serviceActionCalls) != 1 || serviceActionCalls[0] != "web:restart" {
+		t.Fatalf("service-action status=%d calls=%v body=%s", rec.Code, serviceActionCalls, rec.Body.String())
+	}
+
+	// 2. Container inspect (scrubbed).
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/apps/media/inspect?service=web", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"env_keys":["APP_MODE","TZ"]`) {
+		t.Fatalf("inspect status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Stats (single node & fleet).
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/apps/stats?agent_id=agent-1", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"cpu_percent":12.5`) {
+		t.Fatalf("stats status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/apps/stats", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"agent-1"`) {
+		t.Fatalf("fleet stats status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Upgraded logs with tail, since, timestamps, color + invalid tail rejected.
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/apps/media/logs", `{"service":"web","tail":500,"since":"15m","timestamps":true,"color":true}`))
+	if rec.Code != http.StatusOK || gotLogOpts.Tail != 500 || gotLogOpts.Since != "15m" || !gotLogOpts.Timestamps || !gotLogOpts.Color {
+		t.Fatalf("logs status=%d opts=%#v body=%s", rec.Code, gotLogOpts, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/apps/media/logs", `{"service":"web","tail":99999}`))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid tail status=%d want 400", rec.Code)
+	}
+
+	// 5. Async batch action (202 + items completion).
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/apps/batch", `{"action":"start","app_ids":["media","blog"]}`))
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("batch status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var batchResp appAPIResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &batchResp); err != nil || batchResp.Task == nil {
+		t.Fatalf("batch task invalid: %s", rec.Body.String())
+	}
+	batchDone, waitErr := controller.asyncJobs.WaitForTask(context.Background(), batchResp.Task.ID)
+	if waitErr != nil || batchDone.Record.Status != ActivityStatusSucceeded || len(batchDone.Record.Items) != 2 {
+		t.Fatalf("batch task done = (%#v, %v)", batchDone, waitErr)
+	}
+
+	// 6. App metadata GET/PUT + embedded on /api/apps.
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPut, "/api/apps/media/meta", `{"display_name":"Media Stack","group":"prod","tags":["core","web"],"note":"primary","pinned":true}`))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"display_name":"Media Stack"`) {
+		t.Fatalf("put meta status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/apps?agent_id=agent-1", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"Media Stack"`) {
+		t.Fatalf("list apps missing meta: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 7. Node resources + safe image removal (and in-use 409).
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/nodes/resources?agent_id=agent-1", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"appdata"`) {
+		t.Fatalf("node resources status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/nodes/images/remove", `{"agent_id":"agent-1","image":"nginx:1.27.0"}`))
+	if rec.Code != http.StatusOK || len(nodeRes.removed) != 1 {
+		t.Fatalf("image remove status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	nodeRes.rmRes = NodeImageRemoveResult{Accepted: false, Supported: true, Image: "nginx:1.27.0", InUse: true}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/nodes/images/remove", `{"agent_id":"agent-1","image":"nginx:1.27.0"}`))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("in-use image remove status=%d want 409", rec.Code)
+	}
+
+	// 8. Unmanaged discover, draft, and confirmed stop.
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/nodes/unmanaged?agent_id=agent-1", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"legacy-web"`) {
+		t.Fatalf("unmanaged discover status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/nodes/unmanaged/draft", `{"agent_id":"agent-1","container_ids":["abcdef1234567890"],"project_name":"legacy-web"}`))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"suggested_app_id":"legacy-web"`) {
+		t.Fatalf("unmanaged draft status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/nodes/unmanaged/stop", `{"agent_id":"agent-1","container_ids":["abcdef1234567890"],"confirm":false}`))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unconfirmed unmanaged stop status=%d want 400", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/nodes/unmanaged/stop", `{"agent_id":"agent-1","container_ids":["abcdef1234567890"],"confirm":true}`))
+	if rec.Code != http.StatusOK || len(unmanaged.stopped) != 1 {
+		t.Fatalf("confirmed unmanaged stop status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 9. Custom templates CRUD (env values stripped to env_keys).
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/templates", `{"id":"my-tpl","name":"My Template","compose":"services:\n  app:\n    image: nginx:1.27\n","env":"APP_PORT=8080\nSAMPLE_KEY=placeholder-val\n"}`))
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "placeholder-val") || !strings.Contains(rec.Body.String(), `"SAMPLE_KEY"`) {
+		t.Fatalf("create template status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/templates", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"my-tpl"`) {
+		t.Fatalf("list templates status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodDelete, "/api/templates/my-tpl", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete template status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 10. Schedules & Check-Updates.
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPut, "/api/schedules/backup/default", `{"enabled":true,"cron":"0 3 * * *","keep_last":5,"stop_for_consistency":true}`))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"keep_last":5`) {
+		t.Fatalf("put backup default schedule status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPut, "/api/schedules/auto-update", `{"enabled":true,"interval_hours":6,"window_start":"02:00","window_end":"04:00","delay_hours":12}`))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"delay_hours":12`) {
+		t.Fatalf("put auto-update schedule status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/schedules", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"0 3 * * *"`) {
+		t.Fatalf("get schedules status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/automation/check-updates", `{"app_id":"media","apply":false}`))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"checked_apps":1`) {
+		t.Fatalf("check-updates status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 11. Activities listing.
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/activities", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"apps.batch"`) || !strings.Contains(rec.Body.String(), `"service.action"`) {
+		t.Fatalf("activities status=%d body=%s", rec.Code, rec.Body.String())
+	}
 }

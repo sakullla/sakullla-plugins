@@ -255,6 +255,16 @@ func (controller *Controller) backupRestoreCleanResidue(root, appID, artifactPat
 	_ = os.Remove(artifactPath)
 }
 
+// BackupRestoreOptions configures optional stage progress callbacks for one
+// backup restore execution.
+type BackupRestoreOptions struct {
+	OnStage func(stage string, progress int, summary string)
+}
+
+type backupRestoreOptionsRuntime interface {
+	RestoreBackupWithOptions(ctx context.Context, recordID, targetAgentID, confirm, generation string, settings BackupSettings, opts BackupRestoreOptions) (App, error)
+}
+
 // RestoreBackup restores one stored backup record onto targetAgentID.
 // Gating: the runtime must be bound, the record and its S3 repository must
 // exist, the target agent must be online and Docker-ready (including zero-app
@@ -262,9 +272,21 @@ func (controller *Controller) backupRestoreCleanResidue(root, appID, artifactPat
 // confirm == appID. Deleted apps (absent from apps) are created and adopted
 // without requiring overwrite confirmation.
 func (runtime *hostCapabilityRuntime) RestoreBackup(ctx context.Context, recordID, targetAgentID, confirm, generation string, settings BackupSettings) (App, error) {
+	return runtime.RestoreBackupWithOptions(ctx, recordID, targetAgentID, confirm, generation, settings, BackupRestoreOptions{})
+}
+
+// RestoreBackupWithOptions restores one stored backup record onto targetAgentID
+// while reporting stage transitions via opts.OnStage.
+func (runtime *hostCapabilityRuntime) RestoreBackupWithOptions(ctx context.Context, recordID, targetAgentID, confirm, generation string, settings BackupSettings, opts BackupRestoreOptions) (App, error) {
 	if runtime == nil || runtime.client == nil || runtime.backups == nil {
 		return App{}, ErrTypedHandlesUnavailable
 	}
+	reportStage := func(stage string, progress int, summary string) {
+		if opts.OnStage != nil {
+			opts.OnStage(stage, progress, summary)
+		}
+	}
+	reportStage("validating", 10, "正在校验快照与目标节点")
 	recordID = strings.TrimSpace(recordID)
 	if !boundedText(recordID, 160) {
 		return App{}, backupRestoreFailure(backupRestoreStageRecord)
@@ -333,10 +355,12 @@ func (runtime *hostCapabilityRuntime) RestoreBackup(ctx context.Context, recordI
 	if effectiveGen == "" {
 		return App{}, backupRestoreFailure(backupRestoreStageAdopt, "lifecycle generation is unavailable")
 	}
+	reportStage("restoring", 35, "正在从 S3 下载快照并重建工作区与数据卷")
 	result, err := runtime.dispatchAgentBackupRestore(ctx, record, repo, targetAgentID, existing)
 	if err != nil {
 		return App{}, err
 	}
+	reportStage("adopting", 75, "正在应用配置并启动恢复的应用")
 	return runtime.adoptRestoredApp(ctx, apps, record, existing, overwrite, targetAgentID, effectiveGen, result.Compose)
 }
 

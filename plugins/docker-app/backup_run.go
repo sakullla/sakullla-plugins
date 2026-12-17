@@ -422,16 +422,58 @@ type packedBackupArtifact struct {
 	Created string
 }
 
+// BackupRunOptions configures optional consistency and progress reporting for
+// one backup execution.
+type BackupRunOptions struct {
+	StopForConsistency bool
+	OnStage            func(stage string, progress int, summary string)
+	OnRestartError     func(err error)
+}
+
+type backupRunOptionsRuntime interface {
+	RunBackupWithOptions(ctx context.Context, appID string, repo BackupS3Repository, note string, opts BackupRunOptions) (BackupRecord, error)
+}
+
+// BackupRetentionPolicy configures post-backup S3 snapshot pruning for one app.
+// At least the newest valid snapshot is always preserved regardless of limits.
+type BackupRetentionPolicy struct {
+	KeepLast   int `json:"keep_last,omitempty"`
+	MaxAgeDays int `json:"max_age_days,omitempty"`
+}
+
+// BackupRetentionResult summarizes post-backup retention pruning outcomes.
+type BackupRetentionResult struct {
+	Kept    int      `json:"kept"`
+	Deleted []string `json:"deleted,omitempty"`
+	Failed  []string `json:"failed,omitempty"`
+}
+
+const backupConsistencyRestartTimeout = 60 * time.Second
+
 // RunBackup orchestrates one app backup into one named S3 repository.
 // Gating: the repository must be valid and configured with credentials, and
-// the app must be stored and bound to an Agent. The app lifecycle is never
-// touched; every stage failure returns a stage-named error and leaves no
-// record, no staging residue, no local partial artifact, and no unrecorded S3
-// objects. After S3 upload (artifact + .meta.json sidecar) and record storage
-// succeed, the temporary local workspace .tar.zst is removed.
+// the app must be stored and bound to an Agent. When StopForConsistency is not
+// requested, the app lifecycle is never touched; every stage failure returns a
+// stage-named error and leaves no record, no staging residue, no local partial
+// artifact, and no unrecorded S3 objects. After S3 upload (artifact +
+// .meta.json sidecar) and record storage succeed, the temporary local workspace
+// .tar.zst is removed.
 func (runtime *hostCapabilityRuntime) RunBackup(ctx context.Context, appID string, repo BackupS3Repository, note string) (BackupRecord, error) {
+	return runtime.RunBackupWithOptions(ctx, appID, repo, note, BackupRunOptions{})
+}
+
+// RunBackupWithOptions orchestrates one app backup with optional stop-for-consistency
+// (stopping a running app before archiving and always attempting to restart it in
+// a defer block regardless of archive/pack/upload/metadata success or failure)
+// and stage progress callbacks.
+func (runtime *hostCapabilityRuntime) RunBackupWithOptions(ctx context.Context, appID string, repo BackupS3Repository, note string, opts BackupRunOptions) (BackupRecord, error) {
 	if runtime == nil || runtime.client == nil || runtime.backups == nil {
 		return BackupRecord{}, ErrTypedHandlesUnavailable
+	}
+	reportStage := func(stage string, progress int, summary string) {
+		if opts.OnStage != nil {
+			opts.OnStage(stage, progress, summary)
+		}
 	}
 	appID = strings.TrimSpace(appID)
 	if !validID(appID) {
@@ -453,6 +495,7 @@ func (runtime *hostCapabilityRuntime) RunBackup(ctx context.Context, appID strin
 	if busy {
 		return BackupRecord{}, ErrBackupRunBusy
 	}
+	reportStage("preparing", 10, "正在准备应用备份计划")
 	apps, _, err := runtime.LoadApps(ctx)
 	if err != nil {
 		return BackupRecord{}, err
@@ -475,8 +518,37 @@ func (runtime *hostCapabilityRuntime) RunBackup(ctx context.Context, appID strin
 	if err != nil {
 		return BackupRecord{}, err
 	}
+	stoppedForConsistency := false
+	if opts.StopForConsistency && runtime.isAppRunningForBackup(ctx, app) {
+		reportStage("stopping", 15, "正在暂停应用以保证备份一致性")
+		if err := runtime.Stop(ctx, app); err != nil {
+			return BackupRecord{}, fmt.Errorf("backup run failed at consistency stop: %w", err)
+		}
+		stoppedForConsistency = true
+	}
+	defer func() {
+		if !stoppedForConsistency {
+			return
+		}
+		reportStage("restarting", 92, "正在恢复启动应用")
+		restartCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), backupConsistencyRestartTimeout)
+		defer cancel()
+		if startErr := runtime.Start(restartCtx, app); startErr != nil && opts.OnRestartError != nil {
+			opts.OnRestartError(startErr)
+		}
+	}()
+
 	created := time.Now().UTC()
-	for _, plan := range plans {
+	reportStage("archiving", 25, "正在归档应用数据卷")
+	for index, plan := range plans {
+		if err := ctx.Err(); err != nil {
+			runtime.cleanBackupStaging(ctx, app)
+			return BackupRecord{}, err
+		}
+		if len(plans) > 0 {
+			pct := 25 + (25*(index+1))/len(plans)
+			reportStage("archiving", pct, fmt.Sprintf("正在归档数据卷 %s (%d/%d)", plan.Spec, index+1, len(plans)))
+		}
 		archivePath, err := runtime.VolumeArchive(ctx, app, plan.Spec)
 		if err != nil {
 			runtime.cleanBackupStaging(ctx, app)
@@ -487,11 +559,22 @@ func (runtime *hostCapabilityRuntime) RunBackup(ctx context.Context, appID strin
 			return BackupRecord{}, fmt.Errorf("backup run failed at volume archive (%s): %w", plan.Spec, ErrTypedHandlesUnavailable)
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		runtime.cleanBackupStaging(ctx, app)
+		return BackupRecord{}, err
+	}
+	reportStage("packing", 55, "正在打包备份归档")
 	packed, err := runtime.packBackup(ctx, app, plans, created)
 	if err != nil {
 		runtime.cleanBackupStaging(ctx, app)
 		return BackupRecord{}, fmt.Errorf("backup run failed at pack: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		runtime.cleanBackupStaging(ctx, app)
+		runtime.discardBackupArtifact(ctx, app, packed.Path)
+		return BackupRecord{}, err
+	}
+	reportStage("uploading", 70, "正在上传快照到 S3 仓库")
 	objectKey, err := runtime.uploadBackupArtifact(ctx, app, repo, packed)
 	if err != nil {
 		runtime.cleanBackupStaging(ctx, app)
@@ -509,6 +592,7 @@ func (runtime *hostCapabilityRuntime) RunBackup(ctx context.Context, appID strin
 		SHA256:        packed.SHA256,
 		Note:          note,
 	}
+	reportStage("metadata", 82, "正在写入快照元数据")
 	if err := runtime.putBackupSidecar(ctx, app.AgentID, repo, record); err != nil {
 		runtime.cleanBackupStaging(ctx, app)
 		runtime.discardBackupArtifact(ctx, app, packed.Path)
@@ -517,6 +601,7 @@ func (runtime *hostCapabilityRuntime) RunBackup(ctx context.Context, appID strin
 		}
 		return BackupRecord{}, fmt.Errorf("backup run failed at metadata upload: %w", err)
 	}
+	reportStage("recording", 88, "正在保存备份记录")
 	if err := runtime.appendBackupRecord(ctx, record); err != nil {
 		runtime.discardBackupArtifact(ctx, app, packed.Path)
 		return BackupRecord{}, runtime.compensateFailedRecord(ctx, app, repo, record, err)
@@ -524,6 +609,111 @@ func (runtime *hostCapabilityRuntime) RunBackup(ctx context.Context, appID strin
 	// Remove temporary workspace .tar.zst now that S3 and control-plane state hold the backup.
 	runtime.discardBackupArtifact(ctx, app, packed.Path)
 	return record, nil
+}
+
+func (runtime *hostCapabilityRuntime) isAppRunningForBackup(ctx context.Context, app App) bool {
+	if runtimeMap, found, err := runtime.LoadRuntime(ctx); err == nil && found {
+		if running, ok := runtimeMap[app.ID]; ok {
+			return running
+		}
+	}
+	obs, err := runtime.ObserveAppRuntime(ctx, app)
+	if err != nil {
+		return false
+	}
+	for _, svc := range obs.Services {
+		switch strings.ToLower(strings.TrimSpace(svc.State)) {
+		case RuntimeStateRunning, RuntimeStateStarting, RuntimeStateUnhealthy, RuntimeStateRestarting:
+			return true
+		}
+	}
+	return false
+}
+
+// SelectExpiredBackups selects stored snapshots for appID that exceed policy's
+// KeepLast or MaxAgeDays bounds while unconditionally preserving at least the
+// newest valid snapshot.
+func SelectExpiredBackups(records []BackupRecord, appID string, policy BackupRetentionPolicy, now time.Time) []BackupRecord {
+	targetID := strings.TrimSpace(appID)
+	if targetID == "" || (policy.KeepLast <= 0 && policy.MaxAgeDays <= 0) {
+		return nil
+	}
+	matching := make([]BackupRecord, 0, len(records))
+	for _, rec := range records {
+		if rec.AppID == targetID {
+			matching = append(matching, rec)
+		}
+	}
+	if len(matching) <= 1 {
+		return nil
+	}
+	sort.Slice(matching, func(i, j int) bool {
+		ti, erri := time.Parse(time.RFC3339, matching[i].Created)
+		tj, errj := time.Parse(time.RFC3339, matching[j].Created)
+		if erri == nil && errj == nil && !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		if matching[i].Created != matching[j].Created {
+			return matching[i].Created > matching[j].Created
+		}
+		return matching[i].ID > matching[j].ID
+	})
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	maxAge := time.Duration(policy.MaxAgeDays) * 24 * time.Hour
+	var expired []BackupRecord
+	// Index 0 is always preserved so at least the latest valid snapshot remains.
+	for i := 1; i < len(matching); i++ {
+		rec := matching[i]
+		tooMany := policy.KeepLast > 0 && i >= policy.KeepLast
+		tooOld := false
+		if policy.MaxAgeDays > 0 {
+			if createdAt, err := time.Parse(time.RFC3339, rec.Created); err == nil && now.Sub(createdAt) > maxAge {
+				tooOld = true
+			}
+		}
+		if tooMany || tooOld {
+			expired = append(expired, rec)
+		}
+	}
+	return expired
+}
+
+// PruneBackups deletes expired snapshots for appID (S3 artifact + .meta.json
+// sidecar + local record) according to policy while keeping at least the newest
+// valid snapshot. Deletion errors are collected best-effort without failing the
+// preceding backup.
+func PruneBackups(ctx context.Context, runtime BackupRuntime, settings BackupSettings, appID, execAgentID string, policy BackupRetentionPolicy, now time.Time) BackupRetentionResult {
+	result := BackupRetentionResult{}
+	if runtime == nil || (policy.KeepLast <= 0 && policy.MaxAgeDays <= 0) {
+		return result
+	}
+	records, err := runtime.ListBackups(ctx)
+	if err != nil {
+		return result
+	}
+	totalForApp := 0
+	for _, rec := range records {
+		if rec.AppID == strings.TrimSpace(appID) {
+			totalForApp++
+		}
+	}
+	expired := SelectExpiredBackups(records, appID, policy, now)
+	result.Kept = totalForApp - len(expired)
+	for _, rec := range expired {
+		agent := strings.TrimSpace(execAgentID)
+		if agent == "" {
+			agent = rec.OriginAgentID
+		}
+		if err := runtime.DeleteBackup(ctx, rec.ID, rec.AppID, agent, false, settings); err != nil {
+			result.Failed = append(result.Failed, rec.ID)
+			result.Kept++
+			continue
+		}
+		result.Deleted = append(result.Deleted, rec.ID)
+	}
+	return result
 }
 
 // backupRunLocks serializes backup runs per app: two concurrent runs of one

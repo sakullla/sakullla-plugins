@@ -84,6 +84,7 @@ type appView struct {
 	BackupScope   *backupScopeView    `json:"backup_scope,omitempty"`
 	Backups       []backupRecordView  `json:"backups,omitempty"`
 	BackupsError  string              `json:"backups_error,omitempty"`
+	Meta          *AppMeta            `json:"meta,omitempty"`
 }
 
 // appMountView projects one classified Compose volume mount onto appView for
@@ -161,20 +162,26 @@ type appHTTPRuleView struct {
 }
 
 type appWriteRequest struct {
-	ID         string             `json:"id"`
-	AgentID    string             `json:"agent_id"`
-	Action     string             `json:"action,omitempty"`
-	Compose    string             `json:"compose"`
-	Env        string             `json:"env"`
-	AutoUpdate bool               `json:"auto_update"`
-	Confirm    string             `json:"confirm"`
-	Domain     string             `json:"domain"`
-	Port       uint16             `json:"port"`
-	RuleRef    string             `json:"rule_ref"`
-	Service    string             `json:"service"`
-	Services   []appServiceUpdate `json:"services"`
-	Ignore     []appIgnoredUpdate `json:"ignore"`
-	Locks      map[string]string  `json:"locks"`
+	ID                 string             `json:"id"`
+	AgentID            string             `json:"agent_id"`
+	Action             string             `json:"action,omitempty"`
+	Compose            string             `json:"compose"`
+	Env                string             `json:"env"`
+	AutoUpdate         bool               `json:"auto_update"`
+	Confirm            string             `json:"confirm"`
+	Domain             string             `json:"domain"`
+	Port               uint16             `json:"port"`
+	RuleRef            string             `json:"rule_ref"`
+	Service            string             `json:"service"`
+	Services           []appServiceUpdate `json:"services"`
+	Ignore             []appIgnoredUpdate `json:"ignore"`
+	Locks              map[string]string  `json:"locks"`
+	Tail               int                `json:"tail,omitempty"`
+	Since              string             `json:"since,omitempty"`
+	Timestamps         bool               `json:"timestamps,omitempty"`
+	Color              bool               `json:"color,omitempty"`
+	BackupBeforeUpdate bool               `json:"backup_before_update,omitempty"`
+	BackupRepositoryID string             `json:"backup_repository_id,omitempty"`
 }
 
 type appFilesRequest struct {
@@ -230,9 +237,49 @@ type backupSyncRequest struct {
 }
 
 type backupRunRequest struct {
-	AppID        string `json:"app_id"`
-	RepositoryID string `json:"repository_id"`
-	Note         string `json:"note"`
+	AppID              string `json:"app_id"`
+	RepositoryID       string `json:"repository_id"`
+	Note               string `json:"note"`
+	StopForConsistency bool   `json:"stop_for_consistency,omitempty"`
+	KeepLast           int    `json:"keep_last,omitempty"`
+	MaxAgeDays         int    `json:"max_age_days,omitempty"`
+}
+
+type serviceActionRequest struct {
+	Service string `json:"service"`
+	Action  string `json:"action"`
+}
+
+type appBatchRequest struct {
+	Action             string   `json:"action"`
+	AppIDs             []string `json:"app_ids"`
+	BackupBeforeUpdate bool     `json:"backup_before_update,omitempty"`
+	BackupRepositoryID string   `json:"backup_repository_id,omitempty"`
+}
+
+type nodeImageRemoveRequest struct {
+	AgentID string `json:"agent_id"`
+	Image   string `json:"image"`
+}
+
+type unmanagedDraftRequest struct {
+	AgentID      string   `json:"agent_id"`
+	ContainerIDs []string `json:"container_ids"`
+	ProjectName  string   `json:"project_name,omitempty"`
+}
+
+type unmanagedStopRequest struct {
+	AgentID      string   `json:"agent_id"`
+	ContainerIDs []string `json:"container_ids"`
+	Confirm      bool     `json:"confirm"`
+}
+
+type appMetaWriteRequest struct {
+	DisplayName string   `json:"display_name,omitempty"`
+	Group       string   `json:"group,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	Note        string   `json:"note,omitempty"`
+	Pinned      bool     `json:"pinned,omitempty"`
 }
 
 type backupRestoreRequest struct {
@@ -316,11 +363,30 @@ type appAPIResponse struct {
 	Apps             []appView              `json:"apps,omitempty"`
 	Runtime          []appRuntimeStatusView `json:"runtime,omitempty"`
 	App              *appView               `json:"app,omitempty"`
-	Logs             string                `json:"logs,omitempty"`
-	LogsTruncated    bool                  `json:"logs_truncated,omitempty"`
-	Deploy           *DeployProgress       `json:"deploy,omitempty"`
-	UpdateJob        string                `json:"update_job,omitempty"`
-	Error            string                `json:"error,omitempty"`
+	Logs                 string                        `json:"logs,omitempty"`
+	LogsTruncated        bool                          `json:"logs_truncated,omitempty"`
+	LogsOptionsSupported bool                          `json:"logs_options_supported,omitempty"`
+	LogsLegacyFallback   bool                          `json:"logs_legacy_fallback,omitempty"`
+	Deploy               *DeployProgress               `json:"deploy,omitempty"`
+	UpdateJob            string                        `json:"update_job,omitempty"`
+	Task                 *ActivityRecord               `json:"task,omitempty"`
+	ActiveTasks          []ActivityRecord              `json:"active_tasks,omitempty"`
+	Activities           []ActivityRecord              `json:"activities,omitempty"`
+	ServiceAction        *ServiceActionResult          `json:"service_action,omitempty"`
+	Inspect              *ContainerInspectResult       `json:"inspect,omitempty"`
+	Stats                map[string]NodeStatsSnapshot  `json:"stats,omitempty"`
+	NodeStats            *NodeStatsSnapshot            `json:"node_stats,omitempty"`
+	NodeResources        *NodeResourcesSnapshot        `json:"node_resources,omitempty"`
+	ImageRemove          *NodeImageRemoveResult        `json:"image_remove,omitempty"`
+	Unmanaged            *UnmanagedDiscoveryResult     `json:"unmanaged,omitempty"`
+	UnmanagedDraft       *UnmanagedDraftResult         `json:"unmanaged_draft,omitempty"`
+	ContainerStop        *ContainerStopResult          `json:"container_stop,omitempty"`
+	AppMeta              *AppMeta                      `json:"app_meta,omitempty"`
+	Templates            []CustomTemplate              `json:"templates,omitempty"`
+	Template             *CustomTemplate               `json:"template,omitempty"`
+	Schedules            *ScheduleState                `json:"schedules,omitempty"`
+	UpdateCheck          *UpdateCheckReport            `json:"update_check,omitempty"`
+	Error                string                        `json:"error,omitempty"`
 	Engine           *engineAPIView        `json:"engine,omitempty"`
 	Rules            []HostHTTPRule        `json:"rules,omitempty"`
 	Path             string                `json:"path,omitempty"`
@@ -378,6 +444,14 @@ func (controller *Controller) ServeHTTP(writer http.ResponseWriter, request *htt
 		controller.serveAppCollection(writer, request)
 		return
 	}
+	if path == "/api/apps/batch" {
+		controller.serveAppBatch(writer, request)
+		return
+	}
+	if path == "/api/apps/stats" {
+		controller.serveAppStats(writer, request)
+		return
+	}
 	if path == "/api/apps/runtime-status" {
 		controller.serveAppRuntimeStatus(writer, request)
 		return
@@ -396,6 +470,46 @@ func (controller *Controller) ServeHTTP(writer http.ResponseWriter, request *htt
 	}
 	if path == "/api/disk-cleanup" {
 		controller.serveDiskCleanup(writer, request)
+		return
+	}
+	if path == "/api/nodes/resources" {
+		controller.serveNodeResources(writer, request)
+		return
+	}
+	if path == "/api/nodes/images/remove" {
+		controller.serveNodeImageRemove(writer, request)
+		return
+	}
+	if path == "/api/nodes/unmanaged" {
+		controller.serveNodeUnmanagedDiscover(writer, request)
+		return
+	}
+	if path == "/api/nodes/unmanaged/draft" {
+		controller.serveNodeUnmanagedDraft(writer, request)
+		return
+	}
+	if path == "/api/nodes/unmanaged/stop" {
+		controller.serveNodeUnmanagedStop(writer, request)
+		return
+	}
+	if path == "/api/templates" || strings.HasPrefix(path, "/api/templates/") {
+		controller.serveTemplatesAPI(writer, request, path)
+		return
+	}
+	if path == "/api/schedules" || strings.HasPrefix(path, "/api/schedules/") {
+		controller.serveSchedulesAPI(writer, request, path)
+		return
+	}
+	if path == "/api/automation/check-updates" {
+		controller.serveAutomationCheckUpdates(writer, request)
+		return
+	}
+	if path == "/api/activities" {
+		controller.serveActivities(writer, request)
+		return
+	}
+	if strings.HasPrefix(path, "/api/tasks/") {
+		controller.serveTasksAPI(writer, request, path)
 		return
 	}
 	if path == "/api/backup" || strings.HasPrefix(path, "/api/backup/") {
@@ -649,12 +763,29 @@ func (controller *Controller) serveDeployStart(writer http.ResponseWriter, reque
 	if controller.pendingDeploys == nil {
 		controller.pendingDeploys = map[string]pendingDeploy{}
 	}
+	if controller.pendingDeployTasks == nil {
+		controller.pendingDeployTasks = map[string]string{}
+	}
 	controller.pendingDeploys[body.ID] = pendingDeploy{
 		spec: ComposeDeploySpec{
 			AppID: body.ID, Generation: accepted.generation, Compose: body.Compose,
 			WorkDirRoot: controller.uiWorkDirRoot, Env: accepted.environment, Confirm: body.Confirm, AgentID: accepted.report.AgentID,
 		},
 		report: accepted.report, autoUpdate: body.AutoUpdate, existing: accepted.existing,
+	}
+	var deployTask *ActivityRecord
+	if controller.asyncJobs != nil {
+		rec := controller.asyncJobs.RegisterExternal(asyncTaskSpec{
+			Kind:    TaskKindAppDeploy,
+			Source:  ActivitySourceManual,
+			AppID:   body.ID,
+			AgentID: accepted.report.AgentID,
+			Summary: "部署应用 " + body.ID,
+		}, nil)
+		if rec.ID != "" {
+			controller.pendingDeployTasks[body.ID] = rec.ID
+			deployTask = &rec
+		}
 	}
 	controller.mu.Unlock()
 	if progress.Phase == deployPhaseSucceeded {
@@ -664,18 +795,45 @@ func (controller *Controller) serveDeployStart(writer http.ResponseWriter, reque
 	if deployTerminal(progress.Phase) {
 		controller.mu.Lock()
 		delete(controller.pendingDeploys, body.ID)
+		taskID := controller.pendingDeployTasks[body.ID]
+		delete(controller.pendingDeployTasks, body.ID)
 		controller.mu.Unlock()
 		controller.allowImageObservation(body.ID)
+		if controller.asyncJobs != nil && taskID != "" {
+			status := ActivityStatusFailed
+			if progress.Phase == deployPhaseCancelled {
+				status = ActivityStatusCanceled
+			}
+			controller.asyncJobs.FinishExternal(taskID, status, "部署应用 "+body.ID, progress.Error)
+		}
 	}
-	writeAppJSON(writer, http.StatusOK, appAPIResponse{Deploy: &progress})
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{Deploy: &progress, Task: deployTask})
 }
 
 func (controller *Controller) finishSyncDeploy(writer http.ResponseWriter, request *http.Request, accepted deployAcceptance, body appWriteRequest) {
+	releaseLock, locked := controller.asyncJobs.TryLockApp(body.ID, "deploy:"+body.ID)
+	if !locked {
+		controller.allowImageObservation(body.ID)
+		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
+		return
+	}
+	defer releaseLock()
 	next, err := DeployComposeAppForAgent(request.Context(), controller.Apps(), ComposeDeploySpec{
 		AppID: body.ID, Generation: accepted.generation, Compose: body.Compose, WorkDirRoot: controller.uiWorkDirRoot, Env: accepted.environment, Confirm: body.Confirm,
 	}, accepted.report, controller.uiApply, controller.uiAuditor)
 	if err != nil {
 		controller.allowImageObservation(body.ID)
+		if controller.asyncJobs != nil {
+			controller.asyncJobs.RecordSync(request.Context(), ActivityRecord{
+				Kind:    TaskKindAppDeploy,
+				Source:  ActivitySourceManual,
+				Status:  ActivityStatusFailed,
+				AppID:   body.ID,
+				AgentID: accepted.report.AgentID,
+				Summary: "部署应用 " + body.ID + " 失败",
+				Error:   publicAppActionError(err, "deploy"),
+			})
+		}
 		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "deploy")})
 		return
 	}
@@ -685,6 +843,16 @@ func (controller *Controller) finishSyncDeploy(writer http.ResponseWriter, reque
 		return
 	}
 	controller.allowImageObservation(body.ID)
+	if controller.asyncJobs != nil {
+		controller.asyncJobs.RecordSync(request.Context(), ActivityRecord{
+			Kind:    TaskKindAppDeploy,
+			Source:  ActivitySourceManual,
+			Status:  ActivityStatusSucceeded,
+			AppID:   body.ID,
+			AgentID: accepted.report.AgentID,
+			Summary: "部署应用 " + body.ID + " 完成",
+		})
+	}
 	progress := DeployProgress{AppID: body.ID, Phase: deployPhaseSucceeded, Message: deployPhaseMessage(deployPhaseSucceeded), Logs: "Compose 已应用。\n"}
 	response := controller.appCollectionResponse(request.Context(), accepted.report.AgentID)
 	response.Deploy = &progress
@@ -720,7 +888,12 @@ func (controller *Controller) serveDeployCancel(writer http.ResponseWriter, requ
 	}
 	controller.mu.Lock()
 	delete(controller.pendingDeploys, app.ID)
+	taskID := controller.pendingDeployTasks[app.ID]
+	delete(controller.pendingDeployTasks, app.ID)
 	controller.mu.Unlock()
+	if controller.asyncJobs != nil && taskID != "" {
+		controller.asyncJobs.FinishExternal(taskID, ActivityStatusCanceled, "部署应用 "+app.ID+" 已取消", "任务已取消")
+	}
 	controller.allowImageObservation(app.ID)
 	progress := DeployProgress{AppID: app.ID, Phase: deployPhaseCancelled, Message: deployPhaseMessage(deployPhaseCancelled)}
 	writeAppJSON(writer, http.StatusOK, appAPIResponse{Deploy: &progress})
@@ -729,6 +902,7 @@ func (controller *Controller) serveDeployCancel(writer http.ResponseWriter, requ
 func (controller *Controller) completePendingDeploy(writer http.ResponseWriter, request *http.Request, appID string, progress DeployProgress) {
 	controller.mu.Lock()
 	pending, ok := controller.pendingDeploys[appID]
+	taskID := controller.pendingDeployTasks[appID]
 	controller.mu.Unlock()
 	if !ok {
 		response := controller.appCollectionResponse(request.Context(), "")
@@ -741,17 +915,27 @@ func (controller *Controller) completePendingDeploy(writer http.ResponseWriter, 
 	}), controller.uiAuditor)
 	if err != nil {
 		progress.Error = publicAppActionError(err, "persist")
+		if controller.asyncJobs != nil && taskID != "" {
+			controller.asyncJobs.FinishExternal(taskID, ActivityStatusFailed, "部署应用 "+appID+" 失败", progress.Error)
+		}
 		writeAppJSON(writer, http.StatusOK, appAPIResponse{Deploy: &progress})
 		return
 	}
 	if err := controller.persistDeployedApp(request.Context(), appID, next, pending.existing, pending.autoUpdate); err != nil {
 		progress.Error = publicAppActionError(err, "persist")
+		if controller.asyncJobs != nil && taskID != "" {
+			controller.asyncJobs.FinishExternal(taskID, ActivityStatusFailed, "部署应用 "+appID+" 失败", progress.Error)
+		}
 		writeAppJSON(writer, http.StatusOK, appAPIResponse{Deploy: &progress})
 		return
 	}
 	controller.mu.Lock()
 	delete(controller.pendingDeploys, appID)
+	delete(controller.pendingDeployTasks, appID)
 	controller.mu.Unlock()
+	if controller.asyncJobs != nil && taskID != "" {
+		controller.asyncJobs.FinishExternal(taskID, ActivityStatusSucceeded, "部署应用 "+appID+" 完成", "")
+	}
 	controller.allowImageObservation(appID)
 	response := controller.appCollectionResponse(request.Context(), pending.report.AgentID)
 	response.Deploy = &progress
@@ -766,8 +950,8 @@ type deployAcceptance struct {
 }
 
 func (controller *Controller) acceptDeployBody(writer http.ResponseWriter, request *http.Request, body appWriteRequest) (deployAcceptance, bool) {
-	if controller.imageUpdateRunning(body.ID) {
-		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "正在更新镜像，请等待当前操作完成。"})
+	if controller.imageUpdateRunning(body.ID) || (controller.asyncJobs != nil && controller.asyncJobs.IsAppLocked(body.ID)) {
+		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
 		return deployAcceptance{}, false
 	}
 	agentID := strings.TrimSpace(body.AgentID)
@@ -846,7 +1030,7 @@ func (controller *Controller) readRemoteDeploy(ctx context.Context, body appWrit
 }
 
 func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *http.Request, appID, action string) {
-	if request.Method != http.MethodPost && action != "get" {
+	if action != "get" && action != "inspect" && action != "meta" && request.Method != http.MethodPost {
 		writer.Header().Set("Allow", http.MethodPost)
 		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
 		return
@@ -864,11 +1048,12 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		controller.serveImageUpdateStatus(writer, appID, request.URL.Query().Get("job"))
 		return
 	}
-	if action != "get" && action != "logs" && action != "files" && action != "files/download" && controller.imageUpdateRunning(appID) {
-		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "正在更新镜像，请等待当前操作完成。"})
+	readOnlyAction := action == "get" || action == "logs" || action == "files" || action == "files/download" || action == "inspect" || action == "meta"
+	if !readOnlyAction && (controller.imageUpdateRunning(appID) || (controller.asyncJobs != nil && controller.asyncJobs.IsAppLocked(appID))) {
+		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
 		return
 	}
-	if action != "get" && action != "http-rule" && action != "http-rule-delete" {
+	if action != "get" && action != "http-rule" && action != "http-rule-delete" && action != "meta" {
 		if err := controller.requireMutableAgent(request.Context(), app); err != nil {
 			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, action)})
 			return
@@ -884,6 +1069,7 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		listed, listErr := controller.listHostHTTPRules(request.Context(), app.AgentID)
 		forceRefresh := strings.TrimSpace(request.URL.Query().Get("refresh")) == "1"
 		probe := controller.observeSingleAppRuntime(request.Context(), app, forceRefresh)
+		controller.emitRuntimeAnomalies(request.Context(), app, probe)
 		view := controller.appViewForWithRuntime(request.Context(), app, listed, true, true, probe)
 		view.Compose = app.Compose
 		view.Env = app.Env
@@ -891,8 +1077,15 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 			view.RulesError = publicAppActionError(listErr, "http-rule-list")
 		}
 		controller.decorateBackupPanel(request.Context(), app, &view)
+		controller.decorateSingleAppMeta(request.Context(), &view)
 		writeAppJSON(writer, http.StatusOK, appAPIResponse{App: &view})
 	case "delete":
+		releaseLock, locked := controller.asyncJobs.TryLockApp(appID, "delete:"+appID)
+		if !locked {
+			writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
+			return
+		}
+		defer releaseLock()
 		body, _ := decodeAppWrite(request)
 		if body.Confirm != appID {
 			writeAppJSON(writer, appStatus(ErrDeleteUnconfirmed), appAPIResponse{Error: publicAppActionError(ErrDeleteUnconfirmed, "delete")})
@@ -931,9 +1124,18 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "persist")})
 			return
 		}
+		if controller.appMetaStore != nil {
+			_ = controller.appMetaStore.Delete(request.Context(), appID)
+		}
 		controller.publishHTTPBackendOffers(request.Context())
 		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(request.Context(), app.AgentID))
 	case "start":
+		releaseLock, locked := controller.asyncJobs.TryLockApp(appID, "start:"+appID)
+		if !locked {
+			writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
+			return
+		}
+		defer releaseLock()
 		if err := StartManaged(request.Context(), app, controller.uiStart, controller.uiAuditor); err != nil {
 			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "start")})
 			return
@@ -945,6 +1147,12 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		controller.publishHTTPBackendOffers(request.Context())
 		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(request.Context(), app.AgentID))
 	case "stop":
+		releaseLock, locked := controller.asyncJobs.TryLockApp(appID, "stop:"+appID)
+		if !locked {
+			writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
+			return
+		}
+		defer releaseLock()
 		if err := StopManaged(request.Context(), app, controller.uiStop, controller.uiAuditor); err != nil {
 			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "stop")})
 			return
@@ -956,6 +1164,12 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		controller.publishHTTPBackendOffers(request.Context())
 		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(request.Context(), app.AgentID))
 	case "restart":
+		releaseLock, locked := controller.asyncJobs.TryLockApp(appID, "restart:"+appID)
+		if !locked {
+			writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
+			return
+		}
+		defer releaseLock()
 		if err := RestartManaged(request.Context(), app, controller.uiRestart, controller.uiAuditor); err != nil {
 			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "restart")})
 			return
@@ -966,6 +1180,12 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		}
 		controller.publishHTTPBackendOffers(request.Context())
 		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(request.Context(), app.AgentID))
+	case "service-action":
+		controller.serveAppServiceAction(writer, request, app)
+	case "inspect":
+		controller.serveAppInspect(writer, request, app)
+	case "meta":
+		controller.serveAppMeta(writer, request, app)
 	case "update":
 		body, err := decodeAppWrite(request)
 		if err != nil {
@@ -976,6 +1196,18 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 			controller.startImageUpdate(writer, request, app, body)
 			return
 		}
+		releaseLock, locked := controller.asyncJobs.TryLockApp(appID, "update:"+appID)
+		if !locked {
+			writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
+			return
+		}
+		defer releaseLock()
+		if body.BackupBeforeUpdate && len(body.Services) > 0 {
+			if _, backupErr := controller.runPreUpdateBackup(request.Context(), app, body.BackupRepositoryID, nil); backupErr != nil {
+				writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: backupErr.Error()})
+				return
+			}
+		}
 		if err := controller.applyManualServiceUpdate(request.Context(), writer, app, body); err != nil {
 			return
 		}
@@ -985,6 +1217,12 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 				controller.applyAppRollback(ctx, response, app)
 			})
 		} else {
+			releaseLock, locked := controller.asyncJobs.TryLockApp(appID, "rollback:"+appID)
+			if !locked {
+				writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
+				return
+			}
+			defer releaseLock()
 			controller.applyAppRollback(request.Context(), writer, app)
 		}
 	case "http-rule":
@@ -1024,25 +1262,7 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		response.Rules = rules
 		writeAppJSON(writer, http.StatusOK, response)
 	case "logs":
-		body, _ := decodeAppWrite(request)
-		service := strings.TrimSpace(body.Service)
-		if service == "" {
-			service = strings.TrimSpace(request.URL.Query().Get("service"))
-		}
-		var (
-			snapshot LogSnapshot
-			err      error
-		)
-		if service == AllServicesLogTarget {
-			snapshot, err = ReadAppLogs(request.Context(), app, "", controller.uiLogs, controller.uiAuditor)
-		} else {
-			snapshot, err = readServiceLogSnapshot(request.Context(), app, service, controller.uiLogs, controller.uiAuditor)
-		}
-		if err != nil {
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "logs")})
-			return
-		}
-		writeAppJSON(writer, http.StatusOK, appAPIResponse{Logs: snapshot.Logs, LogsTruncated: snapshot.Truncated})
+		controller.serveAppLogs(writer, request, app)
 	case "files":
 		controller.serveAppFiles(writer, request, app)
 	case "files/download":
@@ -2061,6 +2281,7 @@ func (controller *Controller) serveAppRuntimeStatus(writer http.ResponseWriter, 
 	runtimeProbes := controller.observeAppsRuntime(request.Context(), filtered, forceRefresh)
 	items := make([]appRuntimeStatusView, 0, len(filtered))
 	for _, app := range filtered {
+		controller.emitRuntimeAnomalies(request.Context(), app, runtimeProbes[app.ID])
 		running := controller.appIsRunning(app.ID)
 		var deployment Deployment
 		if controller.uiRollout.Store != nil {
@@ -2129,7 +2350,14 @@ func (controller *Controller) buildAppViews(ctx context.Context, filtered []App,
 	rulesByAgent := map[string][]HostHTTPRule{}
 	ruleErrorsByAgent := map[string]error{}
 	var listErr error
+	var metaByApp map[string]AppMeta
+	if controller.appMetaStore != nil {
+		if loaded, err := controller.appMetaStore.List(ctx); err == nil {
+			metaByApp = loaded
+		}
+	}
 	for _, app := range filtered {
+		controller.emitRuntimeAnomalies(ctx, app, runtimeProbes[app.ID])
 		listed := []HostHTTPRule(nil)
 		if app.AgentID != "" {
 			cached, ok := rulesByAgent[app.AgentID]
@@ -2149,6 +2377,10 @@ func (controller *Controller) buildAppViews(ctx context.Context, filtered []App,
 			view.RulesError = publicAppActionError(err, "http-rule-list")
 		}
 		view.Rules = projectOpenHTTPRuleViews(view.Rules)
+		if meta, ok := metaByApp[app.ID]; ok {
+			copied := cloneAppMeta(meta)
+			view.Meta = &copied
+		}
 		views = append(views, view)
 	}
 	return views, listErr
@@ -3221,7 +3453,7 @@ func parseAppAPIPath(path string) (appID, action string, ok bool) {
 		return decoded, "get", true
 	}
 	switch action {
-	case "delete", "start", "stop", "restart", "update", "rollback", "http-rule", "http-rule-delete", "logs", "files", "files/download":
+	case "delete", "start", "stop", "restart", "service-action", "inspect", "meta", "update", "rollback", "http-rule", "http-rule-delete", "logs", "files", "files/download":
 		return decoded, action, true
 	default:
 		return "", "", false
@@ -3807,8 +4039,12 @@ func (controller *Controller) serveBackupRun(writer http.ResponseWriter, request
 		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "备份备注最多 160 个字符，不能包含控制字符"})
 		return
 	}
-	if controller.imageUpdateRunning(appID) {
-		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "正在更新镜像，请等待当前操作完成。"})
+	if body.KeepLast < 0 || body.KeepLast > MaxBackupKeepLast || body.MaxAgeDays < 0 || body.MaxAgeDays > MaxBackupAgeDays {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "备份保留策略参数无效"})
+		return
+	}
+	if controller.isAppBusy(appID) {
+		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
 		return
 	}
 	settings := controller.BackupSettingsSnapshot()
@@ -3825,18 +4061,21 @@ func (controller *Controller) serveBackupRun(writer http.ResponseWriter, request
 		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "backup-run")})
 		return
 	}
-	record, err := controller.uiBackup.RunBackup(withHostOperationKey(request.Context(), request.Header.Get(appOperationHeader)), app.ID, repo, note)
+	task, err := controller.submitBackupRunTask(app, repo, note, ActivitySourceManual, body.StopForConsistency, BackupRetentionPolicy{
+		KeepLast:   body.KeepLast,
+		MaxAgeDays: body.MaxAgeDays,
+	})
 	if err != nil {
-		writeAppJSON(writer, backupErrorStatus(err), appAPIResponse{Error: publicAppActionError(err, "backup-run")})
+		status := backupErrorStatus(err)
+		if errors.Is(err, ErrAppOperationInProgress) {
+			status = http.StatusConflict
+		}
+		writeAppJSON(writer, status, appAPIResponse{Error: publicAppActionError(err, "backup-run")})
 		return
 	}
-	repoNames := map[string]string{repo.ID: repo.Name}
-	recorded := projectBackupRecordView(record, true, repoNames)
-	center := controller.projectBackupCenter(request.Context())
-	writeAppJSON(writer, http.StatusOK, appAPIResponse{
-		Accepted:     true,
-		BackupRecord: &recorded,
-		BackupCenter: &center,
+	writeAppJSON(writer, http.StatusAccepted, appAPIResponse{
+		Accepted: true,
+		Task:     &task,
 	})
 }
 
@@ -3869,25 +4108,85 @@ func (controller *Controller) serveBackupRestore(writer http.ResponseWriter, req
 		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "backup-restore")})
 		return
 	}
-	restored, err := controller.uiBackup.RestoreBackup(
-		withHostOperationKey(request.Context(), request.Header.Get(appOperationHeader)),
-		recordID, targetAgentID, body.Confirm, controller.lifecycleGeneration(), controller.BackupSettingsSnapshot(),
-	)
+	recordAppID := ""
+	if rec, found, getErr := controller.uiBackup.GetBackup(request.Context(), recordID); getErr == nil && found {
+		recordAppID = rec.AppID
+		if _, exists := controller.appByID(recordAppID); exists {
+			if strings.TrimSpace(body.Confirm) != recordAppID {
+				writeAppJSON(writer, backupErrorStatus(ErrDeleteUnconfirmed), appAPIResponse{Error: publicAppActionError(ErrDeleteUnconfirmed, "backup-restore")})
+				return
+			}
+			if controller.isAppBusy(recordAppID) {
+				writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
+				return
+			}
+		}
+	}
+	opKey := request.Header.Get(appOperationHeader)
+	task, err := controller.submitBackupRestoreTask(recordID, recordAppID, targetAgentID, body.Confirm, opKey)
 	if err != nil {
-		writeAppJSON(writer, backupErrorStatus(err), appAPIResponse{Error: publicAppActionError(err, "backup-restore")})
+		status := backupErrorStatus(err)
+		if errors.Is(err, ErrAppOperationInProgress) {
+			status = http.StatusConflict
+		}
+		writeAppJSON(writer, status, appAPIResponse{Error: publicAppActionError(err, "backup-restore")})
 		return
 	}
-	controller.syncRestoredAppInMemory(request.Context(), restored)
-	response := controller.appCollectionResponse(request.Context(), targetAgentID)
-	response.Accepted = true
-	center := controller.projectBackupCenter(request.Context())
-	response.BackupCenter = &center
-	listed, _ := controller.listHostHTTPRules(request.Context(), targetAgentID)
-	probe := controller.observeSingleAppRuntime(request.Context(), restored, false)
-	view := controller.appViewForWithRuntime(request.Context(), restored, listed, false, false, probe)
-	controller.decorateBackupPanel(request.Context(), restored, &view)
-	response.App = &view
-	writeAppJSON(writer, http.StatusOK, response)
+	writeAppJSON(writer, http.StatusAccepted, appAPIResponse{
+		Accepted: true,
+		Task:     &task,
+	})
+}
+
+func (controller *Controller) submitBackupRestoreTask(recordID, appID, targetAgentID, confirm, opKey string) (ActivityRecord, error) {
+	if controller == nil || controller.asyncJobs == nil || controller.uiBackup == nil {
+		return ActivityRecord{}, ErrTypedHandlesUnavailable
+	}
+	generation := controller.lifecycleGeneration()
+	settings := controller.BackupSettingsSnapshot()
+	summary := "恢复备份 " + recordID
+	if appID != "" {
+		summary = "恢复应用 " + appID + " 至节点 " + targetAgentID
+	}
+	return controller.asyncJobs.Submit(asyncTaskSpec{
+		Kind:       TaskKindBackupRestore,
+		Source:     ActivitySourceManual,
+		AppID:      appID,
+		AgentID:    targetAgentID,
+		Summary:    summary,
+		LockAppID:  appID,
+		Cancelable: true,
+	}, func(taskCtx context.Context, rep *taskProgressReporter) error {
+		runCtx := withHostOperationKey(taskCtx, opKey)
+		var (
+			restored App
+			err      error
+		)
+		if optRuntime, ok := controller.uiBackup.(backupRestoreOptionsRuntime); ok {
+			restored, err = optRuntime.RestoreBackupWithOptions(runCtx, recordID, targetAgentID, confirm, generation, settings, BackupRestoreOptions{
+				OnStage: func(stage string, pct int, msg string) {
+					rep.Update(stage, pct, msg)
+				},
+			})
+		} else {
+			rep.Update("restoring", 35, "正在下载并恢复应用备份")
+			restored, err = controller.uiBackup.RestoreBackup(runCtx, recordID, targetAgentID, confirm, generation, settings)
+		}
+		if err != nil {
+			return errors.New(publicAppActionError(err, "backup-restore"))
+		}
+		rep.Update("syncing", 90, "正在同步恢复后的应用状态")
+		syncCtx := context.WithoutCancel(taskCtx)
+		controller.syncRestoredAppInMemory(syncCtx, restored)
+		listed, _ := controller.listHostHTTPRules(syncCtx, targetAgentID)
+		probe := controller.observeSingleAppRuntime(syncCtx, restored, false)
+		view := controller.appViewForWithRuntime(syncCtx, restored, listed, false, false, probe)
+		controller.decorateBackupPanel(syncCtx, restored, &view)
+		controller.decorateSingleAppMeta(syncCtx, &view)
+		rep.SetApp(&view)
+		rep.Update("completed", 100, fmt.Sprintf("应用 %s 已恢复到节点 %s", restored.ID, targetAgentID))
+		return nil
+	})
 }
 
 func (controller *Controller) syncRestoredAppInMemory(ctx context.Context, restored App) {
@@ -4816,4 +5115,1194 @@ func appendPublicCause(staged string, err error) string {
 		return staged
 	}
 	return staged + "：" + cause
+}
+
+// ============================================================================
+// v0.5.0 Control-Plane REST Endpoints
+// ============================================================================
+
+func (controller *Controller) decorateSingleAppMeta(ctx context.Context, view *appView) {
+	if controller == nil || controller.appMetaStore == nil || view == nil || view.ID == "" {
+		return
+	}
+	if meta, found, err := controller.appMetaStore.Get(ctx, view.ID); err == nil && found {
+		copied := cloneAppMeta(meta)
+		view.Meta = &copied
+	}
+}
+
+func (controller *Controller) serveAppServiceAction(writer http.ResponseWriter, request *http.Request, app App) {
+	if request.Method != http.MethodPost {
+		writer.Header().Set("Allow", http.MethodPost)
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	body, err := decodeStrictJSON[serviceActionRequest](request)
+	if err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "单服务操作请求无效"})
+		return
+	}
+	normAction, ok := normalizeServiceAction(body.Action)
+	if !ok {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrInvalidServiceAction.Error()})
+		return
+	}
+	service := strings.TrimSpace(body.Service)
+	if err := validateAppServiceTarget(app, service); err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrUnknownService.Error()})
+		return
+	}
+	releaseLock, locked := controller.asyncJobs.TryLockApp(app.ID, "service-action:"+app.ID)
+	if !locked {
+		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
+		return
+	}
+	defer releaseLock()
+
+	result, execErr := controller.ExecuteServiceAction(request.Context(), controller.uiServiceAction, app, service, normAction)
+	if execErr != nil {
+		if controller.asyncJobs != nil {
+			controller.asyncJobs.RecordSync(request.Context(), ActivityRecord{
+				Kind:    TaskKindServiceAction,
+				Source:  ActivitySourceManual,
+				Status:  ActivityStatusFailed,
+				AppID:   app.ID,
+				AgentID: app.AgentID,
+				Service: service,
+				Summary: fmt.Sprintf("服务 %s 执行 %s 失败", service, normAction),
+				Error:   publicAppActionError(execErr, "service-action"),
+			})
+		}
+		writeAppJSON(writer, appStatus(execErr), appAPIResponse{Error: publicAppActionError(execErr, "service-action")})
+		return
+	}
+	if controller.asyncJobs != nil {
+		status := ActivityStatusSucceeded
+		summary := fmt.Sprintf("服务 %s 已执行 %s", service, normAction)
+		errText := ""
+		if !result.Supported {
+			status = ActivityStatusSkipped
+			summary = fmt.Sprintf("目标节点暂不支持单服务 %s，请升级 Agent", normAction)
+			errText = result.UnsupportedReason
+		}
+		controller.asyncJobs.RecordSync(request.Context(), ActivityRecord{
+			Kind:    TaskKindServiceAction,
+			Source:  ActivitySourceManual,
+			Status:  status,
+			AppID:   app.ID,
+			AgentID: app.AgentID,
+			Service: service,
+			Summary: summary,
+			Error:   errText,
+		})
+	}
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{
+		Accepted:      result.Accepted,
+		ServiceAction: &result,
+	})
+}
+
+func (controller *Controller) serveAppInspect(writer http.ResponseWriter, request *http.Request, app App) {
+	if request.Method != http.MethodGet && request.Method != http.MethodHead && request.Method != http.MethodPost {
+		writer.Header().Set("Allow", "GET, HEAD, POST")
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	service := strings.TrimSpace(request.URL.Query().Get("service"))
+	if request.Method == http.MethodPost && service == "" {
+		if body, err := decodeAppWrite(request); err == nil {
+			service = strings.TrimSpace(body.Service)
+		}
+	}
+	if service != "" {
+		if err := validateAppServiceTarget(app, service); err != nil {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrUnknownService.Error()})
+			return
+		}
+	}
+	if controller.uiContainerInspect == nil {
+		result := ContainerInspectResult{
+			Supported:         false,
+			UnsupportedReason: "unavailable",
+			Containers:        []ScrubbedContainerInspect{},
+		}
+		writeAppJSON(writer, http.StatusOK, appAPIResponse{Inspect: &result})
+		return
+	}
+	result, err := controller.uiContainerInspect.InspectServiceContainers(request.Context(), app, service)
+	if err != nil {
+		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "inspect")})
+		return
+	}
+	result.Containers = sanitizeScrubbedContainers(result.Containers)
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{Inspect: &result})
+}
+
+func (controller *Controller) serveAppLogs(writer http.ResponseWriter, request *http.Request, app App) {
+	body, err := decodeAppWrite(request)
+	if err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrInvalidLogOptions.Error()})
+		return
+	}
+	q := request.URL.Query()
+	service := strings.TrimSpace(body.Service)
+	if service == "" {
+		service = strings.TrimSpace(q.Get("service"))
+	}
+	tail := body.Tail
+	if tail == 0 && strings.TrimSpace(q.Get("tail")) != "" {
+		parsedTail, convErr := strconv.Atoi(strings.TrimSpace(q.Get("tail")))
+		if convErr != nil {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrInvalidLogOptions.Error()})
+			return
+		}
+		tail = parsedTail
+	}
+	since := strings.TrimSpace(body.Since)
+	if since == "" {
+		since = strings.TrimSpace(q.Get("since"))
+	}
+	timestamps := body.Timestamps || strings.TrimSpace(q.Get("timestamps")) == "1" || strings.EqualFold(strings.TrimSpace(q.Get("timestamps")), "true")
+	color := body.Color || strings.TrimSpace(q.Get("color")) == "1" || strings.EqualFold(strings.TrimSpace(q.Get("color")), "true")
+
+	opts := LogReadOptions{
+		Service:    service,
+		Tail:       tail,
+		Since:      since,
+		Timestamps: timestamps,
+		Color:      color,
+	}
+	if opts.hasUpgradedFlags() {
+		validated, valErr := validateLogReadOptions(opts)
+		if valErr != nil {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: valErr.Error()})
+			return
+		}
+		opts = validated
+	}
+
+	if controller.uiLogOptions != nil {
+		logOpts := opts
+		if service == AllServicesLogTarget {
+			logOpts.Service = ""
+		}
+		if logOpts.Service != "" {
+			if err := validateAppServiceTarget(app, logOpts.Service); err != nil {
+				writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "logs")})
+				return
+			}
+		}
+		res, readErr := controller.uiLogOptions.ReadLogsWithOptions(request.Context(), app, logOpts)
+		if readErr != nil {
+			writeAppJSON(writer, appStatus(readErr), appAPIResponse{Error: publicAppActionError(readErr, "logs")})
+			return
+		}
+		writeAppJSON(writer, http.StatusOK, appAPIResponse{
+			Logs:                 res.Logs,
+			LogsTruncated:        res.Truncated,
+			LogsOptionsSupported: res.OptionsSupported,
+			LogsLegacyFallback:   res.LegacyFallback,
+		})
+		return
+	}
+
+	var (
+		snapshot LogSnapshot
+		readErr  error
+	)
+	if service == AllServicesLogTarget {
+		snapshot, readErr = ReadAppLogs(request.Context(), app, "", controller.uiLogs, controller.uiAuditor)
+	} else {
+		snapshot, readErr = readServiceLogSnapshot(request.Context(), app, service, controller.uiLogs, controller.uiAuditor)
+	}
+	if readErr != nil {
+		writeAppJSON(writer, appStatus(readErr), appAPIResponse{Error: publicAppActionError(readErr, "logs")})
+		return
+	}
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{
+		Logs:                 snapshot.Logs,
+		LogsTruncated:        snapshot.Truncated,
+		LogsOptionsSupported: false,
+		LogsLegacyFallback:   opts.hasUpgradedFlags(),
+	})
+}
+
+func (controller *Controller) serveAppMeta(writer http.ResponseWriter, request *http.Request, app App) {
+	if controller.appMetaStore == nil {
+		writeAppJSON(writer, http.StatusServiceUnavailable, appAPIResponse{Error: publicAppActionError(ErrTypedHandlesUnavailable, "meta")})
+		return
+	}
+	switch request.Method {
+	case http.MethodGet, http.MethodHead:
+		meta, found, err := controller.appMetaStore.Get(request.Context(), app.ID)
+		if err != nil {
+			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "meta")})
+			return
+		}
+		if !found {
+			meta = AppMeta{AppID: app.ID}
+		}
+		writeAppJSON(writer, http.StatusOK, appAPIResponse{AppMeta: &meta})
+	case http.MethodPut, http.MethodPost:
+		body, err := decodeStrictJSON[appMetaWriteRequest](request)
+		if err != nil {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrAppMetaInvalid.Error()})
+			return
+		}
+		saved, saveErr := controller.appMetaStore.Set(request.Context(), AppMeta{
+			AppID:       app.ID,
+			DisplayName: body.DisplayName,
+			Group:       body.Group,
+			Tags:        body.Tags,
+			Note:        body.Note,
+			Pinned:      body.Pinned,
+		})
+		if saveErr != nil {
+			status := http.StatusBadRequest
+			if errors.Is(saveErr, ErrTypedHandlesUnavailable) {
+				status = http.StatusServiceUnavailable
+			}
+			writeAppJSON(writer, status, appAPIResponse{Error: saveErr.Error()})
+			return
+		}
+		writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true, AppMeta: &saved})
+	default:
+		writer.Header().Set("Allow", "GET, HEAD, PUT, POST")
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+	}
+}
+
+func (controller *Controller) serveAppStats(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodGet && request.Method != http.MethodHead {
+		writer.Header().Set("Allow", "GET, HEAD")
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	agentID := strings.TrimSpace(request.URL.Query().Get("agent_id"))
+	forceRefresh := strings.TrimSpace(request.URL.Query().Get("refresh")) == "1"
+	if agentID != "" {
+		if !validAgentID(agentID) {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: diskCleanupAgentIDInvalidError})
+			return
+		}
+		if controller.uiNodeStats == nil {
+			snap := NodeStatsSnapshot{AgentID: agentID, Supported: false, UnsupportedReason: "unavailable", Apps: map[string]AppStatsSnapshot{}}
+			writeAppJSON(writer, http.StatusOK, appAPIResponse{
+				Stats:     map[string]NodeStatsSnapshot{agentID: snap},
+				NodeStats: &snap,
+			})
+			return
+		}
+		snap, err := controller.ObserveNodeStatsCached(request.Context(), controller.uiNodeStats, agentID, controller.filteredApps(agentID), forceRefresh)
+		if err != nil {
+			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "stats")})
+			return
+		}
+		writeAppJSON(writer, http.StatusOK, appAPIResponse{
+			Stats:     map[string]NodeStatsSnapshot{agentID: snap},
+			NodeStats: &snap,
+		})
+		return
+	}
+	if controller.uiNodeStats == nil {
+		writeAppJSON(writer, http.StatusOK, appAPIResponse{Stats: map[string]NodeStatsSnapshot{}})
+		return
+	}
+	fleet := controller.ObserveFleetStatsCached(request.Context(), controller.uiNodeStats, controller.Apps(), forceRefresh)
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{Stats: fleet})
+}
+
+func (controller *Controller) serveAppBatch(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodPost {
+		writer.Header().Set("Allow", http.MethodPost)
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	body, err := decodeStrictJSON[appBatchRequest](request)
+	if err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "批量操作请求无效"})
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(body.Action))
+	switch action {
+	case "start", "stop", "restart", "update":
+	default:
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "不支持的批量操作类型"})
+		return
+	}
+	if len(body.AppIDs) == 0 || len(body.AppIDs) > MaxActivityItems {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "请选择 1 至 128 个应用"})
+		return
+	}
+	seen := make(map[string]struct{}, len(body.AppIDs))
+	targets := make([]string, 0, len(body.AppIDs))
+	for _, raw := range body.AppIDs {
+		id := strings.TrimSpace(raw)
+		if !validID(id) {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "应用标识无效"})
+			return
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		targets = append(targets, id)
+	}
+	if len(targets) == 0 {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "请选择至少一个应用"})
+		return
+	}
+	actionLabel := map[string]string{
+		"start": "启动", "stop": "停止", "restart": "重启", "update": "安全更新",
+	}[action]
+
+	task, submitErr := controller.asyncJobs.Submit(asyncTaskSpec{
+		Kind:       TaskKindAppsBatch,
+		Source:     ActivitySourceManual,
+		Summary:    fmt.Sprintf("批量%s %d 个应用", actionLabel, len(targets)),
+		Cancelable: true,
+	}, func(taskCtx context.Context, rep *taskProgressReporter) error {
+		items := make([]ActivityItem, len(targets))
+		for i, id := range targets {
+			agentID := ""
+			if app, ok := controller.appByID(id); ok {
+				agentID = app.AgentID
+			}
+			items[i] = ActivityItem{AppID: id, AgentID: agentID, Status: ActivityStatusQueued}
+		}
+		rep.SetItems(items)
+
+		succeededCount := 0
+		failedCount := 0
+		for i, id := range targets {
+			if taskCtx.Err() != nil {
+				for j := i; j < len(items); j++ {
+					items[j].Status = ActivityStatusCanceled
+					items[j].Error = "任务已取消"
+				}
+				rep.SetItems(items)
+				return taskCtx.Err()
+			}
+			items[i].Status = ActivityStatusRunning
+			rep.SetItems(items)
+			pct := 10 + (85 * i / len(targets))
+			rep.Update("batch-"+action, pct, fmt.Sprintf("正在%s应用 %s (%d/%d)", actionLabel, id, i+1, len(targets)))
+
+			app, exists := controller.appByID(id)
+			if !exists {
+				items[i].Status = ActivityStatusFailed
+				items[i].Error = "应用不存在"
+				failedCount++
+				rep.SetItems(items)
+				continue
+			}
+			items[i].AgentID = app.AgentID
+			itemErr := controller.executeBatchAppAction(taskCtx, app, action, body.BackupBeforeUpdate, body.BackupRepositoryID)
+			if itemErr != nil {
+				if errors.Is(itemErr, context.Canceled) {
+					items[i].Status = ActivityStatusCanceled
+					items[i].Error = "任务已取消"
+					for j := i + 1; j < len(items); j++ {
+						items[j].Status = ActivityStatusCanceled
+						items[j].Error = "任务已取消"
+					}
+					rep.SetItems(items)
+					return itemErr
+				}
+				items[i].Status = ActivityStatusFailed
+				items[i].Error = sanitizeBoundedText(itemErr.Error(), MaxActivityTextRunes)
+				failedCount++
+			} else {
+				items[i].Status = ActivityStatusSucceeded
+				items[i].Summary = actionLabel + "完成"
+				succeededCount++
+			}
+			rep.SetItems(items)
+		}
+		if failedCount > 0 {
+			return fmt.Errorf("批量%s完成：%d/%d 成功，%d 失败", actionLabel, succeededCount, len(targets), failedCount)
+		}
+		rep.Update("completed", 100, fmt.Sprintf("批量%s完成（%d/%d 成功）", actionLabel, succeededCount, len(targets)))
+		return nil
+	})
+	if submitErr != nil {
+		writeAppJSON(writer, http.StatusServiceUnavailable, appAPIResponse{Error: submitErr.Error()})
+		return
+	}
+	writeAppJSON(writer, http.StatusAccepted, appAPIResponse{Accepted: true, Task: &task})
+}
+
+func (controller *Controller) executeBatchAppAction(ctx context.Context, app App, action string, backupBeforeUpdate bool, backupRepoID string) error {
+	if err := controller.requireMutableAgent(ctx, app); err != nil {
+		return errors.New(publicAppActionError(err, action))
+	}
+	if action == "update" {
+		now := controller.schedulerClock()
+		policy := AutoUpdateSchedulePolicy{BackupBeforeUpdate: backupBeforeUpdate}
+		if controller.scheduleStore != nil {
+			if state, err := controller.scheduleStore.Load(ctx); err == nil {
+				policy = state.EffectiveAutoUpdatePolicy(app.ID)
+				if backupBeforeUpdate {
+					policy.BackupBeforeUpdate = true
+				}
+			}
+		}
+		// Manual batch safe update bypasses delay_hours guard.
+		policy.DelayHours = 0
+		item := controller.evaluateAndMaybeApplyAutoUpdate(ctx, app, policy, now, false, ActivitySourceManual)
+		if len(item.SafeCandidates) == 0 {
+			return nil
+		}
+		if backupRepoID != "" && policy.BackupBeforeUpdate {
+			release, ok := controller.asyncJobs.TryLockApp(app.ID, "batch-update:"+app.ID)
+			if !ok {
+				return ErrAppOperationInProgress
+			}
+			defer release()
+			if _, bErr := controller.runPreUpdateBackup(ctx, app, backupRepoID, nil); bErr != nil {
+				return bErr
+			}
+			updateCtx := context.WithValue(ctx, backgroundImageUpdateKey{}, true)
+			resp := &imageUpdateResponse{header: make(http.Header)}
+			controller.runImageUpdate(updateCtx, resp, app, appWriteRequest{Services: item.SafeCandidates})
+			if resp.status >= 400 || resp.status == 0 {
+				msg := extractErrorFromImageUpdateResponse(resp)
+				if msg == "" {
+					msg = "批量安全更新失败"
+				}
+				return errors.New(msg)
+			}
+			return nil
+		}
+		return controller.applySafeAutoUpdate(ctx, app, item.SafeCandidates, policy.BackupBeforeUpdate, ActivitySourceManual)
+	}
+
+	release, locked := controller.asyncJobs.TryLockApp(app.ID, "batch-"+action+":"+app.ID)
+	if !locked {
+		return errors.New("应用已有操作正在执行")
+	}
+	defer release()
+	switch action {
+	case "start":
+		if err := StartManaged(ctx, app, controller.uiStart, controller.uiAuditor); err != nil {
+			return errors.New(publicAppActionError(err, "start"))
+		}
+		_ = controller.setAppRunning(ctx, app.ID, true)
+	case "stop":
+		if err := StopManaged(ctx, app, controller.uiStop, controller.uiAuditor); err != nil {
+			return errors.New(publicAppActionError(err, "stop"))
+		}
+		_ = controller.setAppRunning(ctx, app.ID, false)
+	case "restart":
+		if err := RestartManaged(ctx, app, controller.uiRestart, controller.uiAuditor); err != nil {
+			return errors.New(publicAppActionError(err, "restart"))
+		}
+		_ = controller.setAppRunning(ctx, app.ID, true)
+	}
+	controller.publishHTTPBackendOffers(ctx)
+	return nil
+}
+
+func (controller *Controller) serveNodeResources(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodGet && request.Method != http.MethodHead {
+		writer.Header().Set("Allow", "GET, HEAD")
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	agentID := strings.TrimSpace(request.URL.Query().Get("agent_id"))
+	if agentID == "" {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: diskCleanupAgentIDRequiredError})
+		return
+	}
+	if !validAgentID(agentID) {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: diskCleanupAgentIDInvalidError})
+		return
+	}
+	forceRefresh := strings.TrimSpace(request.URL.Query().Get("refresh")) == "1"
+	if controller.uiNodeResources == nil {
+		snap := NodeResourcesSnapshot{
+			AgentID:           agentID,
+			Supported:         false,
+			DetailsSupported:  false,
+			UnsupportedReason: "unavailable",
+			Images:            []NodeImageItem{},
+			Volumes:           []NodeVolumeItem{},
+			Networks:          []NodeNetworkItem{},
+		}
+		writeAppJSON(writer, http.StatusOK, appAPIResponse{NodeResources: &snap})
+		return
+	}
+	snap, err := controller.ObserveNodeResourcesCached(request.Context(), controller.uiNodeResources, agentID, forceRefresh)
+	if err != nil {
+		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "resources")})
+		return
+	}
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{NodeResources: &snap})
+}
+
+func (controller *Controller) serveNodeImageRemove(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodPost {
+		writer.Header().Set("Allow", http.MethodPost)
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	body, err := decodeStrictJSON[nodeImageRemoveRequest](request)
+	if err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "镜像删除请求无效"})
+		return
+	}
+	agentID := strings.TrimSpace(body.AgentID)
+	if agentID == "" {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: diskCleanupAgentIDRequiredError})
+		return
+	}
+	if !validAgentID(agentID) {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: diskCleanupAgentIDInvalidError})
+		return
+	}
+	imageRef := strings.TrimSpace(body.Image)
+	if !validImageRemoveRef(imageRef) {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "镜像标识无效"})
+		return
+	}
+	if controller.uiNodeResources == nil {
+		writeAppJSON(writer, http.StatusServiceUnavailable, appAPIResponse{Error: publicAppActionError(ErrTypedHandlesUnavailable, "image-remove")})
+		return
+	}
+	if err := controller.requireReadyAgent(request.Context(), agentID); err != nil {
+		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "image-remove")})
+		return
+	}
+	res, rmErr := controller.RemoveUnusedImageAndInvalidate(request.Context(), controller.uiNodeResources, agentID, imageRef)
+	if rmErr != nil {
+		if controller.asyncJobs != nil {
+			controller.asyncJobs.RecordSync(request.Context(), ActivityRecord{
+				Kind:    TaskKindNodeImageRemove,
+				Source:  ActivitySourceManual,
+				Status:  ActivityStatusFailed,
+				AgentID: agentID,
+				Summary: "移除未使用镜像 " + imageRef + " 失败",
+				Error:   rmErr.Error(),
+			})
+		}
+		writeAppJSON(writer, appStatus(rmErr), appAPIResponse{Error: publicAppActionError(rmErr, "image-remove")})
+		return
+	}
+	if controller.asyncJobs != nil {
+		status := ActivityStatusSucceeded
+		summary := "已移除未使用镜像 " + imageRef
+		errMsg := ""
+		if !res.Supported {
+			status = ActivityStatusSkipped
+			summary = "节点暂不支持安全移除镜像，请升级 Agent"
+			errMsg = res.UnsupportedReason
+		} else if !res.Accepted {
+			status = ActivityStatusFailed
+			summary = "镜像移除被拒绝：" + imageRef
+			errMsg = res.Message
+		}
+		controller.asyncJobs.RecordSync(request.Context(), ActivityRecord{
+			Kind:    TaskKindNodeImageRemove,
+			Source:  ActivitySourceManual,
+			Status:  status,
+			AgentID: agentID,
+			Summary: summary,
+			Error:   errMsg,
+		})
+	}
+	if res.Supported && !res.Accepted && res.InUse {
+		writeAppJSON(writer, http.StatusConflict, appAPIResponse{
+			Accepted:    false,
+			ImageRemove: &res,
+			Error:       "镜像正被容器使用，拒绝强制删除",
+		})
+		return
+	}
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: res.Accepted, ImageRemove: &res})
+}
+
+func (controller *Controller) serveNodeUnmanagedDiscover(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodGet && request.Method != http.MethodHead {
+		writer.Header().Set("Allow", "GET, HEAD")
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	agentID := strings.TrimSpace(request.URL.Query().Get("agent_id"))
+	if agentID == "" {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: diskCleanupAgentIDRequiredError})
+		return
+	}
+	if !validAgentID(agentID) {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: diskCleanupAgentIDInvalidError})
+		return
+	}
+	forceRefresh := strings.TrimSpace(request.URL.Query().Get("refresh")) == "1"
+	if controller.uiUnmanaged == nil {
+		res := UnmanagedDiscoveryResult{
+			AgentID:           agentID,
+			Supported:         false,
+			UnsupportedReason: "unavailable",
+			Groups:            []UnmanagedGroup{},
+		}
+		writeAppJSON(writer, http.StatusOK, appAPIResponse{Unmanaged: &res})
+		return
+	}
+	apps := controller.filteredApps(agentID)
+	managedIDs := make([]string, 0, len(apps))
+	for _, app := range apps {
+		managedIDs = append(managedIDs, app.ID)
+	}
+	res, err := controller.ObserveUnmanagedContainersCached(request.Context(), controller.uiUnmanaged, agentID, managedIDs, forceRefresh)
+	if err != nil {
+		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "unmanaged")})
+		return
+	}
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{Unmanaged: &res})
+}
+
+func (controller *Controller) serveNodeUnmanagedDraft(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodPost {
+		writer.Header().Set("Allow", http.MethodPost)
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	body, err := decodeStrictJSON[unmanagedDraftRequest](request)
+	if err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "纳管草稿请求无效"})
+		return
+	}
+	agentID := strings.TrimSpace(body.AgentID)
+	if !validAgentID(agentID) {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: diskCleanupAgentIDInvalidError})
+		return
+	}
+	if len(body.ContainerIDs) == 0 || len(body.ContainerIDs) > maxInspectTargets {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "请选择 1 至 64 个容器"})
+		return
+	}
+	if controller.uiContainerInspect == nil {
+		draft := UnmanagedDraftResult{Supported: false, UnsupportedReason: "unavailable"}
+		writeAppJSON(writer, http.StatusOK, appAPIResponse{UnmanagedDraft: &draft})
+		return
+	}
+	var discoveredGroups []UnmanagedGroup
+	if controller.uiUnmanaged != nil {
+		apps := controller.filteredApps(agentID)
+		managedIDs := make([]string, 0, len(apps))
+		for _, app := range apps {
+			managedIDs = append(managedIDs, app.ID)
+		}
+		if disc, discErr := controller.ObserveUnmanagedContainersCached(request.Context(), controller.uiUnmanaged, agentID, managedIDs, false); discErr == nil {
+			discoveredGroups = disc.Groups
+		}
+	}
+	draft, draftErr := controller.BuildUnmanagedDraftFromAgent(request.Context(), controller.uiContainerInspect, agentID, body.ContainerIDs, strings.TrimSpace(body.ProjectName), controller.Apps(), discoveredGroups)
+	if draftErr != nil {
+		writeAppJSON(writer, appStatus(draftErr), appAPIResponse{Error: publicAppActionError(draftErr, "unmanaged-draft")})
+		return
+	}
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{UnmanagedDraft: &draft})
+}
+
+func (controller *Controller) serveNodeUnmanagedStop(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodPost {
+		writer.Header().Set("Allow", http.MethodPost)
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	body, err := decodeStrictJSON[unmanagedStopRequest](request)
+	if err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "停止旧容器请求无效"})
+		return
+	}
+	if !body.Confirm {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "需要显式确认后才能停止未纳管容器"})
+		return
+	}
+	agentID := strings.TrimSpace(body.AgentID)
+	if !validAgentID(agentID) {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: diskCleanupAgentIDInvalidError})
+		return
+	}
+	if len(body.ContainerIDs) == 0 || len(body.ContainerIDs) > maxInspectTargets {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "容器列表无效"})
+		return
+	}
+	for _, cid := range body.ContainerIDs {
+		if !validHexContainerID(strings.TrimSpace(cid)) {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "容器 ID 格式无效"})
+			return
+		}
+	}
+	if controller.uiUnmanaged == nil {
+		writeAppJSON(writer, http.StatusServiceUnavailable, appAPIResponse{Error: publicAppActionError(ErrTypedHandlesUnavailable, "unmanaged-stop")})
+		return
+	}
+	if err := controller.requireReadyAgent(request.Context(), agentID); err != nil {
+		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "unmanaged-stop")})
+		return
+	}
+	res, stopErr := controller.StopUnmanagedContainersAndInvalidate(request.Context(), controller.uiUnmanaged, agentID, body.ContainerIDs)
+	if stopErr != nil {
+		writeAppJSON(writer, appStatus(stopErr), appAPIResponse{Error: publicAppActionError(stopErr, "unmanaged-stop")})
+		return
+	}
+	if controller.asyncJobs != nil {
+		status := ActivityStatusSucceeded
+		if !res.Supported {
+			status = ActivityStatusSkipped
+		} else if len(res.Failed) > 0 && len(res.Stopped) == 0 {
+			status = ActivityStatusFailed
+		}
+		controller.asyncJobs.RecordSync(request.Context(), ActivityRecord{
+			Kind:    TaskKindUnmanagedStop,
+			Source:  ActivitySourceManual,
+			Status:  status,
+			AgentID: agentID,
+			Summary: fmt.Sprintf("受控停止 %d 个未纳管容器", len(res.Stopped)),
+		})
+	}
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: res.Accepted, ContainerStop: &res})
+}
+
+func (controller *Controller) serveTemplatesAPI(writer http.ResponseWriter, request *http.Request, reqPath string) {
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	if controller.templateStore == nil {
+		writeAppJSON(writer, http.StatusServiceUnavailable, appAPIResponse{Error: publicAppActionError(ErrTypedHandlesUnavailable, "templates")})
+		return
+	}
+	if reqPath == "/api/templates" {
+		switch request.Method {
+		case http.MethodGet, http.MethodHead:
+			list, err := controller.templateStore.List(request.Context())
+			if err != nil {
+				writeAppJSON(writer, appStatus(err), appAPIResponse{Error: err.Error()})
+				return
+			}
+			writeAppJSON(writer, http.StatusOK, appAPIResponse{Templates: list})
+		case http.MethodPost:
+			body, err := decodeStrictJSON[CustomTemplateInput](request)
+			if err != nil {
+				writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrTemplateInvalid.Error()})
+				return
+			}
+			saved, saveErr := controller.templateStore.Save(request.Context(), body)
+			if saveErr != nil {
+				status := http.StatusBadRequest
+				if errors.Is(saveErr, ErrBoundExceeded) {
+					status = http.StatusConflict
+				}
+				writeAppJSON(writer, status, appAPIResponse{Error: saveErr.Error()})
+				return
+			}
+			list, _ := controller.templateStore.List(request.Context())
+			writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true, Template: &saved, Templates: list})
+		default:
+			writer.Header().Set("Allow", "GET, HEAD, POST")
+			writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		}
+		return
+	}
+	rest, found := strings.CutPrefix(reqPath, "/api/templates/")
+	if !found || rest == "" {
+		http.NotFound(writer, request)
+		return
+	}
+	rawID, sub, hasSub := strings.Cut(rest, "/")
+	templateID, err := url.PathUnescape(rawID)
+	if err != nil || !validID(templateID) {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrTemplateInvalid.Error()})
+		return
+	}
+	if hasSub {
+		if sub == "delete" && request.Method == http.MethodPost {
+			controller.handleTemplateDelete(writer, request, templateID)
+			return
+		}
+		http.NotFound(writer, request)
+		return
+	}
+	switch request.Method {
+	case http.MethodGet, http.MethodHead:
+		tpl, ok, getErr := controller.templateStore.Get(request.Context(), templateID)
+		if getErr != nil {
+			writeAppJSON(writer, appStatus(getErr), appAPIResponse{Error: getErr.Error()})
+			return
+		}
+		if !ok {
+			writeAppJSON(writer, http.StatusNotFound, appAPIResponse{Error: ErrTemplateNotFound.Error()})
+			return
+		}
+		writeAppJSON(writer, http.StatusOK, appAPIResponse{Template: &tpl})
+	case http.MethodPut, http.MethodPost:
+		body, decErr := decodeStrictJSON[CustomTemplateInput](request)
+		if decErr != nil {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrTemplateInvalid.Error()})
+			return
+		}
+		body.ID = templateID
+		saved, saveErr := controller.templateStore.Save(request.Context(), body)
+		if saveErr != nil {
+			status := http.StatusBadRequest
+			if errors.Is(saveErr, ErrBoundExceeded) {
+				status = http.StatusConflict
+			}
+			writeAppJSON(writer, status, appAPIResponse{Error: saveErr.Error()})
+			return
+		}
+		list, _ := controller.templateStore.List(request.Context())
+		writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true, Template: &saved, Templates: list})
+	case http.MethodDelete:
+		controller.handleTemplateDelete(writer, request, templateID)
+	default:
+		writer.Header().Set("Allow", "GET, HEAD, PUT, POST, DELETE")
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+	}
+}
+
+func (controller *Controller) handleTemplateDelete(writer http.ResponseWriter, request *http.Request, templateID string) {
+	if err := controller.templateStore.Delete(request.Context(), templateID); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, ErrTemplateNotFound) {
+			status = http.StatusNotFound
+		}
+		writeAppJSON(writer, status, appAPIResponse{Error: err.Error()})
+		return
+	}
+	list, _ := controller.templateStore.List(request.Context())
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true, Templates: list})
+}
+
+func (controller *Controller) serveSchedulesAPI(writer http.ResponseWriter, request *http.Request, reqPath string) {
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	if controller.scheduleStore == nil {
+		writeAppJSON(writer, http.StatusServiceUnavailable, appAPIResponse{Error: publicAppActionError(ErrTypedHandlesUnavailable, "schedules")})
+		return
+	}
+	if reqPath == "/api/schedules" {
+		switch request.Method {
+		case http.MethodGet, http.MethodHead:
+			state, err := controller.scheduleStore.Load(request.Context())
+			if err != nil {
+				writeAppJSON(writer, appStatus(err), appAPIResponse{Error: err.Error()})
+				return
+			}
+			writeAppJSON(writer, http.StatusOK, appAPIResponse{Schedules: &state})
+		case http.MethodPut, http.MethodPost:
+			body, err := decodeStrictJSON[ScheduleState](request)
+			if err != nil {
+				writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrScheduleInvalid.Error()})
+				return
+			}
+			// Preserve existing runtime tracking maps if caller omitted them.
+			if existing, loadErr := controller.scheduleStore.Load(request.Context()); loadErr == nil {
+				if len(body.BackupLastRuns) == 0 && len(existing.BackupLastRuns) > 0 {
+					body.BackupLastRuns = existing.BackupLastRuns
+				}
+				if len(body.FirstSeen) == 0 && len(existing.FirstSeen) > 0 {
+					body.FirstSeen = existing.FirstSeen
+				}
+			}
+			saved, saveErr := controller.scheduleStore.Save(request.Context(), body)
+			if saveErr != nil {
+				writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: saveErr.Error()})
+				return
+			}
+			writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true, Schedules: &saved})
+		default:
+			writer.Header().Set("Allow", "GET, HEAD, PUT, POST")
+			writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		}
+		return
+	}
+	if reqPath == "/api/schedules/backup/default" {
+		if request.Method != http.MethodPut && request.Method != http.MethodPost {
+			writer.Header().Set("Allow", "PUT, POST")
+			writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+			return
+		}
+		body, err := decodeStrictJSON[BackupSchedulePolicy](request)
+		if err != nil {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrScheduleInvalid.Error()})
+			return
+		}
+		saved, saveErr := controller.scheduleStore.SetBackupDefault(request.Context(), body)
+		if saveErr != nil {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: saveErr.Error()})
+			return
+		}
+		writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true, Schedules: &saved})
+		return
+	}
+	if rawAppID, ok := strings.CutPrefix(reqPath, "/api/schedules/backup/apps/"); ok && rawAppID != "" && !strings.Contains(rawAppID, "/") {
+		appID, err := url.PathUnescape(rawAppID)
+		if err != nil || !validID(appID) {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrScheduleInvalid.Error()})
+			return
+		}
+		switch request.Method {
+		case http.MethodPut, http.MethodPost:
+			body, decErr := decodeStrictJSON[BackupSchedulePolicy](request)
+			if decErr != nil {
+				writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrScheduleInvalid.Error()})
+				return
+			}
+			saved, saveErr := controller.scheduleStore.SetAppBackupSchedule(request.Context(), appID, body)
+			if saveErr != nil {
+				writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: saveErr.Error()})
+				return
+			}
+			writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true, Schedules: &saved})
+		case http.MethodDelete:
+			saved, delErr := controller.scheduleStore.DeleteAppBackupSchedule(request.Context(), appID)
+			if delErr != nil {
+				writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: delErr.Error()})
+				return
+			}
+			writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true, Schedules: &saved})
+		default:
+			writer.Header().Set("Allow", "PUT, POST, DELETE")
+			writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		}
+		return
+	}
+	if reqPath == "/api/schedules/auto-update" {
+		if request.Method != http.MethodPut && request.Method != http.MethodPost {
+			writer.Header().Set("Allow", "PUT, POST")
+			writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+			return
+		}
+		body, err := decodeStrictJSON[AutoUpdateSchedulePolicy](request)
+		if err != nil {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrScheduleInvalid.Error()})
+			return
+		}
+		saved, saveErr := controller.scheduleStore.SetAutoUpdatePolicy(request.Context(), body)
+		if saveErr != nil {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: saveErr.Error()})
+			return
+		}
+		writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true, Schedules: &saved})
+		return
+	}
+	if rawAppID, ok := strings.CutPrefix(reqPath, "/api/schedules/auto-update/apps/"); ok && rawAppID != "" && !strings.Contains(rawAppID, "/") {
+		appID, err := url.PathUnescape(rawAppID)
+		if err != nil || !validID(appID) {
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrScheduleInvalid.Error()})
+			return
+		}
+		switch request.Method {
+		case http.MethodPut, http.MethodPost:
+			body, decErr := decodeStrictJSON[AutoUpdateAppOverride](request)
+			if decErr != nil {
+				writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrScheduleInvalid.Error()})
+				return
+			}
+			saved, saveErr := controller.scheduleStore.SetAppAutoUpdateOverride(request.Context(), appID, body)
+			if saveErr != nil {
+				writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: saveErr.Error()})
+				return
+			}
+			writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true, Schedules: &saved})
+		case http.MethodDelete:
+			saved, delErr := controller.scheduleStore.DeleteAppAutoUpdateOverride(request.Context(), appID)
+			if delErr != nil {
+				writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: delErr.Error()})
+				return
+			}
+			writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true, Schedules: &saved})
+		default:
+			writer.Header().Set("Allow", "PUT, POST, DELETE")
+			writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		}
+		return
+	}
+	http.NotFound(writer, request)
+}
+
+func (controller *Controller) serveAutomationCheckUpdates(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodPost {
+		writer.Header().Set("Allow", http.MethodPost)
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	body, err := decodeStrictJSON[automationCheckUpdatesRequest](request)
+	if err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "更新巡检请求无效"})
+		return
+	}
+	if body.AgentID != "" && !validAgentID(strings.TrimSpace(body.AgentID)) {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: diskCleanupAgentIDInvalidError})
+		return
+	}
+	if body.AppID != "" && !validID(strings.TrimSpace(body.AppID)) {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "应用标识无效"})
+		return
+	}
+	if request.URL.Query().Get("async") == "1" {
+		task, submitErr := controller.asyncJobs.Submit(asyncTaskSpec{
+			Kind:       TaskKindAutomationCheck,
+			Source:     ActivitySourceManual,
+			AppID:      strings.TrimSpace(body.AppID),
+			AgentID:    strings.TrimSpace(body.AgentID),
+			Summary:    "立即巡检镜像更新",
+			Cancelable: true,
+		}, func(taskCtx context.Context, rep *taskProgressReporter) error {
+			rep.Update("checking", 20, "正在刷新镜像版本与摘要")
+			report, checkErr := controller.CheckUpdatesNow(taskCtx, body)
+			if checkErr != nil {
+				return checkErr
+			}
+			rep.Update("completed", 100, fmt.Sprintf("巡检完成：%d 个应用，%d 个可更新，%d 个已应用", report.CheckedApps, report.UpdatesAvailable, report.Applied))
+			return nil
+		})
+		if submitErr != nil {
+			writeAppJSON(writer, http.StatusServiceUnavailable, appAPIResponse{Error: submitErr.Error()})
+			return
+		}
+		writeAppJSON(writer, http.StatusAccepted, appAPIResponse{Accepted: true, Task: &task})
+		return
+	}
+	report, checkErr := controller.CheckUpdatesNow(request.Context(), body)
+	if checkErr != nil {
+		writeAppJSON(writer, appStatus(checkErr), appAPIResponse{Error: checkErr.Error()})
+		return
+	}
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true, UpdateCheck: &report})
+}
+
+func (controller *Controller) serveActivities(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodGet && request.Method != http.MethodHead {
+		writer.Header().Set("Allow", "GET, HEAD")
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	q := request.URL.Query()
+	limit := 0
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	records, active, err := controller.asyncJobs.ListActivities(request.Context(), ActivityFilter{
+		Kind:    strings.TrimSpace(q.Get("kind")),
+		Source:  strings.TrimSpace(q.Get("source")),
+		Status:  strings.TrimSpace(q.Get("status")),
+		AppID:   strings.TrimSpace(q.Get("app_id")),
+		AgentID: strings.TrimSpace(q.Get("agent_id")),
+		Limit:   limit,
+	})
+	if err != nil && len(records) == 0 && len(active) == 0 {
+		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: err.Error()})
+		return
+	}
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{
+		Activities:  records,
+		ActiveTasks: active,
+	})
+}
+
+func (controller *Controller) serveTasksAPI(writer http.ResponseWriter, request *http.Request, reqPath string) {
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	rest, found := strings.CutPrefix(reqPath, "/api/tasks/")
+	if !found || rest == "" {
+		http.NotFound(writer, request)
+		return
+	}
+	rawID, sub, hasSub := strings.Cut(rest, "/")
+	taskID, err := url.PathUnescape(rawID)
+	if err != nil || !boundedText(taskID, 128) {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "任务标识无效"})
+		return
+	}
+	if hasSub {
+		if sub != "cancel" {
+			http.NotFound(writer, request)
+			return
+		}
+		if request.Method != http.MethodPost {
+			writer.Header().Set("Allow", http.MethodPost)
+			writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+			return
+		}
+		rec, cancelErr := controller.asyncJobs.CancelTask(request.Context(), taskID)
+		if cancelErr != nil {
+			if errors.Is(cancelErr, ErrTaskNotFound) {
+				writeAppJSON(writer, http.StatusNotFound, appAPIResponse{Error: "任务不存在"})
+				return
+			}
+			if errors.Is(cancelErr, ErrTaskAlreadyFinished) {
+				writeAppJSON(writer, http.StatusConflict, appAPIResponse{Task: &rec, Error: "任务已结束，无法取消"})
+				return
+			}
+			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: cancelErr.Error()})
+			return
+		}
+		writeAppJSON(writer, http.StatusOK, appAPIResponse{Accepted: true, Task: &rec})
+		return
+	}
+	if request.Method != http.MethodGet && request.Method != http.MethodHead {
+		writer.Header().Set("Allow", "GET, HEAD")
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	result, ok, getErr := controller.asyncJobs.GetTask(request.Context(), taskID)
+	if getErr != nil {
+		writeAppJSON(writer, appStatus(getErr), appAPIResponse{Error: getErr.Error()})
+		return
+	}
+	if !ok {
+		writeAppJSON(writer, http.StatusNotFound, appAPIResponse{Error: "任务不存在"})
+		return
+	}
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{
+		Task:         &result.Record,
+		BackupRecord: result.BackupRecord,
+		App:          result.App,
+	})
 }

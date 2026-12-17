@@ -92,6 +92,21 @@ type ControllerConfig struct {
 	BackupSecrets                                              ScopedSecretSource
 	UIBackup                                                   BackupRuntime
 	UIDeploy                                                   DeploySupervisor
+	UIServiceAction                                            ServiceActionExecutor
+	UILogOptions                                               AppLogOptionsReader
+	UINodeStats                                                NodeStatsObserver
+	UIContainerInspect                                         ContainerInspector
+	UINodeResources                                            NodeResourcesHandle
+	UIUnmanaged                                                UnmanagedContainerHandle
+	UIActivityState                                            activitySnapshotStore
+	UIAppMetaState                                             appMetaSnapshotStore
+	UITemplateState                                            templateSnapshotStore
+	UIScheduleState                                            scheduleSnapshotStore
+	UIEventEmitter                                             *HostEventEmitter
+	AsyncJobConcurrency                                        int
+	SchedulerInterval                                          time.Duration
+	SchedulerInitialDelay                                      time.Duration
+	SchedulerNow                                               func() time.Time
 	EngineCacheTTL                                             time.Duration
 	RuntimeWarmupInterval                                      time.Duration
 	RuntimeWarmupInitialDelay                                  time.Duration
@@ -167,11 +182,29 @@ type Controller struct {
 	mirrorCacheErr     error
 	mirrorInFlight     *mirrorLookupFlight
 	uiDeploy           DeploySupervisor
+	uiServiceAction    ServiceActionExecutor
+	uiLogOptions       AppLogOptionsReader
+	uiNodeStats        NodeStatsObserver
+	uiContainerInspect ContainerInspector
+	uiNodeResources    NodeResourcesHandle
+	uiUnmanaged        UnmanagedContainerHandle
+	activityStore      *persistedActivityStore
+	appMetaStore       *persistedAppMetaStore
+	templateStore      *persistedTemplateStore
+	scheduleStore      *persistedScheduleStore
+	eventEmitter       *HostEventEmitter
+	asyncJobs          *asyncJobManager
+	schedulerInterval     time.Duration
+	schedulerInitialDelay time.Duration
+	schedulerNow          func() time.Time
+	schedulerCancel       context.CancelFunc
+	schedulerRunning      atomic.Bool
 	deployMu           sync.Mutex
 	deployRuns         map[string]*activeDeploy
 	pullJobs           map[string]*composePullJob
 	deployStarter      deployProcessStarter
 	pendingDeploys     map[string]pendingDeploy
+	pendingDeployTasks map[string]string
 	imageUpdateJobs    map[string]*imageUpdateJob
 }
 
@@ -229,6 +262,71 @@ func NewController(config ControllerConfig) (*Controller, error) {
 			httpRuleDelete = deleter
 		}
 	}
+	serviceAction := config.UIServiceAction
+	if serviceAction == nil {
+		serviceAction = deriveHandle[ServiceActionExecutor](config.UIStart, config.UIApply, config.UILogs, config.UIEngineSource)
+	}
+	logOptions := config.UILogOptions
+	if logOptions == nil {
+		logOptions = deriveHandle[AppLogOptionsReader](config.UILogs, config.UIEngineSource)
+	}
+	nodeStats := config.UINodeStats
+	if nodeStats == nil {
+		nodeStats = deriveHandle[NodeStatsObserver](config.UIRuntimeObserver, config.UIEngineSource)
+	}
+	containerInspect := config.UIContainerInspect
+	if containerInspect == nil {
+		containerInspect = deriveHandle[ContainerInspector](config.UIRuntimeObserver, config.UIEngineSource)
+	}
+	nodeResources := config.UINodeResources
+	if nodeResources == nil {
+		nodeResources = deriveHandle[NodeResourcesHandle](config.UIDiskCleanup, config.UIEngineSource)
+	}
+	unmanagedHandle := config.UIUnmanaged
+	if unmanagedHandle == nil {
+		unmanagedHandle = deriveHandle[UnmanagedContainerHandle](config.UIRuntimeObserver, config.UIEngineSource)
+	}
+
+	activityBackend := config.UIActivityState
+	if activityBackend == nil {
+		activityBackend = deriveHandle[activitySnapshotStore](config.UIAppState)
+	}
+	if activityBackend == nil {
+		activityBackend = &memoryActivitySnapshotStore{}
+	}
+	appMetaBackend := config.UIAppMetaState
+	if appMetaBackend == nil {
+		appMetaBackend = deriveHandle[appMetaSnapshotStore](config.UIAppState)
+	}
+	if appMetaBackend == nil {
+		appMetaBackend = &memoryAppMetaSnapshotStore{}
+	}
+	templateBackend := config.UITemplateState
+	if templateBackend == nil {
+		templateBackend = deriveHandle[templateSnapshotStore](config.UIAppState)
+	}
+	if templateBackend == nil {
+		templateBackend = &memoryTemplateSnapshotStore{}
+	}
+	scheduleBackend := config.UIScheduleState
+	if scheduleBackend == nil {
+		scheduleBackend = deriveHandle[scheduleSnapshotStore](config.UIAppState)
+	}
+	if scheduleBackend == nil {
+		scheduleBackend = &memoryScheduleSnapshotStore{}
+	}
+	eventEmitter := config.UIEventEmitter
+	if eventEmitter == nil {
+		if provider := deriveHandle[interface{ NewEventEmitter() *HostEventEmitter }](config.UIAppState, config.UIEngineSource); provider != nil {
+			eventEmitter = provider.NewEventEmitter()
+		}
+	}
+	activityStore := newPersistedActivityStore(activityBackend)
+	appMetaStore := newPersistedAppMetaStore(appMetaBackend)
+	templateStore := newPersistedTemplateStore(templateBackend)
+	scheduleStore := newPersistedScheduleStore(scheduleBackend)
+	asyncJobs := newAsyncJobManager(activityStore, config.AsyncJobConcurrency, config.SchedulerNow)
+
 	controller := &Controller{
 		admission: config.Admission, prepareGate: config.PrepareGate,
 		uiEngineSource: config.UIEngineSource, uiApply: config.UIApply, uiStart: config.UIStart, uiStop: config.UIStop,
@@ -238,6 +336,13 @@ func NewController(config ControllerConfig) (*Controller, error) {
 		uiRuntimeObserver: config.UIRuntimeObserver,
 		commandRunner:     config.CommandRunner, callImages: config.CallImages, uiAppState: config.UIAppState,
 		backupSecrets: config.BackupSecrets, uiBackup: config.UIBackup, uiDeploy: config.UIDeploy,
+		uiServiceAction: serviceAction, uiLogOptions: logOptions, uiNodeStats: nodeStats,
+		uiContainerInspect: containerInspect, uiNodeResources: nodeResources, uiUnmanaged: unmanagedHandle,
+		activityStore: activityStore, appMetaStore: appMetaStore, templateStore: templateStore, scheduleStore: scheduleStore,
+		eventEmitter: eventEmitter, asyncJobs: asyncJobs,
+		schedulerInterval:     config.SchedulerInterval,
+		schedulerInitialDelay: config.SchedulerInitialDelay,
+		schedulerNow:          config.SchedulerNow,
 		appRuntime: map[string]bool{}, runtimeCache: map[string]cachedAppRuntime{}, runtimeCacheEpoch: map[string]uint64{},
 		runtimeInFlight:           map[string]*runtimeBatchFlight{},
 		engineCacheTTL:            config.EngineCacheTTL,
@@ -337,6 +442,7 @@ func (controller *Controller) prepare(ctx context.Context, generation *rpcplugin
 		controller.mu.Lock()
 		if controller.epoch == epoch {
 			controller.stopRuntimeWarmupLocked()
+			controller.stopSchedulerLocked()
 			controller.apps = nil
 			controller.registryMirror = ""
 			controller.resourceGroupRef = ""
@@ -346,6 +452,9 @@ func (controller *Controller) prepare(ctx context.Context, generation *rpcplugin
 			controller.epoch = nil
 		}
 		controller.mu.Unlock()
+		if controller.asyncJobs != nil {
+			controller.asyncJobs.ResetLifecycle()
+		}
 	})
 	if err != nil {
 		return err
@@ -409,6 +518,7 @@ func (controller *Controller) activate(ctx context.Context, generation *rpcplugi
 		controller.mu.Lock()
 		if controller.epoch == epoch && epoch.live.Load() {
 			controller.startRuntimeWarmupLocked(epoch)
+			controller.startSchedulerLocked(epoch)
 		}
 		controller.mu.Unlock()
 		return nil
@@ -417,6 +527,7 @@ func (controller *Controller) activate(ctx context.Context, generation *rpcplugi
 func (controller *Controller) stop(context.Context, *rpcplugin.Generation) error {
 	controller.mu.Lock()
 	controller.stopRuntimeWarmupLocked()
+	controller.stopSchedulerLocked()
 	controller.apps = nil
 	controller.registryMirror = ""
 	controller.resourceGroupRef = ""
@@ -448,7 +559,24 @@ func (controller *Controller) stop(context.Context, *rpcplugin.Generation) error
 	controller.mirrorCacheErr = nil
 	controller.mirrorInFlight = nil
 	controller.mirrorMu.Unlock()
+	if controller.asyncJobs != nil {
+		controller.asyncJobs.ResetLifecycle()
+	}
+	controller.ResetAuxCaches()
 	return nil
+}
+
+func deriveHandle[T any](candidates ...any) T {
+	var zero T
+	for _, candidate := range candidates {
+		if candidate == nil {
+			continue
+		}
+		if typed, ok := candidate.(T); ok {
+			return typed
+		}
+	}
+	return zero
 }
 
 // BackupSettingsSnapshot returns a copy of the host-injected backup repository
