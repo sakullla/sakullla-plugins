@@ -491,20 +491,14 @@ func (runtime *hostCapabilityRuntime) ObserveNodeResources(ctx context.Context, 
 		return result, callErr
 	})
 	if err != nil {
-		if errors.Is(err, ErrAgentUnsupported) {
-			// Legacy Agent lacks resources-snapshot: preserve existing 4-category system df preview.
-			report, dfErr := runtime.PreviewDiskCleanup(ctx, agentID)
-			if dfErr != nil {
-				return NodeResourcesSnapshot{
-					AgentID:           agentID,
-					Supported:         false,
-					DetailsSupported:  false,
-					UnsupportedReason: "legacy_agent",
-					Images:            []NodeImageItem{},
-					Volumes:           []NodeVolumeItem{},
-					Networks:          []NodeNetworkItem{},
-				}, nil
-			}
+		if errors.Is(err, ErrAgentOffline) || errors.Is(err, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil) {
+			return NodeResourcesSnapshot{}, err
+		}
+		// Control-plane host RPC scrubs plugin.call errors; mirror ObserveAppsRuntimeBatch
+		// by probing PreviewDiskCleanup as a canary so older agents lacking
+		// resources-snapshot preserve the 4-category system df preview.
+		report, dfErr := runtime.PreviewDiskCleanup(ctx, agentID)
+		if dfErr == nil {
 			return NodeResourcesSnapshot{
 				AgentID:           agentID,
 				Supported:         true,
@@ -512,6 +506,20 @@ func (runtime *hostCapabilityRuntime) ObserveNodeResources(ctx context.Context, 
 				UnsupportedReason: "legacy_agent",
 				DiskUsage:         report.Usage,
 				DiskReport:        &report,
+				Images:            []NodeImageItem{},
+				Volumes:           []NodeVolumeItem{},
+				Networks:          []NodeNetworkItem{},
+			}, nil
+		}
+		if errors.Is(dfErr, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil) {
+			return NodeResourcesSnapshot{}, dfErr
+		}
+		if errors.Is(err, ErrAgentUnsupported) {
+			return NodeResourcesSnapshot{
+				AgentID:           agentID,
+				Supported:         false,
+				DetailsSupported:  false,
+				UnsupportedReason: "legacy_agent",
 				Images:            []NodeImageItem{},
 				Volumes:           []NodeVolumeItem{},
 				Networks:          []NodeNetworkItem{},
@@ -1830,7 +1838,7 @@ func callHostDetectLegacy(ctx context.Context, client hostRuntimeCaller, operati
 func skipLocalDockerValueKey(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(key)) {
 	case "compose", "env", "content", "data", "path", "target", "name", "entries", "images", "keep_images", "builder_cache", "logs",
-		"mounts", "entrypoint", "cmd", "labels":
+		"mounts", "entrypoint", "cmd", "labels", "health_log":
 		return true
 	default:
 		return false

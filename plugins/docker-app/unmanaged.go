@@ -459,10 +459,10 @@ func sanitizeComposeServiceName(raw string, fallbackIndex int) string {
 	var b strings.Builder
 	prevDash := false
 	for _, r := range raw {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
 			b.WriteRune(r)
 			prevDash = false
-		} else if (r == '-' || r == '.' || r == ' ' || r == '/') && b.Len() > 0 && !prevDash {
+		} else if (r == '-' || r == '_' || r == '.' || r == ' ' || r == '/') && b.Len() > 0 && !prevDash {
 			b.WriteByte('-')
 			prevDash = true
 		}
@@ -470,7 +470,7 @@ func sanitizeComposeServiceName(raw string, fallbackIndex int) string {
 			break
 		}
 	}
-	candidate := strings.Trim(b.String(), "-_")
+	candidate := strings.Trim(b.String(), "-")
 	if candidate == "" || !validID(candidate) {
 		return fmt.Sprintf("service-%d", fallbackIndex)
 	}
@@ -818,6 +818,15 @@ func quotedYAMLStringNode(value string) yaml.Node {
 	}
 }
 
+func isActiveContainerState(state string) bool {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case RuntimeStateRunning, RuntimeStateStarting, RuntimeStateUnhealthy, RuntimeStateRestarting:
+		return true
+	default:
+		return false
+	}
+}
+
 func detectDraftPortConflicts(draftPorts []uint16, targetContainers []ScrubbedContainerInspect, managedApps []App, discoveredGroups []UnmanagedGroup) []uint16 {
 	if len(draftPorts) == 0 {
 		return nil
@@ -826,7 +835,7 @@ func detectDraftPortConflicts(draftPorts []uint16, targetContainers []ScrubbedCo
 	// Running target containers themselves occupy those ports until stopped.
 	for _, c := range targetContainers {
 		state := strings.ToLower(strings.TrimSpace(c.State))
-		if state == "" || state == RuntimeStateRunning || state == RuntimeStateStarting || state == RuntimeStateRestarting || state == RuntimeStateUnhealthy {
+		if state == "" || isActiveContainerState(state) {
 			for _, p := range c.Ports {
 				if n, err := strconv.Atoi(strings.TrimSpace(p.HostPort)); err == nil && n > 0 && n <= 65535 {
 					occupied[uint16(n)] = struct{}{}
@@ -840,6 +849,19 @@ func detectDraftPortConflicts(draftPorts []uint16, targetContainers []ScrubbedCo
 		}
 	}
 	for _, group := range discoveredGroups {
+		if len(group.Containers) > 0 {
+			for _, c := range group.Containers {
+				if !isActiveContainerState(c.State) {
+					continue
+				}
+				for _, p := range c.Ports {
+					if p.HostPort > 0 {
+						occupied[p.HostPort] = struct{}{}
+					}
+				}
+			}
+			continue
+		}
 		if group.RunningCount > 0 {
 			for _, port := range group.PublishedPorts {
 				occupied[port] = struct{}{}
@@ -937,7 +959,15 @@ func (controller *Controller) BuildUnmanagedDraftFromAgent(ctx context.Context, 
 			UnsupportedReason: inspected.UnsupportedReason,
 		}, nil
 	}
-	return BuildUnmanagedComposeDraft(inspected.Containers, projectName, managedApps, discoveredGroups)
+	agentManagedApps := make([]App, 0, len(managedApps))
+	for _, app := range managedApps {
+		appAgentID := strings.TrimSpace(app.AgentID)
+		if appAgentID != "" && appAgentID != agentID {
+			continue
+		}
+		agentManagedApps = append(agentManagedApps, app)
+	}
+	return BuildUnmanagedComposeDraft(inspected.Containers, projectName, agentManagedApps, discoveredGroups)
 }
 
 // StopUnmanagedContainersAndInvalidate stops confirmed unmanaged containers on

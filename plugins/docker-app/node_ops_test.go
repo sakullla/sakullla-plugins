@@ -549,6 +549,93 @@ func TestNodeResourcesSnapshotAndSafeImageRemove(t *testing.T) {
 		}
 	})
 
+	t.Run("does not swallow ls failure or timeout when cached system df succeeds", func(t *testing.T) {
+		t.Parallel()
+		var (
+			failImageLS atomic.Bool
+			timeoutLS   atomic.Bool
+			dfCalls     atomic.Int32
+		)
+		ctrl := newCallController(t, t.TempDir(), CommandRunnerFunc(func(cmdCtx context.Context, _ string, _ string, args ...string) ([]byte, error) {
+			switch strings.Join(args, " ") {
+			case "system df":
+				dfCalls.Add(1)
+				return []byte("TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          1         1         100MB     0B (0%)\n"), nil
+			case "image ls --format {{json .}}":
+				if timeoutLS.Load() {
+					<-cmdCtx.Done()
+					return nil, cmdCtx.Err()
+				}
+				if failImageLS.Load() {
+					return []byte("Cannot connect to the Docker daemon\n"), errors.New("exit status 1")
+				}
+				return []byte(`{"ID":"sha256:111111111111","Repository":"nginx","Tag":"1.27","Size":"180MB"}` + "\n"), nil
+			case "volume ls --format {{json .}}":
+				return []byte(`{"Name":"demo_data","Driver":"local","Scope":"local"}` + "\n"), nil
+			case "network ls --format {{json .}}":
+				return []byte(`{"ID":"net123","Name":"bridge","Driver":"bridge","Scope":"local"}` + "\n"), nil
+			case "ps --all --format {{json .}}":
+				return []byte(`{"ID":"c1","Names":"demo-web-1","Image":"nginx:1.27","State":"running","Mounts":"demo_data"}` + "\n"), nil
+			default:
+				t.Fatalf("unexpected docker command: %v", args)
+				return nil, nil
+			}
+		}), nil)
+		ctrl.setAgentAuxCacheTTLs(5*time.Second, 10*time.Second, 10*time.Minute)
+
+		payload, _ := json.Marshal(map[string]any{"action": "resources-snapshot", "agent_id": "agent-1"})
+		// Prime the 10s system df cache.
+		if _, err := ctrl.Call(context.Background(), "gen-1", pluginCallImageName, payload); err != nil {
+			t.Fatalf("priming resources-snapshot failed: %v", err)
+		}
+		if dfCalls.Load() != 1 {
+			t.Fatalf("dfCalls=%d want 1", dfCalls.Load())
+		}
+
+		// With cached system df succeeding, a failed image ls must return an error.
+		failImageLS.Store(true)
+		if _, err := ctrl.Call(context.Background(), "gen-1", pluginCallImageName, payload); err == nil {
+			t.Fatal("expected error when image ls fails despite cached system df")
+		}
+		if dfCalls.Load() != 1 {
+			t.Fatalf("expected system df to stay served from cache, dfCalls=%d", dfCalls.Load())
+		}
+
+		// With cached system df succeeding, a timed-out ls must return context.DeadlineExceeded.
+		failImageLS.Store(false)
+		timeoutLS.Store(true)
+		timeoutCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		if _, err := ctrl.Call(timeoutCtx, "gen-1", pluginCallImageName, payload); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected context.DeadlineExceeded when ls times out, got %v", err)
+		}
+	})
+
+	t.Run("returns error when docker ps fails so images and volumes are not falsely unused", func(t *testing.T) {
+		t.Parallel()
+		ctrl := newCallController(t, t.TempDir(), CommandRunnerFunc(func(_ context.Context, _ string, _ string, args ...string) ([]byte, error) {
+			switch strings.Join(args, " ") {
+			case "system df":
+				return []byte("TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          1         1         100MB     0B (0%)\n"), nil
+			case "image ls --format {{json .}}":
+				return []byte(`{"ID":"sha256:111111111111","Repository":"nginx","Tag":"1.27","Size":"180MB"}` + "\n"), nil
+			case "volume ls --format {{json .}}":
+				return []byte(`{"Name":"demo_data","Driver":"local","Scope":"local"}` + "\n"), nil
+			case "network ls --format {{json .}}":
+				return []byte(`{"ID":"net123","Name":"bridge","Driver":"bridge","Scope":"local"}` + "\n"), nil
+			case "ps --all --format {{json .}}":
+				return []byte("Cannot connect to the Docker daemon\n"), errors.New("exit status 1")
+			default:
+				t.Fatalf("unexpected docker command: %v", args)
+				return nil, nil
+			}
+		}), nil)
+		payload, _ := json.Marshal(map[string]any{"action": "resources-snapshot", "agent_id": "agent-1"})
+		if _, err := ctrl.Call(context.Background(), "gen-1", pluginCallImageName, payload); err == nil {
+			t.Fatal("expected resources-snapshot to fail when docker ps fails")
+		}
+	})
+
 	t.Run("safe remove-image blocks in-use image and never passes -f", func(t *testing.T) {
 		t.Parallel()
 		var rmArgs []string

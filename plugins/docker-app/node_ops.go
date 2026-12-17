@@ -1277,6 +1277,8 @@ func (controller *Controller) callImageResourcesSnapshot(ctx context.Context, re
 		netOut     []byte
 		netErr     error
 		containers []dockerPSContainer
+		psOut      []byte
+		psErr      error
 	)
 
 	wg.Add(5)
@@ -1298,9 +1300,13 @@ func (controller *Controller) callImageResourcesSnapshot(ctx context.Context, re
 	}()
 	go func() {
 		defer wg.Done()
-		containers, _, _ = controller.listAgentDockerPSContainers(ctx)
+		containers, psOut, psErr = controller.listAgentDockerPSContainers(ctx)
 	}()
 	wg.Wait()
+
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("resources snapshot failed: %w", err)
+	}
 
 	snap := NodeResourcesSnapshot{
 		AgentID:          strings.TrimSpace(request.AgentID),
@@ -1357,16 +1363,27 @@ func (controller *Controller) callImageResourcesSnapshot(ctx context.Context, re
 	if disallowedCount > 0 {
 		snap.DetailsSupported = false
 		snap.UnsupportedReason = "legacy_agent_proxy"
+	} else if imgErr != nil || volErr != nil || netErr != nil || (psErr != nil && (imgErr == nil || volErr == nil)) {
+		for _, err := range []error{imgErr, volErr, netErr, psErr} {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return nil, fmt.Errorf("resources snapshot failed: %w", context.DeadlineExceeded)
+			}
+			if errors.Is(err, context.Canceled) {
+				return nil, fmt.Errorf("resources snapshot failed: %w", context.Canceled)
+			}
+		}
+		_ = psOut
+		return nil, fmt.Errorf("resources snapshot failed")
 	}
 
 	usedImages, usedMounts := indexContainerResourceUsage(containers)
 
-	if imgErr == nil {
+	if imgErr == nil && psErr == nil {
 		if rows, err := decodeNDJSON[rawDockerImageLSRow](imgOut); err == nil {
 			snap.Images = buildNodeImageItems(rows, usedImages)
 		}
 	}
-	if volErr == nil {
+	if volErr == nil && psErr == nil {
 		if rows, err := decodeNDJSON[rawDockerVolumeLSRow](volOut); err == nil {
 			snap.Volumes = buildNodeVolumeItems(rows, usedMounts)
 		}
@@ -1375,10 +1392,6 @@ func (controller *Controller) callImageResourcesSnapshot(ctx context.Context, re
 		if rows, err := decodeNDJSON[rawDockerNetworkLSRow](netOut); err == nil {
 			snap.Networks = buildNodeNetworkItems(rows)
 		}
-	}
-
-	if dfErr != nil && imgErr != nil && volErr != nil && netErr != nil && disallowedCount == 0 {
-		return nil, fmt.Errorf("resources snapshot failed")
 	}
 
 	return json.Marshal(snap)

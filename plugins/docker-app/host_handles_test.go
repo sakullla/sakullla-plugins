@@ -1825,6 +1825,123 @@ func TestHostCapabilityRuntimeV050CapabilitiesAndLegacyDegradation(t *testing.T)
 		}
 	})
 
+	t.Run("inspect allows docker.sock and unix:// inside health_log while keeping top-level routing blocked", func(t *testing.T) {
+		t.Parallel()
+		client := hostCallFunc(func(_ context.Context, _ pluginsdk.HostRuntimeCall, target any) error {
+			return copyHostResult(ContainerInspectResult{
+				Supported: true,
+				Containers: []ScrubbedContainerInspect{{
+					ID:     "0123456789abcdef",
+					Name:   "/health-probe",
+					Image:  "curlimages/curl:8.10.1",
+					Health: "unhealthy",
+					HealthLog: []ScrubbedHealthLogEntry{{
+						ExitCode: 7,
+						Output:   "curl: failed to connect to unix:///var/run/docker.sock token=supersecretvalue",
+					}},
+				}},
+			}, target)
+		})
+		rt := newHostCapabilityRuntime(client)
+		res, err := rt.InspectContainersByID(context.Background(), "agent-1", []string{"0123456789abcdef"})
+		if err != nil {
+			t.Fatalf("InspectContainersByID failed on docker.sock/unix:// in health_log: %v", err)
+		}
+		if !res.Supported || len(res.Containers) != 1 || len(res.Containers[0].HealthLog) != 1 {
+			t.Fatalf("unexpected inspect result: %+v", res)
+		}
+		gotOut := res.Containers[0].HealthLog[0].Output
+		if !strings.Contains(gotOut, "unix:///var/run/docker.sock") {
+			t.Fatalf("expected health_log output preserved, got %q", gotOut)
+		}
+		if strings.Contains(gotOut, "supersecretvalue") {
+			t.Fatalf("expected secret in health_log output scrubbed, got %q", gotOut)
+		}
+
+		// Top-level routing fields containing unix:// or docker.sock must remain rejected.
+		rogue := newHostCapabilityRuntime(hostCallFunc(func(_ context.Context, _ pluginsdk.HostRuntimeCall, target any) error {
+			return copyHostResult(map[string]any{
+				"supported":   true,
+				"docker_host": "unix:///var/run/docker.sock",
+				"containers":  []any{},
+			}, target)
+		}))
+		if _, err := rogue.InspectContainersByID(context.Background(), "agent-1", []string{"0123456789abcdef"}); !errors.Is(err, ErrTypedHandlesUnavailable) {
+			t.Fatalf("top-level docker_host routing field was not rejected: %v", err)
+		}
+	})
+
+	t.Run("ObserveNodeResources falls back to PreviewDiskCleanup on host-scrubbed UNAVAILABLE error", func(t *testing.T) {
+		t.Parallel()
+		var actions []string
+		scrubbedClient := hostCallFunc(func(_ context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+			req := decodePluginCallRequest(t, call)
+			if req.Name != pluginCallImageName {
+				t.Fatalf("unexpected plugin call name %q", req.Name)
+			}
+			inner := decodePluginCallInner(t, req)
+			action, _ := inner["action"].(string)
+			actions = append(actions, action)
+			if action == "resources-snapshot" {
+				return errors.New("UNAVAILABLE: host resource operation failed")
+			}
+			if action == "preview" {
+				return copyHostResult(DiskCleanupReport{
+					Accepted: true,
+					Preview:  true,
+					Status:   diskCleanupStatusSuccess,
+					Usage: &DiskCleanupUsage{
+						Images: &DiskUsageCategory{Total: 4, Active: 2, Size: "420MB", Reclaimable: "150MB"},
+					},
+				}, target)
+			}
+			t.Fatalf("unexpected image action %q", action)
+			return nil
+		})
+		rt := newHostCapabilityRuntime(scrubbedClient)
+		// Tight deadline (<4s) skips the 500ms transient retry so test runs fast while ctx.Err() remains nil.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		snap, err := rt.ObserveNodeResources(ctx, "agent-1")
+		if err != nil {
+			t.Fatalf("ObserveNodeResources scrubbed fallback err=%v", err)
+		}
+		if !snap.Supported || snap.DetailsSupported || snap.UnsupportedReason != "legacy_agent" {
+			t.Fatalf("unexpected fallback snapshot: %+v", snap)
+		}
+		if snap.DiskUsage == nil || snap.DiskUsage.Images == nil || snap.DiskUsage.Images.Total != 4 || snap.DiskReport == nil {
+			t.Fatalf("expected df DiskUsage/DiskReport preserved, got %+v", snap)
+		}
+		if len(actions) != 2 || actions[0] != "resources-snapshot" || actions[1] != "preview" {
+			t.Fatalf("unexpected actions sequence: %v", actions)
+		}
+
+		// Genuine node/host outage where canary PreviewDiskCleanup also fails must still return an error.
+		outageRT := newHostCapabilityRuntime(hostCallFunc(func(_ context.Context, _ pluginsdk.HostRuntimeCall, _ any) error {
+			return errors.New("UNAVAILABLE: host resource operation failed")
+		}))
+		if _, err := outageRT.ObserveNodeResources(ctx, "agent-1"); !errors.Is(err, ErrTypedHandlesUnavailable) {
+			t.Fatalf("expected error when canary PreviewDiskCleanup also fails, got %v", err)
+		}
+
+		// DeadlineExceeded and ErrAgentOffline must NOT invoke PreviewDiskCleanup canary.
+		var previewCalled atomic.Bool
+		timeoutRT := newHostCapabilityRuntime(hostCallFunc(func(_ context.Context, call pluginsdk.HostRuntimeCall, _ any) error {
+			req := decodePluginCallRequest(t, call)
+			inner := decodePluginCallInner(t, req)
+			if inner["action"] == "preview" {
+				previewCalled.Store(true)
+			}
+			return context.DeadlineExceeded
+		}))
+		if _, err := timeoutRT.ObserveNodeResources(ctx, "agent-1"); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected DeadlineExceeded, got %v", err)
+		}
+		if previewCalled.Load() {
+			t.Fatal("PreviewDiskCleanup canary must not run on DeadlineExceeded")
+		}
+	})
+
 	t.Run("transient retry never double-multiplies when wrapped in control-plane SWR cache", func(t *testing.T) {
 		t.Parallel()
 		var attempts atomic.Int32

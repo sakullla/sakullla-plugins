@@ -161,6 +161,124 @@ func TestBuildUnmanagedComposeDraftIsSecretFreeAndValid(t *testing.T) {
 	}
 }
 
+func TestSanitizeComposeServiceNameNormalizesUnderscores(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		raw      string
+		fallback int
+		want     string
+	}{
+		{raw: "postgres_db", fallback: 1, want: "postgres-db"},
+		{raw: "Web_API.v2", fallback: 2, want: "web-api-v2"},
+		{raw: "__worker__queue__", fallback: 3, want: "worker-queue"},
+		{raw: "___", fallback: 1, want: "service-1"},
+	}
+	for _, tc := range cases {
+		if got := sanitizeComposeServiceName(tc.raw, tc.fallback); got != tc.want {
+			t.Fatalf("sanitizeComposeServiceName(%q, %d) = %q, want %q", tc.raw, tc.fallback, got, tc.want)
+		}
+	}
+
+	draft, err := BuildUnmanagedComposeDraft([]ScrubbedContainerInspect{{
+		ID:     "bbbbbbbbbbbb22222222222222222222",
+		Name:   "/app-postgres_db-1",
+		Image:  "postgres:16",
+		State:  "exited",
+		Labels: map[string]string{"com.docker.compose.project": "app", "com.docker.compose.service": "postgres_db"},
+	}}, "app", nil, nil)
+	if err != nil {
+		t.Fatalf("BuildUnmanagedComposeDraft: %v", err)
+	}
+	_, app, err := ParseComposeDocument(draft.Compose, draft.SuggestedAppID, "gen-1", "")
+	if err != nil {
+		t.Fatalf("ParseComposeDocument: %v\n%s", err, draft.Compose)
+	}
+	if len(app.ServiceImages) != 1 || app.ServiceImages[0].Name != "postgres-db" {
+		t.Fatalf("expected normalized service name postgres-db, got %+v", app.ServiceImages)
+	}
+}
+
+func TestUnmanagedDraftPortConflictAgentScopingAndStoppedSiblings(t *testing.T) {
+	t.Parallel()
+
+	ctrl, err := NewController(ControllerConfig{})
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+	inspector := &stubContainerInspector{
+		byID: func(_ context.Context, _ string, _ []string) (ContainerInspectResult, error) {
+			return ContainerInspectResult{
+				Supported: true,
+				Containers: []ScrubbedContainerInspect{{
+					ID:    "cccccccccccc33333333333333333333",
+					Name:  "/import-web",
+					Image: "nginx:1.27",
+					State: "exited",
+					Ports: []ScrubbedContainerPort{
+						{ContainerPort: "80", Protocol: "tcp", HostPort: "8080"},
+						{ContainerPort: "81", Protocol: "tcp", HostPort: "8081"},
+						{ContainerPort: "82", Protocol: "tcp", HostPort: "9090"},
+						{ContainerPort: "83", Protocol: "tcp", HostPort: "9091"},
+					},
+				}},
+			}, nil
+		},
+	}
+
+	managedApps := []App{
+		// Different agent: port 8080 must NOT conflict on agent-1.
+		{ID: "remote-app", AgentID: "agent-2", Compose: "services:\n  web:\n    image: nginx:1.27\n    ports:\n      - \"8080:80\"\n"},
+		// Same agent: port 8081 MUST conflict on agent-1.
+		{ID: "local-app", AgentID: "agent-1", Compose: "services:\n  web:\n    image: nginx:1.27\n    ports:\n      - \"8081:80\"\n"},
+	}
+	discoveredGroups := []UnmanagedGroup{
+		{
+			Key:            "compose:mixed",
+			Kind:           UnmanagedGroupKindCompose,
+			Name:           "mixed",
+			RunningCount:   1,
+			TotalCount:     2,
+			PublishedPorts: []uint16{9090, 9091},
+			Containers: []UnmanagedContainerSummary{
+				// Stopped sibling container publishes 9090 -> must NOT be marked occupied.
+				{ID: "dddddddddddd", Name: "mixed-stopped-1", State: RuntimeStateExited, Ports: []UnmanagedPublishedPort{{HostPort: 9090}}},
+				// Running sibling container publishes 9091 -> MUST be marked occupied.
+				{ID: "eeeeeeeeeeee", Name: "mixed-running-1", State: RuntimeStateRunning, Ports: []UnmanagedPublishedPort{{HostPort: 9091}}},
+			},
+		},
+	}
+
+	draft, err := ctrl.BuildUnmanagedDraftFromAgent(
+		context.Background(),
+		inspector,
+		"agent-1",
+		[]string{"cccccccccccc33333333333333333333"},
+		"import-web",
+		managedApps,
+		discoveredGroups,
+	)
+	if err != nil {
+		t.Fatalf("BuildUnmanagedDraftFromAgent failed: %v", err)
+	}
+	wantConflicts := []uint16{8081, 9091}
+	if !slices.Equal(draft.PortConflicts, wantConflicts) {
+		t.Fatalf("PortConflicts = %v, want %v", draft.PortConflicts, wantConflicts)
+	}
+}
+
+type stubContainerInspector struct {
+	byID func(context.Context, string, []string) (ContainerInspectResult, error)
+}
+
+func (s *stubContainerInspector) InspectServiceContainers(context.Context, App, string) (ContainerInspectResult, error) {
+	return ContainerInspectResult{}, errors.New("not implemented")
+}
+
+func (s *stubContainerInspector) InspectContainersByID(ctx context.Context, agentID string, ids []string) (ContainerInspectResult, error) {
+	return s.byID(ctx, agentID, ids)
+}
+
 func TestControlledContainerStopValidationAndLegacyFallback(t *testing.T) {
 	t.Parallel()
 
