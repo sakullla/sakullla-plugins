@@ -8,8 +8,12 @@ use nre_policy_guest::{
     pack_policy_buffer,
 };
 
-use crate::runtime::{init_lifecycle_status, reset_lifecycle_status, valid_input_allocation};
-use crate::{EvaluationError, RuntimeState, emit_failure};
+use crate::config::OverlayScratch;
+use crate::runtime::{
+    HOST_REQUEST_BYTES, HOST_RESPONSE_BYTES, emit_failure_with_host, init_lifecycle_status,
+    reset_lifecycle_status, valid_input_allocation,
+};
+use crate::{EvaluationError, RuntimeState};
 
 const INPUT_BYTES: usize = 128 << 10;
 const OUTPUT_BYTES: usize = 4 << 10;
@@ -21,6 +25,9 @@ unsafe impl<T> Sync for Shared<T> {}
 static INPUT: Shared<[u8; INPUT_BYTES + 1]> = Shared(UnsafeCell::new([0; INPUT_BYTES + 1]));
 static OUTPUT: Shared<[u8; OUTPUT_BYTES]> = Shared(UnsafeCell::new([0; OUTPUT_BYTES]));
 static STATE: Shared<MaybeUninit<RuntimeState>> = Shared(UnsafeCell::new(MaybeUninit::uninit()));
+static HOST: Shared<HostClient<WasmHost, HOST_REQUEST_BYTES, HOST_RESPONSE_BYTES>> =
+    Shared(UnsafeCell::new(HostClient::new_zeroed(WasmHost)));
+static OVERLAY_SCRATCH: Shared<OverlayScratch> = Shared(UnsafeCell::new(OverlayScratch::EMPTY));
 static INPUT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static OUTPUT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
@@ -63,7 +70,9 @@ pub extern "C" fn nre_policy_init(pointer: u32, length: u32) -> u32 {
     let Ok(request) = InitRequest::decode(frame, WireLimits::POLICY_INPUT) else {
         return AbiStatus::InvalidArgument as u32;
     };
-    match RuntimeState::initialize(request, WasmHost) {
+    // SAFETY: a policy instance is single-threaded; init has exclusive access to HOST.
+    let host = unsafe { &mut *HOST.0.get() };
+    match RuntimeState::initialize_with_host(request, host) {
         Ok(state) => {
             // SAFETY: a policy instance is single-threaded. Initialization owns
             // STATE until the release-store publishes the completed value.
@@ -103,12 +112,15 @@ pub extern "C" fn nre_policy_evaluate(pointer: u32, length: u32) -> u64 {
         }
     };
     // SAFETY: the acquire-load observes a completed initialization. Runtime
-    // state is immutable during evaluate.
+    // state is immutable during evaluate, and a policy instance is
+    // single-threaded so HOST and OVERLAY_SCRATCH have exclusive access.
     let state = unsafe { (*STATE.0.get()).assume_init_ref() };
-    match state.evaluate(request.payload, WasmHost) {
+    let host = unsafe { &mut *HOST.0.get() };
+    let scratch = unsafe { &mut *OVERLAY_SCRATCH.0.get() };
+    match state.evaluate_with_scratch(request.payload, host, scratch) {
         Ok(result) => encode_success(result.action),
         Err(error) => {
-            emit_failure(error, WasmHost);
+            emit_failure_with_host(error, host);
             encode_error(error.code, error_message(error))
         }
     }
@@ -208,9 +220,11 @@ fn error_message(error: EvaluationError) -> &'static str {
 }
 
 fn retain_required_imports(operation: u32) {
-    let Ok(mut host) = HostClient::<_, 256, 256>::new(WasmHost, HostLimits::new(2, 64)) else {
+    // SAFETY: a policy instance is single-threaded.
+    let host = unsafe { &mut *HOST.0.get() };
+    if host.reset_limits(HostLimits::new(2, 64)).is_err() {
         return;
-    };
+    }
     match operation % 6 {
         0 => {
             let _ = host.read_field("normalized.source");
@@ -235,7 +249,5 @@ fn retain_required_imports(operation: u32) {
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    loop {
-        core::hint::spin_loop();
-    }
+    core::arch::wasm32::unreachable()
 }

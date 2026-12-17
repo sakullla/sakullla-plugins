@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 )
@@ -61,7 +63,7 @@ func (controller *Controller) ServeHTTP(writer http.ResponseWriter, request *htt
 		return
 	}
 	if !controller.uiReady() {
-		writeJSON(writer, http.StatusServiceUnavailable, APIResponse{Ready: false, Config: DefaultConfiguration(), Bindings: []pluginsdk.DatasetBindingResponse{}, Datasets: []DatasetView{}, Events: []pluginsdk.PolicyEvent{}, Provinces: Provinces(), Issues: []string{"管理进程尚未激活"}, Error: ErrUnavailable.Error()})
+		writeJSON(writer, http.StatusServiceUnavailable, APIResponse{Ready: false, Config: DefaultConfiguration(), Bindings: []pluginsdk.DatasetBindingResponse{}, Datasets: []DatasetView{}, Events: []pluginsdk.PolicyEvent{}, Provinces: cachedProvinces[:], Issues: []string{"管理进程尚未激活"}, Error: ErrUnavailable.Error()})
 		return
 	}
 	switch request.URL.Path {
@@ -102,110 +104,255 @@ func (controller *Controller) serveState(writer http.ResponseWriter, request *ht
 	writeJSON(writer, status, response)
 }
 
+func queryFlagEnabled(values url.Values, key string) bool {
+	raw := strings.TrimSpace(values.Get(key))
+	if raw == "" {
+		return true
+	}
+	return !strings.EqualFold(raw, "false") && raw != "0"
+}
+
 func (controller *Controller) state(request *http.Request) APIResponse {
+	ctx := request.Context()
+	query := request.URL.Query()
+	entryToken := strings.TrimSpace(query.Get("entry_token"))
+	nodeID := cleanIdentity(query.Get("node_id"))
+	includeEntries := queryFlagEnabled(query, "include_entries")
+	includeDatasets := queryFlagEnabled(query, "include_datasets")
+	includeEvents := queryFlagEnabled(query, "include_events")
+
 	config := controller.currentConfig()
-	response := APIResponse{Ready: true, Config: config, Entries: []pluginsdk.PolicyEntrySnapshot{}, Bindings: []pluginsdk.DatasetBindingResponse{}, Datasets: []DatasetView{}, Events: []pluginsdk.PolicyEvent{}, Provinces: Provinces(), Issues: []string{}, Access: APIAccess{CanRead: true, CanWrite: true}}
-	policyState, err := controller.inspectPolicy(request.Context(), nil)
+	response := APIResponse{
+		Ready:     true,
+		Config:    config,
+		Entries:   []pluginsdk.PolicyEntrySnapshot{},
+		Bindings:  []pluginsdk.DatasetBindingResponse{},
+		Datasets:  []DatasetView{},
+		Events:    []pluginsdk.PolicyEvent{},
+		Provinces: cachedProvinces[:],
+		Issues:    []string{},
+		Access:    APIAccess{CanRead: true, CanWrite: true},
+	}
+	policyState, err := controller.inspectPolicy(ctx, nil)
 	if err != nil {
 		response.Ready, response.Error = false, publicError(err)
 		return response
 	}
 	response.Policy = &policyState
-	listed, listErr := controller.listPolicyEntries(request.Context())
-	if listErr != nil {
-		response.Issues = append(response.Issues, "入口列表不可用")
-	} else {
-		response.Entries = make([]pluginsdk.PolicyEntrySnapshot, len(listed.Entries))
-		copy(response.Entries, listed.Entries)
+
+	needEntries := includeEntries || entryToken != ""
+	needDatasets := includeDatasets && len(config.Datasets) > 0
+	needEvents := includeEvents && nodeID != ""
+
+	var (
+		entriesResult    []pluginsdk.PolicyEntrySnapshot
+		entryResult      *pluginsdk.PolicyControlResponse
+		overlayResult    *EntryOverlay
+		entriesIssue     string
+		entryDetailIssue string
+
+		datasetViews   []DatasetView
+		bindingResults []pluginsdk.DatasetBindingResponse
+		bindingOK      []bool
+
+		eventsResult []pluginsdk.PolicyEvent
+		eventsIssue  string
+	)
+
+	if needDatasets {
+		datasetViews = make([]DatasetView, len(config.Datasets))
+		bindingResults = make([]pluginsdk.DatasetBindingResponse, len(config.Datasets))
+		bindingOK = make([]bool, len(config.Datasets))
 	}
-	entryToken := strings.TrimSpace(request.URL.Query().Get("entry_token"))
-	if entryToken != "" && listErr == nil {
-		found := false
-		for _, snapshot := range listed.Entries {
-			if snapshot.Entry.Token != entryToken {
-				continue
+
+	var wg sync.WaitGroup
+
+	if needEntries {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			listed, listErr := controller.listPolicyEntries(ctx)
+			if listErr != nil {
+				entriesIssue = "入口列表不可用"
+				return
 			}
-			found = true
-			entryState, entryErr := controller.inspectPolicyTarget(request.Context(), listed.InstanceID, listed.Stage, &snapshot.Entry)
-			if entryErr != nil {
-				response.Issues = append(response.Issues, "入口状态不可用")
-				break
+			if includeEntries {
+				entriesResult = make([]pluginsdk.PolicyEntrySnapshot, len(listed.Entries))
+				copy(entriesResult, listed.Entries)
 			}
-			response.Entry = &entryState
-			overlay := EntryOverlay{Schema: OverlaySchema, Rules: []Rule{}}
-			if len(entryState.Overlay) != 0 {
-				parsed, overlayErr := ParseEntryOverlay(entryState.Overlay, config)
-				if overlayErr != nil {
-					response.Issues = append(response.Issues, "入口规则不可用")
+			if entryToken == "" {
+				return
+			}
+			found := false
+			for _, snapshot := range listed.Entries {
+				if snapshot.Entry.Token != entryToken {
+					continue
+				}
+				found = true
+				entryState, entryErr := controller.inspectPolicyTarget(ctx, listed.InstanceID, listed.Stage, &snapshot.Entry)
+				if entryErr != nil {
+					entryDetailIssue = "入口状态不可用"
 					break
 				}
-				overlay = parsed
-			}
-			response.EntryOverlay = &overlay
-			break
-		}
-		if !found {
-			response.Issues = append(response.Issues, "入口已不存在")
-		}
-	}
-	nodeID := cleanIdentity(request.URL.Query().Get("node_id"))
-	for _, definition := range config.Datasets {
-		view := DatasetView{Definition: definition, Versions: []pluginsdk.DatasetVersion{}, Classifications: []pluginsdk.DatasetCatalogEntry{}}
-		bindingRequest := pluginsdk.DatasetBindingRequest{Action: pluginsdk.DatasetBindingInspect, InstanceID: policyState.InstanceID, SourceID: definition.SourceID, Targets: pluginsdk.ExecutionTargetSelection{Mode: pluginsdk.ExecutionTargetsEffective}}
-		binding, bindingErr := controller.runtime.ManageDatasetBinding(request.Context(), bindingRequest)
-		if bindingErr != nil {
-			view.Error = "数据绑定状态不可用"
-		} else {
-			response.Bindings = append(response.Bindings, binding)
-		}
-		history, historyErr := controller.runtime.DatasetCatalog(request.Context(), pluginsdk.DatasetCatalogRequest{SourceID: definition.SourceID, Limit: pluginsdk.DatasetMaxCatalogPage})
-		if historyErr != nil {
-			view.Error = joinIssue(view.Error, "版本目录不可用")
-		} else {
-			view.Versions = history.Versions
-			version := ""
-			if binding.Desired != nil {
-				version = binding.Desired.Spec.VersionDigest
-			} else if len(history.Versions) > 0 {
-				version = history.Versions[0].Digest
-			}
-			if version != "" {
-				catalog, catalogErr := controller.runtime.DatasetCatalog(request.Context(), pluginsdk.DatasetCatalogRequest{SourceID: definition.SourceID, VersionDigest: version, Limit: pluginsdk.DatasetMaxCatalogPage})
-				if catalogErr != nil {
-					view.Error = joinIssue(view.Error, "分类目录不可用")
-				} else {
-					view.Classifications = catalog.Classifications
+				entryResult = &entryState
+				overlay := EntryOverlay{Schema: OverlaySchema, Rules: []Rule{}}
+				if len(entryState.Overlay) != 0 {
+					parsed, overlayErr := ParseEntryOverlay(entryState.Overlay, config)
+					if overlayErr != nil {
+						entryDetailIssue = "入口规则不可用"
+						break
+					}
+					overlay = parsed
 				}
+				overlayResult = &overlay
+				break
 			}
-		}
-		if nodeID != "" {
-			status, statusErr := controller.runtime.DatasetStatus(request.Context(), pluginsdk.DatasetStatusRequest{SourceID: definition.SourceID, NodeID: nodeID})
-			if statusErr != nil {
-				view.Error = joinIssue(view.Error, "节点数据状态不可用")
-			} else {
-				view.Status = &status
+			if !found {
+				entryDetailIssue = "入口已不存在"
 			}
-		}
-		response.Datasets = append(response.Datasets, view)
+		}()
 	}
-	if nodeID != "" {
+
+	if needDatasets {
+		for index, definition := range config.Datasets {
+			index, definition := index, definition
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				view := DatasetView{
+					Definition:      definition,
+					Versions:        []pluginsdk.DatasetVersion{},
+					Classifications: []pluginsdk.DatasetCatalogEntry{},
+				}
+
+				var (
+					binding    pluginsdk.DatasetBindingResponse
+					bindingErr error
+					history    pluginsdk.DatasetCatalogResponse
+					historyErr error
+					status     pluginsdk.DatasetStatusResponse
+					statusErr  error
+					dsWG       sync.WaitGroup
+				)
+
+				dsWG.Add(1)
+				go func() {
+					defer dsWG.Done()
+					bindingRequest := pluginsdk.DatasetBindingRequest{
+						Action:     pluginsdk.DatasetBindingInspect,
+						InstanceID: policyState.InstanceID,
+						SourceID:   definition.SourceID,
+						Targets:    pluginsdk.ExecutionTargetSelection{Mode: pluginsdk.ExecutionTargetsEffective},
+					}
+					binding, bindingErr = controller.runtime.ManageDatasetBinding(ctx, bindingRequest)
+				}()
+				if nodeID != "" {
+					dsWG.Add(1)
+					go func() {
+						defer dsWG.Done()
+						status, statusErr = controller.runtime.DatasetStatus(ctx, pluginsdk.DatasetStatusRequest{
+							SourceID: definition.SourceID,
+							NodeID:   nodeID,
+						})
+					}()
+				}
+				history, historyErr = controller.runtime.DatasetCatalog(ctx, pluginsdk.DatasetCatalogRequest{
+					SourceID: definition.SourceID,
+					Limit:    pluginsdk.DatasetMaxCatalogPage,
+				})
+				dsWG.Wait()
+
+				if bindingErr != nil {
+					view.Error = "数据绑定状态不可用"
+				} else {
+					bindingResults[index] = binding
+					bindingOK[index] = true
+				}
+				if historyErr != nil {
+					view.Error = joinIssue(view.Error, "版本目录不可用")
+				} else {
+					view.Versions = history.Versions
+					version := ""
+					if bindingErr == nil && binding.Desired != nil {
+						version = binding.Desired.Spec.VersionDigest
+					} else if len(history.Versions) > 0 {
+						version = history.Versions[0].Digest
+					}
+					if version != "" {
+						catalog, catalogErr := controller.runtime.DatasetCatalog(ctx, pluginsdk.DatasetCatalogRequest{
+							SourceID:      definition.SourceID,
+							VersionDigest: version,
+							Limit:         pluginsdk.DatasetMaxCatalogPage,
+						})
+						if catalogErr != nil {
+							view.Error = joinIssue(view.Error, "分类目录不可用")
+						} else {
+							view.Classifications = catalog.Classifications
+						}
+					}
+				}
+				if nodeID != "" {
+					if statusErr != nil {
+						view.Error = joinIssue(view.Error, "节点数据状态不可用")
+					} else {
+						view.Status = &status
+					}
+				}
+				datasetViews[index] = view
+			}()
+		}
+	}
+
+	if needEvents {
 		eventReq := pluginsdk.EventListRequest{
 			AgentID:     nodeID,
-			Path:        strings.TrimSpace(request.URL.Query().Get("path")),
-			Disposition: strings.TrimSpace(request.URL.Query().Get("disposition")),
-			Since:       strings.TrimSpace(request.URL.Query().Get("since")),
-			Until:       strings.TrimSpace(request.URL.Query().Get("until")),
+			Path:        strings.TrimSpace(query.Get("path")),
+			Disposition: strings.TrimSpace(query.Get("disposition")),
+			Since:       strings.TrimSpace(query.Get("since")),
+			Until:       strings.TrimSpace(query.Get("until")),
 		}
 		if eventReq.Validate() != nil {
-			response.Issues = append(response.Issues, "事件筛选参数无效")
+			eventsIssue = "事件筛选参数无效"
 		} else {
-			var events pluginsdk.EventListResponse
-			if err := controller.runtime.Call(request.Context(), pluginsdk.HostRuntimeCall{Operation: pluginsdk.HostRuntimeEventList, Payload: mustJSON(eventReq)}, &events); err != nil {
-				response.Issues = append(response.Issues, "诊断事件暂时不可用")
-			} else {
-				response.Events = events.Events
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				var events pluginsdk.EventListResponse
+				if err := controller.runtime.Call(ctx, pluginsdk.HostRuntimeCall{Operation: pluginsdk.HostRuntimeEventList, Payload: mustJSON(eventReq)}, &events); err != nil {
+					eventsIssue = "诊断事件暂时不可用"
+				} else if events.Events != nil {
+					eventsResult = events.Events
+				}
+			}()
+		}
+	}
+
+	wg.Wait()
+
+	if entriesResult != nil {
+		response.Entries = entriesResult
+	}
+	response.Entry = entryResult
+	response.EntryOverlay = overlayResult
+	if entriesIssue != "" {
+		response.Issues = append(response.Issues, entriesIssue)
+	}
+	if entryDetailIssue != "" {
+		response.Issues = append(response.Issues, entryDetailIssue)
+	}
+	if needDatasets {
+		response.Datasets = datasetViews
+		for index, ok := range bindingOK {
+			if ok {
+				response.Bindings = append(response.Bindings, bindingResults[index])
 			}
 		}
+	}
+	if eventsResult != nil {
+		response.Events = eventsResult
+	}
+	if eventsIssue != "" {
+		response.Issues = append(response.Issues, eventsIssue)
 	}
 	return response
 }
@@ -279,9 +426,12 @@ func (controller *Controller) setEntryRules(ctx context.Context, claimed plugins
 	ownedRules := make([]Rule, len(rules))
 	copy(ownedRules, rules)
 	overlay := EntryOverlay{Schema: OverlaySchema, Rules: ownedRules}
-	parsed, err := ParseEntryOverlay(mustJSON(overlay), config)
-	if err != nil {
+	if err := validateEntryOverlay(overlay, config); err != nil {
 		return nil, err
+	}
+	encoded, err := json.Marshal(overlay)
+	if err != nil || len(encoded) > pluginsdk.PolicyStageOverlayMaxBytes {
+		return nil, fmt.Errorf("%w: 入口规则超过字节上限", ErrInvalidConfig)
 	}
 	current, err := controller.inspectResolvedEntry(ctx, claimed)
 	if err != nil {
@@ -291,7 +441,6 @@ func (controller *Controller) setEntryRules(ctx context.Context, claimed plugins
 	if err != nil || mode.Validate() != nil {
 		return nil, ErrUnavailable
 	}
-	encoded := mustJSON(parsed)
 	return controller.replaceEntry(ctx, current, mode, encoded)
 }
 

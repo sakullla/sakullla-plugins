@@ -272,3 +272,74 @@ func TestStateForwardsEventPathAndTimeFilters(t *testing.T) {
 		t.Fatalf("events = %+v", payload.Events)
 	}
 }
+
+func TestStateScopedIncludeFlagsAndParallelDatasetOrder(t *testing.T) {
+	entries := []pluginsdk.PolicyEntrySnapshot{
+		entrySnapshot(pluginsdk.PolicyEntryHTTP, "http-1", "entry-token-000000000001"),
+	}
+	runtime := &runtimeStub{
+		entries: entries,
+		events: []pluginsdk.PolicyEvent{
+			{Code: "ip.rule_match", Disposition: "deny", AgentID: "local", CreatedAt: "2026-10-17T08:15:00Z"},
+		},
+	}
+	controller := activeUIController(t, runtime)
+	cfg := validConfiguration()
+	cfg.Datasets = append(cfg.Datasets, DatasetDefinition{
+		ID:       "country-data",
+		SourceID: "dbip-country",
+		Classifications: []ClassificationDefinition{
+			{ID: "china", Name: "cn", Kind: pluginsdk.DatasetClassificationCountry},
+		},
+	})
+	controller.rememberConfig(cfg)
+
+	// 1) All flags false skips entries, datasets, and events host RPCs while keeping non-nil slices.
+	rec := httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/state?node_id=local&include_entries=false&include_datasets=false&include_events=false", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("scoped state status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var payload APIResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if !payload.Ready || payload.Policy == nil || payload.Entries == nil || len(payload.Entries) != 0 || payload.Datasets == nil || len(payload.Datasets) != 0 || payload.Bindings == nil || len(payload.Bindings) != 0 || payload.Events == nil || len(payload.Events) != 0 {
+		t.Fatalf("scoped state payload = %+v", payload)
+	}
+	if len(runtime.policyCalls) != 1 || runtime.policyCalls[0].Action != pluginsdk.PolicyControlInspect || len(runtime.bindingCalls) != 0 || runtime.catalogCalls != 0 || runtime.statusCalls != 0 || runtime.eventCalls != 0 {
+		t.Fatalf("scoped flags did not skip RPCs: policy=%d binding=%d catalog=%d status=%d events=%d", len(runtime.policyCalls), len(runtime.bindingCalls), runtime.catalogCalls, runtime.statusCalls, runtime.eventCalls)
+	}
+
+	// 2) Default (flags omitted) fetches all sections concurrently and preserves dataset order.
+	recFull := httptest.NewRecorder()
+	controller.ServeHTTP(recFull, uiRequest(http.MethodGet, "/api/state?node_id=local", ""))
+	if recFull.Code != http.StatusOK {
+		t.Fatalf("full state status=%d body=%s", recFull.Code, recFull.Body.String())
+	}
+	var full APIResponse
+	if err := json.Unmarshal(recFull.Body.Bytes(), &full); err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Entries) != 1 || len(full.Datasets) != 2 || len(full.Bindings) != 2 || len(full.Events) != 1 {
+		t.Fatalf("full state counts entries=%d datasets=%d bindings=%d events=%d", len(full.Entries), len(full.Datasets), len(full.Bindings), len(full.Events))
+	}
+	if full.Datasets[0].Definition.ID != "province-data" || full.Datasets[1].Definition.ID != "country-data" ||
+		full.Bindings[0].SourceID != "dbip-cn-province" || full.Bindings[1].SourceID != "dbip-country" {
+		t.Fatalf("dataset/binding order drifted: datasets=%+v bindings=%+v", full.Datasets, full.Bindings)
+	}
+
+	// 3) entry_token with include_entries=false still resolves entry safely via host list without returning entries slice.
+	recEntry := httptest.NewRecorder()
+	controller.ServeHTTP(recEntry, uiRequest(http.MethodGet, "/api/state?entry_token=entry-token-000000000001&include_entries=false&include_datasets=false&include_events=false", ""))
+	if recEntry.Code != http.StatusOK {
+		t.Fatalf("entry-only state status=%d body=%s", recEntry.Code, recEntry.Body.String())
+	}
+	var entryOnly APIResponse
+	if err := json.Unmarshal(recEntry.Body.Bytes(), &entryOnly); err != nil {
+		t.Fatal(err)
+	}
+	if entryOnly.Entry == nil || entryOnly.Entry.Entry == nil || entryOnly.Entry.Entry.Token != "entry-token-000000000001" || len(entryOnly.Entries) != 0 {
+		t.Fatalf("entry-only payload = %+v", entryOnly)
+	}
+}

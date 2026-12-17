@@ -35,9 +35,7 @@ impl<const N: usize> FixedStr<N> {
         if value.is_empty() || value.len() > N || value.len() > u16::MAX as usize {
             return Err(ParseError::InvalidValue);
         }
-        for (target, source) in self.bytes.iter_mut().zip(value.as_bytes()) {
-            *target = *source;
-        }
+        self.bytes[..value.len()].copy_from_slice(value.as_bytes());
         self.len = value.len() as u16;
         Ok(())
     }
@@ -79,7 +77,7 @@ impl Classification {
     const EMPTY: Self = Self {
         id: FixedStr::EMPTY,
         name: FixedStr::EMPTY,
-        kind: DatasetClassificationKind::Cidr,
+        kind: DatasetClassificationKind::Unspecified,
         dataset: 0,
         index_in_dataset: 0,
     };
@@ -102,10 +100,11 @@ pub struct Rule {
 impl Rule {
     const EMPTY: Self = Self {
         id: FixedStr::EMPTY,
-        action: RuleEffect::Deny,
-        selector: Selector::Classification(0),
+        action: RuleEffect::Allow,
+        selector: Selector::Ip(IpAddress::ZERO),
     };
 
+    #[inline]
     pub fn matches_local(self, address: IpAddress) -> bool {
         match self.selector {
             Selector::Ip(expected) => expected == address,
@@ -130,7 +129,7 @@ pub struct Config {
 
 impl Config {
     const EMPTY: Self = Self {
-        default_action: RuleEffect::Deny,
+        default_action: RuleEffect::Allow,
         datasets: [Dataset::EMPTY; MAX_DATASETS],
         dataset_len: 0,
         classifications: [Classification::EMPTY; MAX_CLASSIFICATIONS],
@@ -170,6 +169,11 @@ pub struct Overlay {
 }
 
 impl Overlay {
+    pub(crate) const EMPTY: Self = Self {
+        rules: [Rule::EMPTY; MAX_OVERLAY_RULES],
+        len: 0,
+    };
+
     pub fn parse(frame: &[u8], config: &Config) -> Result<Self, ParseError> {
         if frame.is_empty() || frame.len() > 16 * 1024 {
             return Err(ParseError::CapacityExceeded);
@@ -178,11 +182,45 @@ impl Overlay {
         let mut raw = RawOverlay::EMPTY;
         parser.overlay(&mut raw)?;
         parser.end()?;
-        raw.resolve(config)
+        let mut overlay = Self::EMPTY;
+        raw.resolve_into(config, &mut overlay)?;
+        Ok(overlay)
     }
 
     pub fn rules(&self) -> &[Rule] {
         self.rules.get(..self.len as usize).unwrap_or(&[])
+    }
+}
+
+/// Reusable `.bss`-friendly scratch buffer for per-request overlay parsing.
+/// Avoids stack-allocating and zeroing `RawOverlay` + `Overlay` on every
+/// evaluation.
+pub(crate) struct OverlayScratch {
+    raw: RawOverlay,
+    overlay: Overlay,
+}
+
+impl OverlayScratch {
+    pub(crate) const EMPTY: Self = Self {
+        raw: RawOverlay::EMPTY,
+        overlay: Overlay::EMPTY,
+    };
+
+    pub(crate) fn parse<'a>(
+        &'a mut self,
+        frame: &[u8],
+        config: &Config,
+    ) -> Result<&'a Overlay, ParseError> {
+        if frame.is_empty() || frame.len() > 16 * 1024 {
+            return Err(ParseError::CapacityExceeded);
+        }
+        self.raw.len = 0;
+        self.overlay.len = 0;
+        let mut parser = Parser::new(frame);
+        parser.overlay(&mut self.raw)?;
+        parser.end()?;
+        self.raw.resolve_into(config, &mut self.overlay)?;
+        Ok(&self.overlay)
     }
 }
 
@@ -219,7 +257,7 @@ struct RawRule {
 impl RawRule {
     const EMPTY: Self = Self {
         id: FixedStr::EMPTY,
-        action: RuleEffect::Deny,
+        action: RuleEffect::Allow,
         selector_kind: RawSelectorKind::Missing,
         value: FixedStr::EMPTY,
         reference: RawReference::EMPTY,
@@ -332,11 +370,8 @@ impl RawOverlay {
         len: 0,
     };
 
-    fn resolve(self, config: &Config) -> Result<Overlay, ParseError> {
-        let mut overlay = Overlay {
-            rules: [Rule::EMPTY; MAX_OVERLAY_RULES],
-            len: self.len,
-        };
+    fn resolve_into(&self, config: &Config, overlay: &mut Overlay) -> Result<(), ParseError> {
+        overlay.len = self.len;
         for index in 0..self.len as usize {
             let resolved = self
                 .rules
@@ -359,7 +394,7 @@ impl RawOverlay {
                 .get_mut(index)
                 .ok_or(ParseError::CapacityExceeded)? = resolved;
         }
-        Ok(overlay)
+        Ok(())
     }
 }
 

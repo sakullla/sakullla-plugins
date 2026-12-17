@@ -89,3 +89,36 @@ func TestEntryOverlayUsesBaseDatasetDictionary(t *testing.T) {
 		t.Fatal("overlay referenced a foreign classification")
 	}
 }
+
+func TestCloneConfigurationDeepCopiesAllSlices(t *testing.T) {
+	original := validConfiguration()
+	cloned := cloneConfiguration(original)
+	cloned.Datasets[0].Classifications[0].Name = "mutated"
+	cloned.Datasets[0].ID = "mutated"
+	cloned.ProvinceWhitelist[0].ClassificationID = "mutated"
+	cloned.Rules[0].ID = "mutated"
+	if original.Datasets[0].Classifications[0].Name != "cn-11" ||
+		original.Datasets[0].ID != "province-data" ||
+		original.ProvinceWhitelist[0].ClassificationID != "guangdong" ||
+		original.Rules[0].ID != "deny-probe" {
+		t.Fatalf("clone mutated original: %+v", original)
+	}
+
+	empty := cloneConfiguration(Configuration{Schema: ConfigSchema, DefaultAction: DefaultActionAllow})
+	if empty.Datasets == nil || empty.ProvinceWhitelist == nil || empty.Rules == nil {
+		t.Fatalf("cloned empty slices became nil: %+v", empty)
+	}
+}
+
+func TestValidIDMatchesCanonicalASCIIBounds(t *testing.T) {
+	for _, id := range []string{"a", "a0", "rule-01", "a" + strings.Repeat("b", 31)} {
+		if !validID(id) {
+			t.Fatalf("validID(%q) = false, want true", id)
+		}
+	}
+	for _, id := range []string{"", "0abc", "-abc", "Rule-1", "rule_1", "rule 1", "a" + strings.Repeat("b", 32), "a\u00e9"} {
+		if validID(id) {
+			t.Fatalf("validID(%q) = true, want false", id)
+		}
+	}
+}

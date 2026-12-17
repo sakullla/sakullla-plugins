@@ -13,15 +13,18 @@ pub struct IpAddress {
 }
 
 impl IpAddress {
+    pub(crate) const ZERO: Self = Self {
+        octets: [0; 16],
+        bits: 0,
+    };
+
     pub fn parse(value: &str) -> Result<Self, ConfigError> {
         if value.as_bytes().contains(&b':') {
             parse_ipv6(value)
         } else {
             let address = parse_ipv4(value)?;
             let mut octets = [0; 16];
-            for (target, source) in octets.iter_mut().zip(address) {
-                *target = source;
-            }
+            octets[..4].copy_from_slice(&address);
             Ok(Self { octets, bits: 32 })
         }
     }
@@ -48,25 +51,58 @@ impl IpAddress {
         match value.len() {
             4 => {
                 let mut octets = [0; 16];
-                for (target, source) in octets.iter_mut().zip(value) {
-                    *target = *source;
-                }
+                octets[..4].copy_from_slice(value);
                 Ok(Self { octets, bits: 32 })
             }
             16 if !matches!(value, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, ..]) => {
                 let mut octets = [0; 16];
-                for (target, source) in octets.iter_mut().zip(value) {
-                    *target = *source;
-                }
+                octets.copy_from_slice(value);
                 Ok(Self { octets, bits: 128 })
             }
             _ => Err(ConfigError::InvalidAddress),
         }
     }
 
+    #[inline]
+    pub(crate) const fn ipv4_u32(self) -> u32 {
+        u32::from_be_bytes([
+            self.octets[0],
+            self.octets[1],
+            self.octets[2],
+            self.octets[3],
+        ])
+    }
+
+    #[inline]
+    pub(crate) const fn ipv6_u128(self) -> u128 {
+        u128::from_be_bytes(self.octets)
+    }
+
     fn bit(self, index: u8) -> usize {
         ((self.octets.get(index as usize / 8).copied().unwrap_or(0) >> (7 - index % 8)) & 1)
             as usize
+    }
+}
+
+#[inline]
+pub(crate) const fn ipv4_mask(prefix_bits: u8) -> u32 {
+    if prefix_bits == 0 {
+        0
+    } else if prefix_bits >= 32 {
+        u32::MAX
+    } else {
+        u32::MAX << (32 - prefix_bits)
+    }
+}
+
+#[inline]
+pub(crate) const fn ipv6_mask(prefix_bits: u8) -> u128 {
+    if prefix_bits == 0 {
+        0
+    } else if prefix_bits >= 128 {
+        u128::MAX
+    } else {
+        u128::MAX << (128 - prefix_bits)
     }
 }
 
@@ -238,11 +274,18 @@ impl Cidr {
         Ok(prefix)
     }
 
+    #[inline]
     pub fn contains(self, address: IpAddress) -> bool {
         if self.network.bits != address.bits {
             return false;
         }
-        (0..self.prefix_bits).all(|index| self.network.bit(index) == address.bit(index))
+        if self.network.bits == 32 {
+            let mask = ipv4_mask(self.prefix_bits);
+            (address.ipv4_u32() & mask) == self.network.ipv4_u32()
+        } else {
+            let mask = ipv6_mask(self.prefix_bits);
+            (address.ipv6_u128() & mask) == self.network.ipv6_u128()
+        }
     }
 }
 
@@ -403,16 +446,14 @@ fn longest_zero_run(groups: [u16; 8]) -> (usize, usize) {
 }
 
 fn mask_host_bits(octets: &mut [u8; 16], prefix: u8, address_bits: u8) {
-    for bit in prefix..address_bits {
-        let byte = bit as usize / 8;
-        if let Some(value) = octets.get_mut(byte) {
-            *value &= !(1 << (7 - bit % 8));
-        }
-    }
     if address_bits == 32 {
-        if let Some(tail) = octets.get_mut(4..) {
-            tail.fill(0);
-        }
+        let masked =
+            u32::from_be_bytes([octets[0], octets[1], octets[2], octets[3]]) & ipv4_mask(prefix);
+        octets[..4].copy_from_slice(&masked.to_be_bytes());
+        octets[4..].fill(0);
+    } else {
+        let masked = u128::from_be_bytes(*octets) & ipv6_mask(prefix);
+        *octets = masked.to_be_bytes();
     }
 }
 

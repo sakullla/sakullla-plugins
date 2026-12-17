@@ -209,3 +209,41 @@ fn deterministic_corpus_covers_source_overlay_and_geo_states() {
     }
     assert_eq!(executed, 5);
 }
+
+#[test]
+fn cidr_contains_handles_prefix_boundaries_and_family_mismatch() {
+    let any_v4 = Cidr::parse("0.0.0.0/0").unwrap();
+    let exact_v4 = Cidr::parse("192.0.2.42/32").unwrap();
+    let slash31_v4 = Cidr::parse("192.0.2.42/31").unwrap();
+    let any_v6 = Cidr::parse("::/0").unwrap();
+    let exact_v6 = Cidr::parse("2001:db8::1/128").unwrap();
+    let slash48_v6 = Cidr::parse("2001:db8:abcd::/48").unwrap();
+
+    let v4 = IpAddress::parse("192.0.2.42").unwrap();
+    let v4_peer = IpAddress::parse("192.0.2.43").unwrap();
+    let v4_other = IpAddress::parse("192.0.2.44").unwrap();
+    let v6 = IpAddress::parse("2001:db8::1").unwrap();
+    let v6_48 = IpAddress::parse("2001:db8:abcd:ffff::99").unwrap();
+    let v6_other = IpAddress::parse("2001:db8:abce::1").unwrap();
+
+    assert!(any_v4.contains(v4));
+    assert!(!any_v4.contains(v6));
+    assert!(exact_v4.contains(v4));
+    assert!(!exact_v4.contains(v4_peer));
+    assert!(slash31_v4.contains(v4));
+    assert!(slash31_v4.contains(v4_peer));
+    assert!(!slash31_v4.contains(v4_other));
+
+    assert!(any_v6.contains(v6));
+    assert!(!any_v6.contains(v4));
+    assert!(exact_v6.contains(v6));
+    assert!(!exact_v6.contains(v6_48));
+    assert!(slash48_v6.contains(v6_48));
+    assert!(!slash48_v6.contains(v6_other));
+
+    assert_eq!(IpAddress::from_network_bytes(&[192, 0, 2, 42]).unwrap(), v4);
+    assert!(
+        IpAddress::from_network_bytes(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 192, 0, 2, 1])
+            .is_err()
+    );
+}

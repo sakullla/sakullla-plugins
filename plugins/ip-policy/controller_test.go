@@ -4,14 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 )
 
 type runtimeStub struct {
+	mu              sync.Mutex
 	policyCalls     []pluginsdk.PolicyControlRequest
 	bindingCalls    []pluginsdk.DatasetBindingRequest
+	catalogCalls    int
+	statusCalls     int
+	eventCalls      int
 	entries         []pluginsdk.PolicyEntrySnapshot
 	revision        uint64
 	instanceVersion uint64
@@ -46,6 +51,8 @@ func (runtime *runtimeStub) refreshEntryVersions(desired pluginsdk.PolicySetting
 }
 
 func (runtime *runtimeStub) ControlPolicy(_ context.Context, request pluginsdk.PolicyControlRequest) (pluginsdk.PolicyControlResponse, error) {
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
 	runtime.policyCalls = append(runtime.policyCalls, request)
 	if runtime.policyErr != nil {
 		return pluginsdk.PolicyControlResponse{}, runtime.policyErr
@@ -103,6 +110,8 @@ func (runtime *runtimeStub) ControlPolicy(_ context.Context, request pluginsdk.P
 }
 
 func (runtime *runtimeStub) ManageDatasetBinding(_ context.Context, request pluginsdk.DatasetBindingRequest) (pluginsdk.DatasetBindingResponse, error) {
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
 	runtime.bindingCalls = append(runtime.bindingCalls, request)
 	if request.Action == pluginsdk.DatasetBindingInspect {
 		return pluginsdk.DatasetBindingResponse{InstanceID: request.InstanceID, SourceID: request.SourceID, Targets: []pluginsdk.DatasetBindingTargetStatus{}}, nil
@@ -112,14 +121,23 @@ func (runtime *runtimeStub) ManageDatasetBinding(_ context.Context, request plug
 func (*runtimeStub) ControlDataset(_ context.Context, operation string, request pluginsdk.DatasetControlRequest) (pluginsdk.DatasetControlResponse, error) {
 	return pluginsdk.DatasetControlResponse{OperationID: operation, SourceID: request.SourceID}, nil
 }
-func (*runtimeStub) DatasetStatus(context.Context, pluginsdk.DatasetStatusRequest) (pluginsdk.DatasetStatusResponse, error) {
+func (runtime *runtimeStub) DatasetStatus(context.Context, pluginsdk.DatasetStatusRequest) (pluginsdk.DatasetStatusResponse, error) {
+	runtime.mu.Lock()
+	runtime.statusCalls++
+	runtime.mu.Unlock()
 	return pluginsdk.DatasetStatusResponse{}, nil
 }
-func (*runtimeStub) DatasetCatalog(context.Context, pluginsdk.DatasetCatalogRequest) (pluginsdk.DatasetCatalogResponse, error) {
+func (runtime *runtimeStub) DatasetCatalog(context.Context, pluginsdk.DatasetCatalogRequest) (pluginsdk.DatasetCatalogResponse, error) {
+	runtime.mu.Lock()
+	runtime.catalogCalls++
+	runtime.mu.Unlock()
 	return pluginsdk.DatasetCatalogResponse{}, nil
 }
 func (runtime *runtimeStub) Call(_ context.Context, call pluginsdk.HostRuntimeCall, result any) error {
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
 	if call.Operation == pluginsdk.HostRuntimeEventList {
+		runtime.eventCalls++
 		var req pluginsdk.EventListRequest
 		if err := json.Unmarshal(call.Payload, &req); err != nil {
 			return err

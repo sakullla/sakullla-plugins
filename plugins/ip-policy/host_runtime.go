@@ -63,7 +63,7 @@ func (controller *Controller) replacePolicy(ctx context.Context, config Configur
 	if err != nil {
 		return pluginsdk.PolicyControlResponse{}, err
 	}
-	encoded, err := EncodeConfiguration(config)
+	encoded, err := encodeValidatedConfiguration(config)
 	if err != nil {
 		return pluginsdk.PolicyControlResponse{}, err
 	}
@@ -174,7 +174,7 @@ func (controller *Controller) bindDatasetAtomic(ctx context.Context, mutation Bi
 	if err != nil {
 		return pluginsdk.DatasetBindingResponse{}, publicRuntimeError(err)
 	}
-	encoded, err := EncodeConfiguration(mutation.Config)
+	encoded, err := encodeValidatedConfiguration(mutation.Config)
 	if err != nil {
 		return pluginsdk.DatasetBindingResponse{}, err
 	}
