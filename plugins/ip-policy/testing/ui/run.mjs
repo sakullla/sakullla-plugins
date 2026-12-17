@@ -1079,7 +1079,8 @@ try {
     await click('[data-tab="global"]');
     assert.equal(
       await evaluate('getComputedStyle(document.querySelector("#save-bar")).position'),
-      "sticky",
+      "static",
+      "clean save bar must remain static so it never obscures rules",
     );
     assert.equal(await evaluate('document.querySelector("#discard").hidden'), true);
     const configPostsBefore = received.filter((r) => r.path.endsWith("/api/config")).length;
@@ -1088,6 +1089,11 @@ try {
       received.filter((r) => r.path.endsWith("/api/config")).length,
       configPostsBefore,
       "clicking mode button must stage draft instead of silently posting",
+    );
+    assert.equal(
+      await evaluate('getComputedStyle(document.querySelector("#save-bar")).position'),
+      "sticky",
+      "dirty save bar must become sticky once changes are staged",
     );
     assert.equal(await evaluate('document.querySelector("#discard").hidden'), false);
     await fill('#rule-form [name="type"]', "ip");
@@ -1098,6 +1104,11 @@ try {
       /203\.0\.113\.88/,
     );
     await click("#discard");
+    assert.equal(
+      await evaluate('getComputedStyle(document.querySelector("#save-bar")).position'),
+      "static",
+      "discarding draft must return save bar to static",
+    );
     assert.equal(await evaluate('document.querySelector("#discard").hidden'), true);
     assert.equal(await evaluate('document.querySelector("#dirty-badge").hidden'), true);
     assert.equal(
@@ -1254,6 +1265,17 @@ try {
         deviceScaleFactor: 1,
         mobile: false,
       });
+      if (width === 768) {
+        const headerAlign = await evaluate(`(() => {
+          const head = document.querySelector(".ip-page-head").getBoundingClientRect();
+          const copy = document.querySelector(".ui-page-head__copy").getBoundingClientRect();
+          return { offset: Math.round(copy.left - head.left), headLeft: Math.round(head.left), copyLeft: Math.round(copy.left) };
+        })()`);
+        assert.ok(
+          headerAlign.offset <= 2,
+          `768px page header copy must stay left-aligned (offset=${headerAlign.offset}px)`,
+        );
+      }
       await click('[data-tab="events"]');
       await until(
         async () =>

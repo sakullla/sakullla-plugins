@@ -587,6 +587,10 @@ body {
   margin-top: var(--ui-space-5);
 }
 
+.ip-save-bar[data-dirty="false"] {
+  position: static;
+}
+
 .ip-save-bar[data-dirty="true"] {
   border-color: var(--ui-warning);
 }
@@ -938,6 +942,10 @@ body {
 }
 
 @media (max-width: 768px) {
+  .ip-page-head {
+    align-items: stretch;
+  }
+
   .ip-status-strip__metric {
     flex: 1 1 calc(50% - var(--ui-space-2));
     border-left: 0;
