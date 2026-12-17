@@ -1230,3 +1230,91 @@ func TestSelectExpiredBackupsAlwaysPreservesNewestAndHonorsLimits(t *testing.T) 
 		t.Fatalf("single record should not be pruned: %#v", single)
 	}
 }
+
+type pruneTestBackupRuntime struct {
+	records   []BackupRecord
+	listErr   error
+	deleteErr map[string]error
+	deleted   []string
+}
+
+func (p *pruneTestBackupRuntime) ListBackups(context.Context) ([]BackupRecord, error) {
+	if p.listErr != nil {
+		return nil, p.listErr
+	}
+	return append([]BackupRecord(nil), p.records...), nil
+}
+
+func (p *pruneTestBackupRuntime) GetBackup(context.Context, string) (BackupRecord, bool, error) {
+	return BackupRecord{}, false, nil
+}
+
+func (p *pruneTestBackupRuntime) RunBackup(context.Context, string, BackupS3Repository, string) (BackupRecord, error) {
+	return BackupRecord{}, nil
+}
+
+func (p *pruneTestBackupRuntime) RestoreBackup(context.Context, string, string, string, string, BackupSettings) (App, error) {
+	return App{}, nil
+}
+
+func (p *pruneTestBackupRuntime) DeleteBackup(_ context.Context, recordID, _, _ string, _ bool, _ BackupSettings) error {
+	if err := p.deleteErr[recordID]; err != nil {
+		return err
+	}
+	p.deleted = append(p.deleted, recordID)
+	return nil
+}
+
+func (p *pruneTestBackupRuntime) TestS3Repository(context.Context, string, BackupS3Repository) error {
+	return nil
+}
+
+func (p *pruneTestBackupRuntime) SyncS3Repository(context.Context, string, BackupS3Repository) (BackupSyncResult, error) {
+	return BackupSyncResult{}, nil
+}
+
+func (p *pruneTestBackupRuntime) StoreInstanceConfig(context.Context, json.RawMessage) error {
+	return nil
+}
+
+func TestPruneBackupsPropagatesListAndDeleteErrors(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+
+	// 1. ListBackups error must not be swallowed.
+	listFail := &pruneTestBackupRuntime{listErr: errors.New("s3 list failed password=topsecret")}
+	res, err := PruneBackups(context.Background(), listFail, BackupSettings{}, "media", "agent-1", BackupRetentionPolicy{KeepLast: 1}, now)
+	if err == nil || !res.HasFailures() || res.ListError == "" || strings.Contains(res.ListError, "topsecret") {
+		t.Fatalf("expected redacted list error, res=%#v err=%v", res, err)
+	}
+
+	// 2. Partial DeleteBackup error must record Failed IDs, keep Deleted IDs, and preserve newest.
+	partial := &pruneTestBackupRuntime{
+		records: []BackupRecord{
+			{ID: "media-3", AppID: "media", OriginAgentID: "agent-1", Created: "2026-12-17T00:00:00Z"},
+			{ID: "media-2", AppID: "media", OriginAgentID: "agent-1", Created: "2026-12-16T00:00:00Z"},
+			{ID: "media-1", AppID: "media", OriginAgentID: "agent-1", Created: "2026-12-15T00:00:00Z"},
+		},
+		deleteErr: map[string]error{
+			"media-2": errors.New("s3 delete access denied Bearer secret-token"),
+		},
+	}
+	res, err = PruneBackups(context.Background(), partial, BackupSettings{}, "media", "agent-1", BackupRetentionPolicy{KeepLast: 1}, now)
+	if err == nil || !res.HasFailures() {
+		t.Fatalf("expected prune error, res=%#v err=%v", res, err)
+	}
+	if len(res.Deleted) != 1 || res.Deleted[0] != "media-1" {
+		t.Fatalf("Deleted = %#v, want [media-1]", res.Deleted)
+	}
+	if len(res.Failed) != 1 || res.Failed[0] != "media-2" {
+		t.Fatalf("Failed = %#v, want [media-2]", res.Failed)
+	}
+	if res.Kept != 2 {
+		t.Fatalf("Kept = %d, want 2 (media-3 + failed media-2)", res.Kept)
+	}
+	for _, msg := range res.Errors {
+		if strings.Contains(msg, "secret-token") {
+			t.Fatalf("secret leaked in prune error: %q", msg)
+		}
+	}
+}

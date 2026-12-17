@@ -270,6 +270,12 @@ func (controller *Controller) executeBackupWithOptions(ctx context.Context, app 
 	if controller == nil || controller.uiBackup == nil {
 		return BackupRecord{}, ErrTypedHandlesUnavailable
 	}
+	if opts.StopForConsistency {
+		defer func() {
+			controller.invalidateRuntimeCache(app.ID)
+			controller.InvalidateNodeStatsCache(app.AgentID)
+		}()
+	}
 	if optRuntime, ok := controller.uiBackup.(backupRunOptionsRuntime); ok {
 		return optRuntime.RunBackupWithOptions(ctx, app.ID, repo, note, opts)
 	}
@@ -285,6 +291,8 @@ func (controller *Controller) executeBackupWithOptions(ctx context.Context, app 
 			return BackupRecord{}, fmt.Errorf("backup run failed at consistency stop: %w", err)
 		}
 		stoppedForConsistency = true
+		controller.invalidateRuntimeCache(app.ID)
+		controller.InvalidateNodeStatsCache(app.AgentID)
 	}
 	defer func() {
 		if !stoppedForConsistency || controller.uiStart == nil {
@@ -308,7 +316,7 @@ func (controller *Controller) submitBackupRunTask(app App, repo BackupS3Reposito
 	if controller == nil || controller.asyncJobs == nil || controller.uiBackup == nil {
 		return ActivityRecord{}, ErrTypedHandlesUnavailable
 	}
-	if controller.imageUpdateRunning(app.ID) || controller.hasPendingDeploy(app.ID) {
+	if controller.isAppBusy(app.ID) {
 		return ActivityRecord{}, ErrAppOperationInProgress
 	}
 	summary := "备份应用 " + app.ID
@@ -351,21 +359,71 @@ func (controller *Controller) submitBackupRunTask(app App, repo BackupS3Reposito
 		projected := projectBackupRecordView(record, true, repoNames)
 		rep.SetBackupRecord(&projected)
 
+		var (
+			pruneResult BackupRetentionResult
+			pruneErr    error
+			pruneErrMsg string
+		)
 		if retention.KeepLast > 0 || retention.MaxAgeDays > 0 {
+			pruneStartedAt := controller.schedulerClock()
 			rep.Update("pruning", 94, "正在按保留策略清理过期快照")
-			pruneResult := PruneBackups(context.WithoutCancel(taskCtx), controller.uiBackup, controller.BackupSettingsSnapshot(), app.ID, app.AgentID, retention, controller.schedulerClock())
-			if len(pruneResult.Deleted) > 0 {
+			pruneResult, pruneErr = PruneBackups(context.WithoutCancel(taskCtx), controller.uiBackup, controller.BackupSettingsSnapshot(), app.ID, app.AgentID, retention, controller.schedulerClock())
+			if pruneErr != nil || pruneResult.HasFailures() {
+				switch {
+				case pruneResult.ListError != "":
+					pruneErrMsg = sanitizeBoundedText("保留清理列举快照失败："+pruneResult.ListError, MaxActivityTextRunes)
+				case len(pruneResult.Failed) > 0:
+					pruneErrMsg = sanitizeBoundedText(fmt.Sprintf("保留清理失败（%d 份未能删除：%s）", len(pruneResult.Failed), strings.Join(pruneResult.Failed, ", ")), MaxActivityTextRunes)
+				default:
+					pruneErrMsg = sanitizeBoundedText("保留清理失败："+pruneErr.Error(), MaxActivityTextRunes)
+				}
+				pruneSummary := fmt.Sprintf("备份保留清理失败（已清理 %d 份，失败 %d 份）", len(pruneResult.Deleted), len(pruneResult.Failed))
+				if pruneResult.ListError != "" {
+					pruneSummary = "备份保留清理失败（列举快照异常）"
+				}
+				controller.recordSyncActivity(context.WithoutCancel(taskCtx), TaskKindBackupPrune, source, ActivityStatusFailed, app.ID, app.AgentID, pruneSummary, pruneErrMsg, pruneStartedAt)
+				if controller.eventEmitter != nil {
+					controller.eventEmitter.Emit(context.WithoutCancel(taskCtx), HostEvent{
+						Action:     EventActionScheduledBackupFailed,
+						Result:     HostEventResultFailure,
+						TargetKind: "app",
+						TargetID:   app.ID,
+						Metadata: map[string]any{
+							"app_id":        app.ID,
+							"agent_id":      app.AgentID,
+							"repository_id": repo.ID,
+							"stage":         "retention-prune",
+							"source":        source,
+							"deleted_count": len(pruneResult.Deleted),
+							"failed_ids":    pruneResult.Failed,
+							"error":         pruneErrMsg,
+						},
+					})
+				}
+				rep.Update("pruning", 97, pruneSummary)
+			} else if len(pruneResult.Deleted) > 0 {
 				rep.Update("pruning", 97, fmt.Sprintf("备份完成，已清理 %d 份过期快照", len(pruneResult.Deleted)))
 			}
 		}
 
+		finalSummary := fmt.Sprintf("备份快照 %s 已上传", record.ID)
 		if restartErr != nil {
-			rep.Update("completed", 100, "备份已完成，但应用恢复启动失败，请检查容器状态")
-		} else {
-			rep.Update("completed", 100, fmt.Sprintf("备份快照 %s 已上传", record.ID))
+			finalSummary = "备份已完成，但应用恢复启动失败，请检查容器状态"
 		}
+		if pruneErrMsg != "" {
+			if len(pruneResult.Deleted) > 0 && len(pruneResult.Failed) > 0 {
+				finalSummary += fmt.Sprintf("；已清理 %d 份过期快照，另有 %d 份清理失败", len(pruneResult.Deleted), len(pruneResult.Failed))
+			} else if len(pruneResult.Failed) > 0 {
+				finalSummary += fmt.Sprintf("；但 %d 份过期快照保留清理失败", len(pruneResult.Failed))
+			} else {
+				finalSummary += "；但过期快照保留清理失败"
+			}
+		} else if len(pruneResult.Deleted) > 0 {
+			finalSummary += fmt.Sprintf("，已清理 %d 份过期快照", len(pruneResult.Deleted))
+		}
+		rep.Update("completed", 100, finalSummary)
 		if source == ActivitySourceSchedule && controller.scheduleStore != nil {
-			_ = controller.scheduleStore.RecordBackupRun(context.WithoutCancel(taskCtx), app.ID, controller.schedulerClock(), ActivityStatusSucceeded, "")
+			_ = controller.scheduleStore.RecordBackupRun(context.WithoutCancel(taskCtx), app.ID, controller.schedulerClock(), ActivityStatusSucceeded, pruneErrMsg)
 		}
 		return nil
 	})
@@ -448,21 +506,47 @@ func (controller *Controller) runScheduledAutoUpdates(ctx context.Context, state
 			continue
 		}
 		if controller.isAppBusy(app.ID) {
+			controller.recordSkippedAutoUpdate(ctx, app, now, "应用已有操作正在执行")
 			continue
 		}
 		if readyErr := controller.requireReadyAgent(ctx, app.AgentID); readyErr != nil {
-			if controller.scheduleStore != nil {
-				_ = controller.scheduleStore.RecordAutoUpdateCheck(ctx, app.ID, now, false, ActivityStatusSkipped, publicAppActionError(readyErr, "update"))
-			}
+			controller.recordSkippedAutoUpdate(ctx, app, now, publicAppActionError(readyErr, "update"))
 			continue
 		}
 		_ = controller.evaluateAndMaybeApplyAutoUpdate(ctx, app, policy, now, true, ActivitySourceSchedule)
 	}
 }
 
+func (controller *Controller) recordSkippedAutoUpdate(ctx context.Context, app App, now time.Time, reason string) {
+	cleanReason := sanitizeBoundedText(reason, MaxActivityTextRunes)
+	if controller.scheduleStore != nil {
+		_ = controller.scheduleStore.RecordAutoUpdateCheck(ctx, app.ID, now, false, ActivityStatusSkipped, cleanReason)
+	}
+	if controller.asyncJobs != nil {
+		ts := now.UTC().Format(time.RFC3339)
+		controller.asyncJobs.RecordSync(ctx, ActivityRecord{
+			Kind:       TaskKindAutoUpdate,
+			Source:     ActivitySourceSchedule,
+			Status:     ActivityStatusSkipped,
+			Stage:      "skipped",
+			AppID:      app.ID,
+			AgentID:    app.AgentID,
+			Summary:    "跳过自动更新：" + cleanReason,
+			Error:      cleanReason,
+			StartedAt:  ts,
+			UpdatedAt:  ts,
+			FinishedAt: ts,
+		})
+	}
+}
+
 // CheckUpdatesNow executes an immediate image update inspection across matching
 // apps (optionally applying eligible safe updates) for POST /api/automation/check-updates.
 func (controller *Controller) CheckUpdatesNow(ctx context.Context, req automationCheckUpdatesRequest) (UpdateCheckReport, error) {
+	return controller.checkUpdatesNow(ctx, req, true)
+}
+
+func (controller *Controller) checkUpdatesNow(ctx context.Context, req automationCheckUpdatesRequest, recordSync bool) (UpdateCheckReport, error) {
 	now := controller.schedulerClock()
 	report := UpdateCheckReport{
 		CheckedAt: now.Format(time.RFC3339),
@@ -512,7 +596,12 @@ func (controller *Controller) CheckUpdatesNow(ctx context.Context, req automatio
 		}
 		report.Items = append(report.Items, item)
 	}
-	if controller.asyncJobs != nil {
+	if recordSync && controller.asyncJobs != nil {
+		finishedAt := controller.schedulerClock()
+		durationMS := finishedAt.Sub(now).Milliseconds()
+		if durationMS < 0 {
+			durationMS = 0
+		}
 		controller.asyncJobs.RecordSync(ctx, ActivityRecord{
 			Kind:       TaskKindAutomationCheck,
 			Source:     ActivitySourceManual,
@@ -523,8 +612,9 @@ func (controller *Controller) CheckUpdatesNow(ctx context.Context, req automatio
 			AgentID:    agentFilter,
 			Summary:    fmt.Sprintf("已巡检 %d 个应用，发现 %d 个可更新，应用 %d 个", report.CheckedApps, report.UpdatesAvailable, report.Applied),
 			StartedAt:  now.Format(time.RFC3339),
-			UpdatedAt:  now.Format(time.RFC3339),
-			FinishedAt: now.Format(time.RFC3339),
+			UpdatedAt:  finishedAt.Format(time.RFC3339),
+			FinishedAt: finishedAt.Format(time.RFC3339),
+			DurationMS: durationMS,
 		})
 	}
 	return report, nil
@@ -539,8 +629,8 @@ func (controller *Controller) evaluateAndMaybeApplyAutoUpdate(ctx context.Contex
 	if err := controller.requireReadyAgent(ctx, app.AgentID); err != nil {
 		item.Status = ActivityStatusSkipped
 		item.SkippedReasons = append(item.SkippedReasons, "offline_or_not_ready")
-		if source == ActivitySourceSchedule && controller.scheduleStore != nil {
-			_ = controller.scheduleStore.RecordAutoUpdateCheck(ctx, app.ID, now, false, ActivityStatusSkipped, publicAppActionError(err, "update"))
+		if source == ActivitySourceSchedule {
+			controller.recordSkippedAutoUpdate(ctx, app, now, publicAppActionError(err, "update"))
 		}
 		return item
 	}
@@ -610,24 +700,27 @@ func (controller *Controller) evaluateAndMaybeApplyAutoUpdate(ctx context.Contex
 
 	if len(selected) == 0 {
 		item.Status = ActivityStatusSkipped
-		if source == ActivitySourceSchedule && controller.scheduleStore != nil {
-			_ = controller.scheduleStore.RecordAutoUpdateCheck(ctx, app.ID, now, false, ActivityStatusSkipped, strings.Join(item.SkippedReasons, "; "))
+		if source == ActivitySourceSchedule {
+			reason := strings.Join(item.SkippedReasons, "; ")
+			if reason == "" {
+				reason = "暂无满足条件的安全更新"
+			}
+			controller.recordSkippedAutoUpdate(ctx, app, now, reason)
 		}
 		return item
 	}
 
-	// Verify Compose risk gate: unattended auto-update must skip high-risk apps.
+	// Verify Compose risk gate: unattended auto-update must skip high-risk apps,
+	// including floating-tag digest refreshes where nextCompose == app.Compose.
 	nextCompose := rewriteComposeServiceTags(app.Compose, serviceTags)
-	if nextCompose != app.Compose {
-		preview, previewErr := PreviewComposeDocument(app.ID, app.Generation, nextCompose, app.RuleRef)
-		if previewErr != nil || RequiresRiskConfirmation(preview) {
-			item.Status = ActivityStatusSkipped
-			item.SkippedReasons = append(item.SkippedReasons, "high_risk_confirmation_required")
-			if source == ActivitySourceSchedule && controller.scheduleStore != nil {
-				_ = controller.scheduleStore.RecordAutoUpdateCheck(ctx, app.ID, now, false, ActivityStatusSkipped, "包含高风险确认项，已跳过自动更新")
-			}
-			return item
+	preview, previewErr := PreviewComposeDocument(app.ID, app.Generation, nextCompose, app.RuleRef)
+	if previewErr != nil || RequiresRiskConfirmation(preview) {
+		item.Status = ActivityStatusSkipped
+		item.SkippedReasons = append(item.SkippedReasons, "high_risk_confirmation_required")
+		if source == ActivitySourceSchedule {
+			controller.recordSkippedAutoUpdate(ctx, app, now, "包含高风险确认项，已跳过自动更新")
 		}
+		return item
 	}
 
 	item.SafeCandidates = selected
@@ -653,18 +746,24 @@ func (controller *Controller) clearImageObservationForCheck(appID string) {
 }
 
 func (controller *Controller) applySafeAutoUpdate(ctx context.Context, app App, services []appServiceUpdate, backupBeforeUpdate bool, source string) error {
+	return controller.applySafeAutoUpdateCore(ctx, app, services, backupBeforeUpdate, "", source, true)
+}
+
+func (controller *Controller) applySafeAutoUpdateCore(ctx context.Context, app App, services []appServiceUpdate, backupBeforeUpdate bool, backupRepoID, source string, recordActivity bool) error {
 	if controller == nil {
 		return ErrTypedHandlesUnavailable
 	}
-	release, ok := controller.asyncJobs.TryLockApp(app.ID, "auto-update:"+app.ID)
+	release, ok := controller.tryLockAppExclusive(app.ID, "auto-update:"+app.ID)
 	if !ok {
 		return ErrAppOperationInProgress
 	}
 	defer release()
 
 	now := controller.schedulerClock()
-	taskID := newAsyncTaskID("autoupdate")
-	if controller.asyncJobs != nil {
+	isScheduled := source == ActivitySourceSchedule
+	taskID := ""
+	if recordActivity && controller.asyncJobs != nil {
+		taskID = newAsyncTaskID("autoupdate")
 		controller.asyncJobs.RegisterExternal(asyncTaskSpec{
 			ID:      taskID,
 			Kind:    TaskKindAutoUpdate,
@@ -676,26 +775,28 @@ func (controller *Controller) applySafeAutoUpdate(ctx context.Context, app App, 
 	}
 
 	if backupBeforeUpdate {
-		if _, backupErr := controller.runPreUpdateBackup(ctx, app, "", func(stage string, pct int, msg string) {
-			if controller.asyncJobs != nil {
+		if _, backupErr := controller.runPreUpdateBackup(ctx, app, backupRepoID, func(stage string, pct int, msg string) {
+			if taskID != "" && controller.asyncJobs != nil {
 				controller.asyncJobs.UpdateExternal(taskID, stage, pct, msg)
 			}
 		}); backupErr != nil {
 			errMsg := sanitizeBoundedText(backupErr.Error(), MaxActivityTextRunes)
-			if controller.asyncJobs != nil {
+			if taskID != "" && controller.asyncJobs != nil {
 				controller.asyncJobs.FinishExternal(taskID, ActivityStatusFailed, "更新前自动备份失败，已中止更新", errMsg)
 			}
-			if controller.scheduleStore != nil {
-				_ = controller.scheduleStore.RecordAutoUpdateCheck(ctx, app.ID, now, false, ActivityStatusFailed, errMsg)
-			}
-			if controller.eventEmitter != nil {
-				controller.eventEmitter.EmitAutoUpdateFailure(ctx, app.ID, app.AgentID, "pre-backup", errMsg, false)
+			if isScheduled {
+				if controller.scheduleStore != nil {
+					_ = controller.scheduleStore.RecordAutoUpdateCheck(ctx, app.ID, now, false, ActivityStatusFailed, errMsg)
+				}
+				if controller.eventEmitter != nil {
+					controller.eventEmitter.EmitAutoUpdateFailure(ctx, app.ID, app.AgentID, "pre-backup", errMsg, false)
+				}
 			}
 			return backupErr
 		}
 	}
 
-	if controller.asyncJobs != nil {
+	if taskID != "" && controller.asyncJobs != nil {
 		controller.asyncJobs.UpdateExternal(taskID, "updating", 45, "正在应用安全镜像更新")
 	}
 
@@ -710,22 +811,24 @@ func (controller *Controller) applySafeAutoUpdate(ctx context.Context, app App, 
 			errMsg = "自动更新执行失败"
 		}
 		rolledBack := controller.detectAutoUpdateRollback(ctx, app.ID)
-		if controller.asyncJobs != nil {
+		if taskID != "" && controller.asyncJobs != nil {
 			controller.asyncJobs.FinishExternal(taskID, ActivityStatusFailed, "自动更新失败", errMsg)
 		}
-		if controller.scheduleStore != nil {
-			_ = controller.scheduleStore.RecordAutoUpdateCheck(ctx, app.ID, now, false, ActivityStatusFailed, errMsg)
-		}
-		if controller.eventEmitter != nil {
-			controller.eventEmitter.EmitAutoUpdateFailure(ctx, app.ID, app.AgentID, "update", errMsg, rolledBack)
+		if isScheduled {
+			if controller.scheduleStore != nil {
+				_ = controller.scheduleStore.RecordAutoUpdateCheck(ctx, app.ID, now, false, ActivityStatusFailed, errMsg)
+			}
+			if controller.eventEmitter != nil {
+				controller.eventEmitter.EmitAutoUpdateFailure(ctx, app.ID, app.AgentID, "update", errMsg, rolledBack)
+			}
 		}
 		return errors.New(errMsg)
 	}
 
-	if controller.asyncJobs != nil {
+	if taskID != "" && controller.asyncJobs != nil {
 		controller.asyncJobs.FinishExternal(taskID, ActivityStatusSucceeded, fmt.Sprintf("已完成 %d 个服务的安全自动更新", len(services)), "")
 	}
-	if controller.scheduleStore != nil {
+	if isScheduled && controller.scheduleStore != nil {
 		_ = controller.scheduleStore.RecordAutoUpdateCheck(ctx, app.ID, now, true, ActivityStatusSucceeded, "")
 	}
 	return nil
@@ -740,6 +843,21 @@ func (controller *Controller) detectAutoUpdateRollback(ctx context.Context, appI
 		return false
 	}
 	return rec.Value.LastFailure != "" || rec.Value.Phase == PhaseCleanupPending || rec.Value.Phase == PhaseRouteReconcile
+}
+
+func (controller *Controller) tryLockAppExclusive(appID, owner string) (func(), bool) {
+	if controller == nil {
+		return func() {}, true
+	}
+	release, ok := controller.asyncJobs.TryLockApp(appID, owner)
+	if !ok {
+		return func() {}, false
+	}
+	if controller.imageUpdateRunning(appID) || controller.hasPendingDeploy(appID) {
+		release()
+		return func() {}, false
+	}
+	return release, true
 }
 
 func (controller *Controller) isAppBusy(appID string) bool {

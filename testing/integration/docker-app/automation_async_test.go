@@ -137,7 +137,15 @@ func (integrationUnmanaged) DiscoverUnmanagedContainers(context.Context, string,
 		AgentID:   "agent-1",
 		Supported: true,
 		Groups: []dockerapp.UnmanagedGroup{
-			{Key: "container:1234567890abcdef", Kind: dockerapp.UnmanagedGroupKindStandalone, Name: "standalone-web", SuggestedAppID: "standalone-web", TotalCount: 1, RunningCount: 1},
+			{
+				Key:            "container:1234567890abcdef",
+				Kind:           dockerapp.UnmanagedGroupKindStandalone,
+				Name:           "standalone-web",
+				SuggestedAppID: "standalone-web",
+				TotalCount:     1,
+				RunningCount:   1,
+				PublishedPorts: []uint16{8088},
+			},
 		},
 	}, nil
 }
@@ -291,6 +299,8 @@ func TestIntegrationAsyncJobsSchedulerAndV050Endpoints(t *testing.T) {
 		{http.MethodGet, "/api/apps/media/inspect?service=web", "", http.StatusOK},
 		{http.MethodGet, "/api/apps/stats?agent_id=agent-1", "", http.StatusOK},
 		{http.MethodPost, "/api/apps/media/logs", `{"service":"web","tail":100,"since":"10m","timestamps":true}`, http.StatusOK},
+		{http.MethodPost, "/api/apps/media/logs", `{"service":"web","tail":-5}`, http.StatusBadRequest},
+		{http.MethodPost, "/api/apps/media/restart", `{}`, http.StatusOK},
 		{http.MethodPut, "/api/apps/media/meta", `{"display_name":"Media","group":"core","tags":["video"]}`, http.StatusOK},
 		{http.MethodGet, "/api/nodes/resources?agent_id=agent-1", "", http.StatusOK},
 		{http.MethodPost, "/api/nodes/images/remove", `{"agent_id":"agent-1","image":"nginx:1.27.0"}`, http.StatusOK},
@@ -305,5 +315,51 @@ func TestIntegrationAsyncJobsSchedulerAndV050Endpoints(t *testing.T) {
 		if r.Code != tc.want {
 			t.Fatalf("%s %s status=%d want=%d body=%s", tc.method, tc.path, r.Code, tc.want, r.Body.String())
 		}
+	}
+
+	// Verify /api/apps/preview detects unmanaged container port conflicts (8088).
+	prevRec := httptest.NewRecorder()
+	controller.ServeHTTP(prevRec, integrationUIRequest(http.MethodPost, "/api/apps/preview", `{"id":"fresh","agent_id":"agent-1","compose":"services:\n  web:\n    image: nginx:1.27.0\n    ports:\n      - \"8088:80\"\n"}`))
+	if prevRec.Code != http.StatusOK || !strings.Contains(prevRec.Body.String(), `"port":8088`) || !strings.Contains(prevRec.Body.String(), `"unmanaged":true`) {
+		t.Fatalf("preview unmanaged conflict status=%d body=%s", prevRec.Code, prevRec.Body.String())
+	}
+
+	// Verify sync deploy & whole-app restart appear in /api/activities.
+	actList := httptest.NewRecorder()
+	controller.ServeHTTP(actList, integrationUIRequest(http.MethodGet, "/api/activities", ""))
+	if actList.Code != http.StatusOK || !strings.Contains(actList.Body.String(), `"app.deploy"`) || !strings.Contains(actList.Body.String(), `"app.restart"`) {
+		t.Fatalf("activities missing sync lifecycle entries: status=%d body=%s", actList.Code, actList.Body.String())
+	}
+
+	// Verify async check-updates creates exactly one new automation.check entry (total 2 including sync call above).
+	asyncCheck := httptest.NewRecorder()
+	controller.ServeHTTP(asyncCheck, integrationUIRequest(http.MethodPost, "/api/automation/check-updates?async=1", `{"app_id":"media"}`))
+	if asyncCheck.Code != http.StatusAccepted {
+		t.Fatalf("async check-updates status=%d body=%s", asyncCheck.Code, asyncCheck.Body.String())
+	}
+	var checkTask struct {
+		Task struct {
+			ID string `json:"id"`
+		} `json:"task"`
+	}
+	if err := json.Unmarshal(asyncCheck.Body.Bytes(), &checkTask); err != nil || checkTask.Task.ID == "" {
+		t.Fatalf("missing async check task id: %s", asyncCheck.Body.String())
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		poll := httptest.NewRecorder()
+		controller.ServeHTTP(poll, integrationUIRequest(http.MethodGet, "/api/tasks/"+checkTask.Task.ID, ""))
+		if poll.Code == http.StatusOK && strings.Contains(poll.Body.String(), `"status":"succeeded"`) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	checkActs := httptest.NewRecorder()
+	controller.ServeHTTP(checkActs, integrationUIRequest(http.MethodGet, "/api/activities?kind=automation.check", ""))
+	var checkActsBody struct {
+		Activities []dockerapp.ActivityRecord `json:"activities"`
+	}
+	if err := json.Unmarshal(checkActs.Body.Bytes(), &checkActsBody); err != nil || len(checkActsBody.Activities) != 2 {
+		t.Fatalf("expected 2 automation.check activities (1 sync + 1 async), got %d: %s", len(checkActsBody.Activities), checkActs.Body.String())
 	}
 }

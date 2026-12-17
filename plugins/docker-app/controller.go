@@ -116,40 +116,40 @@ type ControllerConfig struct {
 
 type Controller struct {
 	*rpcplugin.Adapter
-	mu                 sync.Mutex
-	apps               []App
-	registryMirror     string
-	resourceGroupRef   string
-	admission          TypedHandleAdmission
-	prepareGate        func(context.Context) error
-	commit             *rpcplugin.Handle[*commitEpoch]
-	epoch              *commitEpoch
-	uiEngineSource     AgentEngineSource
-	uiApply            AppApplyExecutor
-	uiStart            StartExecutor
-	uiStop             StopExecutor
-	uiRestart          RestartExecutor
-	uiLogs             ServiceLogReader
-	uiFiles            AppFilesHandle
-	uiRemove           AppRemoveExecutor
-	uiDiskCleanup      DiskCleanupHandle
-	uiHTTPRule         HTTPRuleCreateHandle
-	uiHTTPRuleList     HTTPRuleListHandle
-	uiHTTPRuleDelete   HTTPRuleDeleteHandle
-	uiHTTPBackendOffer HTTPBackendOfferReplaceHandle
-	uiAuditor          Auditor
-	uiWorkDirRoot      string
-	uiRollout          Rollout
-	uiImageObserver    ImageUpdateObserver
-	uiRuntimeObserver  AppRuntimeObserver
-	commandRunner      CommandRunner
-	callImages         ImageUpdateObserver
-	uiAppState         AppStateStore
-	backupSecrets  ScopedSecretSource
-	uiBackup       BackupRuntime
-	backupSettings BackupSettings
-	configDocument     []byte
-	appRuntime         map[string]bool
+	mu                        sync.Mutex
+	apps                      []App
+	registryMirror            string
+	resourceGroupRef          string
+	admission                 TypedHandleAdmission
+	prepareGate               func(context.Context) error
+	commit                    *rpcplugin.Handle[*commitEpoch]
+	epoch                     *commitEpoch
+	uiEngineSource            AgentEngineSource
+	uiApply                   AppApplyExecutor
+	uiStart                   StartExecutor
+	uiStop                    StopExecutor
+	uiRestart                 RestartExecutor
+	uiLogs                    ServiceLogReader
+	uiFiles                   AppFilesHandle
+	uiRemove                  AppRemoveExecutor
+	uiDiskCleanup             DiskCleanupHandle
+	uiHTTPRule                HTTPRuleCreateHandle
+	uiHTTPRuleList            HTTPRuleListHandle
+	uiHTTPRuleDelete          HTTPRuleDeleteHandle
+	uiHTTPBackendOffer        HTTPBackendOfferReplaceHandle
+	uiAuditor                 Auditor
+	uiWorkDirRoot             string
+	uiRollout                 Rollout
+	uiImageObserver           ImageUpdateObserver
+	uiRuntimeObserver         AppRuntimeObserver
+	commandRunner             CommandRunner
+	callImages                ImageUpdateObserver
+	uiAppState                AppStateStore
+	backupSecrets             ScopedSecretSource
+	uiBackup                  BackupRuntime
+	backupSettings            BackupSettings
+	configDocument            []byte
+	appRuntime                map[string]bool
 	runtimeCache              map[string]cachedAppRuntime
 	runtimeCacheEpoch         map[string]uint64
 	runtimeInFlight           map[string]*runtimeBatchFlight
@@ -166,46 +166,46 @@ type Controller struct {
 	agentEngineVersionCache   agentCommandCacheEntry
 	lastOffersPublished       bool
 	lastOffersDigest          [32]byte
-	imageCache         map[string]cachedImageObservation
-	imageRefresh       map[string]bool
-	imagePending       map[string]bool
-	imagePendingOrder  []string
-	imageTagInFlight   map[string]*imageTagFlight
-	imageObserveToken  map[string]uint64
-	imageDeleteEpoch   map[string]uint64
-	imageSlots         chan struct{}
-	imageUpdateLocks   sync.Map // app ID -> *sync.Mutex; serializes observation commits and manual digest updates.
-	mirrorMu           sync.Mutex
-	mirrorCache        []*url.URL
-	mirrorCacheAt      time.Time
-	mirrorCacheOK      bool
-	mirrorCacheErr     error
-	mirrorInFlight     *mirrorLookupFlight
-	uiDeploy           DeploySupervisor
-	uiServiceAction    ServiceActionExecutor
-	uiLogOptions       AppLogOptionsReader
-	uiNodeStats        NodeStatsObserver
-	uiContainerInspect ContainerInspector
-	uiNodeResources    NodeResourcesHandle
-	uiUnmanaged        UnmanagedContainerHandle
-	activityStore      *persistedActivityStore
-	appMetaStore       *persistedAppMetaStore
-	templateStore      *persistedTemplateStore
-	scheduleStore      *persistedScheduleStore
-	eventEmitter       *HostEventEmitter
-	asyncJobs          *asyncJobManager
-	schedulerInterval     time.Duration
-	schedulerInitialDelay time.Duration
-	schedulerNow          func() time.Time
-	schedulerCancel       context.CancelFunc
-	schedulerRunning      atomic.Bool
-	deployMu           sync.Mutex
-	deployRuns         map[string]*activeDeploy
-	pullJobs           map[string]*composePullJob
-	deployStarter      deployProcessStarter
-	pendingDeploys     map[string]pendingDeploy
-	pendingDeployTasks map[string]string
-	imageUpdateJobs    map[string]*imageUpdateJob
+	imageCache                map[string]cachedImageObservation
+	imageRefresh              map[string]bool
+	imagePending              map[string]bool
+	imagePendingOrder         []string
+	imageTagInFlight          map[string]*imageTagFlight
+	imageObserveToken         map[string]uint64
+	imageDeleteEpoch          map[string]uint64
+	imageSlots                chan struct{}
+	imageUpdateLocks          sync.Map // app ID -> *sync.Mutex; serializes observation commits and manual digest updates.
+	mirrorMu                  sync.Mutex
+	mirrorCache               []*url.URL
+	mirrorCacheAt             time.Time
+	mirrorCacheOK             bool
+	mirrorCacheErr            error
+	mirrorInFlight            *mirrorLookupFlight
+	uiDeploy                  DeploySupervisor
+	uiServiceAction           ServiceActionExecutor
+	uiLogOptions              AppLogOptionsReader
+	uiNodeStats               NodeStatsObserver
+	uiContainerInspect        ContainerInspector
+	uiNodeResources           NodeResourcesHandle
+	uiUnmanaged               UnmanagedContainerHandle
+	activityStore             *persistedActivityStore
+	appMetaStore              *persistedAppMetaStore
+	templateStore             *persistedTemplateStore
+	scheduleStore             *persistedScheduleStore
+	eventEmitter              *HostEventEmitter
+	asyncJobs                 *asyncJobManager
+	schedulerInterval         time.Duration
+	schedulerInitialDelay     time.Duration
+	schedulerNow              func() time.Time
+	schedulerCancel           context.CancelFunc
+	schedulerRunning          atomic.Bool
+	deployMu                  sync.Mutex
+	deployRuns                map[string]*activeDeploy
+	pullJobs                  map[string]*composePullJob
+	deployStarter             deployProcessStarter
+	pendingDeploys            map[string]pendingDeploy
+	pendingDeployTasks        map[string]string
+	imageUpdateJobs           map[string]*imageUpdateJob
 }
 
 func (controller *Controller) lockImageUpdate(appID string) func() {
@@ -343,7 +343,7 @@ func NewController(config ControllerConfig) (*Controller, error) {
 		schedulerInterval:     config.SchedulerInterval,
 		schedulerInitialDelay: config.SchedulerInitialDelay,
 		schedulerNow:          config.SchedulerNow,
-		appRuntime: map[string]bool{}, runtimeCache: map[string]cachedAppRuntime{}, runtimeCacheEpoch: map[string]uint64{},
+		appRuntime:            map[string]bool{}, runtimeCache: map[string]cachedAppRuntime{}, runtimeCacheEpoch: map[string]uint64{},
 		runtimeInFlight:           map[string]*runtimeBatchFlight{},
 		engineCacheTTL:            config.EngineCacheTTL,
 		engineCache:               map[string]cachedEngineReport{},
@@ -353,7 +353,7 @@ func NewController(config ControllerConfig) (*Controller, error) {
 		agentDockerPSCacheTTL:     config.AgentDockerPSCacheTTL,
 		agentEngineCacheTTL:       config.AgentEngineVersionCacheTTL,
 		imageCache:                map[string]cachedImageObservation{}, imageRefresh: map[string]bool{}, imagePending: map[string]bool{},
-		imageTagInFlight: map[string]*imageTagFlight{},
+		imageTagInFlight:  map[string]*imageTagFlight{},
 		imageObserveToken: map[string]uint64{}, imageDeleteEpoch: map[string]uint64{},
 		imageSlots: make(chan struct{}, 2),
 		uiRollout:  Rollout{Store: deployments, Executor: config.UIRolloutExecutor, Auditor: auditor},
@@ -439,6 +439,7 @@ func (controller *Controller) prepare(ctx context.Context, generation *rpcplugin
 	epoch.live.Store(true)
 	handle, err := rpcplugin.BindHandle(generation, generationHandleScope, epoch, func(epoch *commitEpoch) {
 		epoch.live.Store(false)
+		var orphanedDeployTasks []string
 		controller.mu.Lock()
 		if controller.epoch == epoch {
 			controller.stopRuntimeWarmupLocked()
@@ -450,8 +451,10 @@ func (controller *Controller) prepare(ctx context.Context, generation *rpcplugin
 			controller.configDocument = nil
 			controller.commit = nil
 			controller.epoch = nil
+			orphanedDeployTasks = controller.clearPendingDeploysLocked()
 		}
 		controller.mu.Unlock()
+		controller.cancelOrphanedDeployTasks(orphanedDeployTasks)
 		if controller.asyncJobs != nil {
 			controller.asyncJobs.ResetLifecycle()
 		}
@@ -543,9 +546,11 @@ func (controller *Controller) stop(context.Context, *rpcplugin.Generation) error
 	controller.imagePending = map[string]bool{}
 	controller.imagePendingOrder = nil
 	controller.imageTagInFlight = map[string]*imageTagFlight{}
+	orphanedDeployTasks := controller.clearPendingDeploysLocked()
 	controller.commit = nil
 	controller.epoch = nil
 	controller.mu.Unlock()
+	controller.cancelOrphanedDeployTasks(orphanedDeployTasks)
 	controller.invalidateAgentDockerPSCache()
 	controller.agentEngineVersionCache.mu.Lock()
 	controller.agentEngineVersionCache.hasValue = false
@@ -564,6 +569,27 @@ func (controller *Controller) stop(context.Context, *rpcplugin.Generation) error
 	}
 	controller.ResetAuxCaches()
 	return nil
+}
+
+func (controller *Controller) clearPendingDeploysLocked() []string {
+	var orphaned []string
+	for _, taskID := range controller.pendingDeployTasks {
+		if taskID != "" {
+			orphaned = append(orphaned, taskID)
+		}
+	}
+	controller.pendingDeploys = nil
+	controller.pendingDeployTasks = nil
+	return orphaned
+}
+
+func (controller *Controller) cancelOrphanedDeployTasks(taskIDs []string) {
+	if controller == nil || controller.asyncJobs == nil || len(taskIDs) == 0 {
+		return
+	}
+	for _, taskID := range taskIDs {
+		controller.asyncJobs.FinishExternal(taskID, ActivityStatusCanceled, "部署任务已取消", "插件生命周期已结束")
+	}
 }
 
 func deriveHandle[T any](candidates ...any) T {

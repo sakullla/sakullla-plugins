@@ -443,9 +443,17 @@ type BackupRetentionPolicy struct {
 
 // BackupRetentionResult summarizes post-backup retention pruning outcomes.
 type BackupRetentionResult struct {
-	Kept    int      `json:"kept"`
-	Deleted []string `json:"deleted,omitempty"`
-	Failed  []string `json:"failed,omitempty"`
+	Kept      int      `json:"kept"`
+	Deleted   []string `json:"deleted,omitempty"`
+	Failed    []string `json:"failed,omitempty"`
+	ListError string   `json:"list_error,omitempty"`
+	Errors    []string `json:"errors,omitempty"`
+}
+
+// HasFailures reports whether retention pruning encountered a listing or
+// deletion error.
+func (r BackupRetentionResult) HasFailures() bool {
+	return strings.TrimSpace(r.ListError) != "" || len(r.Failed) > 0 || len(r.Errors) > 0
 }
 
 const backupConsistencyRestartTimeout = 60 * time.Second
@@ -682,16 +690,21 @@ func SelectExpiredBackups(records []BackupRecord, appID string, policy BackupRet
 
 // PruneBackups deletes expired snapshots for appID (S3 artifact + .meta.json
 // sidecar + local record) according to policy while keeping at least the newest
-// valid snapshot. Deletion errors are collected best-effort without failing the
-// preceding backup.
-func PruneBackups(ctx context.Context, runtime BackupRuntime, settings BackupSettings, appID, execAgentID string, policy BackupRetentionPolicy, now time.Time) BackupRetentionResult {
+// valid snapshot. Listing and deletion errors are recorded in the returned
+// BackupRetentionResult and surfaced via the returned error so callers can
+// persist activity details and emit alerts without invalidating the preceding
+// backup snapshot.
+func PruneBackups(ctx context.Context, runtime BackupRuntime, settings BackupSettings, appID, execAgentID string, policy BackupRetentionPolicy, now time.Time) (BackupRetentionResult, error) {
 	result := BackupRetentionResult{}
 	if runtime == nil || (policy.KeepLast <= 0 && policy.MaxAgeDays <= 0) {
-		return result
+		return result, nil
 	}
 	records, err := runtime.ListBackups(ctx)
 	if err != nil {
-		return result
+		cleanErr := sanitizeBoundedText(err.Error(), MaxActivityTextRunes)
+		result.ListError = cleanErr
+		result.Errors = append(result.Errors, cleanErr)
+		return result, fmt.Errorf("backup retention list failed: %w", err)
 	}
 	totalForApp := 0
 	for _, rec := range records {
@@ -701,6 +714,7 @@ func PruneBackups(ctx context.Context, runtime BackupRuntime, settings BackupSet
 	}
 	expired := SelectExpiredBackups(records, appID, policy, now)
 	result.Kept = totalForApp - len(expired)
+	var deleteErrs []error
 	for _, rec := range expired {
 		agent := strings.TrimSpace(execAgentID)
 		if agent == "" {
@@ -708,12 +722,17 @@ func PruneBackups(ctx context.Context, runtime BackupRuntime, settings BackupSet
 		}
 		if err := runtime.DeleteBackup(ctx, rec.ID, rec.AppID, agent, false, settings); err != nil {
 			result.Failed = append(result.Failed, rec.ID)
+			result.Errors = append(result.Errors, sanitizeBoundedText(rec.ID+": "+err.Error(), MaxActivityTextRunes))
 			result.Kept++
+			deleteErrs = append(deleteErrs, fmt.Errorf("%s: %w", rec.ID, err))
 			continue
 		}
 		result.Deleted = append(result.Deleted, rec.ID)
 	}
-	return result
+	if len(deleteErrs) > 0 {
+		return result, fmt.Errorf("backup retention prune failed for %d snapshot(s): %w", len(deleteErrs), errors.Join(deleteErrs...))
+	}
+	return result, nil
 }
 
 // backupRunLocks serializes backup runs per app: two concurrent runs of one

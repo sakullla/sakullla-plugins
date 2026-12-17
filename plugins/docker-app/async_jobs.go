@@ -16,18 +16,24 @@ const (
 	defaultAsyncJobTimeout     = 15 * time.Minute
 	maxInMemoryCompletedTasks  = 200
 
-	TaskKindBackupRun         = "backup.run"
-	TaskKindBackupRestore     = "backup.restore"
-	TaskKindAppsBatch         = "apps.batch"
-	TaskKindAppDeploy         = "app.deploy"
-	TaskKindAppUpdate         = "app.update"
-	TaskKindAppRollback       = "app.rollback"
-	TaskKindAutoUpdate        = "auto.update"
-	TaskKindServiceAction     = "service.action"
-	TaskKindNodeImageRemove   = "node.image.remove"
-	TaskKindUnmanagedStop     = "unmanaged.stop"
-	TaskKindAutomationCheck   = "automation.check"
-	TaskKindScheduledBackup   = "scheduled.backup"
+	TaskKindBackupRun       = "backup.run"
+	TaskKindBackupPrune     = "backup.prune"
+	TaskKindBackupRestore   = "backup.restore"
+	TaskKindAppsBatch       = "apps.batch"
+	TaskKindAppDeploy       = "app.deploy"
+	TaskKindAppStart        = "app.start"
+	TaskKindAppStop         = "app.stop"
+	TaskKindAppRestart      = "app.restart"
+	TaskKindAppDelete       = "app.delete"
+	TaskKindAppUpdate       = "app.update"
+	TaskKindAppRollback     = "app.rollback"
+	TaskKindAutoUpdate      = "auto.update"
+	TaskKindServiceAction   = "service.action"
+	TaskKindDiskCleanup     = "disk.cleanup"
+	TaskKindNodeImageRemove = "node.image.remove"
+	TaskKindUnmanagedStop   = "unmanaged.stop"
+	TaskKindAutomationCheck = "automation.check"
+	TaskKindScheduledBackup = "scheduled.backup"
 )
 
 var (

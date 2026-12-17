@@ -449,6 +449,361 @@ func TestSchedulerRuntimeAnomalyTransitionDebouncedEvent(t *testing.T) {
 	stateMu.Unlock()
 	controller.RunSchedulerTick(context.Background())
 	if len(eventHost.events()) != 1 {
-		t.Fatalf("expected debounce to suppress duplicate anomaly within 15m, got %d", len(eventHost.events()))
+		t.Fatalf("debounced anomaly emitted duplicate event: %#v", eventHost.events())
+	}
+}
+
+type fakeDigestSchedulerImageObserver struct {
+	mu          sync.Mutex
+	tagsByImage map[string][]string
+	digestByApp map[string]UpdateObservation
+}
+
+func (f *fakeDigestSchedulerImageObserver) ObserveImage(_ context.Context, app App) (UpdateObservation, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if obs, ok := f.digestByApp[app.Image]; ok {
+		return obs, nil
+	}
+	return UpdateObservation{LatestDigest: "sha256:newdigest"}, nil
+}
+
+func (f *fakeDigestSchedulerImageObserver) ListImageTags(_ context.Context, app App) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.tagsByImage[app.Image]...), nil
+}
+
+func TestSchedulerAutoUpdateFloatingTagHighRiskSkippedAndRecorded(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC)
+	rolloutStub := &uiTestRollout{}
+	catalog := NewReportedEngineCatalog()
+	catalog.Replace(AgentEngineReport{AgentID: "agent-1", Online: true, Installed: true, Version: "test"})
+
+	imgObserver := &fakeDigestSchedulerImageObserver{
+		digestByApp: map[string]UpdateObservation{
+			"nginx:latest": {
+				CurrentDigest: "sha256:olddigest",
+				LatestDigest:  "sha256:newdigest",
+			},
+		},
+	}
+	controller := newSchedulerTestController(t, ControllerConfig{
+		UIEngineSource:    catalog,
+		UIImageObserver:   imgObserver,
+		UIRolloutExecutor: rolloutStub,
+		SchedulerNow:      func() time.Time { return now },
+	})
+	autoTrue := true
+	riskyFloating := App{
+		ID:         "risky-latest",
+		AgentID:    "agent-1",
+		Generation: "g1",
+		AutoUpdate: &autoTrue,
+		Compose:    "services:\n  web:\n    image: nginx:latest\n    privileged: true\n",
+	}
+	if err := riskyFloating.bindCompose(); err != nil {
+		t.Fatal(err)
+	}
+	controller.mu.Lock()
+	controller.apps = append(controller.apps, riskyFloating)
+	controller.mu.Unlock()
+
+	if _, err := controller.scheduleStore.SetAutoUpdatePolicy(context.Background(), AutoUpdateSchedulePolicy{
+		Enabled:       true,
+		IntervalHours: 1,
+		DelayHours:    0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	controller.RunSchedulerTick(context.Background())
+
+	if len(rolloutStub.calls) != 0 {
+		t.Fatalf("high-risk floating-tag app was auto-updated unattended: rolloutCalls=%v", rolloutStub.calls)
+	}
+	acts, _, err := controller.asyncJobs.ListActivities(context.Background(), ActivityFilter{
+		Kind:   TaskKindAutoUpdate,
+		Source: ActivitySourceSchedule,
+		AppID:  "risky-latest",
+		Status: ActivityStatusSkipped,
+	})
+	if err != nil || len(acts) != 1 {
+		t.Fatalf("expected 1 skipped auto.update activity for risky-latest, got acts=%#v err=%v", acts, err)
+	}
+	if !strings.Contains(acts[0].Summary, "高风险") {
+		t.Fatalf("expected high-risk skip reason in summary, got %+v", acts[0])
+	}
+}
+
+func TestSchedulerAutoUpdateSkipsRecordActivityForBusyOfflineMajorAndDelay(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC)
+	catalog := NewReportedEngineCatalog()
+	catalog.Replace(AgentEngineReport{AgentID: "agent-1", Online: true, Installed: true, Version: "test"})
+	catalog.Replace(AgentEngineReport{AgentID: "agent-offline", Online: false, Installed: true, Version: "test"})
+
+	imgObserver := &fakeSchedulerImageObserver{
+		tagsByImage: map[string][]string{
+			"redis:7.2.0":  {"7.2.0", "8.0.0"},
+			"nginx:1.27.0": {"1.27.0", "1.27.1"},
+		},
+	}
+	controller := newSchedulerTestController(t, ControllerConfig{
+		UIEngineSource:  catalog,
+		UIImageObserver: imgObserver,
+		UIApply:         AppApplyExecutorFunc(func(context.Context, App) error { return nil }),
+		SchedulerNow:    func() time.Time { return now },
+	})
+	autoTrue := true
+	makeApp := func(id, agentID, image string) App {
+		a := App{
+			ID: id, AgentID: agentID, Generation: "g1", AutoUpdate: &autoTrue,
+			Compose: "services:\n  web:\n    image: " + image + "\n",
+		}
+		if err := a.bindCompose(); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	controller.mu.Lock()
+	controller.apps = []App{
+		makeApp("busy-app", "agent-1", "nginx:1.27.0"),
+		makeApp("offline-app", "agent-offline", "nginx:1.27.0"),
+		makeApp("major-app", "agent-1", "redis:7.2.0"),
+		makeApp("delay-app", "agent-1", "nginx:1.27.0"),
+	}
+	controller.mu.Unlock()
+
+	releaseBusy, locked := controller.asyncJobs.TryLockApp("busy-app", "test-holder")
+	if !locked {
+		t.Fatal("failed to lock busy-app")
+	}
+	defer releaseBusy()
+
+	if _, err := controller.scheduleStore.SetAutoUpdatePolicy(context.Background(), AutoUpdateSchedulePolicy{
+		Enabled:       true,
+		IntervalHours: 1,
+		DelayHours:    24,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	controller.RunSchedulerTick(context.Background())
+
+	for _, appID := range []string{"busy-app", "offline-app", "major-app", "delay-app"} {
+		acts, _, err := controller.asyncJobs.ListActivities(context.Background(), ActivityFilter{
+			Kind:   TaskKindAutoUpdate,
+			Source: ActivitySourceSchedule,
+			AppID:  appID,
+			Status: ActivityStatusSkipped,
+		})
+		if err != nil || len(acts) != 1 {
+			t.Fatalf("app %s expected 1 skipped auto.update activity, got acts=%#v err=%v", appID, acts, err)
+		}
+	}
+}
+
+type pruneFailingBackupRuntime struct {
+	mu           sync.Mutex
+	records      []BackupRecord
+	listErr      error
+	failDeleteID string
+	deleted      []string
+}
+
+func (b *pruneFailingBackupRuntime) ListBackups(context.Context) ([]BackupRecord, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.listErr != nil {
+		return nil, b.listErr
+	}
+	return append([]BackupRecord(nil), b.records...), nil
+}
+
+func (b *pruneFailingBackupRuntime) GetBackup(context.Context, string) (BackupRecord, bool, error) {
+	return BackupRecord{}, false, nil
+}
+
+func (b *pruneFailingBackupRuntime) RunBackup(_ context.Context, appID string, repo BackupS3Repository, note string) (BackupRecord, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rec := BackupRecord{
+		ID:            appID + "-20261217T030000Z.tar.zst",
+		AppID:         appID,
+		OriginAgentID: "agent-1",
+		RepositoryID:  repo.ID,
+		ObjectKey:     appID + "-20261217T030000Z.tar.zst",
+		Created:       "2026-12-17T03:00:00Z",
+		SizeBytes:     512,
+		SHA256:        backupRunTestSHA256,
+		Note:          note,
+	}
+	b.records = append([]BackupRecord{rec}, b.records...)
+	return rec, nil
+}
+
+func (b *pruneFailingBackupRuntime) RestoreBackup(context.Context, string, string, string, string, BackupSettings) (App, error) {
+	return App{}, nil
+}
+
+func (b *pruneFailingBackupRuntime) DeleteBackup(_ context.Context, recordID, _, _ string, _ bool, _ BackupSettings) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if recordID == b.failDeleteID {
+		return errors.New("s3 delete failed secret=my-s3-secret")
+	}
+	b.deleted = append(b.deleted, recordID)
+	return nil
+}
+
+func (b *pruneFailingBackupRuntime) TestS3Repository(context.Context, string, BackupS3Repository) error {
+	return nil
+}
+
+func (b *pruneFailingBackupRuntime) SyncS3Repository(context.Context, string, BackupS3Repository) (BackupSyncResult, error) {
+	return BackupSyncResult{}, nil
+}
+
+func (b *pruneFailingBackupRuntime) StoreInstanceConfig(context.Context, json.RawMessage) error {
+	return nil
+}
+
+func TestSchedulerBackupRetentionPruneFailureRecordsActivityPreservesSummaryAndEmitsEvent(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC)
+	catalog := NewReportedEngineCatalog()
+	catalog.Replace(AgentEngineReport{AgentID: "agent-1", Online: true, Installed: true, Version: "test"})
+	eventHost := &recordingEventHostCaller{}
+	backup := &pruneFailingBackupRuntime{
+		records: []BackupRecord{
+			{ID: "media-20261216T030000Z.tar.zst", AppID: "media", OriginAgentID: "agent-1", RepositoryID: "primary", ObjectKey: "k2", Created: "2026-12-16T03:00:00Z", SizeBytes: 100, SHA256: backupRunTestSHA256},
+			{ID: "media-20261215T030000Z.tar.zst", AppID: "media", OriginAgentID: "agent-1", RepositoryID: "primary", ObjectKey: "k1", Created: "2026-12-15T03:00:00Z", SizeBytes: 100, SHA256: backupRunTestSHA256},
+		},
+		failDeleteID: "media-20261216T030000Z.tar.zst",
+	}
+
+	controller := newSchedulerTestController(t, ControllerConfig{
+		UIEngineSource: catalog,
+		UIApply:        AppApplyExecutorFunc(func(context.Context, App) error { return nil }),
+		UIBackup:       backup,
+		UIEventEmitter: NewHostEventEmitter(eventHost),
+		SchedulerNow:   func() time.Time { return now },
+	})
+	uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27.0\n")
+	controller.setBackupSettings(backupRunTestSettings())
+	if _, err := controller.scheduleStore.SetBackupDefault(context.Background(), BackupSchedulePolicy{
+		Enabled:      true,
+		Cron:         "0 3 * * *",
+		RepositoryID: "primary",
+		KeepLast:     1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	controller.RunSchedulerTick(context.Background())
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_, active, _ := controller.asyncJobs.ListActivities(context.Background(), ActivityFilter{})
+		if len(active) == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Backup run completes as succeeded while preserving deleted + failed prune summary.
+	runActs, _, err := controller.asyncJobs.ListActivities(context.Background(), ActivityFilter{Kind: TaskKindBackupRun, AppID: "media"})
+	if err != nil || len(runActs) != 1 || runActs[0].Status != ActivityStatusSucceeded {
+		t.Fatalf("backup.run activities = %#v err=%v", runActs, err)
+	}
+	if !strings.Contains(runActs[0].Summary, "已清理 1 份过期快照") || !strings.Contains(runActs[0].Summary, "1 份清理失败") {
+		t.Fatalf("completion summary lost prune details: %q", runActs[0].Summary)
+	}
+
+	// Failed prune activity must be recorded with redacted error.
+	pruneActs, _, err := controller.asyncJobs.ListActivities(context.Background(), ActivityFilter{Kind: TaskKindBackupPrune, AppID: "media"})
+	if err != nil || len(pruneActs) != 1 || pruneActs[0].Status != ActivityStatusFailed {
+		t.Fatalf("backup.prune activities = %#v err=%v", pruneActs, err)
+	}
+	if !strings.Contains(pruneActs[0].Error, "media-20261216T030000Z.tar.zst") {
+		t.Fatalf("prune activity missing failed snapshot id: %+v", pruneActs[0])
+	}
+
+	// Host event emitter must receive a redacted failure alert.
+	events := eventHost.events()
+	if len(events) != 1 || events[0].Action != EventActionScheduledBackupFailed || events[0].Result != HostEventResultFailure {
+		t.Fatalf("prune failure events = %#v", events)
+	}
+	if strings.Contains(string(events[0].Metadata), "my-s3-secret") {
+		t.Fatalf("secret leaked in prune failure event metadata: %s", string(events[0].Metadata))
+	}
+	if !strings.Contains(string(events[0].Metadata), "retention-prune") {
+		t.Fatalf("prune failure event missing stage=retention-prune: %s", string(events[0].Metadata))
+	}
+}
+
+func TestSchedulerStopForConsistencyInvalidatesRuntimeAndStatsCaches(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC)
+	var runtimeCalls, statsCalls atomic.Int32
+	catalog := NewReportedEngineCatalog()
+	catalog.Replace(AgentEngineReport{AgentID: "agent-1", Online: true, Installed: true, Version: "test"})
+	backup := &recordingBackupRuntime{}
+
+	controller := newSchedulerTestController(t, ControllerConfig{
+		UIEngineSource: catalog,
+		UIApply:        AppApplyExecutorFunc(func(context.Context, App) error { return nil }),
+		UIStop:         StopExecutorFunc(func(context.Context, App) error { return nil }),
+		UIStart:        StartExecutorFunc(func(context.Context, App) error { return nil }),
+		UIBackup:       backup,
+		UIRuntimeObserver: AppRuntimeObserverFunc(func(context.Context, App) (AppRuntimeObservation, error) {
+			runtimeCalls.Add(1)
+			return AppRuntimeObservation{Services: []ServiceRuntimeStatus{{Service: "web", State: RuntimeStateRunning}}}, nil
+		}),
+		UINodeStats: NodeStatsObserverFunc(func(_ context.Context, agentID string, _ []App) (NodeStatsSnapshot, error) {
+			statsCalls.Add(1)
+			return NodeStatsSnapshot{AgentID: agentID, Supported: true, Available: true, Apps: map[string]AppStatsSnapshot{}}, nil
+		}),
+		SchedulerNow: func() time.Time { return now },
+	})
+	controller.runtimeNow = func() time.Time { return now }
+	uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27.0\n")
+	controller.setBackupSettings(backupRunTestSettings())
+
+	app, ok := controller.appByID("media")
+	if !ok {
+		t.Fatal("media app missing")
+	}
+	// Prime runtime and stats caches.
+	_ = controller.observeSingleAppRuntime(context.Background(), app, false)
+	if _, err := controller.ObserveNodeStatsCached(context.Background(), controller.uiNodeStats, "agent-1", []App{app}, false); err != nil {
+		t.Fatal(err)
+	}
+	beforeRuntime, beforeStats := runtimeCalls.Load(), statsCalls.Load()
+	if beforeRuntime < 1 || beforeStats < 1 {
+		t.Fatalf("expected caches primed, runtime=%d stats=%d", beforeRuntime, beforeStats)
+	}
+
+	// Execute stop-for-consistency backup.
+	repo, err := controller.BackupSettingsSnapshot().ResolveRepository("primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := controller.executeBackupWithOptions(context.Background(), app, repo, "consistency", BackupRunOptions{StopForConsistency: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Next non-forced reads must miss cache and re-probe observers!
+	_ = controller.observeSingleAppRuntime(context.Background(), app, false)
+	if _, err := controller.ObserveNodeStatsCached(context.Background(), controller.uiNodeStats, "agent-1", []App{app}, false); err != nil {
+		t.Fatal(err)
+	}
+	if runtimeCalls.Load() <= beforeRuntime {
+		t.Fatalf("runtimeCache was not invalidated after stop-for-consistency backup: before=%d after=%d", beforeRuntime, runtimeCalls.Load())
+	}
+	if statsCalls.Load() <= beforeStats {
+		t.Fatalf("NodeStatsCache was not invalidated after stop-for-consistency backup: before=%d after=%d", beforeStats, statsCalls.Load())
 	}
 }

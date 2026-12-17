@@ -59,32 +59,32 @@ func diskCleanupFailurePublicMessage(kind string) string {
 }
 
 type appView struct {
-	ID             string              `json:"id"`
-	AgentID        string              `json:"agent_id,omitempty"`
-	Name           string              `json:"name"`
+	ID              string              `json:"id"`
+	AgentID         string              `json:"agent_id,omitempty"`
+	Name            string              `json:"name"`
 	Status          string              `json:"status"`
 	RuntimeProbe    string              `json:"runtime_probe,omitempty"`
 	RuntimeSummary  string              `json:"runtime_summary,omitempty"`
 	RuntimeError    string              `json:"runtime_error,omitempty"`
 	RuntimeChecking bool                `json:"runtime_checking,omitempty"`
 	Notice          string              `json:"notice,omitempty"`
-	ImageChecking bool                `json:"image_checking,omitempty"`
-	Version       string              `json:"version"`
-	Compose       string              `json:"compose,omitempty"`
-	Env           string              `json:"env,omitempty"`
-	AutoUpdate    bool                `json:"auto_update,omitempty"`
-	Ports         []uint16            `json:"ports,omitempty"`
-	Services      []string            `json:"services,omitempty"`
-	ServiceImages []appServiceView    `json:"service_images,omitempty"`
-	Mounts        []appMountView      `json:"mounts,omitempty"`
-	Actions       []OpsAction         `json:"actions,omitempty"`
-	Rules         []appHTTPRuleView   `json:"rules,omitempty"`
-	RulesError    string              `json:"rules_error,omitempty"`
-	Backup        *backupAppPanelView `json:"backup,omitempty"`
-	BackupScope   *backupScopeView    `json:"backup_scope,omitempty"`
-	Backups       []backupRecordView  `json:"backups,omitempty"`
-	BackupsError  string              `json:"backups_error,omitempty"`
-	Meta          *AppMeta            `json:"meta,omitempty"`
+	ImageChecking   bool                `json:"image_checking,omitempty"`
+	Version         string              `json:"version"`
+	Compose         string              `json:"compose,omitempty"`
+	Env             string              `json:"env,omitempty"`
+	AutoUpdate      bool                `json:"auto_update,omitempty"`
+	Ports           []uint16            `json:"ports,omitempty"`
+	Services        []string            `json:"services,omitempty"`
+	ServiceImages   []appServiceView    `json:"service_images,omitempty"`
+	Mounts          []appMountView      `json:"mounts,omitempty"`
+	Actions         []OpsAction         `json:"actions,omitempty"`
+	Rules           []appHTTPRuleView   `json:"rules,omitempty"`
+	RulesError      string              `json:"rules_error,omitempty"`
+	Backup          *backupAppPanelView `json:"backup,omitempty"`
+	BackupScope     *backupScopeView    `json:"backup_scope,omitempty"`
+	Backups         []backupRecordView  `json:"backups,omitempty"`
+	BackupsError    string              `json:"backups_error,omitempty"`
+	Meta            *AppMeta            `json:"meta,omitempty"`
 }
 
 // appMountView projects one classified Compose volume mount onto appView for
@@ -333,10 +333,11 @@ type composeYAMLErrorView struct {
 }
 
 type portConflictView struct {
-	Port    uint16 `json:"port"`
-	AppID   string `json:"app_id"`
-	Status  string `json:"status,omitempty"`
-	Running bool   `json:"running"`
+	Port      uint16 `json:"port"`
+	AppID     string `json:"app_id"`
+	Status    string `json:"status,omitempty"`
+	Running   bool   `json:"running"`
+	Unmanaged bool   `json:"unmanaged,omitempty"`
 }
 
 type appRuntimeServiceView struct {
@@ -360,57 +361,57 @@ type appRuntimeStatusView struct {
 }
 
 type appAPIResponse struct {
-	Apps             []appView              `json:"apps,omitempty"`
-	Runtime          []appRuntimeStatusView `json:"runtime,omitempty"`
-	App              *appView               `json:"app,omitempty"`
-	Logs                 string                        `json:"logs,omitempty"`
-	LogsTruncated        bool                          `json:"logs_truncated,omitempty"`
-	LogsOptionsSupported bool                          `json:"logs_options_supported,omitempty"`
-	LogsLegacyFallback   bool                          `json:"logs_legacy_fallback,omitempty"`
-	Deploy               *DeployProgress               `json:"deploy,omitempty"`
-	UpdateJob            string                        `json:"update_job,omitempty"`
-	Task                 *ActivityRecord               `json:"task,omitempty"`
-	ActiveTasks          []ActivityRecord              `json:"active_tasks,omitempty"`
-	Activities           []ActivityRecord              `json:"activities,omitempty"`
-	ServiceAction        *ServiceActionResult          `json:"service_action,omitempty"`
-	Inspect              *ContainerInspectResult       `json:"inspect,omitempty"`
-	Stats                map[string]NodeStatsSnapshot  `json:"stats,omitempty"`
-	NodeStats            *NodeStatsSnapshot            `json:"node_stats,omitempty"`
-	NodeResources        *NodeResourcesSnapshot        `json:"node_resources,omitempty"`
-	ImageRemove          *NodeImageRemoveResult        `json:"image_remove,omitempty"`
-	Unmanaged            *UnmanagedDiscoveryResult     `json:"unmanaged,omitempty"`
-	UnmanagedDraft       *UnmanagedDraftResult         `json:"unmanaged_draft,omitempty"`
-	ContainerStop        *ContainerStopResult          `json:"container_stop,omitempty"`
-	AppMeta              *AppMeta                      `json:"app_meta,omitempty"`
-	Templates            []CustomTemplate              `json:"templates,omitempty"`
-	Template             *CustomTemplate               `json:"template,omitempty"`
-	Schedules            *ScheduleState                `json:"schedules,omitempty"`
-	UpdateCheck          *UpdateCheckReport            `json:"update_check,omitempty"`
-	Error                string                        `json:"error,omitempty"`
-	Engine           *engineAPIView        `json:"engine,omitempty"`
-	Rules            []HostHTTPRule        `json:"rules,omitempty"`
-	Path             string                `json:"path,omitempty"`
-	Content          string                `json:"content,omitempty"`
-	Size             *int64                `json:"size,omitempty"`
-	ModTime          string                `json:"mod_time,omitempty"`
-	Binary           bool                  `json:"binary,omitempty"`
-	TooLarge         bool                  `json:"too_large,omitempty"`
-	Entries          []workspaceFileEntry  `json:"entries,omitempty"`
-	UploadID         string                `json:"upload_id,omitempty"`
-	ChunkSize        int                   `json:"chunk_size,omitempty"`
-	Offset           *int64                `json:"offset,omitempty"`
-	Accepted         bool                  `json:"accepted,omitempty"`
-	Preview          *riskPreviewView      `json:"preview,omitempty"`
-	YAMLError        *composeYAMLErrorView `json:"yaml_error,omitempty"`
-	PortConflicts    []portConflictView    `json:"port_conflicts,omitempty"`
-	Variables        []ComposeVariable     `json:"variables,omitempty"`
-	Cleanup          *DiskCleanupReport    `json:"cleanup,omitempty"`
-	BackupCenter     *backupCenterView     `json:"backup_center,omitempty"`
-	BackupRepository *backupRepositoryView `json:"repository,omitempty"`
-	BackupRecord     *backupRecordView     `json:"backup_record,omitempty"`
-	BackupSync       *backupSyncView       `json:"sync,omitempty"`
-	TestOK           *bool                 `json:"ok,omitempty"`
-	Access           struct {
+	Apps                 []appView                    `json:"apps,omitempty"`
+	Runtime              []appRuntimeStatusView       `json:"runtime,omitempty"`
+	App                  *appView                     `json:"app,omitempty"`
+	Logs                 string                       `json:"logs,omitempty"`
+	LogsTruncated        bool                         `json:"logs_truncated,omitempty"`
+	LogsOptionsSupported bool                         `json:"logs_options_supported,omitempty"`
+	LogsLegacyFallback   bool                         `json:"logs_legacy_fallback,omitempty"`
+	Deploy               *DeployProgress              `json:"deploy,omitempty"`
+	UpdateJob            string                       `json:"update_job,omitempty"`
+	Task                 *ActivityRecord              `json:"task,omitempty"`
+	ActiveTasks          []ActivityRecord             `json:"active_tasks,omitempty"`
+	Activities           []ActivityRecord             `json:"activities,omitempty"`
+	ServiceAction        *ServiceActionResult         `json:"service_action,omitempty"`
+	Inspect              *ContainerInspectResult      `json:"inspect,omitempty"`
+	Stats                map[string]NodeStatsSnapshot `json:"stats,omitempty"`
+	NodeStats            *NodeStatsSnapshot           `json:"node_stats,omitempty"`
+	NodeResources        *NodeResourcesSnapshot       `json:"node_resources,omitempty"`
+	ImageRemove          *NodeImageRemoveResult       `json:"image_remove,omitempty"`
+	Unmanaged            *UnmanagedDiscoveryResult    `json:"unmanaged,omitempty"`
+	UnmanagedDraft       *UnmanagedDraftResult        `json:"unmanaged_draft,omitempty"`
+	ContainerStop        *ContainerStopResult         `json:"container_stop,omitempty"`
+	AppMeta              *AppMeta                     `json:"app_meta,omitempty"`
+	Templates            []CustomTemplate             `json:"templates,omitempty"`
+	Template             *CustomTemplate              `json:"template,omitempty"`
+	Schedules            *ScheduleState               `json:"schedules,omitempty"`
+	UpdateCheck          *UpdateCheckReport           `json:"update_check,omitempty"`
+	Error                string                       `json:"error,omitempty"`
+	Engine               *engineAPIView               `json:"engine,omitempty"`
+	Rules                []HostHTTPRule               `json:"rules,omitempty"`
+	Path                 string                       `json:"path,omitempty"`
+	Content              string                       `json:"content,omitempty"`
+	Size                 *int64                       `json:"size,omitempty"`
+	ModTime              string                       `json:"mod_time,omitempty"`
+	Binary               bool                         `json:"binary,omitempty"`
+	TooLarge             bool                         `json:"too_large,omitempty"`
+	Entries              []workspaceFileEntry         `json:"entries,omitempty"`
+	UploadID             string                       `json:"upload_id,omitempty"`
+	ChunkSize            int                          `json:"chunk_size,omitempty"`
+	Offset               *int64                       `json:"offset,omitempty"`
+	Accepted             bool                         `json:"accepted,omitempty"`
+	Preview              *riskPreviewView             `json:"preview,omitempty"`
+	YAMLError            *composeYAMLErrorView        `json:"yaml_error,omitempty"`
+	PortConflicts        []portConflictView           `json:"port_conflicts,omitempty"`
+	Variables            []ComposeVariable            `json:"variables,omitempty"`
+	Cleanup              *DiskCleanupReport           `json:"cleanup,omitempty"`
+	BackupCenter         *backupCenterView            `json:"backup_center,omitempty"`
+	BackupRepository     *backupRepositoryView        `json:"repository,omitempty"`
+	BackupRecord         *backupRecordView            `json:"backup_record,omitempty"`
+	BackupSync           *backupSyncView              `json:"sync,omitempty"`
+	TestOK               *bool                        `json:"ok,omitempty"`
+	Access               struct {
 		CanRead  bool `json:"can_read"`
 		CanWrite bool `json:"can_write"`
 	} `json:"access,omitempty"`
@@ -625,6 +626,16 @@ func (controller *Controller) serveAppCollection(writer http.ResponseWriter, req
 			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "agent_id is required"})
 			return
 		}
+		if controller.isAppBusy(body.ID) {
+			writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
+			return
+		}
+		releaseLock, locked := controller.tryLockAppExclusive(body.ID, "deploy:"+body.ID)
+		if !locked {
+			writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
+			return
+		}
+		defer releaseLock()
 		existingApp, existing := controller.appByID(body.ID)
 		environment := body.Env
 		if existing && strings.TrimSpace(environment) == "" {
@@ -659,21 +670,31 @@ func (controller *Controller) serveAppCollection(writer http.ResponseWriter, req
 			writeRiskDenied(writer, preview, ErrInvalidPreview, "deploy")
 			return
 		}
+		startedAt := controller.activityClock()
 		controller.pinComposeSaveObservation(body.ID)
 		next, err := DeployComposeAppForAgent(request.Context(), controller.Apps(), ComposeDeploySpec{
 			AppID: body.ID, Generation: generation, Compose: body.Compose, WorkDirRoot: controller.uiWorkDirRoot, Env: environment, Confirm: body.Confirm,
 		}, report, controller.uiApply, controller.uiAuditor)
 		if err != nil {
 			controller.allowImageObservation(body.ID)
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "deploy")})
+			errMsg := publicAppActionError(err, "deploy")
+			controller.recordSyncActivity(request.Context(), TaskKindAppDeploy, ActivitySourceManual, ActivityStatusFailed, body.ID, agentID, "部署应用 "+body.ID+" 失败", errMsg, startedAt)
+			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
 			return
 		}
 		if err := controller.persistDeployedApp(request.Context(), body.ID, next, existingApp, body.AutoUpdate); err != nil {
 			controller.allowImageObservation(body.ID)
+			errMsg := publicAppActionError(err, "persist")
+			var policy deployPolicyError
+			if errors.As(err, &policy) {
+				errMsg = policy.Error()
+			}
+			controller.recordSyncActivity(request.Context(), TaskKindAppDeploy, ActivitySourceManual, ActivityStatusFailed, body.ID, agentID, "部署应用 "+body.ID+" 失败", errMsg, startedAt)
 			writePersistError(writer, err)
 			return
 		}
 		controller.allowImageObservation(body.ID)
+		controller.recordSyncActivity(request.Context(), TaskKindAppDeploy, ActivitySourceManual, ActivityStatusSucceeded, body.ID, agentID, "部署应用 "+body.ID+" 完成", "", startedAt)
 		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(request.Context(), agentID))
 	default:
 		writer.Header().Set("Allow", "GET, HEAD, POST")
@@ -742,6 +763,59 @@ func (controller *Controller) serveDeployJob(writer http.ResponseWriter, request
 	}
 }
 
+func (controller *Controller) activityClock() time.Time {
+	if controller != nil && controller.asyncJobs != nil {
+		return controller.asyncJobs.currentTime()
+	}
+	return time.Now().UTC()
+}
+
+func (controller *Controller) recordSyncActivity(ctx context.Context, kind, source, status, appID, agentID, summary, errMsg string, startedAt time.Time) {
+	if controller == nil || controller.asyncJobs == nil {
+		return
+	}
+	now := controller.asyncJobs.currentTime()
+	if startedAt.IsZero() {
+		startedAt = now
+	}
+	startedUTC := startedAt.UTC()
+	durationMS := now.Sub(startedUTC).Milliseconds()
+	if durationMS < 0 {
+		durationMS = 0
+	}
+	stage := status
+	progress := 0
+	if status == ActivityStatusSucceeded {
+		stage = "completed"
+		progress = 100
+	}
+	controller.asyncJobs.RecordSync(ctx, ActivityRecord{
+		Kind:       kind,
+		Source:     source,
+		Status:     status,
+		Stage:      stage,
+		Progress:   progress,
+		AppID:      appID,
+		AgentID:    agentID,
+		Summary:    summary,
+		Error:      errMsg,
+		StartedAt:  startedUTC.Format(time.RFC3339),
+		UpdatedAt:  now.Format(time.RFC3339),
+		FinishedAt: now.Format(time.RFC3339),
+		DurationMS: durationMS,
+	})
+}
+
+func (controller *Controller) clearPendingDeploy(appID string) (pendingDeploy, string, bool) {
+	controller.mu.Lock()
+	pending, hasPending := controller.pendingDeploys[appID]
+	taskID := controller.pendingDeployTasks[appID]
+	delete(controller.pendingDeploys, appID)
+	delete(controller.pendingDeployTasks, appID)
+	controller.mu.Unlock()
+	return pending, taskID, hasPending
+}
+
 func (controller *Controller) serveDeployStart(writer http.ResponseWriter, request *http.Request, body appWriteRequest) {
 	accepted, ok := controller.acceptDeployBody(writer, request, body)
 	if !ok {
@@ -752,10 +826,20 @@ func (controller *Controller) serveDeployStart(writer http.ResponseWriter, reque
 		controller.finishSyncDeploy(writer, request, accepted, body)
 		return
 	}
+	releaseLock, locked := controller.tryLockAppExclusive(body.ID, "deploy-start:"+body.ID)
+	if !locked {
+		controller.allowImageObservation(body.ID)
+		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
+		return
+	}
+	defer releaseLock()
+	startedAt := controller.activityClock()
 	progress, err := controller.uiDeploy.StartDeploy(request.Context(), app)
 	if err != nil {
 		controller.allowImageObservation(body.ID)
-		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "deploy")})
+		errMsg := publicAppActionError(err, "deploy")
+		controller.recordSyncActivity(request.Context(), TaskKindAppDeploy, ActivitySourceManual, ActivityStatusFailed, body.ID, accepted.report.AgentID, "部署应用 "+body.ID+" 失败", errMsg, startedAt)
+		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
 		return
 	}
 	progress.AppID = body.ID
@@ -793,66 +877,59 @@ func (controller *Controller) serveDeployStart(writer http.ResponseWriter, reque
 		return
 	}
 	if deployTerminal(progress.Phase) {
-		controller.mu.Lock()
-		delete(controller.pendingDeploys, body.ID)
-		taskID := controller.pendingDeployTasks[body.ID]
-		delete(controller.pendingDeployTasks, body.ID)
-		controller.mu.Unlock()
+		_, taskID, _ := controller.clearPendingDeploy(body.ID)
 		controller.allowImageObservation(body.ID)
 		if controller.asyncJobs != nil && taskID != "" {
 			status := ActivityStatusFailed
+			summary := "部署应用 " + body.ID + " 失败"
+			errMsg := strings.TrimSpace(progress.Error)
 			if progress.Phase == deployPhaseCancelled {
 				status = ActivityStatusCanceled
+				summary = "部署应用 " + body.ID + " 已取消"
+				if errMsg == "" {
+					errMsg = "任务已取消"
+				}
+			} else if errMsg == "" {
+				errMsg = "部署失败"
 			}
-			controller.asyncJobs.FinishExternal(taskID, status, "部署应用 "+body.ID, progress.Error)
+			controller.asyncJobs.FinishExternal(taskID, status, summary, errMsg)
 		}
 	}
 	writeAppJSON(writer, http.StatusOK, appAPIResponse{Deploy: &progress, Task: deployTask})
 }
 
 func (controller *Controller) finishSyncDeploy(writer http.ResponseWriter, request *http.Request, accepted deployAcceptance, body appWriteRequest) {
-	releaseLock, locked := controller.asyncJobs.TryLockApp(body.ID, "deploy:"+body.ID)
+	releaseLock, locked := controller.tryLockAppExclusive(body.ID, "deploy:"+body.ID)
 	if !locked {
 		controller.allowImageObservation(body.ID)
 		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
 		return
 	}
 	defer releaseLock()
+	startedAt := controller.activityClock()
 	next, err := DeployComposeAppForAgent(request.Context(), controller.Apps(), ComposeDeploySpec{
 		AppID: body.ID, Generation: accepted.generation, Compose: body.Compose, WorkDirRoot: controller.uiWorkDirRoot, Env: accepted.environment, Confirm: body.Confirm,
 	}, accepted.report, controller.uiApply, controller.uiAuditor)
 	if err != nil {
 		controller.allowImageObservation(body.ID)
-		if controller.asyncJobs != nil {
-			controller.asyncJobs.RecordSync(request.Context(), ActivityRecord{
-				Kind:    TaskKindAppDeploy,
-				Source:  ActivitySourceManual,
-				Status:  ActivityStatusFailed,
-				AppID:   body.ID,
-				AgentID: accepted.report.AgentID,
-				Summary: "部署应用 " + body.ID + " 失败",
-				Error:   publicAppActionError(err, "deploy"),
-			})
-		}
-		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "deploy")})
+		errMsg := publicAppActionError(err, "deploy")
+		controller.recordSyncActivity(request.Context(), TaskKindAppDeploy, ActivitySourceManual, ActivityStatusFailed, body.ID, accepted.report.AgentID, "部署应用 "+body.ID+" 失败", errMsg, startedAt)
+		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
 		return
 	}
 	if err := controller.persistDeployedApp(request.Context(), body.ID, next, accepted.existing, body.AutoUpdate); err != nil {
 		controller.allowImageObservation(body.ID)
+		errMsg := publicAppActionError(err, "persist")
+		var policy deployPolicyError
+		if errors.As(err, &policy) {
+			errMsg = policy.Error()
+		}
+		controller.recordSyncActivity(request.Context(), TaskKindAppDeploy, ActivitySourceManual, ActivityStatusFailed, body.ID, accepted.report.AgentID, "部署应用 "+body.ID+" 失败", errMsg, startedAt)
 		writePersistError(writer, err)
 		return
 	}
 	controller.allowImageObservation(body.ID)
-	if controller.asyncJobs != nil {
-		controller.asyncJobs.RecordSync(request.Context(), ActivityRecord{
-			Kind:    TaskKindAppDeploy,
-			Source:  ActivitySourceManual,
-			Status:  ActivityStatusSucceeded,
-			AppID:   body.ID,
-			AgentID: accepted.report.AgentID,
-			Summary: "部署应用 " + body.ID + " 完成",
-		})
-	}
+	controller.recordSyncActivity(request.Context(), TaskKindAppDeploy, ActivitySourceManual, ActivityStatusSucceeded, body.ID, accepted.report.AgentID, "部署应用 "+body.ID+" 完成", "", startedAt)
 	progress := DeployProgress{AppID: body.ID, Phase: deployPhaseSucceeded, Message: deployPhaseMessage(deployPhaseSucceeded), Logs: "Compose 已应用。\n"}
 	response := controller.appCollectionResponse(request.Context(), accepted.report.AgentID)
 	response.Deploy = &progress
@@ -868,6 +945,41 @@ func (controller *Controller) serveDeployStatus(writer http.ResponseWriter, requ
 	if progress.Phase == deployPhaseSucceeded {
 		controller.completePendingDeploy(writer, request, app.ID, progress)
 		return
+	}
+	if deployTerminal(progress.Phase) {
+		_, taskID, hadPending := controller.clearPendingDeploy(app.ID)
+		if hadPending || taskID != "" {
+			controller.allowImageObservation(app.ID)
+			if controller.asyncJobs != nil && taskID != "" {
+				status := ActivityStatusFailed
+				summary := "部署应用 " + app.ID + " 失败"
+				errMsg := strings.TrimSpace(progress.Error)
+				if progress.Phase == deployPhaseCancelled {
+					status = ActivityStatusCanceled
+					summary = "部署应用 " + app.ID + " 已取消"
+					if errMsg == "" {
+						errMsg = "任务已取消"
+					}
+				} else if errMsg == "" {
+					errMsg = "部署失败"
+				}
+				controller.asyncJobs.FinishExternal(taskID, status, summary, errMsg)
+			}
+		}
+	} else if controller.asyncJobs != nil {
+		controller.mu.Lock()
+		taskID := controller.pendingDeployTasks[app.ID]
+		controller.mu.Unlock()
+		if taskID != "" {
+			pct := 25
+			switch progress.Phase {
+			case deployPhasePulling:
+				pct = 45
+			case deployPhaseStarting:
+				pct = 75
+			}
+			controller.asyncJobs.UpdateExternal(taskID, progress.Phase, pct, progress.Message)
+		}
 	}
 	writeAppJSON(writer, http.StatusOK, appAPIResponse{Deploy: &progress})
 }
@@ -886,11 +998,7 @@ func (controller *Controller) serveDeployCancel(writer http.ResponseWriter, requ
 		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: "节点未确认停止部署，请查看部署进度。"})
 		return
 	}
-	controller.mu.Lock()
-	delete(controller.pendingDeploys, app.ID)
-	taskID := controller.pendingDeployTasks[app.ID]
-	delete(controller.pendingDeployTasks, app.ID)
-	controller.mu.Unlock()
+	_, taskID, _ := controller.clearPendingDeploy(app.ID)
 	if controller.asyncJobs != nil && taskID != "" {
 		controller.asyncJobs.FinishExternal(taskID, ActivityStatusCanceled, "部署应用 "+app.ID+" 已取消", "任务已取消")
 	}
@@ -914,6 +1022,8 @@ func (controller *Controller) completePendingDeploy(writer http.ResponseWriter, 
 		return nil
 	}), controller.uiAuditor)
 	if err != nil {
+		controller.clearPendingDeploy(appID)
+		controller.allowImageObservation(appID)
 		progress.Error = publicAppActionError(err, "persist")
 		if controller.asyncJobs != nil && taskID != "" {
 			controller.asyncJobs.FinishExternal(taskID, ActivityStatusFailed, "部署应用 "+appID+" 失败", progress.Error)
@@ -922,6 +1032,8 @@ func (controller *Controller) completePendingDeploy(writer http.ResponseWriter, 
 		return
 	}
 	if err := controller.persistDeployedApp(request.Context(), appID, next, pending.existing, pending.autoUpdate); err != nil {
+		controller.clearPendingDeploy(appID)
+		controller.allowImageObservation(appID)
 		progress.Error = publicAppActionError(err, "persist")
 		if controller.asyncJobs != nil && taskID != "" {
 			controller.asyncJobs.FinishExternal(taskID, ActivityStatusFailed, "部署应用 "+appID+" 失败", progress.Error)
@@ -929,10 +1041,7 @@ func (controller *Controller) completePendingDeploy(writer http.ResponseWriter, 
 		writeAppJSON(writer, http.StatusOK, appAPIResponse{Deploy: &progress})
 		return
 	}
-	controller.mu.Lock()
-	delete(controller.pendingDeploys, appID)
-	delete(controller.pendingDeployTasks, appID)
-	controller.mu.Unlock()
+	controller.clearPendingDeploy(appID)
 	if controller.asyncJobs != nil && taskID != "" {
 		controller.asyncJobs.FinishExternal(taskID, ActivityStatusSucceeded, "部署应用 "+appID+" 完成", "")
 	}
@@ -950,7 +1059,7 @@ type deployAcceptance struct {
 }
 
 func (controller *Controller) acceptDeployBody(writer http.ResponseWriter, request *http.Request, body appWriteRequest) (deployAcceptance, bool) {
-	if controller.imageUpdateRunning(body.ID) || (controller.asyncJobs != nil && controller.asyncJobs.IsAppLocked(body.ID)) {
+	if controller.isAppBusy(body.ID) {
 		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
 		return deployAcceptance{}, false
 	}
@@ -1049,7 +1158,7 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		return
 	}
 	readOnlyAction := action == "get" || action == "logs" || action == "files" || action == "files/download" || action == "inspect" || action == "meta"
-	if !readOnlyAction && (controller.imageUpdateRunning(appID) || (controller.asyncJobs != nil && controller.asyncJobs.IsAppLocked(appID))) {
+	if !readOnlyAction && controller.isAppBusy(appID) {
 		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
 		return
 	}
@@ -1080,7 +1189,7 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		controller.decorateSingleAppMeta(request.Context(), &view)
 		writeAppJSON(writer, http.StatusOK, appAPIResponse{App: &view})
 	case "delete":
-		releaseLock, locked := controller.asyncJobs.TryLockApp(appID, "delete:"+appID)
+		releaseLock, locked := controller.tryLockAppExclusive(appID, "delete:"+appID)
 		if !locked {
 			writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
 			return
@@ -1091,11 +1200,14 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 			writeAppJSON(writer, appStatus(ErrDeleteUnconfirmed), appAPIResponse{Error: publicAppActionError(ErrDeleteUnconfirmed, "delete")})
 			return
 		}
+		startedAt := controller.activityClock()
 		operationCtx := withHostOperationKey(request.Context(), request.Header.Get(appOperationHeader))
 		droppedRules, err := controller.deleteListedAppHTTPRules(operationCtx, app)
 		if err != nil {
+			errMsg := publicAppActionError(err, "http-rule-delete")
+			controller.recordSyncActivity(request.Context(), TaskKindAppDelete, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "删除应用 "+app.ID+" 失败", errMsg, startedAt)
 			response := controller.appCollectionResponse(request.Context(), app.AgentID)
-			response.Error = publicAppActionError(err, "http-rule-delete")
+			response.Error = errMsg
 			writeAppJSON(writer, appStatus(err), response)
 			return
 		}
@@ -1107,78 +1219,105 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 			if droppedRules {
 				stage = "delete-after-rules"
 			}
+			errMsg := publicAppActionError(err, stage)
+			controller.recordSyncActivity(request.Context(), TaskKindAppDelete, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "删除应用 "+app.ID+" 失败", errMsg, startedAt)
 			response := controller.appCollectionResponse(request.Context(), app.AgentID)
-			response.Error = publicAppActionError(err, stage)
+			response.Error = errMsg
 			writeAppJSON(writer, appStatus(err), response)
 			return
 		}
 		if err := controller.replaceApps(request.Context(), next); err != nil {
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "persist")})
+			errMsg := publicAppActionError(err, "persist")
+			controller.recordSyncActivity(request.Context(), TaskKindAppDelete, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "删除应用 "+app.ID+" 失败", errMsg, startedAt)
+			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
 			return
 		}
 		if err := controller.clearAppRuntime(request.Context(), appID); err != nil {
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "persist")})
+			errMsg := publicAppActionError(err, "persist")
+			controller.recordSyncActivity(request.Context(), TaskKindAppDelete, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "删除应用 "+app.ID+" 失败", errMsg, startedAt)
+			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
 			return
 		}
 		if err := controller.clearAppDeployment(request.Context(), appID); err != nil {
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "persist")})
+			errMsg := publicAppActionError(err, "persist")
+			controller.recordSyncActivity(request.Context(), TaskKindAppDelete, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "删除应用 "+app.ID+" 失败", errMsg, startedAt)
+			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
 			return
 		}
 		if controller.appMetaStore != nil {
 			_ = controller.appMetaStore.Delete(request.Context(), appID)
 		}
 		controller.publishHTTPBackendOffers(request.Context())
+		controller.recordSyncActivity(request.Context(), TaskKindAppDelete, ActivitySourceManual, ActivityStatusSucceeded, app.ID, app.AgentID, "删除应用 "+app.ID+" 完成", "", startedAt)
 		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(request.Context(), app.AgentID))
 	case "start":
-		releaseLock, locked := controller.asyncJobs.TryLockApp(appID, "start:"+appID)
+		releaseLock, locked := controller.tryLockAppExclusive(appID, "start:"+appID)
 		if !locked {
 			writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
 			return
 		}
 		defer releaseLock()
+		startedAt := controller.activityClock()
 		if err := StartManaged(request.Context(), app, controller.uiStart, controller.uiAuditor); err != nil {
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "start")})
+			errMsg := publicAppActionError(err, "start")
+			controller.recordSyncActivity(request.Context(), TaskKindAppStart, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "启动应用 "+app.ID+" 失败", errMsg, startedAt)
+			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
 			return
 		}
 		if err := controller.setAppRunning(request.Context(), appID, true); err != nil {
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "persist")})
+			errMsg := publicAppActionError(err, "persist")
+			controller.recordSyncActivity(request.Context(), TaskKindAppStart, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "启动应用 "+app.ID+" 失败", errMsg, startedAt)
+			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
 			return
 		}
 		controller.publishHTTPBackendOffers(request.Context())
+		controller.recordSyncActivity(request.Context(), TaskKindAppStart, ActivitySourceManual, ActivityStatusSucceeded, app.ID, app.AgentID, "启动应用 "+app.ID+" 完成", "", startedAt)
 		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(request.Context(), app.AgentID))
 	case "stop":
-		releaseLock, locked := controller.asyncJobs.TryLockApp(appID, "stop:"+appID)
+		releaseLock, locked := controller.tryLockAppExclusive(appID, "stop:"+appID)
 		if !locked {
 			writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
 			return
 		}
 		defer releaseLock()
+		startedAt := controller.activityClock()
 		if err := StopManaged(request.Context(), app, controller.uiStop, controller.uiAuditor); err != nil {
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "stop")})
+			errMsg := publicAppActionError(err, "stop")
+			controller.recordSyncActivity(request.Context(), TaskKindAppStop, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "停止应用 "+app.ID+" 失败", errMsg, startedAt)
+			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
 			return
 		}
 		if err := controller.setAppRunning(request.Context(), appID, false); err != nil {
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "persist")})
+			errMsg := publicAppActionError(err, "persist")
+			controller.recordSyncActivity(request.Context(), TaskKindAppStop, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "停止应用 "+app.ID+" 失败", errMsg, startedAt)
+			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
 			return
 		}
 		controller.publishHTTPBackendOffers(request.Context())
+		controller.recordSyncActivity(request.Context(), TaskKindAppStop, ActivitySourceManual, ActivityStatusSucceeded, app.ID, app.AgentID, "停止应用 "+app.ID+" 完成", "", startedAt)
 		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(request.Context(), app.AgentID))
 	case "restart":
-		releaseLock, locked := controller.asyncJobs.TryLockApp(appID, "restart:"+appID)
+		releaseLock, locked := controller.tryLockAppExclusive(appID, "restart:"+appID)
 		if !locked {
 			writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
 			return
 		}
 		defer releaseLock()
+		startedAt := controller.activityClock()
 		if err := RestartManaged(request.Context(), app, controller.uiRestart, controller.uiAuditor); err != nil {
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "restart")})
+			errMsg := publicAppActionError(err, "restart")
+			controller.recordSyncActivity(request.Context(), TaskKindAppRestart, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "重启应用 "+app.ID+" 失败", errMsg, startedAt)
+			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
 			return
 		}
 		if err := controller.setAppRunning(request.Context(), appID, true); err != nil {
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "persist")})
+			errMsg := publicAppActionError(err, "persist")
+			controller.recordSyncActivity(request.Context(), TaskKindAppRestart, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "重启应用 "+app.ID+" 失败", errMsg, startedAt)
+			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
 			return
 		}
 		controller.publishHTTPBackendOffers(request.Context())
+		controller.recordSyncActivity(request.Context(), TaskKindAppRestart, ActivitySourceManual, ActivityStatusSucceeded, app.ID, app.AgentID, "重启应用 "+app.ID+" 完成", "", startedAt)
 		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(request.Context(), app.AgentID))
 	case "service-action":
 		controller.serveAppServiceAction(writer, request, app)
@@ -1196,34 +1335,43 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 			controller.startImageUpdate(writer, request, app, body)
 			return
 		}
-		releaseLock, locked := controller.asyncJobs.TryLockApp(appID, "update:"+appID)
+		releaseLock, locked := controller.tryLockAppExclusive(appID, "update:"+appID)
 		if !locked {
 			writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
 			return
 		}
 		defer releaseLock()
+		startedAt := controller.activityClock()
 		if body.BackupBeforeUpdate && len(body.Services) > 0 {
 			if _, backupErr := controller.runPreUpdateBackup(request.Context(), app, body.BackupRepositoryID, nil); backupErr != nil {
+				controller.recordSyncActivity(request.Context(), TaskKindAppUpdate, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "更新应用 "+app.ID+" 失败", backupErr.Error(), startedAt)
 				writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: backupErr.Error()})
 				return
 			}
 		}
 		if err := controller.applyManualServiceUpdate(request.Context(), writer, app, body); err != nil {
+			controller.recordSyncActivity(request.Context(), TaskKindAppUpdate, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "更新应用 "+app.ID+" 失败", publicAppActionError(err, "update"), startedAt)
 			return
 		}
+		controller.recordSyncActivity(request.Context(), TaskKindAppUpdate, ActivitySourceManual, ActivityStatusSucceeded, app.ID, app.AgentID, "更新应用 "+app.ID+" 完成", "", startedAt)
 	case "rollback":
 		if request.URL.Query().Get("async") == "1" {
 			controller.startImageOperation(writer, request, app, func(ctx context.Context, response *imageUpdateResponse) {
-				controller.applyAppRollback(ctx, response, app)
+				_ = controller.applyAppRollback(ctx, response, app)
 			})
 		} else {
-			releaseLock, locked := controller.asyncJobs.TryLockApp(appID, "rollback:"+appID)
+			releaseLock, locked := controller.tryLockAppExclusive(appID, "rollback:"+appID)
 			if !locked {
 				writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
 				return
 			}
 			defer releaseLock()
-			controller.applyAppRollback(request.Context(), writer, app)
+			startedAt := controller.activityClock()
+			if err := controller.applyAppRollback(request.Context(), writer, app); err != nil {
+				controller.recordSyncActivity(request.Context(), TaskKindAppRollback, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "回滚应用 "+app.ID+" 失败", publicAppActionError(err, "rollback"), startedAt)
+				return
+			}
+			controller.recordSyncActivity(request.Context(), TaskKindAppRollback, ActivitySourceManual, ActivityStatusSucceeded, app.ID, app.AgentID, "回滚应用 "+app.ID+" 完成", "", startedAt)
 		}
 	case "http-rule":
 		body, err := decodeAppWrite(request)
@@ -1575,7 +1723,7 @@ func (controller *Controller) applyManualServiceUpdate(ctx context.Context, writ
 	return nil
 }
 
-func (controller *Controller) applyAppRollback(ctx context.Context, writer http.ResponseWriter, app App) {
+func (controller *Controller) applyAppRollback(ctx context.Context, writer http.ResponseWriter, app App) error {
 	rollout := controller.uiRollout
 	if isBackgroundImageUpdate(ctx) {
 		unlock := controller.lockImageUpdate(app.ID)
@@ -1586,14 +1734,15 @@ func (controller *Controller) applyAppRollback(ctx context.Context, writer http.
 	}
 	if err := rollout.Rollback(ctx, app); err != nil {
 		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "rollback")})
-		return
+		return err
 	}
 	if err := controller.setAppRunning(ctx, app.ID, true); err != nil {
 		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "persist")})
-		return
+		return err
 	}
 	controller.publishHTTPBackendOffers(ctx)
 	controller.writeImageUpdateSuccess(ctx, writer, app.AgentID)
+	return nil
 }
 
 func (controller *Controller) writeImageUpdateSuccess(ctx context.Context, writer http.ResponseWriter, agentID string) {
@@ -3540,17 +3689,41 @@ func (controller *Controller) serveDiskCleanup(writer http.ResponseWriter, reque
 		return
 	}
 	var (
-		report DiskCleanupReport
-		err    error
+		report    DiskCleanupReport
+		err       error
+		startedAt time.Time
 	)
 	if request.Method == http.MethodPost {
+		startedAt = controller.activityClock()
 		report, err = controller.uiDiskCleanup.ApplyDiskCleanup(request.Context(), agentID, confirm)
 	} else {
 		report, err = controller.uiDiskCleanup.PreviewDiskCleanup(request.Context(), agentID)
 	}
 	if err != nil {
-		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "disk-cleanup")})
+		errMsg := publicAppActionError(err, "disk-cleanup")
+		if request.Method == http.MethodPost {
+			controller.recordSyncActivity(request.Context(), TaskKindDiskCleanup, ActivitySourceManual, ActivityStatusFailed, "", agentID, "清理节点 "+agentID+" 磁盘失败", errMsg, startedAt)
+		}
+		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
 		return
+	}
+	if request.Method == http.MethodPost {
+		controller.InvalidateNodeResourcesCache(agentID)
+		status := ActivityStatusSucceeded
+		summary := "清理节点 " + agentID + " 磁盘完成"
+		errMsg := ""
+		if !report.Accepted && !confirm {
+			status = ActivityStatusSkipped
+			summary = "节点 " + agentID + " 磁盘清理未确认，已跳过"
+		} else if strings.EqualFold(report.Status, "failed") || strings.TrimSpace(report.FailureKind) != "" {
+			status = ActivityStatusFailed
+			summary = "清理节点 " + agentID + " 磁盘失败"
+			errMsg = strings.TrimSpace(report.FailureKind)
+			if errMsg == "" {
+				errMsg = "磁盘清理未完全成功"
+			}
+		}
+		controller.recordSyncActivity(request.Context(), TaskKindDiskCleanup, ActivitySourceManual, status, "", agentID, summary, errMsg, startedAt)
 	}
 	view := report
 	writeAppJSON(writer, http.StatusOK, appAPIResponse{Cleanup: &view, Accepted: view.Accepted, Access: struct {
@@ -4616,14 +4789,95 @@ func (controller *Controller) detectPortConflicts(ctx context.Context, agentID, 
 			})
 		}
 	}
+	if controller.uiUnmanaged != nil {
+		managedIDs := make([]string, 0, len(apps))
+		for _, app := range apps {
+			if app.AgentID == agentID {
+				managedIDs = append(managedIDs, app.ID)
+			}
+		}
+		if discovered, err := controller.ObserveUnmanagedContainersCached(ctx, controller.uiUnmanaged, agentID, managedIDs, false); err == nil {
+			type unmanagedConflictKey struct {
+				port uint16
+				name string
+			}
+			seenUnmanaged := map[unmanagedConflictKey]struct{}{}
+			for _, group := range discovered.Groups {
+				if len(group.Containers) > 0 {
+					for _, c := range group.Containers {
+						if !isActiveContainerState(c.State) {
+							continue
+						}
+						label := strings.TrimSpace(c.Name)
+						if label == "" {
+							label = strings.TrimSpace(group.Name)
+						}
+						if label == "" {
+							label = strings.TrimSpace(c.ID)
+						}
+						for _, p := range c.Ports {
+							if p.HostPort == 0 {
+								continue
+							}
+							if _, ok := candidateSet[p.HostPort]; !ok {
+								continue
+							}
+							key := unmanagedConflictKey{port: p.HostPort, name: label}
+							if _, dup := seenUnmanaged[key]; dup {
+								continue
+							}
+							seenUnmanaged[key] = struct{}{}
+							conflicts = append(conflicts, portConflictView{
+								Port:      p.HostPort,
+								AppID:     label,
+								Status:    OpsStatusRunning,
+								Running:   true,
+								Unmanaged: true,
+							})
+						}
+					}
+					continue
+				}
+				if group.RunningCount > 0 {
+					label := strings.TrimSpace(group.Name)
+					if label == "" {
+						label = strings.TrimSpace(group.SuggestedAppID)
+					}
+					if label == "" {
+						label = strings.TrimSpace(group.Key)
+					}
+					for _, port := range group.PublishedPorts {
+						if _, ok := candidateSet[port]; !ok {
+							continue
+						}
+						key := unmanagedConflictKey{port: port, name: label}
+						if _, dup := seenUnmanaged[key]; dup {
+							continue
+						}
+						seenUnmanaged[key] = struct{}{}
+						conflicts = append(conflicts, portConflictView{
+							Port:      port,
+							AppID:     label,
+							Status:    OpsStatusRunning,
+							Running:   true,
+							Unmanaged: true,
+						})
+					}
+				}
+			}
+		}
+	}
 	if len(conflicts) == 0 {
 		return nil
 	}
 	sort.Slice(conflicts, func(i, j int) bool {
-		if conflicts[i].Port == conflicts[j].Port {
-			return conflicts[i].AppID < conflicts[j].AppID
+		if conflicts[i].Port != conflicts[j].Port {
+			return conflicts[i].Port < conflicts[j].Port
 		}
-		return conflicts[i].Port < conflicts[j].Port
+		if conflicts[i].Unmanaged != conflicts[j].Unmanaged {
+			return !conflicts[i].Unmanaged
+		}
+		return conflicts[i].AppID < conflicts[j].AppID
 	})
 	return conflicts
 }
@@ -4733,7 +4987,7 @@ func appStatus(err error) int {
 		return http.StatusConflict
 	case errors.Is(err, ErrUnauthorized):
 		return http.StatusForbidden
-	case errors.Is(err, ErrDeleteUnconfirmed), errors.Is(err, ErrEmptyIngressDomain), errors.Is(err, ErrEmptyHTTPRuleRef), errors.Is(err, ErrUnknownHTTPRule), errors.Is(err, ErrInvalidCompose), errors.Is(err, ErrInvalidAdoptSource), errors.Is(err, ErrMissingComposeImage), errors.Is(err, ErrMissingComposeVariable), errors.Is(err, ErrNoPublishedPort), errors.Is(err, ErrUnknownService), errors.Is(err, ErrInvalidPreview), errors.Is(err, errWorkspaceFilePath), errors.Is(err, ErrBackupRecordInvalid), errors.Is(err, ErrBoundExceeded):
+	case errors.Is(err, ErrDeleteUnconfirmed), errors.Is(err, ErrEmptyIngressDomain), errors.Is(err, ErrEmptyHTTPRuleRef), errors.Is(err, ErrUnknownHTTPRule), errors.Is(err, ErrInvalidCompose), errors.Is(err, ErrInvalidAdoptSource), errors.Is(err, ErrMissingComposeImage), errors.Is(err, ErrMissingComposeVariable), errors.Is(err, ErrNoPublishedPort), errors.Is(err, ErrUnknownService), errors.Is(err, ErrInvalidPreview), errors.Is(err, errWorkspaceFilePath), errors.Is(err, ErrBackupRecordInvalid), errors.Is(err, ErrBoundExceeded), errors.Is(err, ErrInvalidLogOptions), errors.Is(err, ErrInvalidServiceAction):
 		return http.StatusBadRequest
 	case errors.Is(err, ErrBackupRecordUnknown), errors.Is(err, ErrBackupRunAppUnknown), errors.Is(err, ErrBackupRepositoryNotFound):
 		return http.StatusNotFound
@@ -5152,48 +5406,68 @@ func (controller *Controller) serveAppServiceAction(writer http.ResponseWriter, 
 		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrUnknownService.Error()})
 		return
 	}
-	releaseLock, locked := controller.asyncJobs.TryLockApp(app.ID, "service-action:"+app.ID)
+	releaseLock, locked := controller.tryLockAppExclusive(app.ID, "service-action:"+app.ID)
 	if !locked {
 		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
 		return
 	}
 	defer releaseLock()
 
+	startedAt := controller.activityClock()
 	result, execErr := controller.ExecuteServiceAction(request.Context(), controller.uiServiceAction, app, service, normAction)
 	if execErr != nil {
 		if controller.asyncJobs != nil {
+			now := controller.asyncJobs.currentTime()
+			durationMS := max(now.Sub(startedAt).Milliseconds(), 0)
 			controller.asyncJobs.RecordSync(request.Context(), ActivityRecord{
-				Kind:    TaskKindServiceAction,
-				Source:  ActivitySourceManual,
-				Status:  ActivityStatusFailed,
-				AppID:   app.ID,
-				AgentID: app.AgentID,
-				Service: service,
-				Summary: fmt.Sprintf("服务 %s 执行 %s 失败", service, normAction),
-				Error:   publicAppActionError(execErr, "service-action"),
+				Kind:       TaskKindServiceAction,
+				Source:     ActivitySourceManual,
+				Status:     ActivityStatusFailed,
+				Stage:      ActivityStatusFailed,
+				AppID:      app.ID,
+				AgentID:    app.AgentID,
+				Service:    service,
+				Summary:    fmt.Sprintf("服务 %s 执行 %s 失败", service, normAction),
+				Error:      publicAppActionError(execErr, "service-action"),
+				StartedAt:  startedAt.UTC().Format(time.RFC3339),
+				UpdatedAt:  now.Format(time.RFC3339),
+				FinishedAt: now.Format(time.RFC3339),
+				DurationMS: durationMS,
 			})
 		}
 		writeAppJSON(writer, appStatus(execErr), appAPIResponse{Error: publicAppActionError(execErr, "service-action")})
 		return
 	}
 	if controller.asyncJobs != nil {
+		now := controller.asyncJobs.currentTime()
+		durationMS := max(now.Sub(startedAt).Milliseconds(), 0)
 		status := ActivityStatusSucceeded
+		stage := "completed"
+		progress := 100
 		summary := fmt.Sprintf("服务 %s 已执行 %s", service, normAction)
 		errText := ""
 		if !result.Supported {
 			status = ActivityStatusSkipped
+			stage = "skipped"
+			progress = 0
 			summary = fmt.Sprintf("目标节点暂不支持单服务 %s，请升级 Agent", normAction)
 			errText = result.UnsupportedReason
 		}
 		controller.asyncJobs.RecordSync(request.Context(), ActivityRecord{
-			Kind:    TaskKindServiceAction,
-			Source:  ActivitySourceManual,
-			Status:  status,
-			AppID:   app.ID,
-			AgentID: app.AgentID,
-			Service: service,
-			Summary: summary,
-			Error:   errText,
+			Kind:       TaskKindServiceAction,
+			Source:     ActivitySourceManual,
+			Status:     status,
+			Stage:      stage,
+			Progress:   progress,
+			AppID:      app.ID,
+			AgentID:    app.AgentID,
+			Service:    service,
+			Summary:    summary,
+			Error:      errText,
+			StartedAt:  startedAt.UTC().Format(time.RFC3339),
+			UpdatedAt:  now.Format(time.RFC3339),
+			FinishedAt: now.Format(time.RFC3339),
+			DurationMS: durationMS,
 		})
 	}
 	writeAppJSON(writer, http.StatusOK, appAPIResponse{
@@ -5265,20 +5539,16 @@ func (controller *Controller) serveAppLogs(writer http.ResponseWriter, request *
 	timestamps := body.Timestamps || strings.TrimSpace(q.Get("timestamps")) == "1" || strings.EqualFold(strings.TrimSpace(q.Get("timestamps")), "true")
 	color := body.Color || strings.TrimSpace(q.Get("color")) == "1" || strings.EqualFold(strings.TrimSpace(q.Get("color")), "true")
 
-	opts := LogReadOptions{
+	opts, valErr := validateLogReadOptions(LogReadOptions{
 		Service:    service,
 		Tail:       tail,
 		Since:      since,
 		Timestamps: timestamps,
 		Color:      color,
-	}
-	if opts.hasUpgradedFlags() {
-		validated, valErr := validateLogReadOptions(opts)
-		if valErr != nil {
-			writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: valErr.Error()})
-			return
-		}
-		opts = validated
+	})
+	if valErr != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: valErr.Error()})
+		return
 	}
 
 	if controller.uiLogOptions != nil {
@@ -5480,57 +5750,143 @@ func (controller *Controller) serveAppBatch(writer http.ResponseWriter, request 
 		}
 		rep.SetItems(items)
 
-		succeededCount := 0
-		failedCount := 0
-		for i, id := range targets {
-			if taskCtx.Err() != nil {
-				for j := i; j < len(items); j++ {
-					items[j].Status = ActivityStatusCanceled
-					items[j].Error = "任务已取消"
-				}
-				rep.SetItems(items)
-				return taskCtx.Err()
-			}
-			items[i].Status = ActivityStatusRunning
-			rep.SetItems(items)
-			pct := 10 + (85 * i / len(targets))
-			rep.Update("batch-"+action, pct, fmt.Sprintf("正在%s应用 %s (%d/%d)", actionLabel, id, i+1, len(targets)))
+		var (
+			mu             sync.Mutex
+			wg             sync.WaitGroup
+			succeededCount int
+			failedCount    int
+			completedCount int
+			canceled       bool
+		)
+		const maxBatchAppConcurrency = 4
+		sem := make(chan struct{}, min(len(targets), maxBatchAppConcurrency))
+		snapshotItemsLocked := func() []ActivityItem {
+			return append([]ActivityItem(nil), items...)
+		}
 
-			app, exists := controller.appByID(id)
-			if !exists {
-				items[i].Status = ActivityStatusFailed
-				items[i].Error = "应用不存在"
-				failedCount++
-				rep.SetItems(items)
-				continue
-			}
-			items[i].AgentID = app.AgentID
-			itemErr := controller.executeBatchAppAction(taskCtx, app, action, body.BackupBeforeUpdate, body.BackupRepositoryID)
-			if itemErr != nil {
-				if errors.Is(itemErr, context.Canceled) {
-					items[i].Status = ActivityStatusCanceled
-					items[i].Error = "任务已取消"
-					for j := i + 1; j < len(items); j++ {
+		for i, id := range targets {
+			select {
+			case <-taskCtx.Done():
+				mu.Lock()
+				canceled = true
+				for j := i; j < len(items); j++ {
+					if items[j].Status == ActivityStatusQueued {
 						items[j].Status = ActivityStatusCanceled
 						items[j].Error = "任务已取消"
 					}
-					rep.SetItems(items)
-					return itemErr
 				}
-				items[i].Status = ActivityStatusFailed
-				items[i].Error = sanitizeBoundedText(itemErr.Error(), MaxActivityTextRunes)
-				failedCount++
-			} else {
-				items[i].Status = ActivityStatusSucceeded
-				items[i].Summary = actionLabel + "完成"
-				succeededCount++
+				snap := snapshotItemsLocked()
+				mu.Unlock()
+				rep.SetItems(snap)
+				goto waitBatch
+			case sem <- struct{}{}:
 			}
-			rep.SetItems(items)
+
+			if taskCtx.Err() != nil {
+				<-sem
+				mu.Lock()
+				canceled = true
+				for j := i; j < len(items); j++ {
+					if items[j].Status == ActivityStatusQueued {
+						items[j].Status = ActivityStatusCanceled
+						items[j].Error = "任务已取消"
+					}
+				}
+				snap := snapshotItemsLocked()
+				mu.Unlock()
+				rep.SetItems(snap)
+				break
+			}
+
+			wg.Add(1)
+			go func(idx int, targetID string) {
+				defer wg.Done()
+				defer func() { <-sem }()
+
+				mu.Lock()
+				if taskCtx.Err() != nil {
+					canceled = true
+					items[idx].Status = ActivityStatusCanceled
+					items[idx].Error = "任务已取消"
+					snap := snapshotItemsLocked()
+					mu.Unlock()
+					rep.SetItems(snap)
+					return
+				}
+				items[idx].Status = ActivityStatusRunning
+				snap := snapshotItemsLocked()
+				doneNow := completedCount
+				mu.Unlock()
+				rep.SetItems(snap)
+				pct := 10 + (85 * doneNow / len(targets))
+				rep.Update("batch-"+action, pct, fmt.Sprintf("正在%s应用 %s (%d/%d)", actionLabel, targetID, doneNow+1, len(targets)))
+
+				app, exists := controller.appByID(targetID)
+				if !exists {
+					mu.Lock()
+					items[idx].Status = ActivityStatusFailed
+					items[idx].Error = "应用不存在"
+					failedCount++
+					completedCount++
+					snap := snapshotItemsLocked()
+					mu.Unlock()
+					rep.SetItems(snap)
+					return
+				}
+
+				itemErr := controller.executeBatchAppAction(taskCtx, app, action, body.BackupBeforeUpdate, body.BackupRepositoryID)
+				mu.Lock()
+				items[idx].AgentID = app.AgentID
+				if itemErr != nil {
+					if errors.Is(itemErr, context.Canceled) || errors.Is(taskCtx.Err(), context.Canceled) {
+						canceled = true
+						items[idx].Status = ActivityStatusCanceled
+						items[idx].Error = "任务已取消"
+					} else {
+						items[idx].Status = ActivityStatusFailed
+						items[idx].Error = sanitizeBoundedText(itemErr.Error(), MaxActivityTextRunes)
+						failedCount++
+					}
+				} else {
+					items[idx].Status = ActivityStatusSucceeded
+					items[idx].Summary = actionLabel + "完成"
+					succeededCount++
+				}
+				completedCount++
+				doneNow = completedCount
+				snap = snapshotItemsLocked()
+				mu.Unlock()
+				rep.SetItems(snap)
+				pct = 10 + (85 * doneNow / len(targets))
+				rep.Update("batch-"+action, pct, fmt.Sprintf("已处理 %d/%d 个应用", doneNow, len(targets)))
+			}(i, id)
 		}
-		if failedCount > 0 {
-			return fmt.Errorf("批量%s完成：%d/%d 成功，%d 失败", actionLabel, succeededCount, len(targets), failedCount)
+
+	waitBatch:
+		wg.Wait()
+		mu.Lock()
+		if canceled || taskCtx.Err() != nil {
+			for j := range items {
+				if items[j].Status == ActivityStatusQueued {
+					items[j].Status = ActivityStatusCanceled
+					items[j].Error = "任务已取消"
+				}
+			}
+			snap := snapshotItemsLocked()
+			mu.Unlock()
+			rep.SetItems(snap)
+			if taskCtx.Err() != nil {
+				return taskCtx.Err()
+			}
+			return context.Canceled
 		}
-		rep.Update("completed", 100, fmt.Sprintf("批量%s完成（%d/%d 成功）", actionLabel, succeededCount, len(targets)))
+		finalSucceeded := succeededCount
+		finalFailed := failedCount
+		mu.Unlock()
+		if finalFailed > 0 {
+			return fmt.Errorf("批量%s完成：%d/%d 成功，%d 失败", actionLabel, finalSucceeded, len(targets), finalFailed)
+		}
+		rep.Update("completed", 100, fmt.Sprintf("批量%s完成（%d/%d 成功）", actionLabel, finalSucceeded, len(targets)))
 		return nil
 	})
 	if submitErr != nil {
@@ -5561,31 +5917,10 @@ func (controller *Controller) executeBatchAppAction(ctx context.Context, app App
 		if len(item.SafeCandidates) == 0 {
 			return nil
 		}
-		if backupRepoID != "" && policy.BackupBeforeUpdate {
-			release, ok := controller.asyncJobs.TryLockApp(app.ID, "batch-update:"+app.ID)
-			if !ok {
-				return ErrAppOperationInProgress
-			}
-			defer release()
-			if _, bErr := controller.runPreUpdateBackup(ctx, app, backupRepoID, nil); bErr != nil {
-				return bErr
-			}
-			updateCtx := context.WithValue(ctx, backgroundImageUpdateKey{}, true)
-			resp := &imageUpdateResponse{header: make(http.Header)}
-			controller.runImageUpdate(updateCtx, resp, app, appWriteRequest{Services: item.SafeCandidates})
-			if resp.status >= 400 || resp.status == 0 {
-				msg := extractErrorFromImageUpdateResponse(resp)
-				if msg == "" {
-					msg = "批量安全更新失败"
-				}
-				return errors.New(msg)
-			}
-			return nil
-		}
-		return controller.applySafeAutoUpdate(ctx, app, item.SafeCandidates, policy.BackupBeforeUpdate, ActivitySourceManual)
+		return controller.applySafeAutoUpdateCore(ctx, app, item.SafeCandidates, policy.BackupBeforeUpdate, backupRepoID, ActivitySourceManual, false)
 	}
 
-	release, locked := controller.asyncJobs.TryLockApp(app.ID, "batch-"+action+":"+app.ID)
+	release, locked := controller.tryLockAppExclusive(app.ID, "batch-"+action+":"+app.ID)
 	if !locked {
 		return errors.New("应用已有操作正在执行")
 	}
@@ -6187,7 +6522,7 @@ func (controller *Controller) serveAutomationCheckUpdates(writer http.ResponseWr
 			Cancelable: true,
 		}, func(taskCtx context.Context, rep *taskProgressReporter) error {
 			rep.Update("checking", 20, "正在刷新镜像版本与摘要")
-			report, checkErr := controller.CheckUpdatesNow(taskCtx, body)
+			report, checkErr := controller.checkUpdatesNow(taskCtx, body, false)
 			if checkErr != nil {
 				return checkErr
 			}
