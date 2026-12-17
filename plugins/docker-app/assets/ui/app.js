@@ -11434,13 +11434,141 @@ const deployProgressClose = document.querySelector("#deploy-progress-close");
 let deployWatch = null;
 let deployStartedAt = 0;
 let deployPollTimer = 0;
+let deployTickTimer = 0;
 let deployFailures = 0;
+let deployPollInFlight = false;
+let deployMinimized = false;
+let deployDockObserver = null;
 const deployTerminalPhase = (phase) => phase === "succeeded" || phase === "failed" || phase === "cancelled";
 const deployElapsed = () => {
   const seconds = Math.max(0, Math.floor((Date.now() - deployStartedAt) / 1000));
   const minutes = Math.floor(seconds / 60);
   const rest = seconds % 60;
   return minutes ? `已进行 ${minutes} 分 ${String(rest).padStart(2, "0")} 秒` : `已进行 ${rest} 秒`;
+};
+const deployPollDelayMs = (failures) => {
+  if (!failures || failures <= 0) return 1500;
+  return Math.min(10000, 1500 * Math.pow(2, Math.min(failures, 3)));
+};
+const deployDockProgressPercent = (phase) => {
+  if (phase === "succeeded") return 100;
+  if (phase === "starting") return 80;
+  if (phase === "pulling") return 45;
+  return 15;
+};
+const stopDeployTick = () => {
+  if (deployTickTimer) {
+    clearInterval(deployTickTimer);
+    deployTickTimer = 0;
+  }
+};
+const startDeployTick = () => {
+  stopDeployTick();
+  if (!deployWatch || deployTerminalPhase(deployWatch.phase)) return;
+  if (deployProgressMeta) deployProgressMeta.textContent = deployElapsed();
+  deployTickTimer = setInterval(() => {
+    if (!deployWatch || deployTerminalPhase(deployWatch.phase)) {
+      stopDeployTick();
+      return;
+    }
+    if (deployProgressMeta) deployProgressMeta.textContent = deployElapsed();
+  }, 1000);
+};
+const ensureDeployDockObserver = (dockRoot) => {
+  if (deployDockObserver || !dockRoot || typeof MutationObserver !== "function") return;
+  deployDockObserver = new MutationObserver(() => {
+    if (deployMinimized && deployWatch && !deployTerminalPhase(deployWatch.phase) && dockRoot.hidden) {
+      dockRoot.hidden = false;
+      const dockList = dockRoot.querySelector("#task-dock-list");
+      const dockTitle = dockRoot.querySelector("#task-dock-title");
+      if (dockTitle && (!dockList || dockList.childElementCount === 0)) {
+        dockTitle.textContent = "后台任务 · 进行中 1";
+      }
+    }
+  });
+  deployDockObserver.observe(dockRoot, { attributes: true, attributeFilter: ["hidden"] });
+};
+const syncDeployDockItem = () => {
+  const dockRoot = document.querySelector("#task-dock");
+  if (!dockRoot) return;
+  const dockBody = dockRoot.querySelector("#task-dock-body");
+  if (!dockBody) return;
+  const active = Boolean(deployMinimized && deployWatch && !deployTerminalPhase(deployWatch.phase));
+  let slot = dockBody.querySelector("#task-dock-deploy");
+  if (!active) {
+    if (slot) slot.replaceChildren();
+    const dockList = dockRoot.querySelector("#task-dock-list");
+    if (dockList && dockList.childElementCount === 0) {
+      dockRoot.hidden = true;
+    }
+    return;
+  }
+  ensureDeployDockObserver(dockRoot);
+  if (!slot) {
+    slot = document.createElement("div");
+    slot.id = "task-dock-deploy";
+    const dockList = dockBody.querySelector("#task-dock-list");
+    if (dockList) dockBody.insertBefore(slot, dockList);
+    else dockBody.append(slot);
+  }
+  slot.replaceChildren();
+  const item = document.createElement("article");
+  item.className = "task-dock-item";
+  item.dataset.deployDock = deployWatch.id || "active";
+  item.dataset.status = "running";
+
+  const top = document.createElement("div");
+  top.className = "task-dock-item__head";
+  const title = document.createElement("strong");
+  title.className = "task-dock-item__title";
+  title.textContent = "正在部署";
+  const badge = document.createElement("span");
+  badge.className = "ui-badge ui-badge--primary";
+  badge.textContent = "进行中";
+  top.append(title, badge);
+
+  const barWrap = document.createElement("div");
+  barWrap.className = "task-dock-progress";
+  const barFill = document.createElement("div");
+  barFill.className = "task-dock-progress__fill";
+  barFill.dataset.status = "running";
+  barFill.style.width = `${deployDockProgressPercent(deployWatch.phase)}%`;
+  barWrap.append(barFill);
+
+  const foot = document.createElement("div");
+  foot.className = "task-dock-item__foot";
+  const stage = document.createElement("span");
+  stage.className = "task-dock-item__stage";
+  stage.textContent = deployWatch.id ? `应用 ${deployWatch.id}` : "部署";
+  const openBtn = document.createElement("button");
+  openBtn.type = "button";
+  openBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
+  openBtn.dataset.deployDockOpen = "true";
+  openBtn.textContent = "任务详情";
+  openBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    showDeployDialog();
+  });
+  foot.append(stage, openBtn);
+
+  item.append(top, barWrap, foot);
+  item.addEventListener("click", () => showDeployDialog());
+  slot.append(item);
+
+  dockRoot.hidden = false;
+  const dockList = dockRoot.querySelector("#task-dock-list");
+  const dockTitle = dockRoot.querySelector("#task-dock-title");
+  if (dockTitle && (!dockList || dockList.childElementCount === 0)) {
+    dockTitle.textContent = "后台任务 · 进行中 1";
+  }
+};
+const scheduleDeployPoll = (delayMs) => {
+  clearTimeout(deployPollTimer);
+  deployPollTimer = 0;
+  if (!deployWatch || !deployWatch.accepted || deployTerminalPhase(deployWatch.phase)) return;
+  if (document.hidden) return;
+  const waitMs = typeof delayMs === "number" ? delayMs : deployPollDelayMs(deployFailures);
+  deployPollTimer = setTimeout(pollDeploy, waitMs);
 };
 const renderDeployProgress = (deploy) => {
   if (!deployProgress || !deploy) return;
@@ -11455,26 +11583,37 @@ const renderDeployProgress = (deploy) => {
   deployProgressHide.hidden = terminal;
   deployProgressCancel.hidden = terminal || !deployWatch?.accepted;
   deployProgressClose.hidden = !terminal;
+  if (terminal) stopDeployTick();
+  if (deployMinimized) syncDeployDockItem();
 };
 const stopDeployWatch = () => {
   clearTimeout(deployPollTimer);
   deployPollTimer = 0;
+  stopDeployTick();
+  deployMinimized = false;
+  syncDeployDockItem();
   if (statusNode) delete statusNode.dataset.deploy;
 };
 const showDeployDialog = () => {
   if (!deployProgress) return;
+  deployMinimized = false;
+  syncDeployDockItem();
   if (!deployProgress.open) deployProgress.showModal();
   if (statusNode) delete statusNode.dataset.deploy;
-  if (deployWatch?.accepted && !deployTerminalPhase(deployWatch.phase) && !deployPollTimer) {
+  startDeployTick();
+  if (deployWatch?.accepted && !deployTerminalPhase(deployWatch.phase) && !deployPollTimer && !deployPollInFlight) {
     deployFailures = 0;
-    deployPollTimer = setTimeout(pollDeploy, 300);
+    scheduleDeployPoll(300);
   }
 };
 const hideDeployDialog = () => {
   if (deployProgress?.open) deployProgress.close();
   if (!deployWatch || deployTerminalPhase(deployWatch.phase)) return;
+  deployMinimized = true;
   if (statusNode) statusNode.dataset.deploy = "active";
   showStatus(`正在部署 ${deployWatch.id}，点击查看进度`, false, "running");
+  syncDeployDockItem();
+  setBusy(false);
 };
 const finishDeployWatch = async (deploy, updating) => {
   stopDeployWatch();
@@ -11522,10 +11661,14 @@ const finishDeployWatch = async (deploy, updating) => {
 };
 const pollDeploy = async () => {
   const watch = deployWatch;
-  if (!watch) return;
+  if (!watch || !watch.accepted || deployTerminalPhase(watch.phase)) return;
+  if (deployPollInFlight) return;
   deployPollTimer = 0;
+  if (document.hidden) return;
+  deployPollInFlight = true;
   try {
     const payload = await sendPluginJSON("api/deploy-jobs", { action: "status", id: watch.id, agent_id: watch.agent_id });
+    if (deployWatch !== watch) return;
     deployFailures = 0;
     const deploy = payload.deploy || {};
     watch.phase = deploy.phase;
@@ -11535,6 +11678,7 @@ const pollDeploy = async () => {
       return;
     }
   } catch (error) {
+    if (deployWatch !== watch) return;
     deployFailures += 1;
     if (deployProgressPhase) {
       deployProgressPhase.textContent = deployFailures >= 3
@@ -11544,10 +11688,13 @@ const pollDeploy = async () => {
     if (deployFailures >= 3) {
       if (deployProgressClose) deployProgressClose.hidden = false;
       setBusy(false);
-      return;
     }
+  } finally {
+    deployPollInFlight = false;
   }
-  if (deployWatch) deployPollTimer = setTimeout(pollDeploy, 1500);
+  if (deployWatch === watch && !deployTerminalPhase(watch.phase)) {
+    scheduleDeployPoll();
+  }
 };
 if (deployProgress) {
   deployProgress.addEventListener("cancel", (event) => {
@@ -11555,7 +11702,13 @@ if (deployProgress) {
     hideDeployDialog();
   });
   deployProgressHide?.addEventListener("click", hideDeployDialog);
-  deployProgressClose?.addEventListener("click", () => deployProgress.close());
+  deployProgressClose?.addEventListener("click", () => {
+    if (deployWatch && !deployTerminalPhase(deployWatch.phase)) {
+      hideDeployDialog();
+      return;
+    }
+    deployProgress.close();
+  });
   deployProgressCancel?.addEventListener("click", async () => {
     if (!deployWatch) return;
     deployProgressCancel.disabled = true;
@@ -11570,6 +11723,18 @@ if (deployProgress) {
   });
   statusNode?.addEventListener("click", () => {
     if (statusNode.dataset.deploy === "active") showDeployDialog();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!deployWatch || deployTerminalPhase(deployWatch.phase)) return;
+    if (document.hidden) {
+      clearTimeout(deployPollTimer);
+      deployPollTimer = 0;
+      return;
+    }
+    if (deployProgressMeta) deployProgressMeta.textContent = deployElapsed();
+    if (deployWatch.accepted && !deployPollTimer && !deployPollInFlight) {
+      scheduleDeployPoll(300);
+    }
   });
 }
 const submitCompose = async (form, updating) => {
@@ -11594,6 +11759,10 @@ const submitCompose = async (form, updating) => {
     env: String(data.get("env") || ""),
     auto_update: data.get("auto_update") === "on",
   };
+  if (deployWatch && !deployTerminalPhase(deployWatch.phase) && nextApp.id === deployWatch.id && nextApp.agent_id === deployWatch.agent_id) {
+    showDeployDialog();
+    return;
+  }
   if (!updating && cloneSourceID) {
     if (nextApp.id === cloneSourceID) {
       const msg = "克隆应用必须输入与原应用不同的新应用 ID。";
@@ -11613,6 +11782,7 @@ const submitCompose = async (form, updating) => {
   const scope = updating ? "compose" : "create";
   setBusy(true, false);
   showFormFeedback(form, updating ? "正在保存 Compose…" : "正在部署应用…", "running");
+  let currentWatch = null;
   try {
     let targetReady = false;
     if (updating) {
@@ -11659,31 +11829,38 @@ const submitCompose = async (form, updating) => {
     const payload = { ...nextApp };
     if (previewed.preview?.digest) payload.confirm = previewed.preview.digest;
     const pendingIngress = !updating && typeof readOneStopIngressIntent === "function" ? readOneStopIngressIntent() : null;
-    deployWatch = { ...payload, updating, form, phase: "preparing", pendingIngress };
+    stopDeployWatch();
+    currentWatch = { ...payload, updating, form, phase: "preparing", pendingIngress };
+    deployWatch = currentWatch;
     deployStartedAt = Date.now();
     deployFailures = 0;
+    deployMinimized = false;
     renderDeployProgress({ phase: "preparing", message: "正在连接节点…", logs: "等待部署日志…" });
     showDeployDialog();
     const started = await sendPluginJSON("api/deploy-jobs", payload);
-    deployWatch.accepted = true;
+    currentWatch.accepted = true;
     const deploy = started.deploy || { phase: "succeeded", message: "部署完成。", logs: started.error || "" };
-    deployWatch.phase = deploy.phase;
+    currentWatch.phase = deploy.phase;
     renderDeployProgress(deploy);
     if (deployTerminalPhase(deploy.phase)) {
       await finishDeployWatch(deploy, updating);
       return;
     }
-    deployPollTimer = setTimeout(pollDeploy, 1500);
+    scheduleDeployPoll(1500);
   } catch (error) {
     if (error.yamlError || (Array.isArray(error.portConflicts) && error.portConflicts.length)) {
       renderPreflight(scope, { yamlError: error.yamlError || null, portConflicts: error.portConflicts || [] });
     }
     showFormFeedback(form, error.message);
     showStatus(error.message, true);
-    if (deployProgressPhase) deployProgressPhase.textContent = error.message;
-    if (deployProgressHide) deployProgressHide.hidden = true;
-    if (deployProgressCancel) deployProgressCancel.hidden = true;
-    if (deployProgressClose) deployProgressClose.hidden = false;
+    if (currentWatch && deployWatch === currentWatch) {
+      stopDeployWatch();
+      if (!deployTerminalPhase(currentWatch.phase)) currentWatch.phase = "failed";
+      if (deployProgressPhase) deployProgressPhase.textContent = error.message;
+      if (deployProgressHide) deployProgressHide.hidden = true;
+      if (deployProgressCancel) deployProgressCancel.hidden = true;
+      if (deployProgressClose) deployProgressClose.hidden = false;
+    }
     setBusy(false);
   }
 };
@@ -12144,6 +12321,7 @@ async function openInspectDrawer(app, serviceName) {
   loading.className = "hint";
   loading.textContent = "加载中…";
   inspectBody.append(loading);
+  inspectDialog.hidden = false;
   openDialog(inspectDialog, inspectClose || inspectDone);
 
   try {
@@ -12347,6 +12525,7 @@ async function openInspectDrawer(app, serviceName) {
   }
 }
 
+inspectDialog?.addEventListener("close", () => { inspectDialog.hidden = true; });
 inspectClose?.addEventListener("click", () => { if (inspectDialog?.open) inspectDialog.close(); });
 inspectDone?.addEventListener("click", () => { if (inspectDialog?.open) inspectDialog.close(); });
 

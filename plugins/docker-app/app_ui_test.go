@@ -9423,4 +9423,66 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 			t.Fatalf("askServiceUpdate missing pre-update backup repo hydration token %q", want)
 		}
 	}
+
+	// Regression checks for T7: #inspect-dialog hidden lifecycle and deploy progress UX/weak-WAN resilience.
+	inspectOpenIdx := strings.Index(appJS, "async function openInspectDrawer(app, serviceName) {")
+	if inspectOpenIdx < 0 {
+		t.Fatal("openInspectDrawer not found in app.js")
+	}
+	inspectOpenEnd := strings.Index(appJS[inspectOpenIdx:], "try {")
+	if inspectOpenEnd < 0 {
+		t.Fatal("openInspectDrawer try block not found in app.js")
+	}
+	inspectOpenHead := appJS[inspectOpenIdx : inspectOpenIdx+inspectOpenEnd]
+	unhidePos := strings.Index(inspectOpenHead, "inspectDialog.hidden = false;")
+	openPos := strings.Index(inspectOpenHead, "openDialog(inspectDialog, inspectClose || inspectDone);")
+	if unhidePos < 0 || openPos < 0 || unhidePos > openPos {
+		t.Fatalf("openInspectDrawer must set inspectDialog.hidden = false before openDialog: %s", inspectOpenHead)
+	}
+	if !strings.Contains(appJS, `inspectDialog?.addEventListener("close", () => { inspectDialog.hidden = true; });`) {
+		t.Fatal("app.js must restore inspectDialog.hidden = true on close event")
+	}
+
+	hideDeployIdx := strings.Index(appJS, "const hideDeployDialog = () => {")
+	if hideDeployIdx < 0 {
+		t.Fatal("hideDeployDialog not found in app.js")
+	}
+	hideDeploySnippet := appJS[hideDeployIdx:min(len(appJS), hideDeployIdx+420)]
+	for _, want := range []string{"deployMinimized = true;", "syncDeployDockItem();", "setBusy(false);"} {
+		if !strings.Contains(hideDeploySnippet, want) {
+			t.Fatalf("hideDeployDialog missing %q: %s", want, hideDeploySnippet)
+		}
+	}
+
+	pollDeployIdx := strings.Index(appJS, "const pollDeploy = async () => {")
+	if pollDeployIdx < 0 {
+		t.Fatal("pollDeploy not found in app.js")
+	}
+	pollDeployEnd := strings.Index(appJS[pollDeployIdx:], "if (deployProgress) {")
+	if pollDeployEnd < 0 {
+		t.Fatal("pollDeploy end marker not found in app.js")
+	}
+	pollDeployBody := appJS[pollDeployIdx : pollDeployIdx+pollDeployEnd]
+	for _, want := range []string{"deployPollInFlight", "scheduleDeployPoll()", "deployProgressClose.hidden = false", "setBusy(false)"} {
+		if !strings.Contains(pollDeployBody, want) {
+			t.Fatalf("pollDeploy missing weak-WAN resilience token %q", want)
+		}
+	}
+	if strings.Contains(pollDeployBody, "if (deployFailures >= 3) {\n      if (deployProgressClose) deployProgressClose.hidden = false;\n      setBusy(false);\n      return;") {
+		t.Fatal("pollDeploy must not permanently abandon polling after 3 transient errors")
+	}
+	for _, want := range []string{
+		"const deployPollDelayMs = (failures) => {",
+		"Math.min(10000, 1500 * Math.pow(2, Math.min(failures, 3)))",
+		"const startDeployTick = () => {",
+		"const stopDeployTick = () => {",
+		"clearInterval(deployTickTimer);",
+		"task-dock-deploy",
+		"nextApp.id === deployWatch.id && nextApp.agent_id === deployWatch.agent_id",
+		`document.addEventListener("visibilitychange"`,
+	} {
+		if !strings.Contains(appJS, want) {
+			t.Fatalf("app.js missing T7 deploy UX token %q", want)
+		}
+	}
 }
