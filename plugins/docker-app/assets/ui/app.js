@@ -4730,6 +4730,27 @@ const askServiceUpdate = async (app, options = {}) => {
   }
   if (updateDialog.open) return Promise.resolve(null);
   if (dialogClosures.has(updateDialog)) await dialogClosures.get(updateDialog);
+  const appBackupRepos = Array.isArray(app?.backup?.repositories) ? app.backup.repositories : [];
+  const cachedBackupRepos = Array.isArray(backupCenterState.repositories) ? backupCenterState.repositories : [];
+  if (!options.policyOnly && !appBackupRepos.length && !cachedBackupRepos.length) {
+    try {
+      const repoPayload = await panelJSON("api/backup/repositories");
+      if (repoPayload?.backup_center) {
+        backupCenterState = repoPayload.backup_center;
+      } else if (Array.isArray(repoPayload?.repositories)) {
+        backupCenterState = {
+          ...backupCenterState,
+          repositories: repoPayload.repositories,
+          ...(repoPayload.default_repository_id !== undefined
+            ? { default_repository_id: repoPayload.default_repository_id }
+            : {}),
+        };
+      }
+    } catch {
+      // Best-effort hydration: keep update dialog usable when backup repositories fail to load.
+    }
+    if (updateDialog.open) return null;
+  }
   updateDialog.dataset.mode = options.policyOnly ? "policy" : "update";
   document.querySelector("#update-title").textContent = options.policyOnly ? "版本策略" : "更新服务镜像";
   updateConfirm.textContent = options.policyOnly ? "保存策略" : "更新所选服务";
@@ -4755,7 +4776,10 @@ const askServiceUpdate = async (app, options = {}) => {
   const updateBackupBox = document.querySelector("#update-backup-box");
   const updateBackupBefore = document.querySelector("#update-backup-before");
   const updateBackupRepo = document.querySelector("#update-backup-repo");
-  const availRepos = Array.isArray(app?.backup?.repositories) ? app.backup.repositories : (backupCenterState.repositories || []);
+  const availRepos = appBackupRepos.length
+    ? appBackupRepos
+    : (Array.isArray(backupCenterState.repositories) ? backupCenterState.repositories : []);
+  const defaultRepoID = app?.backup?.default_repository_id || backupCenterState.default_repository_id || "";
   if (updateBackupBox) {
     updateBackupBox.hidden = Boolean(options.policyOnly) || availRepos.length === 0;
     if (updateBackupBefore) updateBackupBefore.checked = false;
@@ -4767,6 +4791,9 @@ const askServiceUpdate = async (app, options = {}) => {
         opt.textContent = `${r.name || r.id} (${r.bucket})`;
         updateBackupRepo.append(opt);
       });
+      if (defaultRepoID && availRepos.some((r) => r.id === defaultRepoID)) {
+        updateBackupRepo.value = defaultRepoID;
+      }
       updateBackupRepo.hidden = true;
     }
   }
@@ -7804,6 +7831,8 @@ const loadBackupCenter = async () => {
 const openBackupCenter = async (tab = "snapshots") => {
   if (busy) return;
   if (view !== "backup-center" && !(await confirmLeaveEditor())) return;
+  if (primarySection === "resources" && typeof resourcesView?.deactivate === "function") resourcesView.deactivate();
+  if (primarySection === "activity" && typeof activityView?.deactivate === "function") activityView.deactivate();
   const fromDetail = view === "detail" && selectedAppID
     ? { appID: selectedAppID, section: detailSection || "overview" }
     : null;
@@ -7864,7 +7893,7 @@ if (backupCenterToggle) {
   backupCenterToggle.addEventListener("click", () => {
     if (busy) return;
     if (view === "backup-center") leaveBackupCenter();
-    else openBackupCenter("snapshots");
+    else setPrimarySection("automation", { tab: "snapshots" });
   });
 }
 if (backupCenterBack) {
@@ -8721,6 +8750,7 @@ const syncLocation = () => {
 };
 
 const leaveDetail = async ({ force } = {}) => {
+  if (view === "backup-center" || primarySection === "automation") return false;
   const navigation = navigationSnapshot();
   const leavingAppID = selectedAppID;
   if (!force && !(await confirmLeaveEditor())) return false;
@@ -8858,7 +8888,7 @@ const showUnreadyGuide = (engine) => {
   if (deployToggle) deployToggle.hidden = true;
   if (diskCleanup) diskCleanup.hidden = true;
   if (workspaceNode) workspaceNode.hidden = true;
-  leaveDetail({ force: true });
+  if (view === "detail") leaveDetail({ force: true });
   renderGuide(viewState);
   renderEngineBadge(viewState);
   showContext(executionFaceUnavailable(viewState) ? "execution-unavailable" : "unready");
@@ -10385,7 +10415,7 @@ const renderWorkspace = async () => {
   }
   if (!selectedAgentID) {
     lastRenderedAgentID = "";
-    leaveDetail({ force: true });
+    if (view === "detail") leaveDetail({ force: true });
     renderEngineBadge(null);
     if (primarySection === "apps") showContext(agentsCache.length ? "empty" : "undeployed");
     return;
@@ -10398,7 +10428,7 @@ const renderWorkspace = async () => {
     lastRenderedAgentID = "";
     workspaceNode.hidden = true;
     renderApps([]);
-    leaveDetail({ force: true });
+    if (view === "detail") leaveDetail({ force: true });
     renderEngineBadge(null);
     if (primarySection === "apps") showContext("offline");
     return;
@@ -10425,7 +10455,7 @@ const renderWorkspace = async () => {
     lastRenderedAgentID = "";
     workspaceNode.hidden = true;
     renderApps([]);
-    leaveDetail({ force: true });
+    if (view === "detail") leaveDetail({ force: true });
     renderEngineBadge(null);
     if (primarySection === "apps") {
       showContext(error.denied ? "denied" : "detection-failed");
@@ -10441,7 +10471,7 @@ const renderWorkspace = async () => {
     lastRenderedAgentID = "";
     workspaceNode.hidden = true;
     renderApps([]);
-    leaveDetail({ force: true });
+    if (view === "detail") leaveDetail({ force: true });
     if (primarySection === "apps") {
       renderGuide(engine);
       showContext(executionFaceUnavailable(engine) ? "execution-unavailable" : engine?.state === "missing" ? "unready" : "detection-failed");
@@ -10549,7 +10579,7 @@ agentPicker.onChange = async (value) => {
   exitBatchMode();
   renderBatchResult();
   fleetNodeFilter = "all";
-  leaveDetail({ force: true });
+  if (view === "detail") leaveDetail({ force: true });
   contextVersion += 1;
   selectedAgentID = String(value || "");
   listSelectionID = "";
@@ -13007,7 +13037,7 @@ function syncPrimaryNavUI() {
   });
 }
 
-async function setPrimarySection(nextSection) {
+async function setPrimarySection(nextSection, options = {}) {
   const valid = new Set(["apps", "resources", "automation", "activity"]);
   const target = valid.has(nextSection) ? nextSection : "apps";
   if (target === primarySection && target !== "automation") {
@@ -13027,7 +13057,7 @@ async function setPrimarySection(nextSection) {
   if (sectionActivityEl) sectionActivityEl.hidden = target !== "activity";
 
   if (target === "automation") {
-    await openBackupCenter(backupCenterTab || "snapshots");
+    await openBackupCenter(options.tab || backupCenterTab || "snapshots");
     return;
   }
   if (backupCenterView) backupCenterView.hidden = true;

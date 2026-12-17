@@ -9376,4 +9376,51 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 			t.Fatalf("style-views.css missing editor/inspect rule %q", want)
 		}
 	}
+
+	// Regression checks for T5-A3 P2 fixes:
+	// 1. leaveDetail preserves view === "backup-center", backupCenterToggle routes via setPrimarySection,
+	//    and openBackupCenter deactivates Resources/Activity views.
+	leaveIdx := strings.Index(appJS, "const leaveDetail = async ({ force } = {}) => {")
+	if leaveIdx < 0 {
+		t.Fatal("leaveDetail not found in app.js")
+	}
+	leaveSnippet := appJS[leaveIdx:min(len(appJS), leaveIdx+220)]
+	if !strings.Contains(leaveSnippet, `view === "backup-center" || primarySection === "automation"`) {
+		t.Fatal("leaveDetail must guard view === \"backup-center\" || primarySection === \"automation\"")
+	}
+	if !strings.Contains(appJS, `setPrimarySection("automation", { tab: "snapshots" })`) {
+		t.Fatal("backupCenterToggle must route open branch through setPrimarySection(\"automation\", ...)")
+	}
+	openBackupIdx := strings.Index(appJS, "const openBackupCenter = async (tab = \"snapshots\") => {")
+	if openBackupIdx < 0 {
+		t.Fatal("openBackupCenter not found in app.js")
+	}
+	openBackupSnippet := appJS[openBackupIdx:min(len(appJS), openBackupIdx+420)]
+	if !strings.Contains(openBackupSnippet, "resourcesView?.deactivate") || !strings.Contains(openBackupSnippet, "activityView?.deactivate") {
+		t.Fatal("openBackupCenter must deactivate resourcesView and activityView when leaving those sections")
+	}
+	onChangeIdx := strings.Index(appJS, "agentPicker.onChange = async (value) => {")
+	if onChangeIdx < 0 {
+		t.Fatal("agentPicker.onChange not found in app.js")
+	}
+	onChangeSnippet := appJS[onChangeIdx:min(len(appJS), onChangeIdx+420)]
+	if !strings.Contains(onChangeSnippet, `if (view === "detail") leaveDetail({ force: true });`) {
+		t.Fatal("agentPicker.onChange must only call leaveDetail when view === \"detail\"")
+	}
+
+	// 2. askServiceUpdate hydrates api/backup/repositories and selects default_repository_id.
+	askIdx := strings.Index(appJS, "const askServiceUpdate = async (app, options = {}) => {")
+	if askIdx < 0 {
+		t.Fatal("askServiceUpdate not found in app.js")
+	}
+	askEnd := strings.Index(appJS[askIdx:], "const renderServiceLockSelect")
+	if askEnd < 0 {
+		t.Fatal("renderServiceLockSelect marker not found after askServiceUpdate")
+	}
+	askBody := appJS[askIdx : askIdx+askEnd]
+	for _, want := range []string{`panelJSON("api/backup/repositories")`, "default_repository_id", "updateBackupRepo.value = defaultRepoID"} {
+		if !strings.Contains(askBody, want) {
+			t.Fatalf("askServiceUpdate missing pre-update backup repo hydration token %q", want)
+		}
+	}
 }
