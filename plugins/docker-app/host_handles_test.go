@@ -1924,6 +1924,64 @@ func TestHostCapabilityRuntimeV050CapabilitiesAndLegacyDegradation(t *testing.T)
 			t.Fatalf("expected error when canary PreviewDiskCleanup also fails, got %v", err)
 		}
 
+		// Host-scrubbed UNAVAILABLE + PreviewDiskCleanup returning Status="failed" (e.g. Docker
+		// daemon unavailable) must return an error instead of being misclassified as legacy_agent
+		// or cached as a successful legacy snapshot.
+		var failedCanaryActions []string
+		failedCanaryRT := newHostCapabilityRuntime(hostCallFunc(func(_ context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+			req := decodePluginCallRequest(t, call)
+			inner := decodePluginCallInner(t, req)
+			action, _ := inner["action"].(string)
+			failedCanaryActions = append(failedCanaryActions, action)
+			if action == "resources-snapshot" {
+				return errors.New("UNAVAILABLE: host resource operation failed")
+			}
+			if action == "preview" {
+				return copyHostResult(DiskCleanupReport{
+					Accepted:           true,
+					Preview:            true,
+					Status:             diskCleanupStatusFailed,
+					FailureKind:        diskCleanupFailureDockerUnavailable,
+					Images:             "Cannot connect to the Docker daemon",
+					ImagesStatus:       diskCleanupStatusFailed,
+					BuilderCache:       "Cannot connect to the Docker daemon",
+					BuilderCacheStatus: diskCleanupStatusFailed,
+				}, target)
+			}
+			t.Fatalf("unexpected image action %q", action)
+			return nil
+		}))
+		if got, err := failedCanaryRT.ObserveNodeResources(ctx, "agent-1"); !errors.Is(err, ErrTypedHandlesUnavailable) || got.UnsupportedReason != "" {
+			t.Fatalf("expected error (not legacy_agent) when PreviewDiskCleanup status=failed, got snap=%+v err=%v", got, err)
+		}
+		if len(failedCanaryActions) != 2 || failedCanaryActions[0] != "resources-snapshot" || failedCanaryActions[1] != "preview" {
+			t.Fatalf("unexpected failed-canary actions sequence: %v", failedCanaryActions)
+		}
+
+		// Un-scrubbed legacy Agent error + PreviewDiskCleanup Status="failed" still degrades to Supported=false legacy_agent.
+		unscrubbedFailedCanaryRT := newHostCapabilityRuntime(hostCallFunc(func(_ context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+			req := decodePluginCallRequest(t, call)
+			inner := decodePluginCallInner(t, req)
+			action, _ := inner["action"].(string)
+			if action == "resources-snapshot" {
+				return errors.New(`image action "resources-snapshot" is unknown`)
+			}
+			if action == "preview" {
+				return copyHostResult(DiskCleanupReport{
+					Accepted:    true,
+					Preview:     true,
+					Status:      diskCleanupStatusFailed,
+					FailureKind: diskCleanupFailureDockerUnavailable,
+				}, target)
+			}
+			t.Fatalf("unexpected image action %q", action)
+			return nil
+		}))
+		legacyFailedSnap, err := unscrubbedFailedCanaryRT.ObserveNodeResources(ctx, "agent-1")
+		if err != nil || legacyFailedSnap.Supported || legacyFailedSnap.DetailsSupported || legacyFailedSnap.UnsupportedReason != "legacy_agent" {
+			t.Fatalf("expected unscrubbed legacy_agent with supported=false when preview fails, got snap=%+v err=%v", legacyFailedSnap, err)
+		}
+
 		// DeadlineExceeded and ErrAgentOffline must NOT invoke PreviewDiskCleanup canary.
 		var previewCalled atomic.Bool
 		timeoutRT := newHostCapabilityRuntime(hostCallFunc(func(_ context.Context, call pluginsdk.HostRuntimeCall, _ any) error {

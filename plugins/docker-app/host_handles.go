@@ -498,7 +498,7 @@ func (runtime *hostCapabilityRuntime) ObserveNodeResources(ctx context.Context, 
 		// by probing PreviewDiskCleanup as a canary so older agents lacking
 		// resources-snapshot preserve the 4-category system df preview.
 		report, dfErr := runtime.PreviewDiskCleanup(ctx, agentID)
-		if dfErr == nil {
+		if dfErr == nil && report.Status == diskCleanupStatusSuccess {
 			return NodeResourcesSnapshot{
 				AgentID:           agentID,
 				Supported:         true,
@@ -511,8 +511,14 @@ func (runtime *hostCapabilityRuntime) ObserveNodeResources(ctx context.Context, 
 				Networks:          []NodeNetworkItem{},
 			}, nil
 		}
-		if errors.Is(dfErr, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil) {
+		if errors.Is(dfErr, context.DeadlineExceeded) {
 			return NodeResourcesSnapshot{}, dfErr
+		}
+		if ctx != nil && ctx.Err() != nil {
+			if dfErr != nil {
+				return NodeResourcesSnapshot{}, dfErr
+			}
+			return NodeResourcesSnapshot{}, ctx.Err()
 		}
 		if errors.Is(err, ErrAgentUnsupported) {
 			return NodeResourcesSnapshot{

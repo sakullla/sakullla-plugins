@@ -636,6 +636,92 @@ func TestNodeResourcesSnapshotAndSafeImageRemove(t *testing.T) {
 		}
 	})
 
+	t.Run("invalidates agentSystemDFCache on non-legacy ls or ps failure so subsequent canary probes Docker live", func(t *testing.T) {
+		t.Parallel()
+		for _, failTarget := range []string{"image_ls", "ps"} {
+			t.Run(failTarget, func(t *testing.T) {
+				t.Parallel()
+				var (
+					daemonDown atomic.Bool
+					failLS     atomic.Bool
+					failPS     atomic.Bool
+					dfCalls    atomic.Int32
+				)
+				ctrl := newCallController(t, t.TempDir(), CommandRunnerFunc(func(_ context.Context, _ string, _ string, args ...string) ([]byte, error) {
+					switch strings.Join(args, " ") {
+					case "system df":
+						dfCalls.Add(1)
+						if daemonDown.Load() {
+							return []byte("Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n"), errors.New("exit status 1")
+						}
+						return []byte("TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          1         1         100MB     0B (0%)\n"), nil
+					case "image ls --format {{json .}}":
+						if failLS.Load() {
+							return []byte("Cannot connect to the Docker daemon\n"), errors.New("exit status 1")
+						}
+						return []byte(`{"ID":"sha256:111111111111","Repository":"nginx","Tag":"1.27","Size":"180MB"}` + "\n"), nil
+					case "volume ls --format {{json .}}":
+						return []byte(`{"Name":"demo_data","Driver":"local","Scope":"local"}` + "\n"), nil
+					case "network ls --format {{json .}}":
+						return []byte(`{"ID":"net123","Name":"bridge","Driver":"bridge","Scope":"local"}` + "\n"), nil
+					case "ps --all --format {{json .}}":
+						if failPS.Load() {
+							return []byte("Cannot connect to the Docker daemon\n"), errors.New("exit status 1")
+						}
+						return []byte(`{"ID":"c1","Names":"demo-web-1","Image":"nginx:1.27","State":"running","Mounts":"demo_data"}` + "\n"), nil
+					default:
+						t.Fatalf("unexpected docker command: %v", args)
+						return nil, nil
+					}
+				}), nil)
+				ctrl.setAgentAuxCacheTTLs(5*time.Second, 10*time.Second, 10*time.Minute)
+
+				snapshotPayload, _ := json.Marshal(map[string]any{"action": "resources-snapshot", "agent_id": "agent-1"})
+				previewPayload, _ := json.Marshal(map[string]any{"action": "preview", "agent_id": "agent-1", "confirm": false})
+
+				// Prime the 10s agentSystemDFCache.
+				if _, err := ctrl.Call(context.Background(), "gen-1", pluginCallImageName, snapshotPayload); err != nil {
+					t.Fatalf("priming resources-snapshot failed: %v", err)
+				}
+				if dfCalls.Load() != 1 {
+					t.Fatalf("dfCalls=%d want 1", dfCalls.Load())
+				}
+
+				// Docker daemon goes down while system df is still cached for 10s;
+				// resources-snapshot fails on ls/ps and must invalidate agentSystemDFCache.
+				daemonDown.Store(true)
+				if failTarget == "image_ls" {
+					failLS.Store(true)
+				} else {
+					failPS.Store(true)
+				}
+				if _, err := ctrl.Call(context.Background(), "gen-1", pluginCallImageName, snapshotPayload); err == nil {
+					t.Fatalf("expected resources-snapshot error when %s fails", failTarget)
+				}
+				if dfCalls.Load() != 1 {
+					t.Fatalf("expected cached system df during failing resources-snapshot, dfCalls=%d", dfCalls.Load())
+				}
+
+				// Subsequent PreviewDiskCleanup canary must NOT receive the stale cached df;
+				// it must probe docker system df live and report status=failed.
+				rawPreview, err := ctrl.Call(context.Background(), "gen-1", pluginCallImageName, previewPayload)
+				if err != nil {
+					t.Fatalf("preview canary returned RPC err=%v", err)
+				}
+				if dfCalls.Load() != 2 {
+					t.Fatalf("expected preview canary to probe docker system df live after invalidation, dfCalls=%d want 2", dfCalls.Load())
+				}
+				var report DiskCleanupReport
+				if err := json.Unmarshal(rawPreview, &report); err != nil {
+					t.Fatalf("decode preview report: %v", err)
+				}
+				if report.Status != diskCleanupStatusFailed || report.FailureKind != diskCleanupFailureDockerUnavailable {
+					t.Fatalf("expected failed docker-unavailable preview report, got %+v", report)
+				}
+			})
+		}
+	})
+
 	t.Run("safe remove-image blocks in-use image and never passes -f", func(t *testing.T) {
 		t.Parallel()
 		var rmArgs []string

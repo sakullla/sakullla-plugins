@@ -1305,6 +1305,7 @@ func (controller *Controller) callImageResourcesSnapshot(ctx context.Context, re
 	wg.Wait()
 
 	if err := ctx.Err(); err != nil {
+		controller.invalidateAgentSystemDFCache()
 		return nil, fmt.Errorf("resources snapshot failed: %w", err)
 	}
 
@@ -1364,6 +1365,7 @@ func (controller *Controller) callImageResourcesSnapshot(ctx context.Context, re
 		snap.DetailsSupported = false
 		snap.UnsupportedReason = "legacy_agent_proxy"
 	} else if imgErr != nil || volErr != nil || netErr != nil || (psErr != nil && (imgErr == nil || volErr == nil)) {
+		controller.invalidateAgentSystemDFCache()
 		for _, err := range []error{imgErr, volErr, netErr, psErr} {
 			if errors.Is(err, context.DeadlineExceeded) {
 				return nil, fmt.Errorf("resources snapshot failed: %w", context.DeadlineExceeded)
