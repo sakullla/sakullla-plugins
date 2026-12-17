@@ -256,6 +256,385 @@ func (runtime *hostCapabilityRuntime) ReadLogsSnapshot(ctx context.Context, app 
 	return result, nil
 }
 
+var (
+	_ ServiceActionExecutor    = (*hostCapabilityRuntime)(nil)
+	_ AppLogOptionsReader      = (*hostCapabilityRuntime)(nil)
+	_ NodeStatsObserver        = (*hostCapabilityRuntime)(nil)
+	_ ContainerInspector       = (*hostCapabilityRuntime)(nil)
+	_ NodeResourcesHandle      = (*hostCapabilityRuntime)(nil)
+	_ UnmanagedContainerHandle = (*hostCapabilityRuntime)(nil)
+)
+
+func (runtime *hostCapabilityRuntime) ServiceAction(ctx context.Context, app App, service, action string) (ServiceActionResult, error) {
+	if !validAgentID(app.AgentID) {
+		return ServiceActionResult{}, ErrAgentOffline
+	}
+	norm, ok := normalizeServiceAction(action)
+	if !ok {
+		return ServiceActionResult{}, ErrInvalidServiceAction
+	}
+	wireAction, _ := serviceActionWireName(norm)
+	if err := validateAppServiceTarget(app, service); err != nil {
+		return ServiceActionResult{}, err
+	}
+	var result ServiceActionResult
+	err := runtime.pluginCallDetectLegacy(ctx, app.AgentID, pluginCallComposeName, map[string]any{
+		"action":   wireAction,
+		"agent_id": app.AgentID,
+		"app_id":   app.ID,
+		"service":  strings.TrimSpace(service),
+	}, &result)
+	if err != nil {
+		if errors.Is(err, ErrAgentUnsupported) {
+			return ServiceActionResult{
+				Accepted:          false,
+				Supported:         false,
+				Action:            norm,
+				Service:           strings.TrimSpace(service),
+				UnsupportedReason: "legacy_agent",
+			}, nil
+		}
+		return ServiceActionResult{}, err
+	}
+	if result.Action == "" {
+		result.Action = norm
+	}
+	if result.Service == "" {
+		result.Service = strings.TrimSpace(service)
+	}
+	return result, nil
+}
+
+func (runtime *hostCapabilityRuntime) ReadLogsWithOptions(ctx context.Context, app App, opts LogReadOptions) (LogReadResult, error) {
+	if !validAgentID(app.AgentID) {
+		return LogReadResult{}, ErrAgentOffline
+	}
+	clean, err := validateLogReadOptions(opts)
+	if err != nil {
+		return LogReadResult{}, err
+	}
+	if clean.Service != "" {
+		if err := validateAppServiceTarget(app, clean.Service); err != nil {
+			return LogReadResult{}, err
+		}
+	}
+	payload := map[string]any{
+		"action":   "logs",
+		"agent_id": app.AgentID,
+		"app_id":   app.ID,
+		"service":  clean.Service,
+	}
+	if clean.Tail > 0 {
+		payload["tail"] = clean.Tail
+	}
+	if clean.Since != "" {
+		payload["since"] = clean.Since
+	}
+	if clean.Timestamps {
+		payload["timestamps"] = true
+	}
+	if clean.Color {
+		payload["color"] = true
+	}
+	var result LogReadResult
+	if err := runtime.pluginCallDetectLegacy(ctx, app.AgentID, pluginCallComposeName, payload, &result); err != nil {
+		if errors.Is(err, ErrAgentUnsupported) && clean.hasUpgradedFlags() {
+			fallback, fbErr := runtime.ReadLogsSnapshot(ctx, app, clean.Service)
+			if fbErr != nil {
+				return LogReadResult{}, fbErr
+			}
+			return LogReadResult{
+				Logs:             fallback.Logs,
+				Truncated:        fallback.Truncated,
+				OptionsSupported: false,
+				LegacyFallback:   true,
+			}, nil
+		}
+		return LogReadResult{}, err
+	}
+	// Legacy v0.4.0 Agent ignores extra JSON fields and omits options_supported.
+	if clean.hasUpgradedFlags() && !result.OptionsSupported {
+		result.LegacyFallback = true
+	}
+	return result, nil
+}
+
+func (runtime *hostCapabilityRuntime) ObserveNodeStatsBatch(ctx context.Context, agentID string, apps []App) (NodeStatsSnapshot, error) {
+	if !validAgentID(agentID) {
+		return NodeStatsSnapshot{}, ErrAgentOffline
+	}
+	items := make([]composeRuntimeBatchItem, 0, len(apps))
+	for _, app := range apps {
+		services := appServiceNames(app)
+		if len(services) == 0 {
+			continue
+		}
+		items = append(items, composeRuntimeBatchItem{
+			AppID:    app.ID,
+			Services: services,
+		})
+	}
+	if len(items) == 0 {
+		return NodeStatsSnapshot{
+			AgentID:   agentID,
+			Supported: true,
+			Available: true,
+			Apps:      map[string]AppStatsSnapshot{},
+		}, nil
+	}
+	payload := map[string]any{
+		"action":   "stats-batch",
+		"agent_id": agentID,
+		"apps":     items,
+	}
+	snap, err := callReadWithBoundedRetry(ctx, defaultReadRetryDelay, defaultReadRetryMinBudget, func(callCtx context.Context) (NodeStatsSnapshot, error) {
+		var result NodeStatsSnapshot
+		callErr := runtime.pluginCallDetectLegacy(callCtx, agentID, pluginCallComposeName, payload, &result)
+		return result, callErr
+	})
+	if err != nil {
+		if errors.Is(err, ErrAgentUnsupported) {
+			return NodeStatsSnapshot{
+				AgentID:           agentID,
+				Supported:         false,
+				Available:         false,
+				UnsupportedReason: "legacy_agent",
+				Apps:              map[string]AppStatsSnapshot{},
+			}, nil
+		}
+		return NodeStatsSnapshot{}, err
+	}
+	snap.AgentID = agentID
+	if snap.Apps == nil {
+		snap.Apps = map[string]AppStatsSnapshot{}
+	}
+	return snap, nil
+}
+
+func (runtime *hostCapabilityRuntime) InspectServiceContainers(ctx context.Context, app App, service string) (ContainerInspectResult, error) {
+	if !validAgentID(app.AgentID) {
+		return ContainerInspectResult{}, ErrAgentOffline
+	}
+	service = strings.TrimSpace(service)
+	if service != "" {
+		if err := validateAppServiceTarget(app, service); err != nil {
+			return ContainerInspectResult{}, err
+		}
+	}
+	payload := map[string]any{
+		"action":   "container-inspect",
+		"agent_id": app.AgentID,
+		"app_id":   app.ID,
+		"service":  service,
+	}
+	return runtime.inspectContainersCall(ctx, app.AgentID, payload)
+}
+
+func (runtime *hostCapabilityRuntime) InspectContainersByID(ctx context.Context, agentID string, containerIDs []string) (ContainerInspectResult, error) {
+	if !validAgentID(agentID) {
+		return ContainerInspectResult{}, ErrAgentOffline
+	}
+	if len(containerIDs) == 0 {
+		return ContainerInspectResult{Supported: true, Containers: []ScrubbedContainerInspect{}}, nil
+	}
+	if len(containerIDs) > maxInspectTargets {
+		return ContainerInspectResult{}, fmt.Errorf("%w: inspect container targets", ErrBoundExceeded)
+	}
+	clean := make([]string, 0, len(containerIDs))
+	for _, raw := range containerIDs {
+		id := strings.TrimSpace(raw)
+		if !validInspectContainerTarget(id) {
+			return ContainerInspectResult{}, errors.New("container inspect target is invalid")
+		}
+		clean = append(clean, id)
+	}
+	payload := map[string]any{
+		"action":        "container-inspect",
+		"agent_id":      agentID,
+		"container_ids": clean,
+	}
+	return runtime.inspectContainersCall(ctx, agentID, payload)
+}
+
+func (runtime *hostCapabilityRuntime) inspectContainersCall(ctx context.Context, agentID string, payload map[string]any) (ContainerInspectResult, error) {
+	res, err := callReadWithBoundedRetry(ctx, defaultReadRetryDelay, defaultReadRetryMinBudget, func(callCtx context.Context) (ContainerInspectResult, error) {
+		var result ContainerInspectResult
+		callErr := runtime.pluginCallDetectLegacy(callCtx, agentID, pluginCallComposeName, payload, &result)
+		return result, callErr
+	})
+	if err != nil {
+		if errors.Is(err, ErrAgentUnsupported) {
+			return ContainerInspectResult{
+				Supported:         false,
+				UnsupportedReason: "legacy_agent",
+				Containers:        []ScrubbedContainerInspect{},
+			}, nil
+		}
+		return ContainerInspectResult{}, err
+	}
+	// Defense-in-depth scrubbing on the control plane in addition to dockerproxy & Agent.
+	res.Containers = sanitizeScrubbedContainers(res.Containers)
+	return res, nil
+}
+
+func (runtime *hostCapabilityRuntime) ObserveNodeResources(ctx context.Context, agentID string) (NodeResourcesSnapshot, error) {
+	if !validAgentID(agentID) {
+		return NodeResourcesSnapshot{}, ErrAgentOffline
+	}
+	payload := map[string]any{
+		"action":   "resources-snapshot",
+		"agent_id": agentID,
+	}
+	snap, err := callReadWithBoundedRetry(ctx, defaultReadRetryDelay, defaultReadRetryMinBudget, func(callCtx context.Context) (NodeResourcesSnapshot, error) {
+		var result NodeResourcesSnapshot
+		callErr := runtime.pluginCallDetectLegacy(callCtx, agentID, pluginCallImageName, payload, &result)
+		return result, callErr
+	})
+	if err != nil {
+		if errors.Is(err, ErrAgentUnsupported) {
+			// Legacy Agent lacks resources-snapshot: preserve existing 4-category system df preview.
+			report, dfErr := runtime.PreviewDiskCleanup(ctx, agentID)
+			if dfErr != nil {
+				return NodeResourcesSnapshot{
+					AgentID:           agentID,
+					Supported:         false,
+					DetailsSupported:  false,
+					UnsupportedReason: "legacy_agent",
+					Images:            []NodeImageItem{},
+					Volumes:           []NodeVolumeItem{},
+					Networks:          []NodeNetworkItem{},
+				}, nil
+			}
+			return NodeResourcesSnapshot{
+				AgentID:           agentID,
+				Supported:         true,
+				DetailsSupported:  false,
+				UnsupportedReason: "legacy_agent",
+				DiskUsage:         report.Usage,
+				DiskReport:        &report,
+				Images:            []NodeImageItem{},
+				Volumes:           []NodeVolumeItem{},
+				Networks:          []NodeNetworkItem{},
+			}, nil
+		}
+		return NodeResourcesSnapshot{}, err
+	}
+	snap.AgentID = agentID
+	if snap.Images == nil {
+		snap.Images = []NodeImageItem{}
+	}
+	if snap.Volumes == nil {
+		snap.Volumes = []NodeVolumeItem{}
+	}
+	if snap.Networks == nil {
+		snap.Networks = []NodeNetworkItem{}
+	}
+	return snap, nil
+}
+
+func (runtime *hostCapabilityRuntime) RemoveUnusedImage(ctx context.Context, agentID, imageRef string) (NodeImageRemoveResult, error) {
+	if !validAgentID(agentID) {
+		return NodeImageRemoveResult{}, ErrAgentOffline
+	}
+	imageRef = strings.TrimSpace(imageRef)
+	if !validImageRemoveRef(imageRef) {
+		return NodeImageRemoveResult{}, errors.New("image reference is invalid")
+	}
+	var result NodeImageRemoveResult
+	err := runtime.pluginCallDetectLegacy(ctx, agentID, pluginCallImageName, map[string]any{
+		"action":   "remove-image",
+		"agent_id": agentID,
+		"image":    imageRef,
+	}, &result)
+	if err != nil {
+		if errors.Is(err, ErrAgentUnsupported) {
+			return NodeImageRemoveResult{
+				Accepted:          false,
+				Supported:         false,
+				Image:             imageRef,
+				UnsupportedReason: "legacy_agent",
+			}, nil
+		}
+		return NodeImageRemoveResult{}, err
+	}
+	if result.Image == "" {
+		result.Image = imageRef
+	}
+	return result, nil
+}
+
+func (runtime *hostCapabilityRuntime) DiscoverUnmanagedContainers(ctx context.Context, agentID string, managedAppIDs []string) (UnmanagedDiscoveryResult, error) {
+	if !validAgentID(agentID) {
+		return UnmanagedDiscoveryResult{}, ErrAgentOffline
+	}
+	if len(managedAppIDs) > MaxApps {
+		return UnmanagedDiscoveryResult{}, fmt.Errorf("%w: managed app ids", ErrBoundExceeded)
+	}
+	payload := map[string]any{
+		"action":          "unmanaged-discover",
+		"agent_id":        agentID,
+		"managed_app_ids": managedAppIDs,
+	}
+	res, err := callReadWithBoundedRetry(ctx, defaultReadRetryDelay, defaultReadRetryMinBudget, func(callCtx context.Context) (UnmanagedDiscoveryResult, error) {
+		var result UnmanagedDiscoveryResult
+		callErr := runtime.pluginCallDetectLegacy(callCtx, agentID, pluginCallComposeName, payload, &result)
+		return result, callErr
+	})
+	if err != nil {
+		if errors.Is(err, ErrAgentUnsupported) {
+			return UnmanagedDiscoveryResult{
+				AgentID:           agentID,
+				Supported:         false,
+				UnsupportedReason: "legacy_agent",
+				Groups:            []UnmanagedGroup{},
+			}, nil
+		}
+		return UnmanagedDiscoveryResult{}, err
+	}
+	res.AgentID = agentID
+	if res.Groups == nil {
+		res.Groups = []UnmanagedGroup{}
+	}
+	return res, nil
+}
+
+func (runtime *hostCapabilityRuntime) StopContainers(ctx context.Context, agentID string, containerIDs []string) (ContainerStopResult, error) {
+	if !validAgentID(agentID) {
+		return ContainerStopResult{}, ErrAgentOffline
+	}
+	if len(containerIDs) == 0 {
+		return ContainerStopResult{}, errors.New("container ids are required")
+	}
+	if len(containerIDs) > maxInspectTargets {
+		return ContainerStopResult{}, fmt.Errorf("%w: container stop targets", ErrBoundExceeded)
+	}
+	clean := make([]string, 0, len(containerIDs))
+	for _, raw := range containerIDs {
+		id := strings.TrimSpace(raw)
+		if !validHexContainerID(id) {
+			return ContainerStopResult{}, errors.New("container id is invalid")
+		}
+		clean = append(clean, id)
+	}
+	var result ContainerStopResult
+	err := runtime.pluginCallDetectLegacy(ctx, agentID, pluginCallComposeName, map[string]any{
+		"action":        "container-stop",
+		"agent_id":      agentID,
+		"container_ids": clean,
+	}, &result)
+	if err != nil {
+		if errors.Is(err, ErrAgentUnsupported) {
+			return ContainerStopResult{
+				Accepted:          false,
+				Supported:         false,
+				UnsupportedReason: "legacy_agent",
+			}, nil
+		}
+		return ContainerStopResult{}, err
+	}
+	return result, nil
+}
+
 var _ BatchAppRuntimeObserver = (*hostCapabilityRuntime)(nil)
 
 func (runtime *hostCapabilityRuntime) ObserveAppRuntime(ctx context.Context, app App) (AppRuntimeObservation, error) {
@@ -1117,6 +1496,20 @@ func (runtime *hostCapabilityRuntime) pluginCall(ctx context.Context, agentID, n
 	return callHost(ctx, runtime.client, pluginsdk.HostRuntimePluginCall, request, result)
 }
 
+func (runtime *hostCapabilityRuntime) pluginCallDetectLegacy(ctx context.Context, agentID, name string, inner any, result any) error {
+	if runtime == nil || runtime.client == nil {
+		return ErrTypedHandlesUnavailable
+	}
+	if !validAgentID(agentID) {
+		return ErrAgentOffline
+	}
+	request, err := pluginsdk.NewPluginCallRequest(agentID, name, inner)
+	if err != nil {
+		return ErrTypedHandlesUnavailable
+	}
+	return callHostDetectLegacy(ctx, runtime.client, pluginsdk.HostRuntimePluginCall, request, result)
+}
+
 func isBackupPluginCallName(name string) bool {
 	switch name {
 	case pluginCallBackupS3Name, pluginCallBackupPackName, pluginCallBackupRestoreName:
@@ -1401,9 +1794,43 @@ func decodePluginCallPayload(node any) any {
 	return node
 }
 
+func callHostDetectLegacy(ctx context.Context, client hostRuntimeCaller, operation string, payload any, result any) error {
+	if client == nil {
+		return ErrTypedHandlesUnavailable
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil || localDockerEngineTarget(encoded) {
+		return ErrTypedHandlesUnavailable
+	}
+	var raw json.RawMessage
+	if err := client.Call(ctx, pluginsdk.HostRuntimeCall{Operation: operation, Payload: encoded}, &raw); err != nil {
+		if errors.Is(err, ErrAgentOffline) {
+			return ErrAgentOffline
+		}
+		if errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+			return safeTimeoutError{class: ErrTypedHandlesUnavailable}
+		}
+		if isLegacyAgentError(err) {
+			return &SafeError{Class: ErrAgentUnsupported, Message: ErrAgentUnsupported.Error()}
+		}
+		return safeFailure(ErrTypedHandlesUnavailable, err)
+	}
+	if localDockerEngineTarget(raw) {
+		return ErrTypedHandlesUnavailable
+	}
+	if result == nil || len(raw) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, result); err != nil {
+		return ErrTypedHandlesUnavailable
+	}
+	return nil
+}
+
 func skipLocalDockerValueKey(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(key)) {
-	case "compose", "env", "content", "data", "path", "target", "name", "entries", "images", "keep_images", "builder_cache", "logs":
+	case "compose", "env", "content", "data", "path", "target", "name", "entries", "images", "keep_images", "builder_cache", "logs",
+		"mounts", "entrypoint", "cmd", "labels":
 		return true
 	default:
 		return false

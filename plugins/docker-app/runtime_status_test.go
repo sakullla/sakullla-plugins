@@ -1112,3 +1112,74 @@ func (*perAppBatchMockObserver) ObserveAppRuntime(context.Context, App) (AppRunt
 func (m *perAppBatchMockObserver) ObserveAppsRuntimeBatch(context.Context, string, []App) (map[string]AppRuntimeObservation, error) {
 	return m.batch, nil
 }
+
+func TestObserveAppsRuntimeFleetIsolatesHangingNodeAndMarksStale(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+
+	batchObs := BatchAppRuntimeObserverFunc(func(ctx context.Context, agentID string, apps []App) (map[string]AppRuntimeObservation, error) {
+		if agentID == "agent-hang" {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(2 * time.Second):
+				return nil, errors.New("stalled")
+			}
+		}
+		out := make(map[string]AppRuntimeObservation, len(apps))
+		for _, app := range apps {
+			out[app.ID] = AppRuntimeObservation{
+				Services: []ServiceRuntimeStatus{{Service: "web", State: RuntimeStateRunning}},
+			}
+		}
+		return out, nil
+	})
+	ctrl, err := NewController(ControllerConfig{
+		UIRuntimeObserver: AppRuntimeObserverFunc(func(context.Context, App) (AppRuntimeObservation, error) {
+			return AppRuntimeObservation{}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+	ctrl.runtimeNow = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	ctrl.uiRuntimeObserver = struct {
+		AppRuntimeObserver
+		BatchAppRuntimeObserver
+	}{
+		AppRuntimeObserver:      ctrl.uiRuntimeObserver,
+		BatchAppRuntimeObserver: batchObs,
+	}
+
+	apps := []App{
+		{ID: "app-fast", AgentID: "agent-fast", Compose: "services:\n  web:\n    image: nginx:1.27\n"},
+		{ID: "app-hang", AgentID: "agent-hang", Compose: "services:\n  web:\n    image: nginx:1.27\n"},
+	}
+
+	started := time.Now()
+	results := ctrl.observeAppsRuntimeFleet(context.Background(), apps, 100*time.Millisecond, true)
+	if elapsed := time.Since(started); elapsed > 1*time.Second {
+		t.Fatalf("fleet runtime probe stalled on hanging node: %v", elapsed)
+	}
+	if !results["app-fast"].OK || results["app-fast"].ObservedAt.IsZero() {
+		t.Fatalf("expected app-fast healthy with ObservedAt, got %+v", results["app-fast"])
+	}
+	if results["app-hang"].OK || results["app-hang"].Error == "" {
+		t.Fatalf("expected app-hang isolated timeout failure, got %+v", results["app-hang"])
+	}
+
+	// Advance past 90s runtime TTL and verify SWR marks Stale=true + Checking=true + preserves ObservedAt.
+	clockMu.Lock()
+	now = now.Add(runtimeObservationTTL + 5*time.Second)
+	clockMu.Unlock()
+	swr := ctrl.observeAppsRuntimeCachedOrSchedule([]App{apps[0]})
+	if !swr["app-fast"].OK || !swr["app-fast"].Stale || !swr["app-fast"].Checking || swr["app-fast"].ObservedAt.IsZero() {
+		t.Fatalf("expected SWR stale+checking+observedAt metadata, got %+v", swr["app-fast"])
+	}
+}

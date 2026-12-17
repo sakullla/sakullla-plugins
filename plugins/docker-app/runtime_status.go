@@ -112,6 +112,8 @@ type appRuntimeProbeResult struct {
 	Enabled      bool
 	OK           bool
 	Checking     bool
+	Stale        bool
+	ObservedAt   time.Time
 	AgentOffline bool
 	Observation  AppRuntimeObservation
 	HasLastKnown bool
@@ -283,14 +285,164 @@ func (controller *Controller) observeComposeRuntimeStatusForServices(ctx context
 }
 
 type dockerPSContainer struct {
-	ID       string `json:"ID"`
-	Image    string `json:"Image"`
-	Names    string `json:"Names"`
-	State    string `json:"State"`
-	Status   string `json:"Status"`
-	Health   string `json:"Health"`
-	ExitCode int    `json:"ExitCode"`
-	Labels   string `json:"Labels"`
+	ID        string `json:"ID"`
+	Image     string `json:"Image"`
+	Names     string `json:"Names"`
+	State     string `json:"State"`
+	Status    string `json:"Status"`
+	Health    string `json:"Health"`
+	ExitCode  int    `json:"ExitCode"`
+	Labels    string `json:"Labels"`
+	Ports     string `json:"Ports"`
+	Networks  string `json:"Networks"`
+	Mounts    string `json:"Mounts"`
+	CreatedAt string `json:"CreatedAt"`
+}
+
+func (controller *Controller) runAgentDockerPS(ctx context.Context) ([]byte, error) {
+	return controller.runCachedAgentCommand(ctx, &controller.agentDockerPSCache, controller.agentDockerPSCacheTTL, func(cmdCtx context.Context) ([]byte, error) {
+		return controller.runCommand(cmdCtx, "", "docker", "ps", "--all", "--format", "{{json .}}")
+	})
+}
+
+func (controller *Controller) listAgentDockerPSContainers(ctx context.Context) ([]dockerPSContainer, []byte, error) {
+	output, err := controller.runAgentDockerPS(ctx)
+	if err != nil {
+		return nil, output, err
+	}
+	containers, decodeErr := decodeDockerPSContainers(output)
+	if decodeErr != nil {
+		return nil, output, decodeErr
+	}
+	return containers, output, nil
+}
+
+type managedContainerRef struct {
+	AppID   string
+	Service string
+}
+
+// mapDockerPSContainersToManagedApps maps every container in containers that
+// matches one of the requested managed apps by its container ID (full + 12-char
+// prefix) and container name to its (AppID, Service).
+func mapDockerPSContainersToManagedApps(root string, items []composeRuntimeBatchItem, containers []dockerPSContainer) map[string]managedContainerRef {
+	result := make(map[string]managedContainerRef)
+	if len(items) == 0 || len(containers) == 0 {
+		return result
+	}
+	type indexedPS struct {
+		index     int
+		container dockerPSContainer
+		service   string
+	}
+	byProject := map[string][]indexedPS{}
+	byWorkDirBase := map[string][]indexedPS{}
+	for idx, c := range containers {
+		labels := parseDockerPSLabels(c.Labels)
+		project := strings.TrimSpace(labels["com.docker.compose.project"])
+		service := strings.TrimSpace(labels["com.docker.compose.service"])
+		workDir := strings.TrimSpace(labels["com.docker.compose.project.working_dir"])
+		if (project == "" && workDir == "") || service == "" {
+			continue
+		}
+		entry := indexedPS{index: idx, container: c, service: service}
+		if project != "" {
+			byProject[project] = append(byProject[project], entry)
+			norm := normalizeComposeProjectName(project)
+			if norm != "" && norm != project {
+				byProject[norm] = append(byProject[norm], entry)
+			}
+		}
+		if workDir != "" {
+			base := filepath.Base(filepath.Clean(workDir))
+			if base != "" && base != "." && base != string(filepath.Separator) {
+				byWorkDirBase[base] = append(byWorkDirBase[base], entry)
+			}
+		}
+	}
+	for _, item := range items {
+		projectKeys := composeProjectMatchKeys(root, item.AppID)
+		matchedIdx := map[int]struct{}{}
+		record := func(entries []indexedPS) {
+			for _, entry := range entries {
+				if _, seen := matchedIdx[entry.index]; seen {
+					continue
+				}
+				matchedIdx[entry.index] = struct{}{}
+				ref := managedContainerRef{AppID: item.AppID, Service: entry.service}
+				if id := strings.TrimSpace(entry.container.ID); id != "" {
+					result[id] = ref
+					if len(id) > 12 {
+						result[id[:12]] = ref
+					}
+				}
+				if name := strings.TrimPrefix(strings.TrimSpace(entry.container.Names), "/"); name != "" {
+					result[name] = ref
+				}
+			}
+		}
+		record(byWorkDirBase[item.AppID])
+		for _, key := range projectKeys {
+			record(byProject[key])
+		}
+	}
+	return result
+}
+
+// resolveAppServiceContainerIDs finds all container IDs (or names when ID is
+// absent) belonging to (appID, service) from a docker ps snapshot.
+func resolveAppServiceContainerIDs(root, appID, service string, containers []dockerPSContainer) []string {
+	appID = strings.TrimSpace(appID)
+	service = strings.TrimSpace(service)
+	if appID == "" || len(containers) == 0 {
+		return nil
+	}
+	projectKeys := composeProjectMatchKeys(root, appID)
+	projectSet := make(map[string]struct{}, len(projectKeys))
+	for _, k := range projectKeys {
+		projectSet[k] = struct{}{}
+	}
+	var ids []string
+	seen := map[string]struct{}{}
+	for _, c := range containers {
+		labels := parseDockerPSLabels(c.Labels)
+		cService := strings.TrimSpace(labels["com.docker.compose.service"])
+		if service != "" && cService != service {
+			continue
+		}
+		project := strings.TrimSpace(labels["com.docker.compose.project"])
+		workDir := strings.TrimSpace(labels["com.docker.compose.project.working_dir"])
+		matched := false
+		if workDir != "" && filepath.Base(filepath.Clean(workDir)) == appID {
+			matched = true
+		}
+		if !matched && project != "" {
+			if _, ok := projectSet[project]; ok {
+				matched = true
+			} else if _, ok := projectSet[normalizeComposeProjectName(project)]; ok {
+				matched = true
+			}
+		}
+		if !matched && strings.TrimSpace(labels[AppLabel]) == appID {
+			matched = true
+		}
+		if !matched {
+			continue
+		}
+		target := strings.TrimSpace(c.ID)
+		if target == "" {
+			target = strings.TrimPrefix(strings.TrimSpace(c.Names), "/")
+		}
+		if target == "" {
+			continue
+		}
+		if _, dup := seen[target]; dup {
+			continue
+		}
+		seen[target] = struct{}{}
+		ids = append(ids, target)
+	}
+	return ids
 }
 
 func (controller *Controller) observeComposeRuntimeStatusBatch(ctx context.Context, root string, request composeCallRequest) ([]byte, error) {
@@ -865,6 +1017,7 @@ func (controller *Controller) observeAppsRuntimeCachedOrSchedule(apps []App) map
 			results[app.ID] = appRuntimeProbeResult{
 				Enabled:     true,
 				OK:          true,
+				ObservedAt:  cached.ObservedAt,
 				Observation: cloneAppRuntimeObservation(cached.Observation),
 			}
 			continue
@@ -873,6 +1026,8 @@ func (controller *Controller) observeAppsRuntimeCachedOrSchedule(apps []App) map
 			res := appRuntimeProbeResult{
 				Enabled:      true,
 				OK:           false,
+				ObservedAt:   cached.ObservedAt,
+				Stale:        cached.HasSuccess,
 				AgentOffline: cached.LastOffline,
 				Error:        cached.LastError,
 			}
@@ -888,6 +1043,8 @@ func (controller *Controller) observeAppsRuntimeCachedOrSchedule(apps []App) map
 				Enabled:     true,
 				OK:          true,
 				Checking:    true,
+				Stale:       true,
+				ObservedAt:  cached.ObservedAt,
 				Observation: cloneAppRuntimeObservation(cached.Observation),
 			}
 		} else {
@@ -1011,6 +1168,7 @@ func (controller *Controller) executeAgentAppsRuntimeBatch(ctx context.Context, 
 			results[app.ID] = appRuntimeProbeResult{
 				Enabled:     true,
 				OK:          true,
+				ObservedAt:  observedAt,
 				Observation: cloneAppRuntimeObservation(cloned),
 			}
 		}
@@ -1047,8 +1205,17 @@ func (controller *Controller) executeAgentAppsRuntimeBatch(ctx context.Context, 
 }
 
 func (controller *Controller) observeAppsRuntime(ctx context.Context, apps []App, forceRefresh bool) map[string]appRuntimeProbeResult {
+	return controller.observeAppsRuntimeFleet(ctx, apps, runtimeListProbeTimeout, forceRefresh)
+}
+
+// observeAppsRuntimeFleet observes apps across multiple Agents with per-node
+// timeout isolation so a slow or packet-losing Agent cannot stall healthy nodes.
+func (controller *Controller) observeAppsRuntimeFleet(ctx context.Context, apps []App, perNodeTimeout time.Duration, forceRefresh bool) map[string]appRuntimeProbeResult {
 	if controller == nil || controller.uiRuntimeObserver == nil || len(apps) == 0 {
 		return nil
+	}
+	if perNodeTimeout <= 0 {
+		perNodeTimeout = runtimeListProbeTimeout
 	}
 	results := make(map[string]appRuntimeProbeResult, len(apps))
 	var uncached []App
@@ -1063,6 +1230,7 @@ func (controller *Controller) observeAppsRuntime(ctx context.Context, apps []App
 				results[app.ID] = appRuntimeProbeResult{
 					Enabled:     true,
 					OK:          true,
+					ObservedAt:  cached.ObservedAt,
 					Observation: cloneAppRuntimeObservation(cached.Observation),
 				}
 				continue
@@ -1079,11 +1247,9 @@ func (controller *Controller) observeAppsRuntime(ctx context.Context, apps []App
 
 	// Step 2: group uncached probes by agent so one slow/hanging agent cannot
 	// monopolize all concurrency slots and starve healthy online agents, and
-	// batch all apps on each node into a single singleflight-deduplicated RPC.
+	// batch all apps on each node into a single singleflight-deduplicated RPC
+	// with an isolated per-node deadline.
 	agentOrder, byAgent := groupAppsByAgent(uncached)
-
-	probeCtx, cancel := context.WithTimeout(ctx, runtimeListProbeTimeout)
-	defer cancel()
 
 	var (
 		mu       sync.Mutex
@@ -1094,10 +1260,10 @@ func (controller *Controller) observeAppsRuntime(ctx context.Context, apps []App
 		agentApps := byAgent[agentKey]
 		select {
 		case agentSem <- struct{}{}:
-		case <-probeCtx.Done():
+		case <-ctx.Done():
 			mu.Lock()
 			for _, target := range agentApps {
-				results[target.ID] = controller.unavailableRuntimeResult(target.ID, probeCtx.Err())
+				results[target.ID] = controller.unavailableRuntimeResult(target.ID, ctx.Err())
 			}
 			mu.Unlock()
 			continue
@@ -1106,6 +1272,8 @@ func (controller *Controller) observeAppsRuntime(ctx context.Context, apps []App
 		go func(agentID string, group []App) {
 			defer agentWG.Done()
 			defer func() { <-agentSem }()
+			nodeCtx, cancel := context.WithTimeout(ctx, perNodeTimeout)
+			defer cancel()
 			flight, _ := controller.acquireOrStartAgentRuntimeFlight(agentID, group, forceRefresh)
 			select {
 			case <-flight.done:
@@ -1118,10 +1286,10 @@ func (controller *Controller) observeAppsRuntime(ctx context.Context, apps []App
 					}
 				}
 				mu.Unlock()
-			case <-probeCtx.Done():
+			case <-nodeCtx.Done():
 				mu.Lock()
 				for _, target := range group {
-					results[target.ID] = controller.unavailableRuntimeResult(target.ID, probeCtx.Err())
+					results[target.ID] = controller.unavailableRuntimeResult(target.ID, nodeCtx.Err())
 				}
 				mu.Unlock()
 			}
@@ -1217,6 +1385,7 @@ func (controller *Controller) observeAppRuntime(ctx context.Context, app App, fo
 		return appRuntimeProbeResult{
 			Enabled:     true,
 			OK:          true,
+			ObservedAt:  cached.ObservedAt,
 			Observation: cloneAppRuntimeObservation(cached.Observation),
 		}
 	}
@@ -1233,6 +1402,7 @@ func (controller *Controller) observeAppRuntime(ctx context.Context, app App, fo
 	return appRuntimeProbeResult{
 		Enabled:     true,
 		OK:          true,
+		ObservedAt:  observedAt,
 		Observation: cloneAppRuntimeObservation(cloned),
 	}
 }

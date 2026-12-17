@@ -5,9 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1693,4 +1695,165 @@ func TestHostCapabilityRuntimeBatchFallbackIsolatesPerAppErrorAndPreservesDeadli
 	if err := callHostWithOperation(context.Background(), timeoutClient, "state.get", "", map[string]any{"key": "apps"}, nil); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrTypedHandlesUnavailable) {
 		t.Fatalf("callHostWithOperation lost DeadlineExceeded: %v", err)
 	}
+}
+
+func TestHostCapabilityRuntimeV050CapabilitiesAndLegacyDegradation(t *testing.T) {
+	t.Parallel()
+
+	app := App{
+		ID:      "stack",
+		AgentID: "agent-1",
+		Compose: "services:\n  web:\n    image: nginx:1.27\n  db:\n    image: postgres:16\n",
+	}
+
+	t.Run("legacy v0.4.0 Agent degrades cleanly with supported=false across all new handles", func(t *testing.T) {
+		t.Parallel()
+		legacyClient := hostCallFunc(func(_ context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+			req := decodePluginCallRequest(t, call)
+			inner := decodePluginCallInner(t, req)
+			action, _ := inner["action"].(string)
+			switch req.Name {
+			case pluginCallComposeName:
+				if action == "logs" {
+					// v0.4.0 Agent ignores tail/since/timestamps/color and returns legacy shape without options_supported.
+					return copyHostResult(map[string]any{"logs": "legacy output\n", "truncated": false}, target)
+				}
+				return fmt.Errorf("compose action %q is unknown", action)
+			case pluginCallImageName:
+				if action == "preview" {
+					return copyHostResult(DiskCleanupReport{
+						Accepted: true,
+						Preview:  true,
+						Status:   diskCleanupStatusSuccess,
+						Usage: &DiskCleanupUsage{
+							Images: &DiskUsageCategory{Total: 3, Active: 1, Size: "300MB", Reclaimable: "100MB"},
+						},
+					}, target)
+				}
+				return fmt.Errorf("image action %q is unknown", action)
+			default:
+				return fmt.Errorf("plugin call name %q is unknown", req.Name)
+			}
+		})
+		rt := newHostCapabilityRuntime(legacyClient)
+
+		svcRes, err := rt.ServiceAction(context.Background(), app, "web", ServiceActionRestart)
+		if err != nil || svcRes.Accepted || svcRes.Supported || svcRes.UnsupportedReason != "legacy_agent" {
+			t.Fatalf("legacy ServiceAction = %+v, err=%v", svcRes, err)
+		}
+
+		logRes, err := rt.ReadLogsWithOptions(context.Background(), app, LogReadOptions{Service: "web", Tail: 100, Since: "1h", Timestamps: true, Color: true})
+		if err != nil || logRes.OptionsSupported || !logRes.LegacyFallback || logRes.Logs != "legacy output\n" {
+			t.Fatalf("legacy ReadLogsWithOptions = %+v, err=%v", logRes, err)
+		}
+
+		statsRes, err := rt.ObserveNodeStatsBatch(context.Background(), "agent-1", []App{app})
+		if err != nil || statsRes.Supported || statsRes.Available || statsRes.UnsupportedReason != "legacy_agent" {
+			t.Fatalf("legacy ObserveNodeStatsBatch = %+v, err=%v", statsRes, err)
+		}
+
+		inspectRes, err := rt.InspectServiceContainers(context.Background(), app, "web")
+		if err != nil || inspectRes.Supported || inspectRes.UnsupportedReason != "legacy_agent" {
+			t.Fatalf("legacy InspectServiceContainers = %+v, err=%v", inspectRes, err)
+		}
+
+		// Legacy ObserveNodeResources falls back to PreviewDiskCleanup so 4-category df stays available!
+		resSnap, err := rt.ObserveNodeResources(context.Background(), "agent-1")
+		if err != nil || !resSnap.Supported || resSnap.DetailsSupported || resSnap.UnsupportedReason != "legacy_agent" || resSnap.DiskUsage == nil || resSnap.DiskUsage.Images == nil {
+			t.Fatalf("legacy ObserveNodeResources = %+v, err=%v", resSnap, err)
+		}
+
+		rmRes, err := rt.RemoveUnusedImage(context.Background(), "agent-1", "redis:7")
+		if err != nil || rmRes.Accepted || rmRes.Supported || rmRes.UnsupportedReason != "legacy_agent" {
+			t.Fatalf("legacy RemoveUnusedImage = %+v, err=%v", rmRes, err)
+		}
+
+		unmanagedRes, err := rt.DiscoverUnmanagedContainers(context.Background(), "agent-1", []string{"stack"})
+		if err != nil || unmanagedRes.Supported || unmanagedRes.UnsupportedReason != "legacy_agent" {
+			t.Fatalf("legacy DiscoverUnmanagedContainers = %+v, err=%v", unmanagedRes, err)
+		}
+
+		stopRes, err := rt.StopContainers(context.Background(), "agent-1", []string{"0123456789abcdef"})
+		if err != nil || stopRes.Accepted || stopRes.Supported || stopRes.UnsupportedReason != "legacy_agent" {
+			t.Fatalf("legacy StopContainers = %+v, err=%v", stopRes, err)
+		}
+	})
+
+	t.Run("inspect allows docker.sock bind mounts while blocking docker_socket routing and scrubbing secrets", func(t *testing.T) {
+		t.Parallel()
+		client := hostCallFunc(func(_ context.Context, _ pluginsdk.HostRuntimeCall, target any) error {
+			return copyHostResult(ContainerInspectResult{
+				Supported: true,
+				Containers: []ScrubbedContainerInspect{{
+					ID:      "0123456789abcdef",
+					Name:    "/portainer",
+					Image:   "portainer/portainer-ce:latest",
+					EnvKeys: []string{"ADMIN_PASSWORD=leaked_value", "TZ"},
+					Mounts: []ScrubbedContainerMount{{
+						Type:        "bind",
+						Source:      "/var/run/docker.sock",
+						Destination: "/var/run/docker.sock",
+						RW:          true,
+					}},
+				}},
+			}, target)
+		})
+		rt := newHostCapabilityRuntime(client)
+		res, err := rt.InspectContainersByID(context.Background(), "agent-1", []string{"0123456789abcdef"})
+		if err != nil {
+			t.Fatalf("InspectContainersByID failed on docker.sock mount: %v", err)
+		}
+		if !res.Supported || len(res.Containers) != 1 || len(res.Containers[0].Mounts) != 1 {
+			t.Fatalf("unexpected inspect result: %+v", res)
+		}
+		// Control plane double-scrubs EnvKeys so leaked_value is stripped.
+		for _, k := range res.Containers[0].EnvKeys {
+			if strings.Contains(k, "leaked_value") || strings.Contains(k, "=") {
+				t.Fatalf("control plane failed to scrub env key: %q", k)
+			}
+		}
+
+		// A rogue host injecting docker_socket routing metadata MUST still be rejected fail-closed!
+		rogue := newHostCapabilityRuntime(hostCallFunc(func(_ context.Context, _ pluginsdk.HostRuntimeCall, target any) error {
+			return copyHostResult(map[string]any{
+				"supported":     true,
+				"docker_socket": "/var/run/docker.sock",
+			}, target)
+		}))
+		if _, err := rogue.InspectContainersByID(context.Background(), "agent-1", []string{"0123456789abcdef"}); !errors.Is(err, ErrTypedHandlesUnavailable) {
+			t.Fatalf("rogue docker_socket response was not rejected: %v", err)
+		}
+	})
+
+	t.Run("transient retry never double-multiplies when wrapped in control-plane SWR cache", func(t *testing.T) {
+		t.Parallel()
+		var attempts atomic.Int32
+		client := hostCallFunc(func(_ context.Context, _ pluginsdk.HostRuntimeCall, target any) error {
+			if attempts.Add(1) == 1 {
+				return errors.New("transient packet loss")
+			}
+			return copyHostResult(NodeStatsSnapshot{
+				AgentID:   "agent-1",
+				Supported: true,
+				Available: true,
+				Apps: map[string]AppStatsSnapshot{
+					"stack": {AppID: "stack", Services: []ContainerResourceStat{{Service: "web", Available: true, CPUPercent: 2.0}}},
+				},
+			}, target)
+		})
+		rt := newHostCapabilityRuntime(client)
+		ctrl, err := NewController(ControllerConfig{})
+		if err != nil {
+			t.Fatalf("NewController: %v", err)
+		}
+		ctrl.auxCaches().statsCache.retryDelay = 10 * time.Millisecond
+
+		snap, err := ctrl.ObserveNodeStatsCached(context.Background(), rt, "agent-1", []App{app}, false)
+		if err != nil || !snap.Available {
+			t.Fatalf("ObserveNodeStatsCached err=%v snap=%+v", err, snap)
+		}
+		if got := attempts.Load(); got != 2 {
+			t.Fatalf("expected strictly 2 total RPCs (no double retry), got %d", got)
+		}
+	})
 }

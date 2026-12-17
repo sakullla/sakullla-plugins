@@ -55,21 +55,28 @@ func (execCommandRunner) Run(ctx context.Context, dir, name string, args ...stri
 }
 
 type composeCallRequest struct {
-	Action     string                    `json:"action"`
-	AgentID    string                    `json:"agent_id"`
-	AppID      string                    `json:"app_id"`
-	Apps       []composeRuntimeBatchItem `json:"apps,omitempty"`
-	Compose    string                    `json:"compose"`
-	Env        string                    `json:"env"`
-	WorkDir    string                    `json:"workdir"`
-	Service    string                    `json:"service"`
-	Services   []string                  `json:"services,omitempty"`
-	Fence      uint64                    `json:"fence"`
-	Image      string                    `json:"image"`
-	Images     []string                  `json:"images"`
-	KeepImages []string                  `json:"keep_images"`
-	InstanceID string                    `json:"instance_id"`
-	RuleRef    string                    `json:"rule_ref"`
+	Action        string                    `json:"action"`
+	AgentID       string                    `json:"agent_id"`
+	AppID         string                    `json:"app_id"`
+	Apps          []composeRuntimeBatchItem `json:"apps,omitempty"`
+	Compose       string                    `json:"compose"`
+	Env           string                    `json:"env"`
+	WorkDir       string                    `json:"workdir"`
+	Service       string                    `json:"service"`
+	Services      []string                  `json:"services,omitempty"`
+	Fence         uint64                    `json:"fence"`
+	Image         string                    `json:"image"`
+	Images        []string                  `json:"images"`
+	KeepImages    []string                  `json:"keep_images"`
+	InstanceID    string                    `json:"instance_id"`
+	RuleRef       string                    `json:"rule_ref"`
+	Tail          int                       `json:"tail,omitempty"`
+	Since         string                    `json:"since,omitempty"`
+	Timestamps    bool                      `json:"timestamps,omitempty"`
+	Color         bool                      `json:"color,omitempty"`
+	Wait          bool                      `json:"wait,omitempty"`
+	ContainerIDs  []string                  `json:"container_ids,omitempty"`
+	ManagedAppIDs []string                  `json:"managed_app_ids,omitempty"`
 }
 
 type imageCallRequest struct {
@@ -198,12 +205,23 @@ func (controller *Controller) callCompose(ctx context.Context, payload []byte) (
 	}
 	action := strings.TrimSpace(request.Action)
 	root := controller.callWorkDirRoot(request.WorkDir)
-	if action == "runtime-status-batch" {
+	switch action {
+	case "runtime-status-batch":
 		return controller.observeComposeRuntimeStatusBatch(ctx, root, request)
+	case "stats-batch":
+		return controller.callComposeStatsBatch(ctx, root, request)
+	case "container-inspect":
+		return controller.callComposeContainerInspect(ctx, root, request)
+	case "unmanaged-discover":
+		return controller.callComposeUnmanagedDiscover(ctx, root, request)
+	case "container-stop":
+		return controller.callComposeContainerStop(ctx, request)
 	}
 	switch action {
-	case "apply", "drain", "start", "stop", "restart", "remove", "deploy-start":
+	case "apply", "drain", "start", "stop", "restart", "remove", "deploy-start",
+		"service-start", "service-stop", "service-restart", "service-recreate":
 		controller.invalidateAgentDockerPSCache()
+		controller.invalidateAgentStatsCache()
 	}
 	if !validID(request.AppID) {
 		return nil, errors.New("compose app id is invalid")
@@ -277,28 +295,10 @@ func (controller *Controller) callCompose(ctx context.Context, payload []byte) (
 			controller.reclaimUnusedImages(ctx, root, request.AppID, reclaimCandidates, request.KeepImages)
 		}
 		return json.Marshal(map[string]any{"accepted": true})
+	case "service-start", "service-stop", "service-restart", "service-recreate":
+		return controller.callComposeServiceAction(ctx, root, request)
 	case "logs":
-		dir, err := controller.composeActionWorkspace(root, request)
-		if err != nil {
-			return nil, err
-		}
-		args := []string{"compose", "logs", "--no-color"}
-		if service := strings.TrimSpace(request.Service); service != "" {
-			if !validID(service) {
-				return nil, ErrUnknownService
-			}
-			args = append(args, service)
-		}
-		output, err := controller.runCommand(ctx, dir, "docker", args...)
-		if err != nil {
-			return nil, composeCallFailure("logs", output, err)
-		}
-		text, truncated := truncateComposeLogsTail(output, maxComposeLogBytes)
-		response := map[string]any{"logs": text}
-		if truncated {
-			response["truncated"] = true
-		}
-		return json.Marshal(response)
+		return controller.callComposeLogs(ctx, root, request)
 	case "start-instance":
 		dir, err := controller.prepareComposeCallWorkspace(root, request)
 		if err != nil {
@@ -577,7 +577,7 @@ func (controller *Controller) callDiskPrune(ctx context.Context, preview, confir
 }
 
 func (controller *Controller) previewDiskCleanup(ctx context.Context) ([]byte, error) {
-	output, err := controller.runCommand(ctx, "", "docker", systemDfArgs()...)
+	output, err := controller.runAgentSystemDF(ctx)
 	if err != nil {
 		text, _ := diskCleanupStepReport(output, err)
 		kind := classifyDiskCleanupPreviewFailure(output, err)
@@ -610,6 +610,7 @@ func (controller *Controller) previewDiskCleanup(ctx context.Context) ([]byte, e
 }
 
 func (controller *Controller) applyDiskCleanup(ctx context.Context) ([]byte, error) {
+	controller.invalidateAgentSystemDFCache()
 	imageOut, imageErr := controller.runCommand(ctx, "", "docker", imagePruneArgs()...)
 	builderOut, builderErr := controller.runCommand(ctx, "", "docker", builderPruneArgs()...)
 	imageRaw := sanitizePruneReport(normalizeCommandOutput(imageOut))
@@ -1034,6 +1035,10 @@ func (controller *Controller) callImage(ctx context.Context, payload []byte) ([]
 		return controller.callDiskPrune(ctx, true, false)
 	case "prune":
 		return controller.callDiskPrune(ctx, false, request.Confirm)
+	case "resources-snapshot":
+		return controller.callImageResourcesSnapshot(ctx, request)
+	case "remove-image":
+		return controller.callImageRemove(ctx, request)
 	default:
 		return nil, fmt.Errorf("image action %q is unknown", request.Action)
 	}
