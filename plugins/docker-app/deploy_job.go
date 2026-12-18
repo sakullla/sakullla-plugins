@@ -315,7 +315,10 @@ func (controller *Controller) startComposeDeploy(root string, request composeCal
 		_ = logFile.Close()
 		return nil, err
 	}
-	targetImages := dedupeDeployStrings(current)
+	targetImages := deployTargetImages(request.Compose, request.Services)
+	probeImages := deployProbeableImages(targetImages)
+	hasUnprobedImages := len(targetImages) > len(probeImages)
+	observeServices := deployObserveServices(request.Compose, request.Services)
 	writer := &redactingWriter{dst: logFile}
 	writeDeployStartupLogs(writer, request.AppID, strings.TrimSpace(request.Env) != "", targetImages, request.Services, args)
 	childOut := &deployChildWriter{writer: writer}
@@ -337,8 +340,7 @@ func (controller *Controller) startComposeDeploy(root string, request composeCal
 	run := &activeDeploy{stop: stop, cancelObserver: obsCancel, finished: make(chan struct{}), target: target}
 	controller.deployRunMap()[request.AppID] = run
 	_ = writeDeployStatus(workspace.Dir, deployStatusFile{Phase: deployPhasePulling})
-	services := append([]string(nil), request.Services...)
-	go controller.finishComposeDeploy(obsCtx, obsCancel, run, wait, writer, childOut, logFile, root, workspace.Dir, request.AppID, previous, current, targetImages, services, request.KeepImages)
+	go controller.finishComposeDeploy(obsCtx, obsCancel, run, wait, writer, childOut, logFile, root, workspace.Dir, request.AppID, previous, current, probeImages, hasUnprobedImages, observeServices, request.KeepImages)
 	return json.Marshal(controller.readDeployProgress(request.AppID, workspace.Dir))
 }
 
@@ -351,12 +353,14 @@ func (controller *Controller) finishComposeDeploy(
 	childOut *deployChildWriter,
 	logFile *os.File,
 	root, dir, appID string,
-	previous, current, targetImages, services, keep []string,
+	previous, current, probeImages []string,
+	hasUnprobedImages bool,
+	observeServices, keep []string,
 ) {
 	obsDone := make(chan struct{})
 	go func() {
 		defer close(obsDone)
-		controller.observeDeployProgress(obsCtx, run, writer, childOut, dir, appID, targetImages, services)
+		controller.observeDeployProgress(obsCtx, run, writer, childOut, dir, appID, probeImages, hasUnprobedImages, observeServices)
 	}()
 	err := wait()
 	obsCancel()
@@ -408,24 +412,74 @@ func writeDeployStartupLogs(writer *redactingWriter, appID string, hasEnv bool, 
 	}
 }
 
-func dedupeDeployStrings(values []string) []string {
-	if len(values) == 0 {
+func deployTargetImages(compose string, scopedServices []string) []string {
+	serviceImages := composeServiceImages(compose)
+	if len(serviceImages) == 0 {
 		return nil
 	}
-	seen := make(map[string]struct{}, len(values))
-	result := make([]string, 0, len(values))
-	for _, value := range values {
-		trimmed := strings.TrimSpace(value)
-		if trimmed == "" {
+	var allowed map[string]struct{}
+	if len(scopedServices) > 0 {
+		allowed = make(map[string]struct{}, len(scopedServices))
+		for _, svc := range scopedServices {
+			if trimmed := strings.TrimSpace(svc); trimmed != "" {
+				allowed[trimmed] = struct{}{}
+			}
+		}
+	}
+	images := make([]string, 0, len(serviceImages))
+	for _, entry := range serviceImages {
+		if len(allowed) > 0 {
+			if _, ok := allowed[entry.Name]; !ok {
+				continue
+			}
+		}
+		if img := strings.TrimSpace(entry.Image); img != "" {
+			images = append(images, img)
+		}
+	}
+	return uniqueImageRefs(images)
+}
+
+func deployProbeableImages(images []string) []string {
+	if len(images) == 0 {
+		return nil
+	}
+	probeable := make([]string, 0, len(images))
+	for _, img := range images {
+		trimmed := strings.TrimSpace(img)
+		if trimmed == "" || strings.Contains(trimmed, "$") {
+			continue
+		}
+		probeable = append(probeable, trimmed)
+	}
+	return probeable
+}
+
+func deployObserveServices(compose string, scopedServices []string) []string {
+	raw := scopedServices
+	if len(raw) == 0 {
+		raw = composeServiceNames(compose)
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	services := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, svc := range raw {
+		trimmed := strings.TrimSpace(svc)
+		if trimmed == "" || !validID(trimmed) {
 			continue
 		}
 		if _, ok := seen[trimmed]; ok {
 			continue
 		}
+		if len(services) >= MaxComposeServices {
+			break
+		}
 		seen[trimmed] = struct{}{}
-		result = append(result, trimmed)
+		services = append(services, trimmed)
 	}
-	return result
+	return services
 }
 
 func (controller *Controller) updateActiveDeployPhase(run *activeDeploy, dir, appID, phase string) {
@@ -435,18 +489,6 @@ func (controller *Controller) updateActiveDeployPhase(run *activeDeploy, dir, ap
 		return
 	}
 	_ = writeDeployStatus(dir, deployStatusFile{Phase: phase})
-}
-
-func parseInspectImageID(output []byte) string {
-	lines := strings.Split(normalizeDeployLogChunk(string(output)), "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
-		if line == "" || strings.HasPrefix(line, "WARN[") || line == "<no value>" {
-			continue
-		}
-		return line
-	}
-	return ""
 }
 
 type observedComposeServiceState struct {
@@ -492,51 +534,45 @@ func formatDeployContainerState(row composeContainerStatus) string {
 	}
 }
 
-func summarizeObservedComposeContainers(rows []composeContainerStatus, serviceFilter map[string]struct{}) map[string]observedComposeServiceState {
-	grouped := make(map[string][]composeContainerStatus)
+func summarizeObservedComposeService(service string, rows []composeContainerStatus) (observedComposeServiceState, bool) {
+	items := make([]composeContainerStatus, 0, len(rows))
 	for _, row := range rows {
-		svc := strings.TrimSpace(row.Service)
-		if svc == "" {
+		rowService := strings.TrimSpace(row.Service)
+		if rowService != "" && rowService != service {
 			continue
 		}
-		if len(serviceFilter) > 0 {
-			if _, ok := serviceFilter[svc]; !ok {
-				continue
-			}
-		}
-		grouped[svc] = append(grouped[svc], row)
+		items = append(items, row)
 	}
-	result := make(map[string]observedComposeServiceState, len(grouped))
-	for svc, items := range grouped {
-		sort.Slice(items, func(i, j int) bool {
-			if items[i].State != items[j].State {
-				return items[i].State < items[j].State
-			}
-			if items[i].Health != items[j].Health {
-				return items[i].Health < items[j].Health
-			}
-			if items[i].ExitCode != items[j].ExitCode {
-				return items[i].ExitCode < items[j].ExitCode
-			}
-			return items[i].Image < items[j].Image
-		})
-		sigs := make([]string, 0, len(items))
-		summaries := make([]string, 0, len(items))
-		for _, item := range items {
-			sigs = append(sigs, fmt.Sprintf("%s|%s|%d|%s",
-				strings.ToLower(strings.TrimSpace(item.State)),
-				strings.ToLower(strings.TrimSpace(item.Health)),
-				item.ExitCode,
-				strings.TrimSpace(item.Image),
-			))
-			summaries = append(summaries, formatDeployContainerState(item))
-		}
-		result[svc] = observedComposeServiceState{
-			signature: strings.Join(sigs, ";"),
-			summary:   strings.Join(summaries, " / "),
-		}
+	if len(items) == 0 {
+		return observedComposeServiceState{}, false
 	}
-	return result
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].State != items[j].State {
+			return items[i].State < items[j].State
+		}
+		if items[i].Health != items[j].Health {
+			return items[i].Health < items[j].Health
+		}
+		if items[i].ExitCode != items[j].ExitCode {
+			return items[i].ExitCode < items[j].ExitCode
+		}
+		return items[i].Image < items[j].Image
+	})
+	sigs := make([]string, 0, len(items))
+	summaries := make([]string, 0, len(items))
+	for _, item := range items {
+		sigs = append(sigs, fmt.Sprintf("%s|%s|%d|%s",
+			strings.ToLower(strings.TrimSpace(item.State)),
+			strings.ToLower(strings.TrimSpace(item.Health)),
+			item.ExitCode,
+			strings.TrimSpace(item.Image),
+		))
+		summaries = append(summaries, formatDeployContainerState(item))
+	}
+	return observedComposeServiceState{
+		signature: strings.Join(sigs, ";"),
+		summary:   strings.Join(summaries, " / "),
+	}, true
 }
 
 func (controller *Controller) observeDeployProgress(
@@ -545,28 +581,25 @@ func (controller *Controller) observeDeployProgress(
 	writer *redactingWriter,
 	childOut *deployChildWriter,
 	dir, appID string,
-	targetImages, scopedServices []string,
+	probeImages []string,
+	hasUnprobedImages bool,
+	observeServices []string,
 ) {
 	interval, silenceThreshold, probeTimeout := currentDeployObserverConfig()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	serviceFilter := make(map[string]struct{}, len(scopedServices))
-	for _, svc := range scopedServices {
-		if trimmed := strings.TrimSpace(svc); trimmed != "" {
-			serviceFilter[trimmed] = struct{}{}
-		}
-	}
-
 	startedAt := deployNowTime()
 	lastChildActivity := startedAt
 	silenceNotified := false
 
-	imageState := make(map[string]string, len(targetImages))
-	allImagesReady := len(targetImages) == 0
-	allImagesReadyAnnounced := len(targetImages) == 0
-	containerBaselineCaptured := false
-	lastContainerSig := make(map[string]string)
+	imageState := make(map[string]string, len(probeImages))
+	imageProbeDisabled := false
+	psProbeDisabled := false
+	allImagesReady := len(probeImages) == 0 && !hasUnprobedImages
+	allImagesReadyAnnounced := len(probeImages) == 0
+	containerBaselineCaptured := make(map[string]bool, len(observeServices))
+	lastContainerSig := make(map[string]string, len(observeServices))
 
 	for {
 		select {
@@ -585,38 +618,51 @@ func (controller *Controller) observeDeployProgress(
 
 		progressed := false
 
-		if len(targetImages) > 0 {
+		if !imageProbeDisabled && len(probeImages) > 0 {
 			readyCount := 0
-			for _, img := range targetImages {
+			for _, img := range probeImages {
 				if ctx.Err() != nil {
 					return
 				}
 				probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
-				output, err := controller.runCommand(probeCtx, "", "docker", "image", "inspect", "--format", "{{.Id}}", img)
+				output, err := controller.runCommand(probeCtx, "", "docker", "image", "inspect", "--format", localImageDigestFormat, img)
+				timedOut := probeCtx.Err() != nil
 				cancel()
 				if ctx.Err() != nil {
 					return
 				}
-				imgID := parseInspectImageID(output)
-				if err == nil && imgID != "" {
-					readyCount++
-					prev := imageState[img]
-					if prev == "" || prev == "missing" {
-						imageState[img] = imgID
-						writer.writeMilestone(deployNowTime(), fmt.Sprintf("镜像已本地就绪：%s", img))
-						progressed = true
-					} else if prev != imgID {
-						imageState[img] = imgID
-						writer.writeMilestone(deployNowTime(), fmt.Sprintf("镜像已更新：%s", img))
+				if err != nil {
+					if dockerCommandDisallowed(output, err) {
+						imageProbeDisabled = true
+						break
+					}
+					if timedOut || dockerDaemonWideFailure(output, err) {
+						break
+					}
+					if imageState[img] == "" {
+						imageState[img] = "missing"
+						writer.writeMilestone(deployNowTime(), fmt.Sprintf("等待镜像拉取：%s", img))
 						progressed = true
 					}
-				} else if imageState[img] == "" {
-					imageState[img] = "missing"
-					writer.writeMilestone(deployNowTime(), fmt.Sprintf("等待镜像拉取：%s", img))
+					continue
+				}
+				imgID := parseLocalImageDigest(output)
+				if imgID == "" {
+					continue
+				}
+				readyCount++
+				prev := imageState[img]
+				if prev == "" || prev == "missing" {
+					imageState[img] = imgID
+					writer.writeMilestone(deployNowTime(), fmt.Sprintf("镜像已本地就绪：%s", img))
+					progressed = true
+				} else if prev != imgID {
+					imageState[img] = imgID
+					writer.writeMilestone(deployNowTime(), fmt.Sprintf("镜像已更新：%s", img))
 					progressed = true
 				}
 			}
-			if readyCount == len(targetImages) {
+			if !imageProbeDisabled && readyCount == len(probeImages) {
 				allImagesReady = true
 				if !allImagesReadyAnnounced {
 					allImagesReadyAnnounced = true
@@ -630,38 +676,48 @@ func (controller *Controller) observeDeployProgress(
 		if ctx.Err() != nil {
 			return
 		}
-		probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
-		psOut, psErr := controller.runCommand(probeCtx, dir, "docker", "compose", "ps", "--all", "--format=json")
-		cancel()
-		if ctx.Err() != nil {
-			return
-		}
-		if psErr == nil {
-			if rows, decErr := decodeComposeContainerStatuses(psOut); decErr == nil {
-				observed := summarizeObservedComposeContainers(rows, serviceFilter)
-				if !allImagesReady && !containerBaselineCaptured {
-					for svc, state := range observed {
-						lastContainerSig[svc] = state.signature
-					}
-					containerBaselineCaptured = true
-				} else {
-					containerBaselineCaptured = true
-					serviceNames := make([]string, 0, len(observed))
-					for svc := range observed {
-						serviceNames = append(serviceNames, svc)
-					}
-					sort.Strings(serviceNames)
-					for _, svc := range serviceNames {
-						cur := observed[svc]
-						if lastContainerSig[svc] == cur.signature {
-							continue
-						}
-						lastContainerSig[svc] = cur.signature
-						writer.writeMilestone(deployNowTime(), fmt.Sprintf("容器 %s：%s", svc, cur.summary))
-						controller.updateActiveDeployPhase(run, dir, appID, deployPhaseStarting)
-						progressed = true
-					}
+		if !psProbeDisabled && len(observeServices) > 0 {
+			for _, svc := range observeServices {
+				if ctx.Err() != nil {
+					return
 				}
+				probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+				psOut, psErr := controller.runCommand(probeCtx, dir, "docker", "compose", "ps", "--all", "--format=json", svc)
+				timedOut := probeCtx.Err() != nil
+				cancel()
+				if ctx.Err() != nil {
+					return
+				}
+				if psErr != nil {
+					if dockerCommandDisallowed(psOut, psErr) {
+						psProbeDisabled = true
+						break
+					}
+					if timedOut || dockerDaemonWideFailure(psOut, psErr) {
+						break
+					}
+					continue
+				}
+				rows, decErr := decodeComposeContainerStatuses(psOut)
+				if decErr != nil {
+					continue
+				}
+				cur, hasContainer := summarizeObservedComposeService(svc, rows)
+				if !allImagesReady && !containerBaselineCaptured[svc] {
+					if hasContainer {
+						lastContainerSig[svc] = cur.signature
+					}
+					containerBaselineCaptured[svc] = true
+					continue
+				}
+				containerBaselineCaptured[svc] = true
+				if !hasContainer || lastContainerSig[svc] == cur.signature {
+					continue
+				}
+				lastContainerSig[svc] = cur.signature
+				writer.writeMilestone(deployNowTime(), fmt.Sprintf("容器 %s：%s", svc, cur.summary))
+				controller.updateActiveDeployPhase(run, dir, appID, deployPhaseStarting)
+				progressed = true
 			}
 		}
 
@@ -671,7 +727,9 @@ func (controller *Controller) observeDeployProgress(
 		}
 		now := deployNowTime()
 		if !progressed && !silenceNotified && now.Sub(lastChildActivity) >= silenceThreshold {
-			if !allImagesReady && len(targetImages) > 0 {
+			if imageProbeDisabled || (len(probeImages) == 0 && hasUnprobedImages) {
+				writer.writeMilestone(now, "部署命令仍在执行中（暂无新输出，继续等待中）。")
+			} else if !allImagesReady && len(probeImages) > 0 {
 				writer.writeMilestone(now, "部署命令仍在执行中（镜像拉取或校验阶段暂无新输出，继续等待中）。")
 			} else {
 				writer.writeMilestone(now, "部署命令仍在执行中（容器创建或停止等待阶段暂无新输出，继续等待中）。")

@@ -430,21 +430,22 @@ func TestComposeDeployObserverStreamsLiveTransitionsAndHeartbeatWhenSilent(t *te
 	}
 
 	runner := CommandRunnerFunc(func(_ context.Context, _ string, name string, args ...string) ([]byte, error) {
-		cmdLine := name + " " + strings.Join(args, " ")
+		argv := append([]string{name}, args...)
+		cmdLine := strings.Join(argv, " ")
 		stageMu.Lock()
 		commandsSeen = append(commandsSeen, cmdLine)
 		ready := imageReady
 		ps := psPayload
 		stageMu.Unlock()
 
-		// Enforce strict allowlist: ONLY `docker image inspect --format {{.Id}} <img...>` and `docker compose ps --all --format=json`.
-		if name == "docker" && len(args) == 5 && args[0] == "image" && args[1] == "inspect" && args[2] == "--format" && args[3] == "{{.Id}}" {
+		// Enforce the package's proven allowlisted argv shapes matching registry_lookup_test.go and runtime_status_test.go.
+		if len(argv) == 6 && argv[0] == "docker" && argv[1] == "image" && argv[2] == "inspect" && argv[3] == "--format" && argv[4] == localImageDigestFormat {
 			if !ready {
 				return nil, errors.New("Error: No such image")
 			}
-			return []byte("sha256:1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff\n"), nil
+			return []byte("amd64\nnginx@sha256:1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff\n"), nil
 		}
-		if name == "docker" && len(args) == 4 && args[0] == "compose" && args[1] == "ps" && args[2] == "--all" && args[3] == "--format=json" {
+		if len(argv) == 6 && argv[0] == "docker" && argv[1] == "compose" && argv[2] == "ps" && argv[3] == "--all" && argv[4] == "--format=json" && argv[5] == "web" {
 			return []byte(ps), nil
 		}
 		return nil, fmt.Errorf("disallowed observer command: %s", cmdLine)
@@ -530,8 +531,10 @@ func TestComposeDeployObserverStreamsLiveTransitionsAndHeartbeatWhenSilent(t *te
 	if len(cmds) == 0 {
 		t.Fatal("expected observer commands to be invoked")
 	}
+	wantInspect := "docker image inspect --format " + localImageDigestFormat + " nginx:1.27"
+	wantPS := "docker compose ps --all --format=json web"
 	for _, cmd := range cmds {
-		if cmd != "docker image inspect --format {{.Id}} nginx:1.27" && cmd != "docker compose ps --all --format=json" {
+		if cmd != wantInspect && cmd != wantPS {
 			t.Fatalf("unexpected non-allowlisted command invoked by observer: %q", cmd)
 		}
 	}
@@ -635,4 +638,428 @@ func TestComposeDeployFailureAppendsTimestampedFailureLog(t *testing.T) {
 	if !strings.Contains(progress.Logs, "partial line without newline\n[") || !strings.Contains(progress.Logs, "部署失败。") {
 		t.Fatalf("expected newline-separated timestamped failure log, got:\n%s", progress.Logs)
 	}
+}
+
+func pollDeployProgressUntil(t *testing.T, controller *Controller, appID, desc string, pred func(DeployProgress) bool) DeployProgress {
+	t.Helper()
+	payload, err := json.Marshal(map[string]string{"action": "deploy-status", "app_id": appID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	var last DeployProgress
+	for time.Now().Before(deadline) {
+		raw, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &last); err != nil {
+			t.Fatal(err)
+		}
+		if pred(last) {
+			return last
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s; last progress=%#v", desc, last)
+	return last
+}
+
+func TestComposeDeployObserverHandlesProxyDenialAndTimeouts(t *testing.T) {
+	t.Run("image_inspect_proxy_denial_disables_without_false_missing_and_keeps_ps", func(t *testing.T) {
+		withFastDeployObserverConfig(t, 15*time.Millisecond, 200*time.Millisecond, time.Second)
+
+		var (
+			mu           sync.Mutex
+			inspectCalls int
+			psCalls      int
+			psPayload    = `[{"Service":"web","State":"running","Image":"nginx:1.26"}]`
+		)
+		runner := CommandRunnerFunc(func(_ context.Context, _ string, name string, args ...string) ([]byte, error) {
+			argv := append([]string{name}, args...)
+			if len(argv) == 6 && argv[0] == "docker" && argv[1] == "image" && argv[2] == "inspect" && argv[3] == "--format" && argv[4] == localImageDigestFormat {
+				mu.Lock()
+				inspectCalls++
+				mu.Unlock()
+				return []byte("docker command is not allowed"), errors.New("exit status 1")
+			}
+			if len(argv) == 6 && argv[0] == "docker" && argv[1] == "compose" && argv[2] == "ps" && argv[3] == "--all" && argv[4] == "--format=json" && argv[5] == "web" {
+				mu.Lock()
+				psCalls++
+				out := psPayload
+				mu.Unlock()
+				return []byte(out), nil
+			}
+			return nil, fmt.Errorf("unexpected command: %v", argv)
+		})
+
+		controller := newCallController(t, t.TempDir(), runner, nil)
+		release := make(chan struct{})
+		controller.deployStarter = func(_ string, _ io.Writer, _ ...string) (func() error, func() error, error) {
+			return func() error { <-release; return nil }, func() error { return nil }, nil
+		}
+
+		if _, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, []byte(`{"action":"deploy-start","app_id":"halo","compose":"services:\n  web:\n    image: nginx:1.27\n"}`)); err != nil {
+			t.Fatal(err)
+		}
+
+		// Wait until at least 2 ps ticks have run so we confirm baseline capture + no repeated denied inspect.
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			mu.Lock()
+			seenPS := psCalls
+			mu.Unlock()
+			if seenPS >= 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for ps ticks; psCalls=%d", seenPS)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		mu.Lock()
+		gotInspect := inspectCalls
+		psPayload = `[{"Service":"web","State":"created","Image":"nginx:1.27"}]`
+		mu.Unlock()
+		if gotInspect != 1 {
+			t.Fatalf("denied image inspect calls = %d, want 1 (should stop repeating denied command)", gotInspect)
+		}
+
+		p := pollDeployProgressUntil(t, controller, "halo", "container transition after denied inspect", func(p DeployProgress) bool {
+			return p.Phase == deployPhaseStarting && strings.Contains(p.Logs, "容器 web：已创建 (created)")
+		})
+		if strings.Contains(p.Logs, "等待镜像拉取") {
+			t.Fatalf("denied image inspect must not log false missing image; logs:\n%s", p.Logs)
+		}
+
+		close(release)
+		pollDeployProgressUntil(t, controller, "halo", "deploy succeeded", func(p DeployProgress) bool {
+			return p.Phase == deployPhaseSucceeded
+		})
+		mu.Lock()
+		finalInspect := inspectCalls
+		mu.Unlock()
+		if finalInspect != 1 {
+			t.Fatalf("final denied image inspect calls = %d, want 1", finalInspect)
+		}
+	})
+
+	t.Run("compose_ps_proxy_denial_stops_repeating_denied_ps", func(t *testing.T) {
+		withFastDeployObserverConfig(t, 15*time.Millisecond, 200*time.Millisecond, time.Second)
+
+		var (
+			mu           sync.Mutex
+			inspectCalls int
+			psCalls      int
+		)
+		runner := CommandRunnerFunc(func(_ context.Context, _ string, name string, args ...string) ([]byte, error) {
+			argv := append([]string{name}, args...)
+			if len(argv) == 6 && argv[0] == "docker" && argv[1] == "image" && argv[2] == "inspect" && argv[3] == "--format" && argv[4] == localImageDigestFormat {
+				mu.Lock()
+				inspectCalls++
+				mu.Unlock()
+				return []byte("amd64\nsha256:1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff\n"), nil
+			}
+			if len(argv) == 6 && argv[0] == "docker" && argv[1] == "compose" && argv[2] == "ps" && argv[3] == "--all" && argv[4] == "--format=json" && argv[5] == "web" {
+				mu.Lock()
+				psCalls++
+				mu.Unlock()
+				return []byte("command not allowed"), errors.New("exit status 1")
+			}
+			return nil, fmt.Errorf("unexpected command: %v", argv)
+		})
+
+		controller := newCallController(t, t.TempDir(), runner, nil)
+		release := make(chan struct{})
+		controller.deployStarter = func(_ string, _ io.Writer, _ ...string) (func() error, func() error, error) {
+			return func() error { <-release; return nil }, func() error { return nil }, nil
+		}
+
+		if _, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, []byte(`{"action":"deploy-start","app_id":"halo","compose":"services:\n  web:\n    image: nginx:1.27\n"}`)); err != nil {
+			t.Fatal(err)
+		}
+
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			mu.Lock()
+			seenInspect := inspectCalls
+			mu.Unlock()
+			if seenInspect >= 3 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for observer ticks; inspectCalls=%d", seenInspect)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		close(release)
+		pollDeployProgressUntil(t, controller, "halo", "deploy succeeded", func(p DeployProgress) bool {
+			return p.Phase == deployPhaseSucceeded
+		})
+		mu.Lock()
+		finalPS := psCalls
+		mu.Unlock()
+		if finalPS != 1 {
+			t.Fatalf("denied compose ps calls = %d, want 1 (should stop repeating denied command)", finalPS)
+		}
+	})
+
+	t.Run("probe_timeout_does_not_emit_false_missing_and_recovers", func(t *testing.T) {
+		withFastDeployObserverConfig(t, 15*time.Millisecond, 200*time.Millisecond, 25*time.Millisecond)
+
+		var inspectAttempt atomic.Int32
+		runner := CommandRunnerFunc(func(ctx context.Context, _ string, name string, args ...string) ([]byte, error) {
+			argv := append([]string{name}, args...)
+			if len(argv) == 6 && argv[0] == "docker" && argv[1] == "image" && argv[2] == "inspect" && argv[3] == "--format" && argv[4] == localImageDigestFormat {
+				if inspectAttempt.Add(1) == 1 {
+					<-ctx.Done()
+					return nil, errors.New("signal: killed")
+				}
+				return []byte("amd64\nsha256:1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff\n"), nil
+			}
+			if len(argv) == 6 && argv[0] == "docker" && argv[1] == "compose" && argv[2] == "ps" && argv[3] == "--all" && argv[4] == "--format=json" && argv[5] == "web" {
+				return []byte(`[]`), nil
+			}
+			return nil, fmt.Errorf("unexpected command: %v", argv)
+		})
+
+		controller := newCallController(t, t.TempDir(), runner, nil)
+		release := make(chan struct{})
+		controller.deployStarter = func(_ string, _ io.Writer, _ ...string) (func() error, func() error, error) {
+			return func() error { <-release; return nil }, func() error { return nil }, nil
+		}
+
+		if _, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, []byte(`{"action":"deploy-start","app_id":"halo","compose":"services:\n  web:\n    image: nginx:1.27\n"}`)); err != nil {
+			t.Fatal(err)
+		}
+
+		p := pollDeployProgressUntil(t, controller, "halo", "image ready after transient timeout", func(p DeployProgress) bool {
+			return p.Phase == deployPhaseStarting &&
+				strings.Contains(p.Logs, "镜像已本地就绪：nginx:1.27") &&
+				strings.Contains(p.Logs, "镜像已全部就绪")
+		})
+		if strings.Contains(p.Logs, "等待镜像拉取") {
+			t.Fatalf("probe timeout must not log false missing image; logs:\n%s", p.Logs)
+		}
+
+		close(release)
+		pollDeployProgressUntil(t, controller, "halo", "deploy succeeded", func(p DeployProgress) bool {
+			return p.Phase == deployPhaseSucceeded
+		})
+	})
+}
+
+func TestComposeDeployScopedServiceAndTemplatedImages(t *testing.T) {
+	t.Run("scoped_single_service_logs_and_probes_only_target_service", func(t *testing.T) {
+		withFastDeployObserverConfig(t, 15*time.Millisecond, 200*time.Millisecond, time.Second)
+
+		var (
+			mu       sync.Mutex
+			commands []string
+		)
+		runner := CommandRunnerFunc(func(_ context.Context, _ string, name string, args ...string) ([]byte, error) {
+			argv := append([]string{name}, args...)
+			cmdLine := strings.Join(argv, " ")
+			mu.Lock()
+			commands = append(commands, cmdLine)
+			mu.Unlock()
+
+			if len(argv) == 6 && argv[0] == "docker" && argv[1] == "image" && argv[2] == "inspect" && argv[3] == "--format" && argv[4] == localImageDigestFormat {
+				if argv[5] != "nginx:1.27" {
+					t.Errorf("unexpected image inspected during scoped deploy: %q", argv[5])
+					return nil, errors.New("Error: No such image")
+				}
+				return []byte("amd64\nnginx@sha256:2222333344445555666677778888999900001111aaaabbbbccccddddeeeeffff\n"), nil
+			}
+			if len(argv) == 6 && argv[0] == "docker" && argv[1] == "compose" && argv[2] == "ps" && argv[3] == "--all" && argv[4] == "--format=json" {
+				if argv[5] != "web" {
+					t.Errorf("unexpected service probed during scoped deploy: %q", argv[5])
+					return []byte(`[]`), nil
+				}
+				return []byte(`[{"Service":"web","State":"running","Health":"healthy","Image":"nginx:1.27"}]`), nil
+			}
+			return nil, fmt.Errorf("unexpected command: %s", cmdLine)
+		})
+
+		root := t.TempDir()
+		controller := newCallController(t, root, runner, nil)
+		release := make(chan struct{})
+		controller.deployStarter = func(_ string, _ io.Writer, _ ...string) (func() error, func() error, error) {
+			return func() error { <-release; return nil }, func() error { return nil }, nil
+		}
+
+		req := `{"action":"deploy-start","app_id":"halo","services":["web"],"compose":"services:\n  web:\n    image: nginx:1.27\n  db:\n    image: postgres:16\n"}`
+		raw, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, []byte(req))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var initial DeployProgress
+		if err := json.Unmarshal(raw, &initial); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(initial.Logs, "目标服务：web") || !strings.Contains(initial.Logs, "目标镜像（1）：nginx:1.27") {
+			t.Fatalf("scoped startup logs missing target service/image:\n%s", initial.Logs)
+		}
+		if strings.Contains(initial.Logs, "postgres:16") {
+			t.Fatalf("scoped startup logs should not list unselected service image:\n%s", initial.Logs)
+		}
+
+		p := pollDeployProgressUntil(t, controller, "halo", "scoped service image ready and container observed", func(p DeployProgress) bool {
+			return p.Phase == deployPhaseStarting &&
+				strings.Contains(p.Logs, "镜像已本地就绪：nginx:1.27") &&
+				strings.Contains(p.Logs, "镜像已全部就绪") &&
+				strings.Contains(p.Logs, "容器 web：运行中 · 健康 (running / healthy)")
+		})
+		if strings.Contains(p.Logs, "postgres:16") || strings.Contains(p.Logs, "等待镜像拉取") {
+			t.Fatalf("scoped observer logs included unselected image:\n%s", p.Logs)
+		}
+
+		close(release)
+		pollDeployProgressUntil(t, controller, "halo", "deploy succeeded", func(p DeployProgress) bool {
+			return p.Phase == deployPhaseSucceeded
+		})
+
+		// Verify full compose images are still retained in used-images tracking.
+		used := loadUsedImages(root, "halo")
+		if len(used) != 2 || used[0] != "nginx:1.27" || used[1] != "postgres:16" {
+			t.Fatalf("used images = %v, want [nginx:1.27 postgres:16]", used)
+		}
+		mu.Lock()
+		gotCmds := append([]string(nil), commands...)
+		mu.Unlock()
+		if len(gotCmds) == 0 {
+			t.Fatal("expected observer commands during scoped deploy")
+		}
+	})
+
+	t.Run("templated_image_refs_skip_inspect_while_concrete_images_and_containers_progress", func(t *testing.T) {
+		withFastDeployObserverConfig(t, 15*time.Millisecond, 200*time.Millisecond, time.Second)
+
+		runner := CommandRunnerFunc(func(_ context.Context, _ string, name string, args ...string) ([]byte, error) {
+			argv := append([]string{name}, args...)
+			if len(argv) == 6 && argv[0] == "docker" && argv[1] == "image" && argv[2] == "inspect" && argv[3] == "--format" && argv[4] == localImageDigestFormat {
+				if strings.Contains(argv[5], "$") {
+					t.Errorf("observer must not pass unexpanded template ref to image inspect: %q", argv[5])
+					return nil, errors.New("Error: No such image")
+				}
+				if argv[5] == "redis:7" {
+					return []byte("amd64\nredis@sha256:3333444455556666777788889999000011112222aaaabbbbccccddddeeeeffff\n"), nil
+				}
+				return nil, fmt.Errorf("unexpected image inspect: %q", argv[5])
+			}
+			if len(argv) == 6 && argv[0] == "docker" && argv[1] == "compose" && argv[2] == "ps" && argv[3] == "--all" && argv[4] == "--format=json" {
+				if argv[5] == "web" {
+					return []byte(`[{"Service":"web","State":"created","Image":"nginx:1.27"}]`), nil
+				}
+				if argv[5] == "cache" {
+					return []byte(`[{"Service":"cache","State":"running","Image":"redis:7"}]`), nil
+				}
+			}
+			return nil, fmt.Errorf("unexpected command: %v", argv)
+		})
+
+		controller := newCallController(t, t.TempDir(), runner, nil)
+		release := make(chan struct{})
+		controller.deployStarter = func(_ string, _ io.Writer, _ ...string) (func() error, func() error, error) {
+			return func() error { <-release; return nil }, func() error { return nil }, nil
+		}
+
+		req := `{"action":"deploy-start","app_id":"halo","compose":"services:\n  web:\n    image: nginx:${NGINX_TAG}\n  cache:\n    image: redis:7\n"}`
+		if _, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, []byte(req)); err != nil {
+			t.Fatal(err)
+		}
+
+		p := pollDeployProgressUntil(t, controller, "halo", "concrete image ready and templated service container observed", func(p DeployProgress) bool {
+			return p.Phase == deployPhaseStarting &&
+				strings.Contains(p.Logs, "镜像已本地就绪：redis:7") &&
+				strings.Contains(p.Logs, "镜像已全部就绪") &&
+				strings.Contains(p.Logs, "容器 web：已创建 (created)")
+		})
+		if strings.Contains(p.Logs, "等待镜像拉取") {
+			t.Fatalf("templated image ref must not trigger missing-image wait log:\n%s", p.Logs)
+		}
+
+		close(release)
+		pollDeployProgressUntil(t, controller, "halo", "deploy succeeded", func(p DeployProgress) bool {
+			return p.Phase == deployPhaseSucceeded
+		})
+	})
+
+	t.Run("all_templated_images_skip_inspect_and_capture_baseline_before_transition", func(t *testing.T) {
+		withFastDeployObserverConfig(t, 15*time.Millisecond, 200*time.Millisecond, time.Second)
+
+		var (
+			mu        sync.Mutex
+			psCalls   int
+			psPayload = `[{"Service":"web","State":"running","Image":"nginx:1.26"}]`
+		)
+		runner := CommandRunnerFunc(func(_ context.Context, _ string, name string, args ...string) ([]byte, error) {
+			argv := append([]string{name}, args...)
+			if len(argv) >= 3 && argv[0] == "docker" && argv[1] == "image" && argv[2] == "inspect" {
+				t.Errorf("observer must not invoke image inspect when all target images are templated: %v", argv)
+				return nil, errors.New("Error: No such image")
+			}
+			if len(argv) == 6 && argv[0] == "docker" && argv[1] == "compose" && argv[2] == "ps" && argv[3] == "--all" && argv[4] == "--format=json" && argv[5] == "web" {
+				mu.Lock()
+				psCalls++
+				out := psPayload
+				mu.Unlock()
+				return []byte(out), nil
+			}
+			return nil, fmt.Errorf("unexpected command: %v", argv)
+		})
+
+		controller := newCallController(t, t.TempDir(), runner, nil)
+		release := make(chan struct{})
+		controller.deployStarter = func(_ string, _ io.Writer, _ ...string) (func() error, func() error, error) {
+			return func() error { <-release; return nil }, func() error { return nil }, nil
+		}
+
+		req := `{"action":"deploy-start","app_id":"halo","compose":"services:\n  web:\n    image: nginx:${NGINX_TAG}\n"}`
+		if _, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, []byte(req)); err != nil {
+			t.Fatal(err)
+		}
+
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			mu.Lock()
+			seenPS := psCalls
+			mu.Unlock()
+			if seenPS >= 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for baseline ps ticks; psCalls=%d", seenPS)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		// Pre-existing container should not prematurely flip phase to starting.
+		raw, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, []byte(`{"action":"deploy-status","app_id":"halo"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var before DeployProgress
+		if err := json.Unmarshal(raw, &before); err != nil {
+			t.Fatal(err)
+		}
+		if before.Phase != deployPhasePulling || strings.Contains(before.Logs, "容器 web：") {
+			t.Fatalf("baseline pre-existing container should not prematurely transition; progress=%#v", before)
+		}
+
+		mu.Lock()
+		psPayload = `[{"Service":"web","State":"created","Image":"nginx:1.27"}]`
+		mu.Unlock()
+
+		pollDeployProgressUntil(t, controller, "halo", "container transition after baseline", func(p DeployProgress) bool {
+			return p.Phase == deployPhaseStarting && strings.Contains(p.Logs, "容器 web：已创建 (created)")
+		})
+
+		close(release)
+		pollDeployProgressUntil(t, controller, "halo", "deploy succeeded", func(p DeployProgress) bool {
+			return p.Phase == deployPhaseSucceeded
+		})
+	})
 }
