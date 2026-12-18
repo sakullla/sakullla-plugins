@@ -577,7 +577,7 @@ const server = createServer(async (req, res) => {
     }
 
     if (url.pathname === "/api/rules/export" && req.method === "GET") {
-      return json({ version: "0.3.0", exported_at: new Date().toISOString(), rules: custom });
+      return json({ version: "0.3.2", exported_at: new Date().toISOString(), rules: custom });
     }
 
     if (url.pathname.startsWith("/api/rules/")) {
