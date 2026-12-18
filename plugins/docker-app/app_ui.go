@@ -5733,8 +5733,17 @@ func (controller *Controller) serveAppStats(writer http.ResponseWriter, request 
 		}
 		snap, err := controller.ObserveNodeStatsCached(request.Context(), controller.uiNodeStats, agentID, controller.filteredApps(agentID), forceRefresh)
 		if err != nil {
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "stats")})
-			return
+			// Return a structured degraded snapshot (matching fleet stats) so the UI
+			// surfaces the exact reason and retry affordance without noisy HTTP 5xx console errors.
+			if snap.AgentID == "" {
+				snap = NodeStatsSnapshot{
+					AgentID:   agentID,
+					Supported: !errors.Is(err, ErrAgentUnsupported),
+					Available: false,
+					Error:     publicStatsProbeError(err),
+					Apps:      map[string]AppStatsSnapshot{},
+				}
+			}
 		}
 		writeAppJSON(writer, http.StatusOK, appAPIResponse{
 			Stats:     map[string]NodeStatsSnapshot{agentID: snap},

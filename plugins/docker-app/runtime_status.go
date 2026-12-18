@@ -337,12 +337,14 @@ func mapDockerPSContainersToManagedApps(root string, items []composeRuntimeBatch
 	}
 	byProject := map[string][]indexedPS{}
 	byWorkDirBase := map[string][]indexedPS{}
+	byAppLabel := map[string][]indexedPS{}
 	for idx, c := range containers {
 		labels := parseDockerPSLabels(c.Labels)
 		project := strings.TrimSpace(labels["com.docker.compose.project"])
 		service := strings.TrimSpace(labels["com.docker.compose.service"])
 		workDir := strings.TrimSpace(labels["com.docker.compose.project.working_dir"])
-		if (project == "" && workDir == "") || service == "" {
+		appLabel := strings.TrimSpace(labels[AppLabel])
+		if (project == "" && workDir == "" && appLabel == "") || service == "" {
 			continue
 		}
 		entry := indexedPS{index: idx, container: c, service: service}
@@ -358,6 +360,9 @@ func mapDockerPSContainersToManagedApps(root string, items []composeRuntimeBatch
 			if base != "" && base != "." && base != string(filepath.Separator) {
 				byWorkDirBase[base] = append(byWorkDirBase[base], entry)
 			}
+		}
+		if appLabel != "" {
+			byAppLabel[appLabel] = append(byAppLabel[appLabel], entry)
 		}
 	}
 	for _, item := range items {
@@ -376,12 +381,15 @@ func mapDockerPSContainersToManagedApps(root string, items []composeRuntimeBatch
 						result[id[:12]] = ref
 					}
 				}
-				if name := strings.TrimPrefix(strings.TrimSpace(entry.container.Names), "/"); name != "" {
-					result[name] = ref
+				for _, rawName := range strings.Split(entry.container.Names, ",") {
+					if name := strings.TrimPrefix(strings.TrimSpace(rawName), "/"); name != "" {
+						result[name] = ref
+					}
 				}
 			}
 		}
 		record(byWorkDirBase[item.AppID])
+		record(byAppLabel[item.AppID])
 		for _, key := range projectKeys {
 			record(byProject[key])
 		}
@@ -623,10 +631,10 @@ func (controller *Controller) observeComposeRuntimeStatusBatchFallback(ctx conte
 	}
 
 	var (
-		mu          sync.Mutex
-		wg          sync.WaitGroup
-		sem         = make(chan struct{}, runtimeStatusConcurrency)
-		batchErr    error
+		mu       sync.Mutex
+		wg       sync.WaitGroup
+		sem      = make(chan struct{}, runtimeStatusConcurrency)
+		batchErr error
 	)
 	recordBatchErr := func(err error) {
 		mu.Lock()

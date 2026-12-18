@@ -67,6 +67,7 @@
       sendPluginJSON,
       showStatus,
       formatTime,
+      resolveAgentName,
       onOpenActivitySection,
     } = deps;
 
@@ -300,7 +301,14 @@
           sourceTd.append(srcBadge);
 
           const targetTd = document.createElement("td");
-          targetTd.textContent = [rec.app_id, rec.service, rec.agent_id].filter(Boolean).join(" / ") || "—";
+          const resolvedAgent = rec.agent_id
+            ? (typeof resolveAgentName === "function" ? resolveAgentName(rec.agent_id) : rec.agent_id)
+            : "";
+          const targetParts = [rec.app_id, rec.service, resolvedAgent].filter(Boolean);
+          targetTd.textContent = targetParts.join(" / ") || "—";
+          if (rec.agent_id && resolvedAgent && resolvedAgent !== rec.agent_id) {
+            targetTd.title = `节点 ID: ${rec.agent_id}`;
+          }
 
           const statusTd = document.createElement("td");
           const stBadge = document.createElement("span");

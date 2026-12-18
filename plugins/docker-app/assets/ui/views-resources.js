@@ -144,6 +144,26 @@
           sub.textContent = "—";
         }
         card.append(term, val, sub);
+        if (cat) {
+          let pct = -1;
+          if (Number(cat.size_bytes || 0) > 0 && Number(cat.reclaimable_bytes || 0) >= 0) {
+            pct = Math.max(0, Math.min(100, Math.round((Number(cat.reclaimable_bytes) / Number(cat.size_bytes)) * 100)));
+          } else if (typeof cat.reclaimable === "string") {
+            const m = cat.reclaimable.match(/(\d+(?:\.\d+)?)\s*%/);
+            if (m) pct = Math.max(0, Math.min(100, Math.round(Number(m[1]))));
+          }
+          if (pct >= 0) {
+            const meter = document.createElement("div");
+            meter.className = "resources-metric-meter";
+            meter.title = `可回收占比 ${pct}%`;
+            const fill = document.createElement("span");
+            fill.className = "resources-metric-meter__fill";
+            if (pct >= 50) fill.dataset.level = "warn";
+            fill.style.width = `${pct}%`;
+            meter.append(fill);
+            card.append(meter);
+          }
+        }
         diskGrid.append(card);
       });
       diskGrid.hidden = false;
@@ -233,16 +253,42 @@
       wrap.className = "ui-table-wrap";
       const table = document.createElement("table");
       table.className = "ui-table resources-table";
+      const unusedRefs = filtered
+        .filter((img) => !img.in_use)
+        .map((img) => img.ref || (img.repository && img.tag ? `${img.repository}:${img.tag}` : img.id))
+        .filter(Boolean);
       const thead = document.createElement("thead");
-      thead.innerHTML = `<tr>
-        <th class="resources-col-check"><span class="ui-sr-only">选择</span></th>
-        <th>仓库 / 标签</th>
-        <th>镜像 ID</th>
-        <th>大小</th>
-        <th>状态</th>
-        <th>创建时间</th>
-        <th>操作</th>
-      </tr>`;
+      const headTr = document.createElement("tr");
+      const checkTh = document.createElement("th");
+      checkTh.className = "resources-col-check";
+      if (unusedRefs.length) {
+        const allCb = document.createElement("input");
+        allCb.type = "checkbox";
+        allCb.setAttribute("aria-label", "全选未使用镜像");
+        allCb.title = "全选当前未使用镜像";
+        allCb.checked = unusedRefs.every((ref) => selectedImages.has(ref));
+        allCb.indeterminate = !allCb.checked && unusedRefs.some((ref) => selectedImages.has(ref));
+        allCb.addEventListener("change", () => {
+          unusedRefs.forEach((ref) => {
+            if (allCb.checked) selectedImages.add(ref);
+            else selectedImages.delete(ref);
+          });
+          renderImages();
+        });
+        checkTh.append(allCb);
+      } else {
+        const sr = document.createElement("span");
+        sr.className = "ui-sr-only";
+        sr.textContent = "选择";
+        checkTh.append(sr);
+      }
+      headTr.append(checkTh);
+      ["仓库 / 标签", "镜像 ID", "大小", "状态", "创建时间", "操作"].forEach((label) => {
+        const th = document.createElement("th");
+        th.textContent = label;
+        headTr.append(th);
+      });
+      thead.append(headTr);
       const tbody = document.createElement("tbody");
 
       filtered.forEach((img) => {

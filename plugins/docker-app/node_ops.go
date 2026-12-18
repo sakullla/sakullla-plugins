@@ -501,7 +501,25 @@ func (controller *Controller) callComposeStatsBatch(ctx context.Context, root st
 		})
 	}
 
-	statsOut, statsErr := controller.runAgentDockerStats(ctx)
+	var (
+		statsOut   []byte
+		statsErr   error
+		containers []dockerPSContainer
+		psOut      []byte
+		psErr      error
+		wg         sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		statsOut, statsErr = controller.runAgentDockerStats(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		containers, psOut, psErr = controller.listAgentDockerPSContainers(ctx)
+	}()
+	wg.Wait()
+
 	if statsErr != nil {
 		if ctx.Err() == nil && dockerCommandDisallowed(statsOut, statsErr) {
 			return json.Marshal(NodeStatsSnapshot{
@@ -518,8 +536,6 @@ func (controller *Controller) callComposeStatsBatch(ctx context.Context, root st
 	if decodeErr != nil {
 		return nil, composeCallFailure("stats-batch", statsOut, decodeErr)
 	}
-
-	containers, psOut, psErr := controller.listAgentDockerPSContainers(ctx)
 	if psErr != nil {
 		if ctx.Err() == nil && dockerCommandDisallowed(psOut, psErr) {
 			return json.Marshal(NodeStatsSnapshot{
@@ -614,8 +630,23 @@ func decodeDockerStatsRows(output []byte) ([]rawDockerStatsRow, error) {
 		}
 		return rows, nil
 	}
+	var filtered []byte
+	for line := range bytes.SplitSeq(cleaned, []byte{'\n'}) {
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			continue
+		}
+		// Docker CLI may emit non-JSON warning/banner lines alongside NDJSON output.
+		if trimmed[0] != '{' && trimmed[0] != '[' {
+			continue
+		}
+		filtered = append(append(filtered, trimmed...), '\n')
+	}
+	if len(filtered) == 0 {
+		return nil, errors.New("docker stats output contained no JSON records")
+	}
 	var rows []rawDockerStatsRow
-	decoder := json.NewDecoder(bytes.NewReader(cleaned))
+	decoder := json.NewDecoder(bytes.NewReader(filtered))
 	for {
 		var row rawDockerStatsRow
 		if err := decoder.Decode(&row); errors.Is(err, io.EOF) {

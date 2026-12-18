@@ -365,6 +365,40 @@ func TestStatsBatchSingleRPCMappingCacheAndLegacyFallback(t *testing.T) {
 			t.Fatalf("unexpected legacy stats snapshot: %+v", snap)
 		}
 	})
+
+	t.Run("tolerates non-JSON Docker CLI warning lines and matches AppLabel containers", func(t *testing.T) {
+		t.Parallel()
+		ctrl := newCallController(t, t.TempDir(), CommandRunnerFunc(func(_ context.Context, _ string, _ string, args ...string) ([]byte, error) {
+			cmd := strings.Join(args, " ")
+			if cmd == "stats --no-stream --no-trunc --format {{json .}}" {
+				return []byte("WARNING: bridge-nf-call-iptables is disabled\n" +
+					`{"ID":"fedcba9876543210","Name":"custom-web","CPUPerc":"3.25%","MemUsage":"64MiB / 512MiB","MemPerc":"12.50%","NetIO":"1kB / 2kB","BlockIO":"0B / 0B","PIDs":"4"}` + "\n"), nil
+			}
+			if cmd == "ps --all --format {{json .}}" {
+				return []byte(`{"ID":"fedcba987654","Names":"/custom-web","State":"running","Status":"Up 5m","Labels":"` + AppLabel + `=labeled-app,com.docker.compose.service=web"}` + "\n"), nil
+			}
+			return nil, errors.New("unexpected command")
+		}), nil)
+		payload, _ := json.Marshal(map[string]any{
+			"action":   "stats-batch",
+			"agent_id": "agent-1",
+			"apps":     []map[string]any{{"app_id": "labeled-app", "services": []string{"web"}}},
+		})
+		raw, err := ctrl.Call(context.Background(), "gen-1", pluginCallComposeName, payload)
+		if err != nil {
+			t.Fatalf("stats-batch with warnings failed: %v", err)
+		}
+		var snap NodeStatsSnapshot
+		if err := json.Unmarshal(raw, &snap); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if !snap.Available || len(snap.Apps["labeled-app"].Services) != 1 || !snap.Apps["labeled-app"].Services[0].Available {
+			t.Fatalf("expected AppLabel container stats to match despite warning line: %+v", snap)
+		}
+		if snap.Apps["labeled-app"].Services[0].CPUPercent != 3.25 {
+			t.Fatalf("cpu = %v want 3.25", snap.Apps["labeled-app"].Services[0].CPUPercent)
+		}
+	})
 }
 
 func TestScrubbedContainerInspectDefenseInDepthAndLegacyFallback(t *testing.T) {

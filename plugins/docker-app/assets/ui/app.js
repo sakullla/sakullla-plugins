@@ -12162,9 +12162,11 @@ let appViewMode = (() => {
 let appSortMode = "attention";
 let primarySection = "apps";
 let appStatsMap = new Map(); // key: `${agentID}/${appID}` -> AppStatsSnapshot
-let nodeStatsStatus = new Map(); // key: agentID -> { available: boolean, error: string }
+let nodeStatsStatus = new Map(); // key: agentID -> { available: boolean, supported: boolean, unsupportedReason: string, error: string }
 let statsInFlight = false;
 let statsAbortController = null;
+let statsRequestSeq = 0;
+let statsActiveTarget = "";
 
 function updateWorkspaceFreshness(observedAt = null, stale = false) {
   if (!workspaceFreshnessEl) return;
@@ -12209,7 +12211,8 @@ function buildMicroBar(label, pct, text) {
   const fill = document.createElement("span");
   fill.className = "micro-stat__fill";
   const clamped = Math.max(0, Math.min(100, Number(pct || 0)));
-  fill.style.width = `${clamped}%`;
+  // Keep a minimal hairline indicator when active (> 0) so small values stay legible.
+  fill.style.width = `${clamped > 0 && clamped < 4 ? 4 : clamped}%`;
   if (clamped >= 85) fill.dataset.level = "danger";
   else if (clamped >= 65) fill.dataset.level = "warn";
   bar.append(fill);
@@ -12228,10 +12231,25 @@ function renderAppMicroStats(host, app) {
     const agentKey = app.agent_id || selectedAgentID || "";
     const nodeStatus = nodeStatsStatus.get(agentKey);
     if (app.status === "运行中" && (!isAppNodeReady(app) || nodeStatus?.available === false)) {
-      const na = document.createElement("span");
-      na.className = "micro-stat--na";
-      na.textContent = "指标暂不可用";
-      host.append(na);
+      if (nodeStatus && nodeStatus.supported === false) {
+        const na = document.createElement("span");
+        na.className = "micro-stat--na micro-stat-pill";
+        na.textContent = "节点暂不支持实时指标";
+        na.title = nodeStatus.error || "当前节点 Agent 版本较旧，升级 Agent 后可查看容器 CPU/内存指标。";
+        host.append(na);
+        host.hidden = false;
+        return;
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "micro-stat--na micro-stat-pill micro-stat-pill--retry";
+      btn.append(iconNode("refresh"), document.createTextNode("指标暂不可用 · 重试"));
+      btn.title = nodeStatus?.error || "获取容器资源指标失败，点击重试";
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        void hydrateAppStats(true);
+      });
+      host.append(btn);
       host.hidden = false;
       return;
     }
@@ -12251,10 +12269,21 @@ function renderServiceStatsRow(app, serviceName) {
   const row = document.createElement("div");
   row.className = "overview-service-stats";
   if (!stat || !stat.available) {
+    const agentKey = app?.agent_id || selectedAgentID || "";
+    const nodeStatus = nodeStatsStatus.get(agentKey);
     const na = document.createElement("span");
     na.className = "micro-stat--na";
-    na.textContent = "暂无指标";
+    na.textContent = nodeStatus?.supported === false ? "节点 Agent 暂不支持实时指标" : "暂无实时指标";
+    if (nodeStatus?.error) na.title = nodeStatus.error;
     row.append(na);
+    if (nodeStatus && nodeStatus.supported !== false && isAppNodeReady(app)) {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "ui-btn ui-btn--ghost ui-btn--sm overview-stats-retry";
+      retry.append(iconNode("refresh"), document.createTextNode("重试获取"));
+      retry.addEventListener("click", () => void hydrateAppStats(true));
+      row.append(retry);
+    }
     return row;
   }
   const memText = stat.mem_usage || (stat.mem_usage_bytes ? formatFileSize(stat.mem_usage_bytes) : `${(stat.mem_percent || 0).toFixed(1)}%`);
@@ -12262,21 +12291,23 @@ function renderServiceStatsRow(app, serviceName) {
     buildMicroBar("CPU", stat.cpu_percent, `${Number(stat.cpu_percent || 0).toFixed(1)}%`),
     buildMicroBar("MEM", stat.mem_percent, memText),
   );
-  if (stat.net_io) {
-    const net = document.createElement("span");
-    net.textContent = `Net ${stat.net_io}`;
-    row.append(net);
-  }
-  if (stat.block_io) {
-    const blk = document.createElement("span");
-    blk.textContent = `Block ${stat.block_io}`;
-    row.append(blk);
-  }
-  if (stat.pids > 0) {
-    const pids = document.createElement("span");
-    pids.textContent = `PIDs ${stat.pids}`;
-    row.append(pids);
-  }
+  const ioChips = [
+    stat.net_io ? ["Net", stat.net_io] : null,
+    stat.block_io ? ["Block", stat.block_io] : null,
+    stat.pids > 0 ? ["PIDs", String(stat.pids)] : null,
+  ].filter(Boolean);
+  ioChips.forEach(([k, v]) => {
+    const chip = document.createElement("span");
+    chip.className = "overview-stat-chip";
+    const keyEl = document.createElement("span");
+    keyEl.className = "overview-stat-chip__k";
+    keyEl.textContent = k;
+    const valEl = document.createElement("span");
+    valEl.className = "overview-stat-chip__v";
+    valEl.textContent = v;
+    chip.append(keyEl, valEl);
+    row.append(chip);
+  });
   return row;
 }
 
@@ -12309,11 +12340,16 @@ function patchVisibleStatsUI() {
 }
 
 async function hydrateAppStats(forceRefresh = false) {
-  if (statsInFlight || document.visibilityState === "hidden") return;
+  if (document.visibilityState === "hidden") return;
   if (primarySection !== "apps") return;
-  statsInFlight = true;
+  const targetKey = !isFleetMode() && selectedAgentID ? `agent:${selectedAgentID}` : "fleet";
+  if (statsInFlight && !forceRefresh && statsActiveTarget === targetKey) return;
   if (statsAbortController) statsAbortController.abort();
-  statsAbortController = new AbortController();
+  const controller = new AbortController();
+  statsAbortController = controller;
+  statsInFlight = true;
+  statsActiveTarget = targetKey;
+  const reqSeq = ++statsRequestSeq;
   const queriedAgents = !isFleetMode() && selectedAgentID
     ? [selectedAgentID]
     : Array.from(new Set(lastApps.map((a) => a?.agent_id).filter(Boolean)));
@@ -12322,13 +12358,20 @@ async function hydrateAppStats(forceRefresh = false) {
     if (!isFleetMode() && selectedAgentID) qs.set("agent_id", selectedAgentID);
     if (forceRefresh) qs.set("refresh", "1");
     const path = `api/apps/stats${qs.toString() ? `?${qs.toString()}` : ""}`;
-    const payload = await panelJSON(path, { signal: statsAbortController.signal });
+    const payload = await panelJSON(path, { signal: controller.signal });
+    if (reqSeq !== statsRequestSeq) return;
     const statsObj = payload.stats || {};
     const refreshedAgents = new Set([...queriedAgents, ...Object.keys(statsObj)]);
     refreshedAgents.forEach((agentID) => clearStatsForAgent(agentID));
     Object.entries(statsObj).forEach(([agentID, nodeSnap]) => {
-      const available = Boolean(nodeSnap && nodeSnap.available !== false && nodeSnap.supported !== false && !nodeSnap.error);
-      nodeStatsStatus.set(agentID, { available, error: nodeSnap?.error || "" });
+      const supported = nodeSnap ? nodeSnap.supported !== false : true;
+      const available = Boolean(nodeSnap && nodeSnap.available !== false && supported && !nodeSnap.error);
+      nodeStatsStatus.set(agentID, {
+        available,
+        supported,
+        unsupportedReason: nodeSnap?.unsupported_reason || "",
+        error: nodeSnap?.error || "",
+      });
       if (!nodeSnap || !nodeSnap.apps) return;
       Object.entries(nodeSnap.apps).forEach(([appID, appSnap]) => {
         appStatsMap.set(`${agentID}/${appID}`, appSnap);
@@ -12337,16 +12380,25 @@ async function hydrateAppStats(forceRefresh = false) {
     });
     patchVisibleStatsUI();
   } catch (err) {
+    if (reqSeq !== statsRequestSeq) return;
     if (!isAbortError(err)) {
       queriedAgents.forEach((agentID) => {
         clearStatsForAgent(agentID);
-        nodeStatsStatus.set(agentID, { available: false, error: err?.message || "" });
+        nodeStatsStatus.set(agentID, {
+          available: false,
+          supported: true,
+          unsupportedReason: "",
+          error: err?.message || "获取容器资源指标失败",
+        });
       });
       patchVisibleStatsUI();
     }
   } finally {
-    statsInFlight = false;
-    statsAbortController = null;
+    if (reqSeq === statsRequestSeq) {
+      statsInFlight = false;
+      statsAbortController = null;
+      statsActiveTarget = "";
+    }
   }
 }
 
@@ -12378,17 +12430,17 @@ function renderServiceLifecycleBar(app, service, nodeOperable) {
   const disabled = isFleetMode() && !nodeOperable;
 
   [
-    { action: "start", label: "启动", cls: "ui-btn ui-btn--ghost ui-btn--sm" },
-    { action: "restart", label: "重启", cls: "ui-btn ui-btn--ghost ui-btn--sm" },
-    { action: "stop", label: "停止", cls: "ui-btn ui-btn--danger-soft ui-btn--sm" },
-    { action: "recreate", label: "重建", cls: "ui-btn ui-btn--secondary ui-btn--sm" },
-  ].forEach(({ action, label, cls }) => {
+    { action: "start", label: "启动", icon: "play", cls: "ui-btn ui-btn--secondary ui-btn--sm" },
+    { action: "restart", label: "重启", icon: "refresh", cls: "ui-btn ui-btn--secondary ui-btn--sm" },
+    { action: "stop", label: "停止", icon: "stop", cls: "ui-btn ui-btn--danger-soft ui-btn--sm" },
+    { action: "recreate", label: "重建", icon: "layers", cls: "ui-btn ui-btn--secondary ui-btn--sm" },
+  ].forEach(({ action, label, icon, cls }) => {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = cls;
     btn.dataset.serviceAction = action;
     btn.dataset.serviceName = service.name;
-    btn.textContent = label;
+    btn.append(iconNode(icon), document.createTextNode(label));
     btn.disabled = disabled;
     btn.addEventListener("click", () => runSingleServiceAction(app, service.name, action));
     bar.append(btn);
@@ -12396,9 +12448,9 @@ function renderServiceLifecycleBar(app, service, nodeOperable) {
 
   const inspectBtn = document.createElement("button");
   inspectBtn.type = "button";
-  inspectBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+  inspectBtn.className = "ui-btn ui-btn--secondary ui-btn--sm overview-service-inspect-btn";
   inspectBtn.dataset.serviceInspect = service.name;
-  inspectBtn.textContent = "容器详情";
+  inspectBtn.append(iconNode("search"), document.createTextNode("容器详情"));
   inspectBtn.addEventListener("click", () => openInspectDrawer(app, service.name));
   bar.append(inspectBtn);
 
@@ -12474,24 +12526,42 @@ async function openInspectDrawer(app, serviceName) {
 
       const kv = document.createElement("dl");
       kv.className = "inspect-kv-grid";
-      const addKV = (k, v) => {
+      const addKV = (k, v, { mono = false, copyValue = "", wide = false } = {}) => {
         if (v === undefined || v === null || v === "") return;
+        const item = document.createElement("div");
+        item.className = wide ? "inspect-kv-item inspect-kv-item--wide" : "inspect-kv-item";
         const dt = document.createElement("dt");
         dt.textContent = k;
         const dd = document.createElement("dd");
-        dd.textContent = String(v);
-        kv.append(dt, dd);
+        if (mono) dd.className = "inspect-kv-mono";
+        const valSpan = document.createElement("span");
+        valSpan.textContent = String(v);
+        dd.append(valSpan);
+        if (copyValue) {
+          const copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm inspect-copy-btn";
+          copyBtn.setAttribute("aria-label", `复制${k}`);
+          copyBtn.title = `复制${k}`;
+          copyBtn.append(iconNode("copy"));
+          copyBtn.addEventListener("click", async () => {
+            if (await copyText(copyValue)) showStatus(`已复制${k}`, false);
+          });
+          dd.append(copyBtn);
+        }
+        item.append(dt, dd);
+        kv.append(item);
       };
-      addKV("容器 ID", String(c.id || "").slice(0, 12));
-      addKV("镜像", c.image);
-      addKV("镜像摘要", String(c.image_id || "").slice(0, 24));
+      addKV("容器 ID", String(c.id || "").slice(0, 12), { mono: true, copyValue: String(c.id || "") });
+      addKV("镜像", c.image, { mono: true });
+      addKV("镜像摘要", String(c.image_id || "").slice(0, 24), { mono: true, copyValue: String(c.image_id || "") });
       addKV("启动时间", c.started_at ? formatBackupTime(c.started_at) : "");
       addKV("重启策略", c.restart_policy);
       addKV("重启次数", String(c.restart_count ?? 0));
       addKV("退出码", String(c.exit_code ?? 0));
-      addKV("工作目录", c.working_dir);
-      addKV("运行用户", c.user);
-      addKV("启动命令", [...(c.entrypoint || []), ...(c.cmd || [])].join(" "));
+      addKV("工作目录", c.working_dir, { mono: true });
+      addKV("运行用户", c.user, { mono: true });
+      addKV("启动命令", [...(c.entrypoint || []), ...(c.cmd || [])].join(" "), { mono: true, wide: true });
       if (c.memory_limit > 0) addKV("内存上限", formatFileSize(c.memory_limit));
       if (c.nano_cpus > 0) addKV("CPU 配额", `${(c.nano_cpus / 1e9).toFixed(2)} CPU`);
       card.append(kv);
@@ -12835,12 +12905,49 @@ function renderAppsTable(apps) {
     resTd.append(statsSlot);
 
     const portTd = document.createElement("td");
-    const ports = appPorts(app).slice(0, 3).map((p) => `:${p}`).join(" ");
-    portTd.textContent = ports || "无发布端口";
+    const portWrap = document.createElement("div");
+    portWrap.className = "app-table__endpoints";
+    const ports = appPorts(app).slice(0, 3);
+    if (ports.length) {
+      const pSpan = document.createElement("span");
+      pSpan.className = "resources-mono";
+      pSpan.textContent = ports.map((p) => `:${p}`).join(" ");
+      portWrap.append(pSpan);
+    }
+    const primaryURL = firstEnabledRuleURL(app);
+    if (primaryURL) {
+      const link = document.createElement("a");
+      link.className = "app-table__domain";
+      link.href = primaryURL;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = primaryURL.replace(/^https?:\/\//, "");
+      link.addEventListener("click", (e) => e.stopPropagation());
+      portWrap.append(link);
+    }
+    if (!portWrap.childElementCount) {
+      const none = document.createElement("span");
+      none.className = "micro-stat--na";
+      none.textContent = "无发布端口";
+      portWrap.append(none);
+    }
+    portTd.append(portWrap);
 
     const actTd = document.createElement("td");
     const acts = document.createElement("div");
     acts.className = "app-table__actions";
+    const updateAction = (Array.isArray(app.actions) ? app.actions : []).find((item) => item && item.id === "update");
+    if (appHasUpdate(app) && updateAction && isAppNodeReady(app)) {
+      const upBtn = document.createElement("button");
+      upBtn.type = "button";
+      upBtn.className = "ui-btn ui-btn--secondary ui-btn--sm app-table__update-btn";
+      upBtn.textContent = "更新";
+      upBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!busy) runAppAction(app, updateAction);
+      });
+      acts.append(upBtn);
+    }
     const openBtn = document.createElement("button");
     openBtn.type = "button";
     openBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
@@ -12876,6 +12983,7 @@ viewModeSwitch?.addEventListener("click", (event) => {
   if (!btn) return;
   appViewMode = btn.dataset.viewMode === "table" ? "table" : "cards";
   try { localStorage.setItem(VIEW_MODE_KEY, appViewMode); } catch (_err) { /* ignore */ }
+  if (appViewMode === "table") renderAppsTable(lastApps);
   applyInventoryFilter();
 });
 appGroupFilter?.addEventListener("change", applyInventoryFilter);
@@ -13272,6 +13380,10 @@ const activityView = window.DockerAppActivityView
     sendPluginJSON,
     showStatus,
     formatTime: formatBackupTime,
+    resolveAgentName: (id) => {
+      const agent = agentByID(id);
+      return agent ? agentDisplayName(agent) : id;
+    },
     onOpenActivitySection: () => setPrimarySection("activity"),
   })
   : { activate() {}, deactivate() {}, bootstrap() {}, trackTask() {}, refresh() {} };
@@ -13333,13 +13445,19 @@ async function setPrimarySection(nextSection, options = {}) {
   }
   if (backupCenterView) backupCenterView.hidden = true;
   if (backupCenterToggle) backupCenterToggle.setAttribute("aria-pressed", "false");
-  if (view === "backup-center") view = "list";
+  if (view === "backup-center") {
+    view = "list";
+    syncLocation();
+  }
 
   if (target === "apps") {
     if (lastRenderedAgentID === selectedAgentID && (isFleetMode() || (agentOnline && engineReady))) {
       showContext("");
       if (workspaceNode) workspaceNode.hidden = false;
+      if (deployToggle) deployToggle.hidden = !(isFleetMode() ? readyAgents().length > 0 : (agentOnline && engineReady));
       syncListPanel();
+      syncLocation();
+      if (typeof hydrateAppStats === "function" && lastApps.length > 0) void hydrateAppStats();
     } else {
       await renderWorkspace().catch(() => {});
     }
@@ -13350,6 +13468,7 @@ async function setPrimarySection(nextSection, options = {}) {
   if (contextNode) contextNode.hidden = true;
   if (engineGuide) engineGuide.hidden = true;
   if (deployToggle) deployToggle.hidden = true;
+  syncLocation();
 
   if (target === "resources") {
     resourcesView.activate();
