@@ -40,10 +40,11 @@
         </div>
       </header>
 
-      <section id="app-loading" class="ui-loading" role="status" aria-live="polite">
+      <section id="app-loading" class="ui-loading waf-loading-bar" role="status" aria-live="polite">
         <span class="ui-spinner" aria-hidden="true"></span>
         <span data-loading-text>正在加载防护状态…</span>
       </section>
+
       <section
         id="app-unavailable"
         class="ui-error-state waf-message"
@@ -66,6 +67,7 @@
           <button id="app-unavailable-retry" class="ui-btn" type="button">重新加载</button>
         </div>
       </section>
+
       <section
         id="app-denied"
         class="ui-denied waf-message"
@@ -90,6 +92,7 @@
           </button>
         </div>
       </section>
+
       <p id="app-status" class="waf-status" role="status" aria-live="polite" hidden></p>
 
       <section id="app-context" class="waf-context" hidden>
@@ -122,7 +125,7 @@
 
       <section id="app-workspace" hidden>
         <div class="waf-tabbar">
-          <div class="ui-tabs" role="tablist" aria-label="防火墙工作区" data-ui-tabs>
+          <div class="ui-tabs waf-nav-tabs" role="tablist" aria-label="防火墙工作区" data-ui-tabs>
             <button
               id="tab-overview"
               class="ui-tab"
@@ -145,6 +148,7 @@
               type="button"
             >
               安全事件
+              <span id="tab-events-badge" class="waf-tab-pill" hidden>0</span>
             </button>
             <button
               id="tab-rules"
@@ -169,6 +173,7 @@
               type="button"
             >
               防护范围
+              <span id="tab-scope-dot" class="waf-tab-dot" aria-hidden="true" hidden></span>
             </button>
             <button
               id="tab-ratelimit"
@@ -181,6 +186,7 @@
               type="button"
             >
               频控与封禁
+              <span id="tab-bans-badge" class="waf-tab-pill waf-tab-pill--danger" hidden>0</span>
             </button>
             <button
               id="tab-simulator"
@@ -195,11 +201,16 @@
               模拟测试
             </button>
           </div>
-          <button id="refresh-state" class="ui-btn ui-btn--secondary" type="button">
-            刷新数据
+          <button id="refresh-state" class="ui-btn ui-btn--secondary waf-refresh-btn" type="button">
+            <svg class="waf-refresh-icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6" stroke-linecap="round" />
+              <path d="M13.5 2.75v2.75h-2.75" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span data-refresh-label>刷新数据</span>
           </button>
         </div>
 
+        <!-- ==================== Overview Tab ==================== -->
         <div
           id="view-overview"
           class="waf-view"
@@ -208,9 +219,9 @@
         >
           <section class="waf-gap" id="protection-banner" aria-labelledby="protection-title">
             <span class="ui-icon-tile waf-gap__icon" id="protection-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true" focusable="false">
                 <path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6l-8-3Z" stroke-linejoin="round" />
-                <path d="m8 12 3 3 5-6" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="m8.5 12 2.5 2.5 4.5-5" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
             </span>
             <div class="waf-gap__copy">
@@ -231,77 +242,79 @@
               <button class="ui-btn" data-open-tab="scope" type="button">
                 检查防护范围
               </button>
-              <button class="ui-btn ui-btn--ghost" data-open-tab="events" type="button">
+              <button class="ui-btn ui-btn--secondary" data-open-tab="events" type="button">
                 查看近期事件
               </button>
             </div>
           </section>
 
-          <div class="ui-metric-grid waf-metrics">
-            <button
-              class="ui-metric waf-metric"
-              data-tone="danger"
-              data-event-mode="deny"
-              type="button"
-            >
-              <span class="ui-metric__label waf-metric__label">
-                <span class="waf-status-icon" data-tone="danger" aria-hidden="true">!</span>
-                命中并拦截
-              </span>
-              <strong class="ui-metric__value" id="stat-deny">—</strong>
-              <span class="ui-metric__hint">请求已被 WAF 拒绝 · 查看事件</span>
-            </button>
-            <button
-              class="ui-metric waf-metric"
-              data-tone="primary"
-              data-event-mode="observe"
-              type="button"
-            >
-              <span class="ui-metric__label waf-metric__label">
-                <span class="waf-status-icon" data-tone="info" aria-hidden="true">◉</span>
-                仅检测命中
-              </span>
-              <strong class="ui-metric__value" id="stat-observe">—</strong>
-              <span class="ui-metric__hint">记录命中，仍然放行 · 查看事件</span>
-            </button>
-            <button
-              class="ui-metric waf-metric"
-              data-tone="warning"
-              data-event-mode="skip"
-              type="button"
-            >
-              <span class="ui-metric__label waf-metric__label">
-                <span class="waf-status-icon" data-tone="warning" aria-hidden="true">?</span>
-                检查未完成
-              </span>
-              <strong class="ui-metric__value" id="stat-skip">—</strong>
-              <span class="ui-metric__hint">请求体或来源未完整检查 · 排查原因</span>
-            </button>
+          <div class="waf-kpi-strip">
+            <div class="ui-metric-grid waf-metrics">
+              <button
+                class="ui-metric waf-metric"
+                data-tone="danger"
+                data-event-mode="deny"
+                type="button"
+              >
+                <span class="ui-metric__label waf-metric__label">
+                  <span class="waf-status-icon" data-tone="danger" aria-hidden="true">!</span>
+                  命中并拦截
+                </span>
+                <strong class="ui-metric__value" id="stat-deny">—</strong>
+                <span class="ui-metric__hint">请求已被 WAF 拒绝 · 查看事件</span>
+              </button>
+              <button
+                class="ui-metric waf-metric"
+                data-tone="primary"
+                data-event-mode="observe"
+                type="button"
+              >
+                <span class="ui-metric__label waf-metric__label">
+                  <span class="waf-status-icon" data-tone="info" aria-hidden="true">◉</span>
+                  仅检测命中
+                </span>
+                <strong class="ui-metric__value" id="stat-observe">—</strong>
+                <span class="ui-metric__hint">记录命中，仍然放行 · 查看事件</span>
+              </button>
+              <button
+                class="ui-metric waf-metric"
+                data-tone="warning"
+                data-event-mode="skip"
+                type="button"
+              >
+                <span class="ui-metric__label waf-metric__label">
+                  <span class="waf-status-icon" data-tone="warning" aria-hidden="true">?</span>
+                  检查未完成
+                </span>
+                <strong class="ui-metric__value" id="stat-skip">—</strong>
+                <span class="ui-metric__hint">请求体或来源未完整检查 · 排查原因</span>
+              </button>
+            </div>
+            <p id="event-source-status" class="waf-source-note" role="status"></p>
           </div>
 
-          <p id="event-source-status" class="waf-source-note" role="status"></p>
-
           <div class="ui-grid ui-grid--2 waf-overview-grid">
-            <section class="ui-card" id="global-settings-card">
+            <section class="ui-card waf-card--stretch" id="global-settings-card">
               <div class="ui-card__head">
                 <div>
                   <h3 class="ui-card__title">实例全局默认策略</h3>
                   <p class="ui-card__desc">作用于新建或未单独覆盖的 HTTP 入口，可按入口精细覆盖。</p>
                 </div>
+                <span id="global-settings-dirty" class="ui-badge ui-badge--warning" hidden>有未保存修改</span>
               </div>
               <form id="global-settings-form" class="waf-settings-form">
                 <div class="waf-form-grid">
-                  <div class="ui-field">
+                  <div class="ui-field waf-form-grid__full">
                     <label class="ui-label" for="cfg-default-mode">实例默认模式</label>
-                    <select class="ui-select" id="cfg-default-mode" name="default_mode">
+                    <select class="ui-select" id="cfg-default-mode" name="default_mode" data-waf-control="segmented">
                       <option value="observe">仅检测（观察中）</option>
                       <option value="deny">检测并拦截</option>
                       <option value="off">关闭</option>
                     </select>
                   </div>
-                  <div class="ui-field">
+                  <div class="ui-field waf-form-grid__full">
                     <label class="ui-label" for="cfg-profile">防护档位</label>
-                    <select class="ui-select" id="cfg-profile" name="profile">
+                    <select class="ui-select" id="cfg-profile" name="profile" data-waf-control="segmented">
                       <option value="relaxed">宽松（默认阈值 8）</option>
                       <option value="balanced">平衡（默认阈值 5）</option>
                       <option value="strict">严格（默认阈值 3）</option>
@@ -348,7 +361,7 @@
               </form>
             </section>
 
-            <section class="ui-card" id="presets-card">
+            <section class="ui-card waf-card--stretch" id="presets-card">
               <div class="ui-card__head">
                 <div>
                   <h3 class="ui-card__title">一键场景预设</h3>
@@ -360,7 +373,7 @@
           </div>
 
           <div class="ui-grid ui-grid--2 waf-overview-grid">
-            <section class="ui-card">
+            <section class="ui-card waf-card--stretch">
               <div class="ui-card__head">
                 <div>
                   <h2 class="ui-card__title">需要关注</h2>
@@ -369,19 +382,19 @@
               </div>
               <ul id="attention-list" class="waf-attention"></ul>
             </section>
-            <section class="ui-card">
+            <section class="ui-card waf-card--stretch">
               <div class="ui-card__head">
                 <div>
                   <h2 class="ui-card__title">当前检测能力</h2>
                   <p class="ui-card__desc">内置多层解码规则库与自定义规则协同评分判定。</p>
                 </div>
+                <button class="ui-btn ui-btn--ghost ui-btn--sm" data-open-tab="rules" type="button">
+                  查看防护策略
+                </button>
               </div>
               <div id="capability-list" class="waf-capabilities"></div>
               <div class="waf-card-footer">
                 <span id="policy-summary" class="ui-tertiary"></span>
-                <button class="ui-btn ui-btn--ghost ui-btn--sm" data-open-tab="rules" type="button">
-                  查看防护策略
-                </button>
               </div>
             </section>
           </div>
@@ -429,6 +442,7 @@
           </section>
         </div>
 
+        <!-- ==================== Security Events Tab ==================== -->
         <div
           id="view-events"
           class="waf-view"
@@ -448,89 +462,119 @@
                 </p>
               </div>
             </div>
-            <form id="event-search-form" class="ui-toolbar waf-toolbar waf-toolbar--events" role="search">
-              <div class="ui-field ui-toolbar__grow">
-                <label class="ui-sr-only" for="event-query">搜索安全事件</label>
-                <input
-                  class="ui-input"
-                  id="event-query"
-                  type="search"
-                  maxlength="256"
-                  placeholder="搜索追踪号、站点、路径、来源或规则"
-                  autocomplete="off"
-                />
+
+            <form id="event-search-form" class="waf-filter-shell" role="search">
+              <div class="waf-filter-primary">
+                <div class="waf-filter-mode">
+                  <label class="ui-sr-only" for="event-mode">处理结果</label>
+                  <select class="ui-select" id="event-mode" data-waf-control="segmented">
+                    <option value="">全部结果</option>
+                    <option value="deny">已拦截</option>
+                    <option value="observe">仅检测</option>
+                    <option value="skip">检查未完成</option>
+                  </select>
+                </div>
+                <div class="waf-search-box waf-filter-grow">
+                  <svg class="waf-search-box__icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false">
+                    <circle cx="7" cy="7" r="4.75" />
+                    <path d="m10.8 10.8 3 3" stroke-linecap="round" />
+                  </svg>
+                  <label class="ui-sr-only" for="event-query">搜索安全事件</label>
+                  <input
+                    class="ui-input"
+                    id="event-query"
+                    type="search"
+                    maxlength="256"
+                    placeholder="搜索追踪号、站点、路径、来源或规则"
+                    autocomplete="off"
+                  />
+                </div>
+                <div class="waf-filter-time">
+                  <label class="ui-sr-only" for="event-since">时间范围</label>
+                  <select class="ui-select" id="event-since">
+                    <option value="">全部时间</option>
+                    <option value="1h">最近 1 小时</option>
+                    <option value="24h">最近 24 小时</option>
+                    <option value="7d">最近 7 天</option>
+                  </select>
+                </div>
+                <div class="waf-filter-actions">
+                  <button
+                    id="event-adv-toggle"
+                    class="ui-btn ui-btn--secondary waf-adv-toggle"
+                    type="button"
+                    aria-expanded="false"
+                    aria-controls="event-adv-panel"
+                  >
+                    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false">
+                      <path d="M2.5 4h11M4.5 8h7M6.5 12h3" stroke-linecap="round" />
+                    </svg>
+                    <span>高级筛选</span>
+                    <span id="event-adv-count" class="waf-tab-pill" hidden>0</span>
+                  </button>
+                  <button class="ui-btn ui-btn--secondary" type="submit">查询</button>
+                  <button id="event-filter-reset" class="ui-btn ui-btn--ghost" type="button">重置</button>
+                </div>
               </div>
-              <div class="ui-field waf-toolbar__filter waf-toolbar__filter--path">
-                <label class="ui-sr-only" for="event-path">请求路径</label>
-                <input
-                  class="ui-input"
-                  id="event-path"
-                  type="search"
-                  maxlength="256"
-                  placeholder="按路径筛选，如 /api/"
-                  autocomplete="off"
-                />
+
+              <div id="event-adv-panel" class="waf-adv-panel" hidden>
+                <div class="waf-adv-grid">
+                  <div class="ui-field">
+                    <label class="ui-label" for="event-path">请求路径</label>
+                    <input
+                      class="ui-input"
+                      id="event-path"
+                      type="search"
+                      maxlength="256"
+                      placeholder="按路径筛选，如 /api/"
+                      autocomplete="off"
+                    />
+                  </div>
+                  <div class="ui-field">
+                    <label class="ui-label" for="event-category">规则分类</label>
+                    <select class="ui-select" id="event-category">
+                      <option value="">全部分类</option>
+                      <option value="sqli">SQL 注入</option>
+                      <option value="xss">跨站脚本 (XSS)</option>
+                      <option value="rce">命令与代码注入</option>
+                      <option value="lfi">路径穿越与文件包含</option>
+                      <option value="ssrf">SSRF 服务端请求伪造</option>
+                      <option value="xxe">XXE 外部实体注入</option>
+                      <option value="ssti">模板注入 (SSTI)</option>
+                      <option value="sensitive_file">敏感文件探测</option>
+                      <option value="scanner_ua">扫描器与恶意爬虫</option>
+                      <option value="protocol_anomaly">HTTP 协议异常</option>
+                      <option value="custom">自定义规则</option>
+                    </select>
+                  </div>
+                  <div class="ui-field">
+                    <label class="ui-label" for="event-rule-id">规则 ID</label>
+                    <input
+                      class="ui-input"
+                      id="event-rule-id"
+                      type="search"
+                      maxlength="64"
+                      placeholder="按规则 ID 筛选"
+                      autocomplete="off"
+                    />
+                  </div>
+                  <div class="ui-field">
+                    <label class="ui-label" for="event-source">来源地址</label>
+                    <input
+                      class="ui-input"
+                      id="event-source"
+                      type="search"
+                      maxlength="64"
+                      placeholder="按来源 IP 筛选"
+                      autocomplete="off"
+                    />
+                  </div>
+                </div>
               </div>
-              <div class="ui-field waf-toolbar__filter">
-                <label class="ui-sr-only" for="event-category">规则分类</label>
-                <select class="ui-select" id="event-category">
-                  <option value="">全部分类</option>
-                  <option value="sqli">SQL 注入</option>
-                  <option value="xss">跨站脚本 (XSS)</option>
-                  <option value="rce">命令与代码注入</option>
-                  <option value="lfi">路径穿越与文件包含</option>
-                  <option value="ssrf">SSRF 服务端请求伪造</option>
-                  <option value="xxe">XXE 外部实体注入</option>
-                  <option value="ssti">模板注入 (SSTI)</option>
-                  <option value="sensitive_file">敏感文件探测</option>
-                  <option value="scanner_ua">扫描器与恶意爬虫</option>
-                  <option value="protocol_anomaly">HTTP 协议异常</option>
-                  <option value="custom">自定义规则</option>
-                </select>
-              </div>
-              <div class="ui-field waf-toolbar__filter">
-                <label class="ui-sr-only" for="event-rule-id">规则 ID</label>
-                <input
-                  class="ui-input"
-                  id="event-rule-id"
-                  type="search"
-                  maxlength="64"
-                  placeholder="按规则 ID 筛选"
-                  autocomplete="off"
-                />
-              </div>
-              <div class="ui-field waf-toolbar__filter">
-                <label class="ui-sr-only" for="event-source">来源地址</label>
-                <input
-                  class="ui-input"
-                  id="event-source"
-                  type="search"
-                  maxlength="64"
-                  placeholder="按来源 IP 筛选"
-                  autocomplete="off"
-                />
-              </div>
-              <div class="ui-field waf-toolbar__filter">
-                <label class="ui-sr-only" for="event-since">时间范围</label>
-                <select class="ui-select" id="event-since">
-                  <option value="">全部时间</option>
-                  <option value="1h">最近 1 小时</option>
-                  <option value="24h">最近 24 小时</option>
-                  <option value="7d">最近 7 天</option>
-                </select>
-              </div>
-              <div class="ui-field waf-toolbar__filter">
-                <label class="ui-sr-only" for="event-mode">处理结果</label>
-                <select class="ui-select" id="event-mode">
-                  <option value="">全部结果</option>
-                  <option value="deny">已拦截</option>
-                  <option value="observe">仅检测</option>
-                  <option value="skip">检查未完成</option>
-                </select>
-              </div>
-              <button class="ui-btn ui-btn--secondary" type="submit">查询</button>
-              <button id="event-filter-reset" class="ui-btn ui-btn--ghost" type="button">重置</button>
+
+              <div id="event-active-chips" class="waf-active-chips" hidden></div>
             </form>
+
             <div id="event-empty" class="ui-empty" hidden>
               <span class="ui-empty__icon" aria-hidden="true">
                 <svg viewBox="0 0 20 20" width="22" height="22" fill="none" focusable="false" aria-hidden="true">
@@ -562,6 +606,7 @@
           </section>
         </div>
 
+        <!-- ==================== Policies / Rules Tab ==================== -->
         <div id="view-rules" class="waf-view" role="tabpanel" aria-labelledby="tab-rules" hidden>
           <section class="ui-card" id="rules-panel">
             <div class="ui-card__head">
@@ -619,12 +664,19 @@
               <p class="waf-note">
                 内置托管规则库覆盖 10 类常见攻击面并支持多层规范化解码与异常评分。可按分类组或单条规则覆盖状态（继承 / 拦截 / 仅检测 / 关闭）。
               </p>
-              <details class="waf-group-bar-wrap">
-                <summary>按规则分类组批量覆盖状态</summary>
+              <details class="waf-group-bar-wrap" id="managed-group-bar">
+                <summary class="waf-group-bar__summary">
+                  <span class="waf-group-bar__title">按规则分类组批量覆盖状态</span>
+                  <span id="managed-group-override-count" class="ui-badge ui-badge--info ui-badge--plain" hidden></span>
+                </summary>
                 <div id="managed-group-overrides" class="waf-group-override-grid"></div>
               </details>
-              <form id="managed-search-form" class="ui-toolbar waf-toolbar" role="search">
-                <div class="ui-field ui-toolbar__grow">
+              <form id="managed-search-form" class="ui-toolbar waf-toolbar waf-toolbar--managed" role="search">
+                <div class="waf-search-box ui-toolbar__grow">
+                  <svg class="waf-search-box__icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false">
+                    <circle cx="7" cy="7" r="4.75" />
+                    <path d="m10.8 10.8 3 3" stroke-linecap="round" />
+                  </svg>
                   <label class="ui-sr-only" for="managed-query">搜索内置规则</label>
                   <input
                     class="ui-input"
@@ -650,7 +702,7 @@
                     <option value="protocol_anomaly">HTTP 协议异常</option>
                   </select>
                 </div>
-                <div class="ui-field waf-toolbar__filter">
+                <div class="ui-field waf-toolbar__filter waf-toolbar__filter--sm">
                   <label class="ui-sr-only" for="managed-profile">最低档位</label>
                   <select class="ui-select" id="managed-profile">
                     <option value="">全部档位</option>
@@ -659,7 +711,7 @@
                     <option value="strict">严格 (strict)</option>
                   </select>
                 </div>
-                <div class="ui-field waf-toolbar__filter">
+                <div class="ui-field waf-toolbar__filter waf-toolbar__filter--sm">
                   <label class="ui-sr-only" for="managed-target">检查目标</label>
                   <select class="ui-select" id="managed-target">
                     <option value="">全部目标</option>
@@ -670,7 +722,7 @@
                     <option value="method">HTTP 方法</option>
                   </select>
                 </div>
-                <div class="ui-field waf-toolbar__filter">
+                <div class="ui-field waf-toolbar__filter waf-toolbar__filter--sm">
                   <label class="ui-sr-only" for="managed-enabled">状态筛选</label>
                   <select class="ui-select" id="managed-enabled">
                     <option value="">全部状态</option>
@@ -691,17 +743,24 @@
               class="waf-rule-panel"
               hidden
             >
-              <div id="custom-quota" class="waf-quota" data-level="normal">
-                <div class="waf-quota__head">
+              <div class="waf-subpanel-meta">
+                <p class="waf-note">
+                  自定义规则作用于当前插件实例的所有节点，支持多条件组合、线性时间安全正则、CIDR 与独立动作。
+                </p>
+                <div id="custom-quota" class="waf-quota waf-quota--inline" data-level="normal">
                   <span class="waf-quota__label">自定义规则额度</span>
+                  <div class="waf-quota__track" aria-hidden="true">
+                    <span id="custom-quota-fill" class="waf-quota__fill" style="width: 0%"></span>
+                  </div>
                   <strong id="custom-quota-text" class="waf-quota__value">0 / 1024</strong>
-                </div>
-                <div class="waf-quota__track" aria-hidden="true">
-                  <span id="custom-quota-fill" class="waf-quota__fill" style="width: 0%"></span>
                 </div>
               </div>
               <form id="custom-search-form" class="ui-toolbar waf-toolbar" role="search">
-                <div class="ui-field ui-toolbar__grow">
+                <div class="waf-search-box ui-toolbar__grow">
+                  <svg class="waf-search-box__icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false">
+                    <circle cx="7" cy="7" r="4.75" />
+                    <path d="m10.8 10.8 3 3" stroke-linecap="round" />
+                  </svg>
                   <label class="ui-sr-only" for="custom-query">搜索自定义规则</label>
                   <input
                     class="ui-input"
@@ -711,7 +770,7 @@
                     autocomplete="off"
                   />
                 </div>
-                <div class="ui-field waf-toolbar__filter">
+                <div class="ui-field waf-toolbar__filter waf-toolbar__filter--sm">
                   <label class="ui-sr-only" for="custom-action-filter">动作筛选</label>
                   <select class="ui-select" id="custom-action-filter">
                     <option value="">全部动作</option>
@@ -721,7 +780,7 @@
                     <option value="score">累加异常分</option>
                   </select>
                 </div>
-                <div class="ui-field waf-toolbar__filter">
+                <div class="ui-field waf-toolbar__filter waf-toolbar__filter--sm">
                   <label class="ui-sr-only" for="custom-enabled-filter">状态筛选</label>
                   <select class="ui-select" id="custom-enabled-filter">
                     <option value="">全部状态</option>
@@ -730,12 +789,14 @@
                   </select>
                 </div>
                 <button class="ui-btn ui-btn--secondary" type="submit">查询</button>
-                <button id="custom-import-btn" class="ui-btn ui-btn--secondary" type="button">批量导入</button>
-                <button id="custom-export-btn" class="ui-btn ui-btn--ghost" type="button">导出 JSON</button>
+                <div class="waf-toolbar__group">
+                  <button id="custom-import-btn" class="ui-btn ui-btn--secondary" type="button">批量导入</button>
+                  <button id="custom-export-btn" class="ui-btn ui-btn--ghost" type="button">导出 JSON</button>
+                </div>
               </form>
               <div id="custom-bulk-bar" class="waf-bulk-bar" hidden>
                 <label class="waf-check-label">
-                  <input type="checkbox" id="custom-select-all" />
+                  <input class="waf-checkbox" type="checkbox" id="custom-select-all" />
                   <span id="custom-selected-count">已选 0 项</span>
                 </label>
                 <div class="waf-bulk-bar__actions">
@@ -744,9 +805,6 @@
                   <button class="ui-btn ui-btn--danger-soft ui-btn--sm" data-bulk-custom="delete" type="button">批量删除</button>
                 </div>
               </div>
-              <p class="waf-note">
-                自定义规则作用于当前插件实例的所有节点，支持多条件组合、线性时间安全正则、CIDR 与独立动作。
-              </p>
               <p id="custom-empty" class="ui-empty waf-inline-empty">
                 还没有自定义规则，内置检测仍然生效。
               </p>
@@ -761,17 +819,24 @@
               class="waf-rule-panel"
               hidden
             >
-              <div id="exclusion-quota" class="waf-quota" data-level="normal">
-                <div class="waf-quota__head">
+              <div class="waf-subpanel-meta">
+                <p class="waf-note">
+                  支持按单条规则、规则分类组、路径前缀/精确路径、HTTP 方法、入口或域名组合排除误报，作用于实例所有节点。
+                </p>
+                <div id="exclusion-quota" class="waf-quota waf-quota--inline" data-level="normal">
                   <span class="waf-quota__label">排除规则额度</span>
+                  <div class="waf-quota__track" aria-hidden="true">
+                    <span id="exclusion-quota-fill" class="waf-quota__fill" style="width: 0%"></span>
+                  </div>
                   <strong id="exclusion-quota-text" class="waf-quota__value">0 / 1024</strong>
-                </div>
-                <div class="waf-quota__track" aria-hidden="true">
-                  <span id="exclusion-quota-fill" class="waf-quota__fill" style="width: 0%"></span>
                 </div>
               </div>
               <form id="exclusion-search-form" class="ui-toolbar waf-toolbar" role="search">
-                <div class="ui-field ui-toolbar__grow">
+                <div class="waf-search-box ui-toolbar__grow">
+                  <svg class="waf-search-box__icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false">
+                    <circle cx="7" cy="7" r="4.75" />
+                    <path d="m10.8 10.8 3 3" stroke-linecap="round" />
+                  </svg>
                   <label class="ui-sr-only" for="exclusion-query">搜索排除规则</label>
                   <input
                     class="ui-input"
@@ -798,12 +863,14 @@
                   </select>
                 </div>
                 <button class="ui-btn ui-btn--secondary" type="submit">查询</button>
-                <button id="exclusion-import-btn" class="ui-btn ui-btn--secondary" type="button">批量导入</button>
-                <button id="exclusion-export-btn" class="ui-btn ui-btn--ghost" type="button">导出 JSON</button>
+                <div class="waf-toolbar__group">
+                  <button id="exclusion-import-btn" class="ui-btn ui-btn--secondary" type="button">批量导入</button>
+                  <button id="exclusion-export-btn" class="ui-btn ui-btn--ghost" type="button">导出 JSON</button>
+                </div>
               </form>
               <div id="exclusion-bulk-bar" class="waf-bulk-bar" hidden>
                 <label class="waf-check-label">
-                  <input type="checkbox" id="exclusion-select-all" />
+                  <input class="waf-checkbox" type="checkbox" id="exclusion-select-all" />
                   <span id="exclusion-selected-count">已选 0 项</span>
                 </label>
                 <div class="waf-bulk-bar__actions">
@@ -812,9 +879,6 @@
                   <button class="ui-btn ui-btn--danger-soft ui-btn--sm" data-bulk-exclusion="delete" type="button">批量删除</button>
                 </div>
               </div>
-              <p class="waf-note">
-                支持按单条规则、规则分类组、路径前缀/精确路径、HTTP 方法、入口或域名组合排除误报，作用于实例所有节点。
-              </p>
               <p id="exclusion-empty" class="ui-empty waf-inline-empty">
                 还没有排除规则。可从安全事件详情中定位并处理误报。
               </p>
@@ -824,6 +888,7 @@
           </section>
         </div>
 
+        <!-- ==================== Scope / Entries Tab ==================== -->
         <div id="view-scope" class="waf-view" role="tabpanel" aria-labelledby="tab-scope" hidden>
           <section class="ui-card" id="app-list-panel">
             <div class="ui-card__head">
@@ -843,7 +908,11 @@
               </div>
             </div>
             <form id="entry-search-form" class="ui-toolbar waf-toolbar" role="search">
-              <div class="ui-field ui-toolbar__grow">
+              <div class="waf-search-box ui-toolbar__grow">
+                <svg class="waf-search-box__icon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false">
+                  <circle cx="7" cy="7" r="4.75" />
+                  <path d="m10.8 10.8 3 3" stroke-linecap="round" />
+                </svg>
                 <label class="ui-sr-only" for="entry-query">搜索 HTTP 入口</label>
                 <input
                   class="ui-input"
@@ -906,9 +975,14 @@
           </details>
         </div>
 
+        <!-- ==================== Rate Limit & Active Bans Tab ==================== -->
         <div id="view-ratelimit" class="waf-view" role="tabpanel" aria-labelledby="tab-ratelimit" hidden>
           <p class="waf-local-banner" id="ratelimit-local-notice" role="note">
-            频控与临时封禁基于节点本地原子状态生效，不跨节点同步。
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false">
+              <circle cx="8" cy="8" r="6.25" />
+              <path d="M8 5v3.5M8 10.8v.1" stroke-linecap="round" />
+            </svg>
+            <span>频控与临时封禁基于节点本地原子状态生效，不跨节点同步。</span>
           </p>
 
           <section class="ui-card" id="rate-rules-card">
@@ -943,84 +1017,99 @@
             </div>
           </section>
 
-          <section class="ui-card" id="adaptive-ban-card">
-            <div class="ui-card__head">
-              <div>
-                <h2 class="ui-card__title">异常分与违规动态封禁</h2>
-                <p class="ui-card__desc">同一来源在滑动窗口内多次触发 WAF 攻击或累计异常分达标时，自动触发阶梯式临时封禁。</p>
-              </div>
-            </div>
-            <form id="adaptive-ban-form" class="waf-settings-form">
-              <label class="waf-check-label">
-                <input type="checkbox" id="ab-enabled" name="enabled" />
-                <span>启用异常分与违规动态临时封禁</span>
-              </label>
-              <div class="waf-form-grid">
-                <div class="ui-field">
-                  <label class="ui-label" for="ab-window-sec">统计窗口（秒）</label>
-                  <input class="ui-input" id="ab-window-sec" name="window_sec" type="number" min="1" max="86400" value="60" />
-                </div>
-                <div class="ui-field">
-                  <label class="ui-label" for="ab-score-threshold">累计异常分阈值</label>
-                  <input class="ui-input" id="ab-score-threshold" name="score_threshold" type="number" min="0" max="10000" value="25" />
-                </div>
-                <div class="ui-field">
-                  <label class="ui-label" for="ab-violation-threshold">违规次数阈值</label>
-                  <input class="ui-input" id="ab-violation-threshold" name="violation_threshold" type="number" min="0" max="10000" value="5" />
-                </div>
-                <div class="ui-field">
-                  <label class="ui-label" for="ab-slowdown-factor">降速惩罚倍率</label>
-                  <input class="ui-input" id="ab-slowdown-factor" name="slowdown_factor" type="number" min="0" max="1000" value="0" />
-                </div>
-                <div class="ui-field waf-form-grid__full">
-                  <label class="ui-label" for="ab-ban-durations">阶梯封禁时长（秒，逗号分隔最多 4 级）</label>
-                  <input class="ui-input" id="ab-ban-durations" name="ban_durations_sec" type="text" placeholder="例如 60, 300, 1800" />
+          <div class="ui-grid ui-grid--2 waf-overview-grid">
+            <section class="ui-card waf-card--stretch" id="adaptive-ban-card">
+              <div class="ui-card__head">
+                <div>
+                  <h2 class="ui-card__title">异常分与违规动态封禁</h2>
+                  <p class="ui-card__desc">同一来源在滑动窗口内多次触发 WAF 攻击或累计异常分达标时，自动触发阶梯式临时封禁。</p>
                 </div>
               </div>
-              <div class="waf-card-footer">
-                <span class="ui-tertiary">封禁触发时自动返回 HTTP 429 与精确 Retry-After 响应头。</span>
-                <button id="save-adaptive-ban" class="ui-btn ui-btn--secondary ui-btn--sm" type="submit">保存动态封禁设置</button>
-              </div>
-            </form>
-          </section>
+              <form id="adaptive-ban-form" class="waf-settings-form">
+                <div class="waf-switch-bar">
+                  <label class="ui-switch">
+                    <input class="ui-switch__input" type="checkbox" id="ab-enabled" name="enabled" />
+                    <span class="ui-switch__track" aria-hidden="true"></span>
+                    <span class="ui-switch__label">启用异常分与违规动态临时封禁</span>
+                  </label>
+                </div>
+                <div class="waf-form-grid">
+                  <div class="ui-field">
+                    <label class="ui-label" for="ab-window-sec">统计窗口（秒）</label>
+                    <input class="ui-input" id="ab-window-sec" name="window_sec" type="number" min="1" max="86400" value="60" />
+                  </div>
+                  <div class="ui-field">
+                    <label class="ui-label" for="ab-score-threshold">累计异常分阈值</label>
+                    <input class="ui-input" id="ab-score-threshold" name="score_threshold" type="number" min="0" max="10000" value="25" />
+                  </div>
+                  <div class="ui-field">
+                    <label class="ui-label" for="ab-violation-threshold">违规次数阈值</label>
+                    <input class="ui-input" id="ab-violation-threshold" name="violation_threshold" type="number" min="0" max="10000" value="5" />
+                  </div>
+                  <div class="ui-field">
+                    <label class="ui-label" for="ab-slowdown-factor">降速惩罚倍率</label>
+                    <input class="ui-input" id="ab-slowdown-factor" name="slowdown_factor" type="number" min="0" max="1000" value="0" />
+                  </div>
+                  <div class="ui-field waf-form-grid__full">
+                    <label class="ui-label" for="ab-ban-durations">阶梯封禁时长（秒，逗号分隔最多 4 级）</label>
+                    <input class="ui-input" id="ab-ban-durations" name="ban_durations_sec" type="text" placeholder="例如 60, 300, 1800" />
+                    <div class="waf-duration-presets" role="group" aria-label="快捷阶梯时长">
+                      <button class="waf-chip-btn" type="button" data-fill-target="ab-ban-durations" data-fill-val="60, 300">1分 → 5分</button>
+                      <button class="waf-chip-btn" type="button" data-fill-target="ab-ban-durations" data-fill-val="60, 300, 1800">1分 → 5分 → 30分</button>
+                      <button class="waf-chip-btn" type="button" data-fill-target="ab-ban-durations" data-fill-val="300, 1800, 7200">5分 → 30分 → 2小时</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="waf-card-footer">
+                  <span class="ui-tertiary">封禁触发时自动返回 HTTP 429 与精确 Retry-After 响应头。</span>
+                  <button id="save-adaptive-ban" class="ui-btn ui-btn--secondary ui-btn--sm" type="submit">保存动态封禁设置</button>
+                </div>
+              </form>
+            </section>
 
-          <section class="ui-card" id="active-bans-card">
-            <div class="ui-card__head">
-              <div>
-                <h2 class="ui-card__title">
-                  节点活跃临时封禁
-                  <span id="bans-count" class="ui-badge ui-badge--plain">0</span>
-                </h2>
-                <p class="ui-card__desc">实时查看当前节点内存中的活跃临时封禁（waf:ban:），支持一键在线解封。</p>
+            <section class="ui-card waf-card--stretch" id="active-bans-card">
+              <div class="ui-card__head">
+                <div>
+                  <h2 class="ui-card__title">
+                    节点活跃临时封禁
+                    <span id="bans-count" class="ui-badge ui-badge--plain">0</span>
+                  </h2>
+                  <p class="ui-card__desc">实时查看当前节点内存中的活跃临时封禁（waf:ban:），支持一键在线解封。</p>
+                </div>
+                <div class="ui-card__actions">
+                  <button id="refresh-bans" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">刷新封禁列表</button>
+                </div>
               </div>
-              <div class="ui-card__actions">
-                <button id="refresh-bans" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">刷新封禁列表</button>
+              <p id="bans-degraded-banner" class="waf-inline-alert" data-error="true" role="alert" hidden></p>
+              <div id="bans-empty" class="ui-empty waf-inline-empty">
+                当前节点没有活跃的临时封禁记录。
               </div>
-            </div>
-            <p id="bans-degraded-banner" class="waf-status" data-error="true" role="alert" hidden></p>
-            <div id="bans-empty" class="ui-empty waf-inline-empty">
-              当前节点没有活跃的临时封禁记录。
-            </div>
-            <div class="ui-table-wrap waf-table-wrap" id="bans-table-wrap" hidden>
-              <table class="ui-table waf-bans-table" aria-label="活跃封禁列表">
-                <thead>
-                  <tr>
-                    <th scope="col">来源地址</th>
-                    <th scope="col">触发规则 / 原因</th>
-                    <th scope="col">阶梯 / 节点</th>
-                    <th scope="col">剩余时长</th>
-                    <th scope="col" class="waf-table-actions"><span class="ui-sr-only">操作</span></th>
-                  </tr>
-                </thead>
-                <tbody id="bans-list"></tbody>
-              </table>
-            </div>
-          </section>
+              <div class="ui-table-wrap waf-table-wrap" id="bans-table-wrap" hidden>
+                <table class="ui-table waf-bans-table" aria-label="活跃封禁列表">
+                  <thead>
+                    <tr>
+                      <th scope="col">来源地址</th>
+                      <th scope="col">触发规则 / 原因</th>
+                      <th scope="col">阶梯 / 节点</th>
+                      <th scope="col">剩余时长</th>
+                      <th scope="col" class="waf-table-actions"><span class="ui-sr-only">操作</span></th>
+                    </tr>
+                  </thead>
+                  <tbody id="bans-list"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
         </div>
 
+        <!-- ==================== Dry-Run Simulator Tab ==================== -->
         <div id="view-simulator" class="waf-view" role="tabpanel" aria-labelledby="tab-simulator" hidden>
           <p class="waf-local-banner waf-local-banner--info" id="sim-safety-banner" role="note">
-            纯模拟测试，不会产生真实拦截事件或修改运行状态
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false">
+              <path d="M8 2 2.8 4.2v3.7c0 3.2 2.2 5.4 5.2 6.1 3-.7 5.2-2.9 5.2-6.1V4.2L8 2Z" stroke-linejoin="round" />
+              <path d="m6 8.2 1.4 1.4 2.8-3" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>纯模拟测试，不会产生真实拦截事件或修改运行状态</span>
           </p>
 
           <div class="ui-grid ui-grid--2 waf-sim-grid">
@@ -1032,12 +1121,12 @@
                 </div>
               </div>
               <div class="waf-sim-samples" role="group" aria-label="快捷测试样本">
-                <span class="ui-tertiary">快捷样本：</span>
-                <button class="ui-btn ui-btn--ghost ui-btn--sm" data-sim-preset="sqli" type="button">SQL 注入</button>
-                <button class="ui-btn ui-btn--ghost ui-btn--sm" data-sim-preset="xss" type="button">XSS 脚本</button>
-                <button class="ui-btn ui-btn--ghost ui-btn--sm" data-sim-preset="lfi" type="button">路径穿越 LFI</button>
-                <button class="ui-btn ui-btn--ghost ui-btn--sm" data-sim-preset="rce" type="button">命令注入 RCE</button>
-                <button class="ui-btn ui-btn--ghost ui-btn--sm" data-sim-preset="benign" type="button">正常 JSON</button>
+                <span class="waf-sim-samples__label">快捷样本：</span>
+                <button class="waf-chip-btn" data-sim-preset="sqli" type="button">SQL 注入</button>
+                <button class="waf-chip-btn" data-sim-preset="xss" type="button">XSS 脚本</button>
+                <button class="waf-chip-btn" data-sim-preset="lfi" type="button">路径穿越 LFI</button>
+                <button class="waf-chip-btn" data-sim-preset="rce" type="button">命令注入 RCE</button>
+                <button class="waf-chip-btn" data-sim-preset="benign" type="button">正常 JSON</button>
               </div>
               <form id="simulator-form" class="ui-stack">
                 <div class="waf-form-grid">
@@ -1061,7 +1150,7 @@
                   </div>
                   <div class="ui-field">
                     <label class="ui-label" for="sim-host">请求主机 (Host)</label>
-                    <input class="ui-input" id="sim-host" name="host" placeholder="例如 api.example.com" />
+                    <input class="ui-input" id="sim-host" name="host" list="waf-host-suggestions" placeholder="例如 api.example.com" />
                   </div>
                   <div class="ui-field">
                     <label class="ui-label" for="sim-source-ip">模拟来源 IP</label>
@@ -1069,11 +1158,11 @@
                   </div>
                   <div class="ui-field waf-form-grid__full">
                     <label class="ui-label" for="sim-path">请求路径</label>
-                    <input class="ui-input" id="sim-path" name="path" value="/" placeholder="例如 /api/v1/search" required />
+                    <input class="ui-input ui-mono" id="sim-path" name="path" value="/" placeholder="例如 /api/v1/search" required />
                   </div>
                   <div class="ui-field waf-form-grid__full">
                     <label class="ui-label" for="sim-query">查询参数（不含 ?）</label>
-                    <input class="ui-input" id="sim-query" name="query" placeholder="例如 id=1&amp;q=test" />
+                    <input class="ui-input ui-mono" id="sim-query" name="query" placeholder="例如 id=1&amp;q=test" />
                   </div>
                   <div class="ui-field waf-form-grid__full">
                     <label class="ui-label" for="sim-headers">请求头（每行一条 Header: Value）</label>
@@ -1084,10 +1173,13 @@
                     <textarea class="ui-textarea" id="sim-body" name="body" rows="4" placeholder="输入 JSON、表单或待测载荷"></textarea>
                   </div>
                 </div>
-                <label class="waf-check-label">
-                  <input type="checkbox" id="sim-body-truncated" name="body_truncated" />
-                  <span>模拟请求体超出检查窗口被截断</span>
-                </label>
+                <div class="waf-switch-bar">
+                  <label class="ui-switch">
+                    <input class="ui-switch__input" type="checkbox" id="sim-body-truncated" name="body_truncated" />
+                    <span class="ui-switch__track" aria-hidden="true"></span>
+                    <span class="ui-switch__label">模拟请求体超出检查窗口被截断</span>
+                  </label>
+                </div>
                 <div class="waf-card-footer">
                   <button id="sim-reset" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">清空输入</button>
                   <button id="sim-submit" class="ui-btn" type="submit">运行模拟测试</button>
@@ -1112,210 +1204,270 @@
       </section>
     </main>
 
-    <dialog id="rule-dialog" class="ui-dialog waf-dialog--wide" data-ui-dialog aria-labelledby="rule-dialog-title">
-      <div class="ui-dialog__head">
-        <div>
-          <p class="ui-eyebrow">防护规则</p>
-          <h2 class="ui-dialog__title" id="rule-dialog-title">添加自定义规则</h2>
-          <p class="ui-dialog__desc" id="rule-dialog-desc">
-            支持多条件组合、线性时间安全正则、CIDR 与独立动作配置。
-          </p>
+    <datalist id="waf-entry-suggestions"></datalist>
+    <datalist id="waf-host-suggestions"></datalist>
+
+    <!-- ==================== Dialog 1: Custom Rule & Exclusion ==================== -->
+    <dialog id="rule-dialog" class="ui-dialog waf-dialog waf-dialog--wide" data-ui-dialog aria-labelledby="rule-dialog-title">
+      <div class="ui-dialog__head waf-dialog__head">
+        <div class="waf-dialog__head-main">
+          <span class="ui-icon-tile waf-dialog__icon" aria-hidden="true">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6">
+              <path d="M10 2.5 3.5 5v4.5c0 4 2.8 6.8 6.5 8 3.7-1.2 6.5-4 6.5-8V5L10 2.5Z" stroke-linejoin="round" />
+              <path d="M7.5 10h5M10 7.5v5" stroke-linecap="round" />
+            </svg>
+          </span>
+          <div class="waf-dialog__head-copy">
+            <p class="ui-eyebrow">防护规则</p>
+            <h2 class="ui-dialog__title" id="rule-dialog-title">添加自定义规则</h2>
+            <p class="ui-dialog__desc" id="rule-dialog-desc">
+              支持多条件组合、线性时间安全正则、CIDR 与独立动作配置。
+            </p>
+          </div>
         </div>
         <button
           id="close-rule-dialog"
-          class="ui-btn ui-btn--icon ui-btn--ghost"
+          class="ui-btn ui-btn--icon ui-btn--ghost waf-dialog-close"
           aria-label="关闭"
           type="button"
         >
-          ×
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true" focusable="false">
+            <path d="m4 4 8 8M12 4l-8 8" stroke-linecap="round" />
+          </svg>
         </button>
       </div>
-      <div class="ui-dialog__body">
-        <p id="rule-dialog-error" class="ui-error-text" role="alert" hidden></p>
-        <form id="custom-form" class="ui-stack">
-          <div class="waf-form-grid">
-            <div class="ui-field">
-              <label class="ui-label" for="custom-id">规则 ID</label>
-              <input
-                class="ui-input"
-                id="custom-id"
-                name="id"
-                maxlength="48"
-                placeholder="例如 block-admin"
-                required
-                aria-describedby="custom-id-hint"
-              />
-              <span class="ui-help-text" id="custom-id-hint">小写字母开头，可含小写字母、数字和连字符（最长 48 字符）。</span>
-            </div>
-            <div class="ui-field">
-              <label class="ui-label" for="custom-name">规则名称（可选）</label>
-              <input class="ui-input" id="custom-name" name="name" maxlength="128" placeholder="例如 拦截后台异常访问" />
-            </div>
-            <div class="ui-field">
-              <label class="ui-label" for="custom-action">命中动作</label>
-              <select class="ui-select" id="custom-action" name="action">
-                <option value="deny">拦截 (deny)</option>
-                <option value="observe">仅检测 (observe)</option>
-                <option value="allow_skip">白名单跳过 (allow_skip)</option>
-                <option value="score">累加异常分 (score)</option>
-              </select>
-            </div>
-            <div class="ui-field">
-              <label class="ui-label" for="custom-logic">条件组合逻辑</label>
-              <select class="ui-select" id="custom-logic" name="logic">
-                <option value="all">满足全部条件 (ALL / AND)</option>
-                <option value="any">满足任一条件 (ANY / OR)</option>
-              </select>
-            </div>
-            <div class="ui-field">
-              <label class="ui-label" for="custom-priority">优先级（数值越小越先执行）</label>
-              <input class="ui-input" id="custom-priority" name="priority" type="number" min="-10000" max="10000" value="0" />
-            </div>
-            <div class="ui-field" id="custom-score-field">
-              <label class="ui-label" for="custom-score">异常分值（1–100，可选）</label>
-              <input class="ui-input" id="custom-score" name="score" type="number" min="0" max="100" value="0" />
-            </div>
-            <div class="ui-field waf-form-grid__full" id="custom-skip-field" hidden>
-              <label class="ui-label" for="custom-skip-rule-id">跳过指定规则 ID（留空则按规则组或跳过全部）</label>
-              <input class="ui-input" id="custom-skip-rule-id" name="skip_rule_id" maxlength="48" placeholder="例如 managed-xss-script（可留空）" />
-            </div>
-            <fieldset class="waf-fieldset waf-form-grid__full" id="custom-skip-groups-field" hidden>
-              <legend class="ui-label">跳过指定规则组（均留空时跳过全部后续检查）</legend>
-              <div id="custom-skip-groups" class="waf-checkbox-grid"></div>
-            </fieldset>
-            <div class="ui-field waf-form-grid__full">
-              <label class="ui-label" for="custom-description">备注说明（可选）</label>
-              <input class="ui-input" id="custom-description" name="description" maxlength="256" placeholder="记录规则用途或关联工单" />
-            </div>
-          </div>
 
-          <label class="waf-check-label">
-            <input type="checkbox" id="custom-enabled" name="enabled" checked />
-            <span>启用此规则</span>
-          </label>
+      <p id="rule-dialog-error" class="ui-error-text waf-dialog-alert" role="alert" hidden></p>
 
-          <div class="waf-conditions-section">
+      <form id="custom-form" class="waf-dialog-form">
+        <div class="ui-dialog__body waf-dialog__body">
+          <section class="waf-form-section">
+            <div class="waf-form-section__head">
+              <h3 class="waf-form-section__title">基本信息</h3>
+              <label class="ui-switch ui-switch--sm">
+                <input class="ui-switch__input" type="checkbox" id="custom-enabled" name="enabled" checked />
+                <span class="ui-switch__track" aria-hidden="true"></span>
+                <span class="ui-switch__label">启用此规则</span>
+              </label>
+            </div>
+            <div class="waf-form-grid">
+              <div class="ui-field">
+                <label class="ui-label" for="custom-id">规则 ID</label>
+                <input
+                  class="ui-input ui-mono"
+                  id="custom-id"
+                  name="id"
+                  maxlength="48"
+                  placeholder="例如 block-admin"
+                  required
+                  aria-describedby="custom-id-hint"
+                />
+                <span class="ui-help-text" id="custom-id-hint">小写字母开头，可含小写字母、数字和连字符（最长 48 字符）。</span>
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="custom-name">规则名称（可选）</label>
+                <input class="ui-input" id="custom-name" name="name" maxlength="128" placeholder="例如 拦截后台异常访问" />
+              </div>
+              <div class="ui-field waf-form-grid__full">
+                <label class="ui-label" for="custom-description">备注说明（可选）</label>
+                <input class="ui-input" id="custom-description" name="description" maxlength="256" placeholder="记录规则用途或关联工单" />
+              </div>
+            </div>
+          </section>
+
+          <section class="waf-form-section">
+            <div class="waf-form-section__head">
+              <h3 class="waf-form-section__title">命中动作与执行控制</h3>
+            </div>
+            <div class="waf-form-grid">
+              <div class="ui-field">
+                <label class="ui-label" for="custom-action">命中动作</label>
+                <select class="ui-select" id="custom-action" name="action">
+                  <option value="deny">拦截 (deny)</option>
+                  <option value="observe">仅检测 (observe)</option>
+                  <option value="allow_skip">白名单跳过 (allow_skip)</option>
+                  <option value="score">累加异常分 (score)</option>
+                </select>
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="custom-logic">条件组合逻辑</label>
+                <select class="ui-select" id="custom-logic" name="logic">
+                  <option value="all">满足全部条件 (ALL / AND)</option>
+                  <option value="any">满足任一条件 (ANY / OR)</option>
+                </select>
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="custom-priority">优先级（数值越小越先执行）</label>
+                <input class="ui-input" id="custom-priority" name="priority" type="number" min="-10000" max="10000" value="0" />
+              </div>
+              <div class="ui-field" id="custom-score-field">
+                <label class="ui-label" for="custom-score">异常分值（1–100，可选）</label>
+                <input class="ui-input" id="custom-score" name="score" type="number" min="0" max="100" value="0" />
+              </div>
+              <div class="ui-field waf-form-grid__full" id="custom-skip-field" hidden>
+                <label class="ui-label" for="custom-skip-rule-id">跳过指定规则 ID（留空则按规则组或跳过全部）</label>
+                <input class="ui-input ui-mono" id="custom-skip-rule-id" name="skip_rule_id" maxlength="48" placeholder="例如 managed-xss-script（可留空）" />
+              </div>
+              <fieldset class="waf-fieldset waf-form-grid__full" id="custom-skip-groups-field" hidden>
+                <legend class="ui-label">跳过指定规则组（均留空时跳过全部后续检查）</legend>
+                <div id="custom-skip-groups" class="waf-chip-select-grid"></div>
+              </fieldset>
+            </div>
+          </section>
+
+          <section class="waf-form-section waf-conditions-section">
             <div class="waf-conditions-head">
-              <span class="ui-label">匹配条件（最多 8 条）</span>
+              <div>
+                <h3 class="waf-form-section__title">匹配条件（最多 8 条）</h3>
+                <p class="ui-help-text">按上方组合逻辑串联多条条件，支持安全正则与 CIDR 网段匹配。</p>
+              </div>
               <button id="add-condition-btn" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">添加条件</button>
             </div>
             <div id="custom-conditions-list" class="waf-conditions-list"></div>
-          </div>
+          </section>
+        </div>
 
-          <div class="ui-dialog__footer waf-dialog-footer">
-            <button class="ui-btn ui-btn--secondary" data-close-dialog type="button">
-              取消
-            </button>
-            <button id="custom-submit-btn" class="ui-btn" type="submit">保存规则</button>
-          </div>
-        </form>
+        <div class="ui-dialog__footer waf-dialog-footer">
+          <button class="ui-btn ui-btn--secondary" data-close-dialog type="button">
+            取消
+          </button>
+          <button id="custom-submit-btn" class="ui-btn" type="submit">保存规则</button>
+        </div>
+      </form>
 
-        <form id="exclusion-form" class="ui-stack" hidden>
-          <div class="waf-form-grid">
-            <div class="ui-field">
-              <label class="ui-label" for="exclusion-id">排除 ID（可选）</label>
-              <input class="ui-input" id="exclusion-id" name="id" maxlength="48" placeholder="留空自动生成" />
+      <form id="exclusion-form" class="waf-dialog-form" hidden>
+        <div class="ui-dialog__body waf-dialog__body">
+          <section class="waf-form-section">
+            <div class="waf-form-section__head">
+              <h3 class="waf-form-section__title">排除目标</h3>
+              <label class="ui-switch ui-switch--sm">
+                <input class="ui-switch__input" type="checkbox" id="exclusion-enabled" name="enabled" checked />
+                <span class="ui-switch__track" aria-hidden="true"></span>
+                <span class="ui-switch__label">启用此排除规则</span>
+              </label>
             </div>
-            <div class="ui-field">
-              <label class="ui-label" for="exclusion-rule-id">规则 ID</label>
-              <select class="ui-select" id="exclusion-rule-id" name="rule_id">
-                <option value="">不限规则 ID</option>
-              </select>
+            <div class="waf-form-grid">
+              <div class="ui-field">
+                <label class="ui-label" for="exclusion-id">排除 ID（可选）</label>
+                <input class="ui-input ui-mono" id="exclusion-id" name="id" maxlength="48" placeholder="留空自动生成" />
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="exclusion-rule-group">规则分类组</label>
+                <select class="ui-select" id="exclusion-rule-group" name="rule_group">
+                  <option value="">不限规则组</option>
+                  <option value="*">全部规则组 (*)</option>
+                  <option value="sqli">SQL 注入</option>
+                  <option value="xss">跨站脚本 (XSS)</option>
+                  <option value="rce">命令与代码注入</option>
+                  <option value="lfi">路径穿越与文件包含</option>
+                  <option value="ssrf">SSRF 服务端请求伪造</option>
+                  <option value="xxe">XXE 外部实体注入</option>
+                  <option value="ssti">模板注入 (SSTI)</option>
+                  <option value="sensitive_file">敏感文件探测</option>
+                  <option value="scanner_ua">扫描器与恶意爬虫</option>
+                  <option value="protocol_anomaly">HTTP 协议异常</option>
+                </select>
+              </div>
+              <div class="ui-field waf-form-grid__full">
+                <label class="ui-label" for="exclusion-rule-id">规则 ID</label>
+                <select class="ui-select" id="exclusion-rule-id" name="rule_id" data-waf-searchable="true">
+                  <option value="">不限规则 ID</option>
+                </select>
+              </div>
             </div>
-            <div class="ui-field">
-              <label class="ui-label" for="exclusion-rule-group">规则分类组</label>
-              <select class="ui-select" id="exclusion-rule-group" name="rule_group">
-                <option value="">不限规则组</option>
-                <option value="*">全部规则组 (*)</option>
-                <option value="sqli">SQL 注入</option>
-                <option value="xss">跨站脚本 (XSS)</option>
-                <option value="rce">命令与代码注入</option>
-                <option value="lfi">路径穿越与文件包含</option>
-                <option value="ssrf">SSRF 服务端请求伪造</option>
-                <option value="xxe">XXE 外部实体注入</option>
-                <option value="ssti">模板注入 (SSTI)</option>
-                <option value="sensitive_file">敏感文件探测</option>
-                <option value="scanner_ua">扫描器与恶意爬虫</option>
-                <option value="protocol_anomaly">HTTP 协议异常</option>
-              </select>
+          </section>
+
+          <section class="waf-form-section">
+            <div class="waf-form-section__head">
+              <h3 class="waf-form-section__title">限定生效范围</h3>
             </div>
-            <div class="ui-field">
-              <label class="ui-label" for="exclusion-path-mode">路径匹配方式</label>
-              <select class="ui-select" id="exclusion-path-mode" name="path_mode">
-                <option value="path_prefix">路径前缀 (path_prefix)</option>
-                <option value="path">精确路径 (path)</option>
-              </select>
+            <div class="waf-form-grid">
+              <div class="ui-field">
+                <label class="ui-label" for="exclusion-path-mode">路径匹配方式</label>
+                <select class="ui-select" id="exclusion-path-mode" name="path_mode">
+                  <option value="path_prefix">路径前缀 (path_prefix)</option>
+                  <option value="path">精确路径 (path)</option>
+                </select>
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="exclusion-method">HTTP 方法（可选）</label>
+                <select class="ui-select" id="exclusion-method" name="method">
+                  <option value="">全部方法</option>
+                  <option value="GET">GET</option>
+                  <option value="POST">POST</option>
+                  <option value="PUT">PUT</option>
+                  <option value="PATCH">PATCH</option>
+                  <option value="DELETE">DELETE</option>
+                  <option value="HEAD">HEAD</option>
+                  <option value="OPTIONS">OPTIONS</option>
+                </select>
+              </div>
+              <div class="ui-field waf-form-grid__full">
+                <label class="ui-label" for="exclusion-path">请求路径</label>
+                <input
+                  class="ui-input ui-mono"
+                  id="exclusion-path"
+                  name="path_prefix"
+                  maxlength="256"
+                  placeholder="/api/health"
+                  aria-describedby="exclusion-path-hint"
+                />
+                <span class="ui-help-text" id="exclusion-path-hint">需以 / 开头。请尽量缩小排除范围，避免放过不相关请求。</span>
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="exclusion-entry-id">限定入口 ID（可选）</label>
+                <input class="ui-input" id="exclusion-entry-id" name="entry_id" list="waf-entry-suggestions" maxlength="64" placeholder="留空表示所有入口" />
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="exclusion-host">限定站点域名（可选）</label>
+                <input class="ui-input" id="exclusion-host" name="host" list="waf-host-suggestions" maxlength="128" placeholder="例如 media.example.com" />
+              </div>
             </div>
-            <div class="ui-field waf-form-grid__full">
-              <label class="ui-label" for="exclusion-path">请求路径</label>
-              <input
-                class="ui-input"
-                id="exclusion-path"
-                name="path_prefix"
-                maxlength="256"
-                placeholder="/api/health"
-                aria-describedby="exclusion-path-hint"
-              />
-              <span class="ui-help-text" id="exclusion-path-hint">需以 / 开头。请尽量缩小排除范围，避免放过不相关请求。</span>
-            </div>
-            <div class="ui-field">
-              <label class="ui-label" for="exclusion-method">HTTP 方法（可选）</label>
-              <select class="ui-select" id="exclusion-method" name="method">
-                <option value="">全部方法</option>
-                <option value="GET">GET</option>
-                <option value="POST">POST</option>
-                <option value="PUT">PUT</option>
-                <option value="PATCH">PATCH</option>
-                <option value="DELETE">DELETE</option>
-                <option value="HEAD">HEAD</option>
-                <option value="OPTIONS">OPTIONS</option>
-              </select>
-            </div>
-            <div class="ui-field">
-              <label class="ui-label" for="exclusion-entry-id">限定入口 ID（可选）</label>
-              <input class="ui-input" id="exclusion-entry-id" name="entry_id" maxlength="64" placeholder="留空表示所有入口" />
-            </div>
-            <div class="ui-field waf-form-grid__full">
-              <label class="ui-label" for="exclusion-host">限定站点域名（可选）</label>
-              <input class="ui-input" id="exclusion-host" name="host" maxlength="128" placeholder="例如 media.example.com" />
-            </div>
-          </div>
-          <label class="waf-check-label">
-            <input type="checkbox" id="exclusion-enabled" name="enabled" checked />
-            <span>启用此排除规则</span>
-          </label>
-          <div class="ui-dialog__footer waf-dialog-footer">
-            <button class="ui-btn ui-btn--secondary" data-close-dialog type="button">
-              取消
-            </button>
-            <button id="exclusion-submit-btn" class="ui-btn" type="submit">保存排除</button>
-          </div>
-        </form>
-      </div>
+          </section>
+        </div>
+
+        <div class="ui-dialog__footer waf-dialog-footer">
+          <button class="ui-btn ui-btn--secondary" data-close-dialog type="button">
+            取消
+          </button>
+          <button id="exclusion-submit-btn" class="ui-btn" type="submit">保存排除</button>
+        </div>
+      </form>
     </dialog>
 
+    <!-- ==================== Dialog 2: Event Detail Drawer ==================== -->
     <dialog
       id="event-dialog"
       class="ui-dialog ui-dialog--drawer"
       data-ui-dialog
       aria-labelledby="event-dialog-title"
     >
-      <div class="ui-dialog__head">
-        <div>
-          <p class="ui-eyebrow">请求检查记录</p>
-          <h2 class="ui-dialog__title" id="event-dialog-title">安全事件详情</h2>
-          <p class="ui-dialog__desc">查看追踪号、源地址、命中规则与脱敏载荷，并可按规则、规则组或路径快捷排除误报。</p>
+      <div class="ui-dialog__head waf-dialog__head">
+        <div class="waf-dialog__head-main">
+          <span class="ui-icon-tile waf-dialog__icon" aria-hidden="true">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6">
+              <path d="M4 3.5h8.5L16 7v9.5H4z" stroke-linejoin="round" />
+              <path d="M7 10h6M7 13h4" stroke-linecap="round" />
+            </svg>
+          </span>
+          <div class="waf-dialog__head-copy">
+            <p class="ui-eyebrow">请求检查记录</p>
+            <h2 class="ui-dialog__title" id="event-dialog-title">安全事件详情</h2>
+            <p class="ui-dialog__desc">查看追踪号、源地址、命中规则与脱敏载荷，并可按规则、规则组或路径快捷排除误报。</p>
+          </div>
         </div>
         <button
-          class="ui-btn ui-btn--icon ui-btn--ghost"
+          class="ui-btn ui-btn--icon ui-btn--ghost waf-dialog-close"
           data-close-event
           type="button"
           aria-label="关闭事件详情"
         >
-          ×
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true" focusable="false">
+            <path d="m4 4 8 8M12 4l-8 8" stroke-linecap="round" />
+          </svg>
         </button>
       </div>
-      <div class="ui-dialog__body" id="event-detail"></div>
+      <div class="ui-dialog__body waf-dialog__body" id="event-detail"></div>
       <div class="ui-dialog__footer waf-event-footer">
         <button class="ui-btn ui-btn--secondary" data-close-event type="button">
           关闭
@@ -1334,21 +1486,37 @@
       </div>
     </dialog>
 
+    <!-- ==================== Dialog 3: Confirm Modal ==================== -->
     <dialog
       id="confirm-dialog"
-      class="ui-dialog"
+      class="ui-dialog waf-dialog waf-dialog--confirm"
       data-ui-dialog
       aria-labelledby="confirm-title"
       aria-describedby="confirm-desc"
     >
-      <div class="ui-dialog__head">
-        <div>
-          <p class="ui-eyebrow">确认操作</p>
-          <h2 class="ui-dialog__title" id="confirm-title">确认删除</h2>
-          <p class="ui-dialog__desc" id="confirm-desc"></p>
+      <div class="ui-dialog__head waf-dialog__head">
+        <div class="waf-dialog__head-main">
+          <span class="ui-icon-tile waf-dialog__icon waf-confirm-icon" id="confirm-icon" data-tone="danger" aria-hidden="true">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7">
+              <path d="M10 2.8 17.5 16.5h-15L10 2.8Z" stroke-linejoin="round" />
+              <path d="M10 7.5v3.8M10 13.8v.2" stroke-linecap="round" />
+            </svg>
+          </span>
+          <div class="waf-dialog__head-copy">
+            <p class="ui-eyebrow">确认操作</p>
+            <h2 class="ui-dialog__title" id="confirm-title">确认删除</h2>
+          </div>
         </div>
+        <button class="ui-btn ui-btn--icon ui-btn--ghost waf-dialog-close" data-confirm-cancel type="button" aria-label="关闭">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true" focusable="false">
+            <path d="m4 4 8 8M12 4l-8 8" stroke-linecap="round" />
+          </svg>
+        </button>
       </div>
-      <div class="ui-dialog__footer">
+      <div class="ui-dialog__body waf-confirm-body">
+        <p class="waf-confirm-desc" id="confirm-desc"></p>
+      </div>
+      <div class="ui-dialog__footer waf-dialog-footer">
         <button class="ui-btn ui-btn--secondary" data-confirm-cancel type="button">
           取消
         </button>
@@ -1358,223 +1526,320 @@
       </div>
     </dialog>
 
-    <dialog id="import-dialog" class="ui-dialog waf-dialog--wide" data-ui-dialog aria-labelledby="import-dialog-title">
-      <div class="ui-dialog__head">
-        <div>
-          <p class="ui-eyebrow">批量管理</p>
-          <h2 class="ui-dialog__title" id="import-dialog-title">批量导入 JSON</h2>
-          <p class="ui-dialog__desc" id="import-dialog-desc">粘贴或上传导出的 JSON 数据，建议先预校验再正式导入。</p>
-        </div>
-        <button class="ui-btn ui-btn--icon ui-btn--ghost" data-close-import type="button" aria-label="关闭">×</button>
-      </div>
-      <div class="ui-dialog__body">
-        <p id="import-dialog-error" class="ui-error-text" role="alert" hidden></p>
-        <div id="import-preview-box" class="waf-import-preview" hidden></div>
-        <form id="import-form" class="ui-stack">
-          <div class="waf-form-grid">
-            <div class="ui-field">
-              <label class="ui-label" for="import-mode">冲突策略</label>
-              <select class="ui-select" id="import-mode" name="mode">
-                <option value="merge">合并覆盖同 ID (merge)</option>
-                <option value="append">仅追加，遇重复报错 (append)</option>
-                <option value="skip">跳过已存在 ID (skip)</option>
-                <option value="replace">全量替换现有项 (replace)</option>
-              </select>
-            </div>
-            <div class="ui-field">
-              <label class="ui-label" for="import-file">从本地文件读取（可选）</label>
-              <input class="ui-input" id="import-file" type="file" accept=".json,application/json" />
-            </div>
+    <!-- ==================== Dialog 4: Bulk Import Modal ==================== -->
+    <dialog id="import-dialog" class="ui-dialog waf-dialog waf-dialog--wide" data-ui-dialog aria-labelledby="import-dialog-title">
+      <div class="ui-dialog__head waf-dialog__head">
+        <div class="waf-dialog__head-main">
+          <span class="ui-icon-tile waf-dialog__icon" aria-hidden="true">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6">
+              <path d="M10 3.5v8.5M6.8 8.8 10 12l3.2-3.2" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M3.5 13.5v2.5h13v-2.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
+          <div class="waf-dialog__head-copy">
+            <p class="ui-eyebrow">批量管理</p>
+            <h2 class="ui-dialog__title" id="import-dialog-title">批量导入 JSON</h2>
+            <p class="ui-dialog__desc" id="import-dialog-desc">粘贴或上传导出的 JSON 数据，建议先预校验再正式导入。</p>
           </div>
+        </div>
+        <button class="ui-btn ui-btn--icon ui-btn--ghost waf-dialog-close" data-close-import type="button" aria-label="关闭">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true" focusable="false">
+            <path d="m4 4 8 8M12 4l-8 8" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+
+      <p id="import-dialog-error" class="ui-error-text waf-dialog-alert" role="alert" hidden></p>
+
+      <form id="import-form" class="waf-dialog-form">
+        <div class="ui-dialog__body waf-dialog__body">
+          <div id="import-preview-box" class="waf-import-preview" hidden></div>
+          <section class="waf-form-section">
+            <div class="waf-form-grid">
+              <div class="ui-field">
+                <label class="ui-label" for="import-mode">冲突策略</label>
+                <select class="ui-select" id="import-mode" name="mode">
+                  <option value="merge">合并覆盖同 ID (merge)</option>
+                  <option value="append">仅追加，遇重复报错 (append)</option>
+                  <option value="skip">跳过已存在 ID (skip)</option>
+                  <option value="replace">全量替换现有项 (replace)</option>
+                </select>
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="import-file">从本地文件读取（可选）</label>
+                <label class="waf-file-picker">
+                  <input class="waf-file-picker__input" id="import-file" type="file" accept=".json,application/json" />
+                  <span class="waf-file-picker__btn">选择 JSON 文件</span>
+                  <span class="waf-file-picker__name" id="import-file-name">未选择文件</span>
+                </label>
+              </div>
+            </div>
+          </section>
           <div class="ui-field">
             <label class="ui-label" for="import-json-input">JSON 内容</label>
-            <textarea class="ui-textarea ui-mono" id="import-json-input" rows="8" placeholder='{"rules": [...]}'></textarea>
+            <textarea class="ui-textarea ui-mono" id="import-json-input" rows="9" placeholder='{"rules": [...]}'></textarea>
           </div>
-          <div class="ui-dialog__footer waf-dialog-footer">
-            <button class="ui-btn ui-btn--secondary" data-close-import type="button">取消</button>
-            <button id="import-dry-run-btn" class="ui-btn ui-btn--secondary" type="button">校验预览</button>
-            <button id="import-commit-btn" class="ui-btn" type="submit">确认导入</button>
-          </div>
-        </form>
-      </div>
+        </div>
+        <div class="ui-dialog__footer waf-dialog-footer">
+          <button class="ui-btn ui-btn--secondary" data-close-import type="button">取消</button>
+          <button id="import-dry-run-btn" class="ui-btn ui-btn--secondary" type="button">校验预览</button>
+          <button id="import-commit-btn" class="ui-btn" type="submit">确认导入</button>
+        </div>
+      </form>
     </dialog>
 
-    <dialog id="overlay-dialog" class="ui-dialog ui-dialog--drawer waf-dialog--wide" data-ui-dialog aria-labelledby="overlay-dialog-title">
-      <div class="ui-dialog__head">
-        <div>
-          <p class="ui-eyebrow">入口级精细覆盖</p>
-          <h2 class="ui-dialog__title" id="overlay-dialog-title">入口高级覆盖</h2>
-          <p class="ui-dialog__desc" id="overlay-dialog-desc">留空或选择“继承全局”将自动沿用插件实例默认策略。</p>
-        </div>
-        <button class="ui-btn ui-btn--icon ui-btn--ghost" data-close-overlay type="button" aria-label="关闭">×</button>
-      </div>
-      <div class="ui-dialog__body">
-        <p id="overlay-dialog-error" class="ui-error-text" role="alert" hidden></p>
-        <form id="overlay-form" class="ui-stack">
-          <div class="waf-form-grid">
-            <div class="ui-field">
-              <label class="ui-label" for="ov-mode">入口防护模式</label>
-              <select class="ui-select" id="ov-mode" name="mode">
-                <option value="">继承实例默认</option>
-                <option value="observe">仅检测 (observe)</option>
-                <option value="deny">检测并拦截 (deny)</option>
-              </select>
-            </div>
-            <div class="ui-field">
-              <label class="ui-label" for="ov-profile">防护档位</label>
-              <select class="ui-select" id="ov-profile" name="profile">
-                <option value="">继承全局档位</option>
-                <option value="relaxed">宽松 (relaxed)</option>
-                <option value="balanced">平衡 (balanced)</option>
-                <option value="strict">严格 (strict)</option>
-              </select>
-            </div>
-            <div class="ui-field">
-              <label class="ui-label" for="ov-threshold">异常评分阈值（0=继承）</label>
-              <input class="ui-input" id="ov-threshold" name="anomaly_threshold" type="number" min="0" max="100" value="0" />
-            </div>
-            <div class="ui-field">
-              <label class="ui-label" for="ov-truncated-action">大请求体超窗处置</label>
-              <select class="ui-select" id="ov-truncated-action" name="truncated_body_action">
-                <option value="">继承全局策略</option>
-                <option value="allow_silent">仅检前缀并静默放行</option>
-                <option value="observe_skip">仅检前缀并记录跳过事件</option>
-                <option value="deny">拒绝超窗请求体</option>
-              </select>
-            </div>
-            <div class="ui-field">
-              <label class="ui-label" for="ov-block-status">自定义拦截状态码</label>
-              <select class="ui-select" id="ov-block-status" name="block_status_code">
-                <option value="0">默认 (403)</option>
-                <option value="400">400 Bad Request</option>
-                <option value="403">403 Forbidden</option>
-                <option value="406">406 Not Acceptable</option>
-                <option value="429">429 Too Many Requests</option>
-                <option value="451">451 Unavailable For Legal Reasons</option>
-              </select>
-            </div>
-            <div class="ui-field">
-              <label class="ui-label" for="ov-block-message">自定义拦截提示语（可选）</label>
-              <input class="ui-input" id="ov-block-message" name="block_message" maxlength="256" placeholder="留空使用默认拦截提示" />
-            </div>
+    <!-- ==================== Dialog 5: Entry Advanced Overlay Drawer ==================== -->
+    <dialog id="overlay-dialog" class="ui-dialog ui-dialog--drawer waf-dialog waf-drawer--wide" data-ui-dialog aria-labelledby="overlay-dialog-title">
+      <div class="ui-dialog__head waf-dialog__head">
+        <div class="waf-dialog__head-main">
+          <span class="ui-icon-tile waf-dialog__icon" aria-hidden="true">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6">
+              <path d="M3.5 6h13M3.5 10h13M3.5 14h13" stroke-linecap="round" />
+              <circle cx="7" cy="6" r="1.5" fill="currentColor" />
+              <circle cx="13" cy="10" r="1.5" fill="currentColor" />
+              <circle cx="9" cy="14" r="1.5" fill="currentColor" />
+            </svg>
+          </span>
+          <div class="waf-dialog__head-copy">
+            <p class="ui-eyebrow">入口级精细覆盖</p>
+            <h2 class="ui-dialog__title" id="overlay-dialog-title">入口高级覆盖</h2>
+            <p class="ui-dialog__desc" id="overlay-dialog-desc">留空或选择“继承全局”将自动沿用插件实例默认策略。</p>
           </div>
+        </div>
+        <button class="ui-btn ui-btn--icon ui-btn--ghost waf-dialog-close" data-close-overlay type="button" aria-label="关闭">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true" focusable="false">
+            <path d="m4 4 8 8M12 4l-8 8" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+
+      <p id="overlay-dialog-error" class="ui-error-text waf-dialog-alert" role="alert" hidden></p>
+
+      <form id="overlay-form" class="waf-dialog-form">
+        <div class="ui-dialog__body waf-dialog__body">
+          <section class="waf-form-section">
+            <div class="waf-form-section__head">
+              <h3 class="waf-form-section__title">基础策略覆盖</h3>
+            </div>
+            <div class="waf-form-grid">
+              <div class="ui-field">
+                <label class="ui-label" for="ov-mode">入口防护模式</label>
+                <select class="ui-select" id="ov-mode" name="mode">
+                  <option value="">继承实例默认</option>
+                  <option value="observe">仅检测 (observe)</option>
+                  <option value="deny">检测并拦截 (deny)</option>
+                </select>
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="ov-profile">防护档位</label>
+                <select class="ui-select" id="ov-profile" name="profile">
+                  <option value="">继承全局档位</option>
+                  <option value="relaxed">宽松 (relaxed)</option>
+                  <option value="balanced">平衡 (balanced)</option>
+                  <option value="strict">严格 (strict)</option>
+                </select>
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="ov-threshold">异常评分阈值（0=继承）</label>
+                <input class="ui-input" id="ov-threshold" name="anomaly_threshold" type="number" min="0" max="100" value="0" />
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="ov-truncated-action">大请求体超窗处置</label>
+                <select class="ui-select" id="ov-truncated-action" name="truncated_body_action">
+                  <option value="">继承全局策略</option>
+                  <option value="allow_silent">仅检前缀并静默放行</option>
+                  <option value="observe_skip">仅检前缀并记录跳过事件</option>
+                  <option value="deny">拒绝超窗请求体</option>
+                </select>
+              </div>
+            </div>
+          </section>
+
+          <section class="waf-form-section">
+            <div class="waf-form-section__head">
+              <h3 class="waf-form-section__title">自定义拦截响应</h3>
+            </div>
+            <div class="waf-form-grid">
+              <div class="ui-field">
+                <label class="ui-label" for="ov-block-status">自定义拦截状态码</label>
+                <select class="ui-select" id="ov-block-status" name="block_status_code">
+                  <option value="0">默认 (403)</option>
+                  <option value="400">400 Bad Request</option>
+                  <option value="403">403 Forbidden</option>
+                  <option value="406">406 Not Acceptable</option>
+                  <option value="429">429 Too Many Requests</option>
+                  <option value="451">451 Unavailable For Legal Reasons</option>
+                </select>
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="ov-block-message">自定义拦截提示语（可选）</label>
+                <input class="ui-input" id="ov-block-message" name="block_message" maxlength="256" placeholder="留空使用默认拦截提示" />
+              </div>
+            </div>
+          </section>
 
           <fieldset class="waf-fieldset">
             <legend class="ui-label">本入口停用的内置规则组</legend>
-            <div id="ov-disabled-groups" class="waf-checkbox-grid"></div>
+            <div id="ov-disabled-groups" class="waf-chip-select-grid"></div>
           </fieldset>
 
-          <div class="waf-conditions-section">
+          <section class="waf-form-section waf-conditions-section">
             <div class="waf-conditions-head">
-              <span class="ui-label">本入口专属规则覆盖</span>
+              <h3 class="waf-form-section__title">本入口专属规则覆盖</h3>
               <button id="ov-add-rule-override" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">添加规则覆盖</button>
             </div>
             <div id="ov-rule-overrides-list" class="waf-conditions-list"></div>
-          </div>
+          </section>
 
-          <div class="waf-conditions-section">
+          <section class="waf-form-section waf-conditions-section">
             <div class="waf-conditions-head">
-              <span class="ui-label">本入口专属排除项（最多 64 条）</span>
+              <h3 class="waf-form-section__title">本入口专属排除项（最多 64 条）</h3>
               <button id="ov-add-exclusion" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">添加专属排除</button>
             </div>
             <div id="ov-exclusions-list" class="waf-conditions-list"></div>
-          </div>
+          </section>
 
-          <div class="waf-conditions-section">
+          <section class="waf-form-section waf-conditions-section">
             <div class="waf-conditions-head">
-              <span class="ui-label">本入口专属 QPS 频控（最多 16 条）</span>
+              <h3 class="waf-form-section__title">本入口专属 QPS 频控（最多 16 条）</h3>
               <button id="ov-add-rate-rule" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">添加专属频控</button>
             </div>
             <div id="ov-rate-rules-list" class="waf-conditions-list"></div>
-          </div>
+          </section>
+        </div>
 
-          <div class="ui-dialog__footer waf-dialog-footer">
-            <button id="ov-reset-inherit" class="ui-btn ui-btn--danger-soft" type="button">清除覆盖并继承全局</button>
+        <div class="ui-dialog__footer waf-dialog-footer waf-dialog-footer--split">
+          <button id="ov-reset-inherit" class="ui-btn ui-btn--danger-soft" type="button">清除覆盖并继承全局</button>
+          <div class="waf-dialog-footer__right">
             <button class="ui-btn ui-btn--secondary" data-close-overlay type="button">取消</button>
             <button id="ov-save-btn" class="ui-btn" type="submit">保存入口覆盖</button>
           </div>
-        </form>
-      </div>
+        </div>
+      </form>
     </dialog>
 
-    <dialog id="rate-rule-dialog" class="ui-dialog waf-dialog--wide" data-ui-dialog aria-labelledby="rate-rule-dialog-title">
-      <div class="ui-dialog__head">
-        <div>
-          <p class="ui-eyebrow">QPS 频控</p>
-          <h2 class="ui-dialog__title" id="rate-rule-dialog-title">添加频控规则</h2>
-          <p class="ui-dialog__desc">配置单源或全局 QPS 与突发容量，可选动态降速倍率与阶梯封禁时长。</p>
+    <!-- ==================== Dialog 6: Rate Rule Modal ==================== -->
+    <dialog id="rate-rule-dialog" class="ui-dialog waf-dialog waf-dialog--wide" data-ui-dialog aria-labelledby="rate-rule-dialog-title">
+      <div class="ui-dialog__head waf-dialog__head">
+        <div class="waf-dialog__head-main">
+          <span class="ui-icon-tile waf-dialog__icon" aria-hidden="true">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6">
+              <path d="M10 4a6.5 6.5 0 1 0 6.5 6.5" stroke-linecap="round" />
+              <path d="M10 10.5 14 6.5" stroke-linecap="round" />
+              <circle cx="10" cy="10.5" r="1.2" fill="currentColor" />
+            </svg>
+          </span>
+          <div class="waf-dialog__head-copy">
+            <p class="ui-eyebrow">QPS 频控</p>
+            <h2 class="ui-dialog__title" id="rate-rule-dialog-title">添加频控规则</h2>
+            <p class="ui-dialog__desc">配置单源或全局 QPS 与突发容量，可选动态降速倍率与阶梯封禁时长。</p>
+          </div>
         </div>
-        <button class="ui-btn ui-btn--icon ui-btn--ghost" data-close-rate-rule type="button" aria-label="关闭">×</button>
+        <button class="ui-btn ui-btn--icon ui-btn--ghost waf-dialog-close" data-close-rate-rule type="button" aria-label="关闭">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true" focusable="false">
+            <path d="m4 4 8 8M12 4l-8 8" stroke-linecap="round" />
+          </svg>
+        </button>
       </div>
-      <div class="ui-dialog__body">
-        <p id="rate-rule-dialog-error" class="ui-error-text" role="alert" hidden></p>
-        <form id="rate-rule-form" class="ui-stack">
-          <div class="waf-form-grid">
-            <div class="ui-field">
-              <label class="ui-label" for="rr-id">频控规则 ID</label>
-              <input class="ui-input" id="rr-id" name="id" maxlength="48" placeholder="例如 login-qps" required />
+
+      <p id="rate-rule-dialog-error" class="ui-error-text waf-dialog-alert" role="alert" hidden></p>
+
+      <form id="rate-rule-form" class="waf-dialog-form">
+        <div class="ui-dialog__body waf-dialog__body">
+          <section class="waf-form-section">
+            <div class="waf-form-section__head">
+              <h3 class="waf-form-section__title">规则标识与匹配范围</h3>
+              <label class="ui-switch ui-switch--sm">
+                <input class="ui-switch__input" type="checkbox" id="rr-enabled" name="enabled" checked />
+                <span class="ui-switch__track" aria-hidden="true"></span>
+                <span class="ui-switch__label">启用此频控规则</span>
+              </label>
             </div>
-            <div class="ui-field">
-              <label class="ui-label" for="rr-action">超限动作</label>
-              <select class="ui-select" id="rr-action" name="action">
-                <option value="deny">拦截返回 429 (deny)</option>
-                <option value="observe">仅检测记录 (observe)</option>
-              </select>
+            <div class="waf-form-grid">
+              <div class="ui-field">
+                <label class="ui-label" for="rr-id">频控规则 ID</label>
+                <input class="ui-input ui-mono" id="rr-id" name="id" maxlength="48" placeholder="例如 login-qps" required />
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="rr-action">超限动作</label>
+                <select class="ui-select" id="rr-action" name="action">
+                  <option value="deny">拦截返回 429 (deny)</option>
+                  <option value="observe">仅检测记录 (observe)</option>
+                </select>
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="rr-path-prefix">路径前缀（可选）</label>
+                <input class="ui-input ui-mono" id="rr-path-prefix" name="path_prefix" maxlength="256" placeholder="例如 /api/login" />
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="rr-method">HTTP 方法（可选）</label>
+                <select class="ui-select" id="rr-method" name="method">
+                  <option value="">全部方法</option>
+                  <option value="GET">GET</option>
+                  <option value="POST">POST</option>
+                  <option value="PUT">PUT</option>
+                  <option value="PATCH">PATCH</option>
+                  <option value="DELETE">DELETE</option>
+                </select>
+              </div>
+              <div class="ui-field waf-form-grid__full">
+                <label class="ui-label" for="rr-entry-id">限定入口 ID（可选）</label>
+                <input class="ui-input" id="rr-entry-id" name="entry_id" list="waf-entry-suggestions" maxlength="64" placeholder="留空表示所有入口" />
+              </div>
             </div>
-            <div class="ui-field">
-              <label class="ui-label" for="rr-path-prefix">路径前缀（可选）</label>
-              <input class="ui-input" id="rr-path-prefix" name="path_prefix" maxlength="256" placeholder="例如 /api/login" />
+          </section>
+
+          <section class="waf-form-section">
+            <div class="waf-form-section__head">
+              <h3 class="waf-form-section__title">速率配额</h3>
             </div>
-            <div class="ui-field">
-              <label class="ui-label" for="rr-method">HTTP 方法（可选）</label>
-              <select class="ui-select" id="rr-method" name="method">
-                <option value="">全部方法</option>
-                <option value="GET">GET</option>
-                <option value="POST">POST</option>
-                <option value="PUT">PUT</option>
-                <option value="PATCH">PATCH</option>
-                <option value="DELETE">DELETE</option>
-              </select>
+            <div class="waf-form-grid">
+              <div class="ui-field">
+                <label class="ui-label" for="rr-qps">单源 IP QPS</label>
+                <input class="ui-input" id="rr-qps" name="qps" type="number" min="0" max="1000000" value="5" />
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="rr-burst">单源 IP 突发容量 (Burst)</label>
+                <input class="ui-input" id="rr-burst" name="burst" type="number" min="0" max="1000000" value="10" />
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="rr-global-qps">全局 QPS（可选）</label>
+                <input class="ui-input" id="rr-global-qps" name="global_qps" type="number" min="0" max="1000000" value="0" />
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="rr-global-burst">全局突发容量（可选）</label>
+                <input class="ui-input" id="rr-global-burst" name="global_burst" type="number" min="0" max="1000000" value="0" />
+              </div>
             </div>
-            <div class="ui-field">
-              <label class="ui-label" for="rr-qps">单源 IP QPS</label>
-              <input class="ui-input" id="rr-qps" name="qps" type="number" min="0" max="1000000" value="5" />
+          </section>
+
+          <section class="waf-form-section">
+            <div class="waf-form-section__head">
+              <h3 class="waf-form-section__title">超限惩罚与阶梯封禁</h3>
             </div>
-            <div class="ui-field">
-              <label class="ui-label" for="rr-burst">单源 IP 突发容量 (Burst)</label>
-              <input class="ui-input" id="rr-burst" name="burst" type="number" min="0" max="1000000" value="10" />
+            <div class="waf-form-grid">
+              <div class="ui-field">
+                <label class="ui-label" for="rr-penalty-factor">动态降速倍率（0–1000）</label>
+                <input class="ui-input" id="rr-penalty-factor" name="penalty_factor" type="number" min="0" max="1000" value="0" />
+              </div>
+              <div class="ui-field waf-form-grid__full">
+                <label class="ui-label" for="rr-ban-durations">阶梯封禁时长（秒，逗号分隔最多 4 级）</label>
+                <input class="ui-input" id="rr-ban-durations" name="ban_durations_sec" placeholder="例如 60, 300, 1800（留空不自动封禁）" />
+                <div class="waf-duration-presets" role="group" aria-label="快捷阶梯时长">
+                  <button class="waf-chip-btn" type="button" data-fill-target="rr-ban-durations" data-fill-val="60, 300">1分 → 5分</button>
+                  <button class="waf-chip-btn" type="button" data-fill-target="rr-ban-durations" data-fill-val="60, 300, 1800">1分 → 5分 → 30分</button>
+                  <button class="waf-chip-btn" type="button" data-fill-target="rr-ban-durations" data-fill-val="300, 1800, 7200">5分 → 30分 → 2小时</button>
+                </div>
+              </div>
             </div>
-            <div class="ui-field">
-              <label class="ui-label" for="rr-global-qps">全局 QPS（可选）</label>
-              <input class="ui-input" id="rr-global-qps" name="global_qps" type="number" min="0" max="1000000" value="0" />
-            </div>
-            <div class="ui-field">
-              <label class="ui-label" for="rr-global-burst">全局突发容量（可选）</label>
-              <input class="ui-input" id="rr-global-burst" name="global_burst" type="number" min="0" max="1000000" value="0" />
-            </div>
-            <div class="ui-field">
-              <label class="ui-label" for="rr-entry-id">限定入口 ID（可选）</label>
-              <input class="ui-input" id="rr-entry-id" name="entry_id" maxlength="64" placeholder="留空表示所有入口" />
-            </div>
-            <div class="ui-field">
-              <label class="ui-label" for="rr-penalty-factor">动态降速倍率（0–1000）</label>
-              <input class="ui-input" id="rr-penalty-factor" name="penalty_factor" type="number" min="0" max="1000" value="0" />
-            </div>
-            <div class="ui-field waf-form-grid__full">
-              <label class="ui-label" for="rr-ban-durations">阶梯封禁时长（秒，逗号分隔最多 4 级）</label>
-              <input class="ui-input" id="rr-ban-durations" name="ban_durations_sec" placeholder="例如 60, 300, 1800（留空不自动封禁）" />
-            </div>
-          </div>
-          <label class="waf-check-label">
-            <input type="checkbox" id="rr-enabled" name="enabled" checked />
-            <span>启用此频控规则</span>
-          </label>
-          <div class="ui-dialog__footer waf-dialog-footer">
-            <button class="ui-btn ui-btn--secondary" data-close-rate-rule type="button">取消</button>
-            <button id="rr-submit-btn" class="ui-btn" type="submit">保存频控规则</button>
-          </div>
-        </form>
-      </div>
+          </section>
+        </div>
+
+        <div class="ui-dialog__footer waf-dialog-footer">
+          <button class="ui-btn ui-btn--secondary" data-close-rate-rule type="button">取消</button>
+          <button id="rr-submit-btn" class="ui-btn" type="submit">保存频控规则</button>
+        </div>
+      </form>
     </dialog>
 
     <script src="app.js"></script>

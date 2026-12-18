@@ -592,8 +592,61 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "全局": "Global",
       "单源 QPS 或全局 QPS 至少需配置一项大于 0。": "Configure per-source QPS or global QPS > 0.",
       "请输入有效的 JSON 规则列表。": "Enter a valid JSON rules list.",
+      "有未保存修改": "Unsaved Changes",
+      "当前匹配": "Active Match",
+      "高级筛选": "Filters",
+      "收起筛选": "Hide Filters",
+      "全部清除": "Clear All",
+      "请求摘要": "Request Summary",
+      "命中诊断": "Detection Diagnostics",
+      "在模拟测试中重放": "Replay in Simulator",
+      "筛选此 IP": "Filter IP",
+      "复制载荷": "Copy Payload",
+      "基本信息": "Basic Info",
+      "命中动作与执行控制": "Action & Execution",
+      "排除目标": "Exclusion Target",
+      "限定生效范围": "Effective Scope",
+      "基础策略覆盖": "Policy Overrides",
+      "自定义拦截响应": "Custom Block Response",
+      "规则标识与匹配范围": "Rule Identity & Scope",
+      "速率配额": "Rate Quotas",
+      "超限惩罚与阶梯封禁": "Penalty & Tiered Bans",
+      "快捷阶梯时长": "Quick Ban Tiers",
+      "1分 → 5分": "1m → 5m",
+      "1分 → 5分 → 30分": "1m → 5m → 30m",
+      "5分 → 30分 → 2小时": "5m → 30m → 2h",
+      "选择 JSON 文件": "Choose JSON File",
+      "未选择文件": "No file chosen",
+      "搜索选项...": "Search options...",
+      "无匹配选项": "No matching options",
+      "按上方组合逻辑串联多条条件，支持安全正则与 CIDR 网段匹配。": "Combine conditions using the logic above; supports safe regex and CIDR matching.",
+      "暂未添加专属规则覆盖。": "No entry-specific rule overrides yet.",
+      "暂未添加专属排除项。": "No entry-specific exclusions yet.",
+      "暂未添加专属频控规则。": "No entry-specific rate rules yet.",
+      "异常分": "Score",
+      "阈值": "Threshold",
+      "分值": "Score",
+      "覆盖模式": "Override Mode",
+      "路径": "Path",
+      "规则": "Rule",
+      "分类": "Category",
+      "来源": "Source",
+      "时间": "Time",
+      "搜索": "Query",
+      "结果": "Outcome",
+      "方法": "Method",
+      "宽松": "Relaxed",
+      "平衡": "Balanced",
+      "严格": "Strict",
+      "仅检测": "Detect Only",
+      "未拦截": "Allowed",
+      "点击按此分类筛选内置规则": "Click to filter managed rules by this category",
+      "已将事件请求载入模拟测试器。": "Loaded event request into Simulator.",
     },
     patterns: [
+      [/^(\d+) 项已覆盖$/, "$1 overridden"],
+      [/^条件 #(\d+)$/, "Condition #$1"],
+      [/^阈值 (\d+)$/, "Threshold $1"],
       [/^(\d+) 分钟前$/, "$1m ago"],
       [/^(\d+) 小时前$/, "$1h ago"],
       [/^(\d+) 天前$/, "$1d ago"],
@@ -756,6 +809,7 @@ const pickL = (zh, en) => (isEnLocale() ? en : zh);
 
 const openKitDialog = (dialog) => {
   if (!dialog) return null;
+  if (typeof closeOpenCustomSelect === "function") closeOpenCustomSelect({ restoreFocus: false });
   if (window.NREUI && typeof window.NREUI.openDialog === "function") {
     return window.NREUI.openDialog(dialog);
   }
@@ -767,6 +821,7 @@ const openKitDialog = (dialog) => {
 
 const closeKitDialog = (dialog) => {
   if (!dialog) return;
+  if (typeof closeOpenCustomSelect === "function") closeOpenCustomSelect({ restoreFocus: false });
   if (window.NREUI && typeof window.NREUI.closeDialog === "function") {
     window.NREUI.closeDialog(dialog);
     return;
@@ -789,8 +844,13 @@ const panelAuthHeaders = () => {
   return headers;
 };
 
+let statusToastTimer = null;
 const showStatus = (message, isError) => {
   if (!statusNode) return;
+  if (statusToastTimer) {
+    clearTimeout(statusToastTimer);
+    statusToastTimer = null;
+  }
   statusNode.hidden = !message;
   statusNode.textContent = message || "";
   if (!message) {
@@ -798,7 +858,576 @@ const showStatus = (message, isError) => {
     return;
   }
   statusNode.dataset.error = isError ? "true" : "false";
+  if (typeof setTimeout === "function") {
+    statusToastTimer = setTimeout(() => {
+      statusToastTimer = null;
+      if (statusNode) statusNode.hidden = true;
+    }, isError ? 9000 : 4800);
+  }
 };
+
+// ============================================================================
+// Bespoke Custom Select & Segmented Control Engine (Zero Native Dropdowns)
+// ============================================================================
+
+const OVERRIDE_TONE_MAP = {
+  inherit: "neutral",
+  deny: "danger",
+  observe: "info",
+  off: "muted",
+  allow_skip: "success",
+  score: "warning",
+};
+
+const ACTION_TONE_MAP = {
+  deny: "danger",
+  observe: "info",
+  allow_skip: "success",
+  score: "warning",
+};
+
+const translateUI = (text) => {
+  const raw = String(text ?? "");
+  if (!raw) return "";
+  if (
+    isEnLocale() &&
+    window.NREUI &&
+    window.NREUI.i18n &&
+    typeof window.NREUI.i18n.translatePhrase === "function"
+  ) {
+    return window.NREUI.i18n.translatePhrase(raw);
+  }
+  return raw;
+};
+
+const enhancedSelectMap = typeof WeakMap === "function" ? new WeakMap() : null;
+const enhancedSelectSet = typeof Set === "function" ? new Set() : null;
+let openSelectController = null;
+
+const closeOpenCustomSelect = ({ restoreFocus = false } = {}) => {
+  if (!openSelectController) return;
+  const ctrl = openSelectController;
+  openSelectController = null;
+  ctrl.close(restoreFocus);
+};
+
+const syncCustomSelect = (selectEl) => {
+  if (!selectEl || !enhancedSelectMap) return;
+  const ctrl = enhancedSelectMap.get(selectEl);
+  if (ctrl) ctrl.sync();
+};
+
+const syncAllCustomSelects = (scope = null) => {
+  if (!enhancedSelectSet) return;
+  for (const selectEl of [...enhancedSelectSet]) {
+    if (!selectEl.isConnected) {
+      const ctrl = enhancedSelectMap?.get(selectEl);
+      if (ctrl && ctrl.destroy) ctrl.destroy();
+      enhancedSelectSet.delete(selectEl);
+      continue;
+    }
+    if (scope && typeof scope.contains === "function" && !scope.contains(selectEl)) continue;
+    enhancedSelectMap?.get(selectEl)?.sync();
+  }
+};
+
+const mountSegmentedSelect = (selectEl) => {
+  if (!selectEl || !selectEl.parentNode || typeof document.createElement !== "function") return null;
+  selectEl.classList.add("waf-select__native");
+  selectEl.tabIndex = -1;
+  selectEl.setAttribute("aria-hidden", "true");
+
+  const group = document.createElement("div");
+  group.className = "ui-segmented waf-segmented-select";
+  group.setAttribute("role", "group");
+  const labelFor = selectEl.id ? document.querySelector(`label[for="${selectEl.id}"]`) : null;
+  if (labelFor && labelFor.textContent) {
+    group.setAttribute("aria-label", labelFor.textContent.trim());
+  }
+
+  const sync = () => {
+    const options = Array.from(selectEl.options || []);
+    const val = selectEl.value;
+    group.replaceChildren();
+    options.forEach((opt) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ui-segmented__btn waf-segmented-select__btn";
+      btn.dataset.value = opt.value;
+      const active = opt.value === val;
+      btn.setAttribute("aria-pressed", String(active));
+      btn.disabled = Boolean(selectEl.disabled || opt.disabled);
+      const tone = OVERRIDE_TONE_MAP[opt.value];
+      if (tone && tone !== "neutral") btn.dataset.tone = tone;
+      btn.textContent = translateUI(opt.textContent || opt.label || opt.value);
+      btn.addEventListener("click", () => {
+        if (selectEl.disabled || opt.disabled) return;
+        if (selectEl.value !== opt.value) {
+          selectEl.value = opt.value;
+          selectEl.dispatchEvent(new Event("input", { bubbles: true }));
+          selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        sync();
+      });
+      group.append(btn);
+    });
+  };
+
+  selectEl.parentNode.insertBefore(group, selectEl.nextSibling);
+  selectEl.addEventListener("change", sync);
+  sync();
+
+  const ctrl = {
+    sync,
+    close() {},
+    destroy() {
+      group.remove();
+    },
+  };
+  enhancedSelectMap?.set(selectEl, ctrl);
+  enhancedSelectSet?.add(selectEl);
+  return ctrl;
+};
+
+const enhanceSelect = (selectEl, opts = {}) => {
+  if (!selectEl || selectEl.tagName !== "SELECT" || typeof document.createElement !== "function") {
+    return null;
+  }
+  if (enhancedSelectMap?.has(selectEl)) {
+    const existing = enhancedSelectMap.get(selectEl);
+    existing.sync();
+    return existing;
+  }
+  if (selectEl.dataset.wafControl === "segmented") {
+    return mountSegmentedSelect(selectEl);
+  }
+
+  const parent = selectEl.parentNode;
+  if (!parent) return null;
+
+  const wrapper = document.createElement("div");
+  wrapper.className = "waf-select";
+  if (opts.compact || selectEl.dataset.wafCompact === "true") wrapper.classList.add("waf-select--sm");
+  if (opts.pill) wrapper.classList.add("waf-select--pill");
+
+  parent.insertBefore(wrapper, selectEl);
+  wrapper.append(selectEl);
+
+  selectEl.classList.add("waf-select__native");
+  selectEl.tabIndex = -1;
+  selectEl.setAttribute("aria-hidden", "true");
+
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.className = "waf-select__trigger";
+  trigger.setAttribute("role", "combobox");
+  trigger.setAttribute("aria-haspopup", "listbox");
+  trigger.setAttribute("aria-expanded", "false");
+
+  const labelEl = selectEl.id ? document.querySelector(`label[for="${selectEl.id}"]`) : null;
+  if (labelEl) {
+    if (!labelEl.id) labelEl.id = `${selectEl.id}-label`;
+    trigger.setAttribute("aria-labelledby", labelEl.id);
+    labelEl.addEventListener("click", (e) => {
+      e.preventDefault();
+      if (!trigger.disabled) trigger.focus();
+    });
+  } else if (selectEl.getAttribute("aria-label")) {
+    trigger.setAttribute("aria-label", selectEl.getAttribute("aria-label"));
+  }
+
+  const dot = document.createElement("span");
+  dot.className = "waf-select__dot";
+  dot.setAttribute("aria-hidden", "true");
+  dot.hidden = true;
+
+  const labelSpan = document.createElement("span");
+  labelSpan.className = "waf-select__value";
+
+  const chevron = document.createElement("span");
+  chevron.className = "waf-select__chevron";
+  chevron.setAttribute("aria-hidden", "true");
+  chevron.innerHTML =
+    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4.2 6.2 8 10l3.8-3.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+  trigger.append(dot, labelSpan, chevron);
+  wrapper.append(trigger);
+
+  const menu = document.createElement("div");
+  menu.className = "waf-select__menu";
+  menu.hidden = true;
+
+  const searchWrap = document.createElement("div");
+  searchWrap.className = "waf-select__search";
+  searchWrap.hidden = true;
+  const searchInput = document.createElement("input");
+  searchInput.type = "search";
+  searchInput.className = "waf-select__search-input";
+  searchInput.autocomplete = "off";
+  searchWrap.append(searchInput);
+
+  const list = document.createElement("div");
+  list.className = "waf-select__list";
+  list.setAttribute("role", "listbox");
+
+  menu.append(searchWrap, list);
+
+  const toneMap = opts.toneMap || null;
+  let isOpen = false;
+  let activeIndex = -1;
+  let visibleButtons = [];
+  let searchQuery = "";
+
+  const getOptionEntries = () => {
+    const entries = [];
+    const children = Array.from(selectEl.children || []);
+    children.forEach((child) => {
+      if (child.tagName === "OPTGROUP") {
+        const groupLabel = translateUI(child.label || "");
+        const groupOpts = Array.from(child.children || []).filter((c) => c.tagName === "OPTION");
+        if (groupOpts.length) {
+          entries.push({ kind: "group", label: groupLabel });
+          groupOpts.forEach((opt) =>
+            entries.push({
+              kind: "option",
+              value: opt.value,
+              label: translateUI(opt.textContent || opt.label || opt.value),
+              disabled: Boolean(opt.disabled),
+              group: groupLabel,
+            }),
+          );
+        }
+      } else if (child.tagName === "OPTION") {
+        entries.push({
+          kind: "option",
+          value: child.value,
+          label: translateUI(child.textContent || child.label || child.value),
+          disabled: Boolean(child.disabled),
+          group: "",
+        });
+      }
+    });
+    return entries;
+  };
+
+  const syncTrigger = () => {
+    const selectedOpt =
+      selectEl.selectedOptions && selectEl.selectedOptions[0]
+        ? selectEl.selectedOptions[0]
+        : Array.from(selectEl.options || []).find((o) => o.value === selectEl.value) ||
+          selectEl.options?.[0];
+    const text = selectedOpt ? translateUI(selectedOpt.textContent || selectedOpt.label || selectedOpt.value) : "";
+    labelSpan.textContent = text;
+    labelSpan.dataset.empty = String(!selectEl.value);
+    trigger.disabled = Boolean(selectEl.disabled);
+    trigger.title = text;
+    if (toneMap) {
+      const tone = toneMap[selectEl.value] || "";
+      dot.hidden = !tone;
+      if (tone) {
+        dot.dataset.tone = tone;
+        wrapper.dataset.tone = tone;
+      } else {
+        delete dot.dataset.tone;
+        delete wrapper.dataset.tone;
+      }
+    }
+  };
+
+  const renderOptions = () => {
+    const entries = getOptionEntries();
+    const totalOptions = entries.filter((e) => e.kind === "option").length;
+    const searchable = Boolean(opts.searchable || selectEl.dataset.wafSearchable === "true" || totalOptions > 10);
+    searchWrap.hidden = !searchable;
+    if (searchable) {
+      searchInput.placeholder = translateUI("搜索选项...");
+      searchInput.setAttribute("aria-label", translateUI("搜索选项..."));
+    }
+
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = [];
+    let pendingGroup = null;
+    entries.forEach((entry) => {
+      if (entry.kind === "group") {
+        pendingGroup = entry;
+        return;
+      }
+      if (q && !entry.label.toLowerCase().includes(q) && !entry.value.toLowerCase().includes(q) && !entry.group.toLowerCase().includes(q)) {
+        return;
+      }
+      if (pendingGroup) {
+        filtered.push(pendingGroup);
+        pendingGroup = null;
+      }
+      filtered.push(entry);
+    });
+
+    list.replaceChildren();
+    visibleButtons = [];
+    let selectedIdx = -1;
+
+    if (!filtered.some((e) => e.kind === "option")) {
+      const emptyEl = document.createElement("div");
+      emptyEl.className = "waf-select__empty";
+      emptyEl.textContent = translateUI("无匹配选项");
+      list.append(emptyEl);
+      activeIndex = -1;
+      return;
+    }
+
+    filtered.forEach((entry) => {
+      if (entry.kind === "group") {
+        const gh = document.createElement("div");
+        gh.className = "waf-select__group";
+        gh.textContent = entry.label;
+        list.append(gh);
+        return;
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "waf-select__option";
+      btn.setAttribute("role", "option");
+      const selected = entry.value === selectEl.value;
+      btn.setAttribute("aria-selected", String(selected));
+      btn.disabled = entry.disabled;
+      btn.dataset.value = entry.value;
+
+      if (toneMap && toneMap[entry.value]) {
+        const optDot = document.createElement("span");
+        optDot.className = "waf-select__dot";
+        optDot.dataset.tone = toneMap[entry.value];
+        optDot.setAttribute("aria-hidden", "true");
+        btn.append(optDot);
+      }
+
+      const txt = document.createElement("span");
+      txt.className = "waf-select__option-text";
+      txt.textContent = entry.label;
+      btn.append(txt);
+
+      const check = document.createElement("span");
+      check.className = "waf-select__check";
+      check.setAttribute("aria-hidden", "true");
+      check.innerHTML =
+        '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="m3.5 8.5 3 3 6-6.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+      btn.append(check);
+
+      const idx = visibleButtons.length;
+      if (selected) selectedIdx = idx;
+      btn.addEventListener("mouseenter", () => {
+        activeIndex = idx;
+        highlightActive();
+      });
+      btn.addEventListener("click", () => {
+        if (entry.disabled) return;
+        const changed = selectEl.value !== entry.value;
+        selectEl.value = entry.value;
+        syncTrigger();
+        close(true);
+        if (changed) {
+          selectEl.dispatchEvent(new Event("input", { bubbles: true }));
+          selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      });
+      visibleButtons.push(btn);
+      list.append(btn);
+    });
+    activeIndex = selectedIdx >= 0 ? selectedIdx : 0;
+    highlightActive();
+  };
+
+  const highlightActive = () => {
+    visibleButtons.forEach((btn, idx) => {
+      if (idx === activeIndex) btn.dataset.active = "true";
+      else delete btn.dataset.active;
+    });
+  };
+
+  const positionMenu = () => {
+    if (!isOpen) return;
+    const rect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth || 1200;
+    const vh = window.innerHeight || 800;
+    const minW = Math.max(rect.width, opts.compact ? 156 : 188);
+    const maxW = Math.min(vw - 16, Math.max(minW, 340));
+    menu.style.minWidth = `${Math.round(minW)}px`;
+    menu.style.maxWidth = `${Math.round(maxW)}px`;
+
+    const menuH = Math.min(menu.scrollHeight || 260, 300);
+    const spaceBelow = vh - rect.bottom - 10;
+    const spaceAbove = rect.top - 10;
+    const openUp = spaceBelow < menuH && spaceAbove > spaceBelow;
+    const left = Math.max(8, Math.min(rect.left, vw - minW - 8));
+
+    menu.style.left = `${Math.round(left)}px`;
+    if (openUp) {
+      menu.style.top = "auto";
+      menu.style.bottom = `${Math.round(vh - rect.top + 4)}px`;
+      menu.dataset.placement = "top";
+    } else {
+      menu.style.bottom = "auto";
+      menu.style.top = `${Math.round(rect.bottom + 4)}px`;
+      menu.dataset.placement = "bottom";
+    }
+  };
+
+  const open = () => {
+    if (isOpen || trigger.disabled) return;
+    closeOpenCustomSelect({ restoreFocus: false });
+    isOpen = true;
+    searchQuery = "";
+    searchInput.value = "";
+    const host = selectEl.closest("dialog") || document.body;
+    if (host && menu.parentNode !== host) host.append(menu);
+    renderOptions();
+    menu.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    wrapper.dataset.open = "true";
+    positionMenu();
+    openSelectController = ctrl;
+    if (!searchWrap.hidden) {
+      searchInput.focus();
+    } else if (visibleButtons[activeIndex]) {
+      visibleButtons[activeIndex].scrollIntoView?.({ block: "nearest" });
+    }
+  };
+
+  const close = (restoreFocus = false) => {
+    if (!isOpen) return;
+    isOpen = false;
+    menu.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+    delete wrapper.dataset.open;
+    if (openSelectController === ctrl) openSelectController = null;
+    if (restoreFocus && trigger.isConnected) trigger.focus();
+  };
+
+  const moveActive = (delta) => {
+    if (!visibleButtons.length) return;
+    let next = activeIndex;
+    for (let i = 0; i < visibleButtons.length; i += 1) {
+      next = (next + delta + visibleButtons.length) % visibleButtons.length;
+      if (!visibleButtons[next].disabled) {
+        activeIndex = next;
+        highlightActive();
+        visibleButtons[next].scrollIntoView?.({ block: "nearest" });
+        return;
+      }
+    }
+  };
+
+  trigger.addEventListener("click", (e) => {
+    e.preventDefault();
+    if (isOpen) close(false);
+    else open();
+  });
+
+  trigger.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      if (!isOpen) open();
+      else if (e.key === "ArrowDown") moveActive(1);
+      else if (e.key === "ArrowUp") moveActive(-1);
+      else if (e.key === "Enter" && visibleButtons[activeIndex]) visibleButtons[activeIndex].click();
+    } else if (e.key === "Escape" && isOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      close(true);
+    }
+  });
+
+  searchInput.addEventListener("input", () => {
+    searchQuery = searchInput.value;
+    renderOptions();
+    positionMenu();
+  });
+
+  menu.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      moveActive(1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      moveActive(-1);
+    } else if (e.key === "Enter") {
+      if (visibleButtons[activeIndex]) {
+        e.preventDefault();
+        visibleButtons[activeIndex].click();
+      }
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close(true);
+    } else if (e.key === "Tab") {
+      close(false);
+    }
+  });
+
+  selectEl.addEventListener("change", syncTrigger);
+  syncTrigger();
+
+  const ctrl = {
+    sync: () => {
+      syncTrigger();
+      if (isOpen) {
+        renderOptions();
+        positionMenu();
+      }
+    },
+    close,
+    contains: (node) => wrapper.contains(node) || menu.contains(node),
+    reposition: positionMenu,
+    destroy: () => {
+      close(false);
+      menu.remove();
+    },
+  };
+  enhancedSelectMap?.set(selectEl, ctrl);
+  enhancedSelectSet?.add(selectEl);
+  return ctrl;
+};
+
+const enhanceAllStaticSelects = () => {
+  if (typeof document.querySelectorAll !== "function") return;
+  document.querySelectorAll("select.ui-select").forEach((sel) => {
+    const toneMap =
+      sel.id === "custom-action" || sel.id === "custom-action-filter"
+        ? ACTION_TONE_MAP
+        : sel.id === "ov-mode" || sel.id === "rr-action" || sel.id === "entry-mode"
+          ? OVERRIDE_TONE_MAP
+          : null;
+    enhanceSelect(sel, {
+      toneMap,
+      searchable: sel.dataset.wafSearchable === "true",
+    });
+  });
+};
+
+if (typeof document.addEventListener === "function") {
+  document.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (openSelectController && !openSelectController.contains(e.target)) {
+        closeOpenCustomSelect({ restoreFocus: false });
+      }
+    },
+    true,
+  );
+  document.addEventListener(
+    "scroll",
+    (e) => {
+      if (openSelectController && (!e.target || !openSelectController.contains(e.target))) {
+        openSelectController.reposition?.();
+      }
+    },
+    true,
+  );
+}
+if (typeof window.addEventListener === "function") {
+  window.addEventListener("resize", () => {
+    if (openSelectController) openSelectController.reposition?.();
+  });
+}
 
 const panelJSON = async (path, options = {}) => {
   let response;
@@ -1650,6 +2279,7 @@ const ALL_TABS = ["overview", "events", "rules", "scope", "ratelimit", "simulato
 
 const switchTab = (tab, { skipFetch = false } = {}) => {
   if (!ALL_TABS.includes(tab)) return;
+  closeOpenCustomSelect({ restoreFocus: false });
   activeTab = tab;
   ALL_TABS.forEach((name) => {
     const trigger = $("#tab-" + name);
@@ -1831,6 +2461,107 @@ const fetchServerEvents = async () => {
   }
 };
 
+const syncEventFilterUI = ({ autoExpand = false } = {}) => {
+  const st = listState.event;
+  const advPanel = $("#event-adv-panel");
+  const advToggle = $("#event-adv-toggle");
+  const advCountEl = $("#event-adv-count");
+  const chipsRoot = $("#event-active-chips");
+
+  const advEntries = [
+    { key: "path", label: "路径", val: st.path },
+    { key: "category", label: "分类", val: st.category, display: st.category ? categoryLabel(st.category) : "" },
+    { key: "rule_id", label: "规则", val: st.rule_id },
+    { key: "source", label: "来源", val: st.source },
+  ].filter((x) => Boolean(x.val));
+
+  if (advCountEl) {
+    advCountEl.hidden = advEntries.length === 0;
+    advCountEl.textContent = String(advEntries.length);
+  }
+  if (autoExpand && advEntries.length > 0 && advPanel && advToggle) {
+    advPanel.hidden = false;
+    advToggle.setAttribute("aria-expanded", "true");
+  }
+
+  if (chipsRoot) {
+    const allChips = [
+      ...(st.query ? [{ key: "query", label: "搜索", display: st.query }] : []),
+      ...(st.mode
+        ? [
+            {
+              key: "mode",
+              label: "结果",
+              display: st.mode === "deny" ? "已拦截" : st.mode === "observe" ? "仅检测" : "检查未完成",
+            },
+          ]
+        : []),
+      ...(st.since
+        ? [
+            {
+              key: "since",
+              label: "时间",
+              display:
+                st.since === "1h" ? "最近 1 小时" : st.since === "24h" ? "最近 24 小时" : "最近 7 天",
+            },
+          ]
+        : []),
+      ...advEntries.map((item) => ({ key: item.key, label: item.label, display: item.display || item.val })),
+    ];
+    chipsRoot.replaceChildren();
+    chipsRoot.hidden = allChips.length === 0;
+    if (allChips.length > 0) {
+      allChips.forEach((chip) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "waf-filter-chip";
+        const lbl = document.createElement("span");
+        lbl.className = "waf-filter-chip__key";
+        lbl.textContent = `${translateUI(chip.label)}:`;
+        const val = document.createElement("span");
+        val.className = "waf-filter-chip__val";
+        val.textContent = translateUI(chip.display);
+        const x = document.createElement("span");
+        x.className = "waf-filter-chip__x";
+        x.setAttribute("aria-hidden", "true");
+        x.textContent = "×";
+        btn.append(lbl, val, x);
+        btn.addEventListener("click", () => {
+          const next = {
+            query: st.query,
+            path: st.path,
+            category: st.category,
+            rule_id: st.rule_id,
+            source: st.source,
+            since: st.since,
+            mode: st.mode,
+          };
+          next[chip.key] = "";
+          showEvents(next);
+        });
+        chipsRoot.append(btn);
+      });
+      if (allChips.length > 1) {
+        const clearBtn = document.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "waf-filter-chip waf-filter-chip--clear";
+        clearBtn.textContent = translateUI("全部清除");
+        clearBtn.addEventListener("click", () => showEvents({}));
+        chipsRoot.append(clearBtn);
+      }
+    }
+  }
+};
+
+$("#event-adv-toggle")?.addEventListener("click", () => {
+  const panel = $("#event-adv-panel");
+  const toggle = $("#event-adv-toggle");
+  if (!panel || !toggle) return;
+  const willOpen = panel.hidden;
+  panel.hidden = !willOpen;
+  toggle.setAttribute("aria-expanded", String(willOpen));
+});
+
 const showEvents = (filters = {}) => {
   if (typeof filters === "string") {
     filters = { mode: filters };
@@ -1860,6 +2591,8 @@ const showEvents = (filters = {}) => {
   if ($("#event-source")) $("#event-source").value = listState.event.source;
   if ($("#event-since")) $("#event-since").value = listState.event.since;
   if ($("#event-mode")) $("#event-mode").value = listState.event.mode;
+  syncAllCustomSelects($("#event-search-form"));
+  syncEventFilterUI({ autoExpand: true });
   switchTab("events", { skipFetch: true });
   if (!serverEventsUnsupported) void fetchServerEvents();
   else void refreshWorkspace("events", { skipServerEvents: true });
@@ -1893,6 +2626,39 @@ const changeEntryMode = async (entry, mode, controls, label) => {
   }
 };
 
+const syncEntrySuggestions = () => {
+  const entryListEl = $("#waf-entry-suggestions");
+  const hostListEl = $("#waf-host-suggestions");
+  const entries = Array.isArray(latestState?.entries) ? latestState.entries : [];
+  if (entryListEl) {
+    entryListEl.replaceChildren();
+    entries.forEach((e) => {
+      if (!e.rule_ref) return;
+      const opt = document.createElement("option");
+      opt.value = e.rule_ref;
+      opt.label = e.frontend_url || e.rule_ref;
+      entryListEl.append(opt);
+    });
+  }
+  if (hostListEl) {
+    hostListEl.replaceChildren();
+    const seen = new Set();
+    entries.forEach((e) => {
+      let host = "";
+      try {
+        host = new URL(e.frontend_url || "").host;
+      } catch {
+        host = String(e.frontend_url || "").replace(/^https?:\/\//i, "").split("/")[0];
+      }
+      if (!host || seen.has(host)) return;
+      seen.add(host);
+      const opt = document.createElement("option");
+      opt.value = host;
+      hostListEl.append(opt);
+    });
+  }
+};
+
 const renderEntries = (entries = []) => {
   if (entryList) entryList.replaceChildren();
   const filtered = Boolean(listState.entry.query || listState.entry.mode);
@@ -1911,14 +2677,29 @@ const renderEntries = (entries = []) => {
     const title = document.createElement("strong");
     title.textContent = entry.frontend_url || entry.rule_ref || "未命名入口";
     const meta = document.createElement("span");
-    meta.className = "waf-entry-meta";
+    meta.className = "waf-entry-meta ui-mono";
     meta.textContent = `后端 · ${entry.backend || "未配置"}`;
     targetCell.append(title, meta);
     if (entryHasStructuredOverlay(entry)) {
+      const ovRow = document.createElement("div");
+      ovRow.className = "waf-entry-overlay-tags";
       const ovBadge = document.createElement("span");
       ovBadge.className = "ui-badge ui-badge--info ui-badge--plain";
       ovBadge.textContent = "已配置高级覆盖";
-      targetCell.append(ovBadge);
+      ovRow.append(ovBadge);
+      const ov = entry.overlay || {};
+      const hints = [];
+      if (ov.profile) hints.push(profileLabel(ov.profile));
+      if (ov.anomaly_threshold > 0) hints.push(`${pickL("阈值", "Threshold")} ${ov.anomaly_threshold}`);
+      if (Array.isArray(ov.exclusions) && ov.exclusions.length) hints.push(`${ov.exclusions.length} ${pickL("排除", "excl")}`);
+      if (Array.isArray(ov.rate_rules) && ov.rate_rules.length) hints.push(`${ov.rate_rules.length} QPS`);
+      if (hints.length) {
+        const hintSpan = document.createElement("span");
+        hintSpan.className = "waf-entry-overlay-hint";
+        hintSpan.textContent = hints.join(" · ");
+        ovRow.append(hintSpan);
+      }
+      targetCell.append(ovRow);
     }
     if (entry.notice) {
       const notice = document.createElement("span");
@@ -1989,6 +2770,7 @@ const renderEntries = (entries = []) => {
     if (entryList) entryList.append(row);
   });
   syncSimulatorEntryOptions();
+  syncEntrySuggestions();
 };
 
 const formatEventTime = (value) => {
@@ -2033,6 +2815,24 @@ const exclusionPathPrefill = (rawPath) => {
   return clean.slice(0, 256);
 };
 
+const replayEventInSimulator = (event) => {
+  if (!event) return;
+  closeKitDialog(eventDialog);
+  const rawPath = String(event.path || "/");
+  const qIdx = rawPath.indexOf("?");
+  const cleanPath = qIdx >= 0 ? rawPath.slice(0, qIdx) || "/" : rawPath;
+  const cleanQuery = qIdx >= 0 ? rawPath.slice(qIdx + 1) : "";
+  if ($("#sim-method")) $("#sim-method").value = (event.method || "GET").toUpperCase();
+  if ($("#sim-host")) $("#sim-host").value = event.site || "";
+  if ($("#sim-path")) $("#sim-path").value = cleanPath;
+  if ($("#sim-query")) $("#sim-query").value = cleanQuery;
+  if ($("#sim-source-ip")) $("#sim-source-ip").value = event.source_address || "";
+  if ($("#sim-body")) $("#sim-body").value = event.target === "body" && event.matched_sample ? event.matched_sample : "";
+  syncAllCustomSelects($("#simulator-form"));
+  switchTab("simulator");
+  showStatus("已将事件请求载入模拟测试器。", false);
+};
+
 const renderEventDetailContent = (event) => {
   const legacyMissing = isLegacyMissingRuleEvent(event);
   const exclState = eventDetailExclusionState(event);
@@ -2044,42 +2844,50 @@ const renderEventDetailContent = (event) => {
       ? "规则 ID 未上报（请升级节点 Agent）"
       : "未命中具体规则";
 
-  const rows = [];
+  const requestRows = [];
   if (event.event_id) {
-    rows.push({
+    requestRows.push({
       key: "事件追踪号",
-      html: `<span class="waf-event-id-row"><code class="ui-mono">${escapeText(event.event_id)}</code><button id="copy-event-id" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">复制</button></span>`,
+      html: `<span class="waf-event-id-row"><code class="ui-mono">${escapeText(event.event_id)}</code><button id="copy-event-id" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">复制</button></span>`,
     });
   }
   if (event.request_id) {
-    rows.push({ key: "请求追踪号", value: event.request_id, mono: true });
+    requestRows.push({ key: "请求追踪号", value: event.request_id, mono: true });
   }
-  rows.push({ key: "处理结果", value: eventLabel(event) });
-  rows.push({ key: "发生时间", value: formatEventTime(event.created_at) });
+  requestRows.push({ key: "发生时间", value: formatEventTime(event.created_at) });
   if (event.source_address) {
-    rows.push({ key: "来源地址", value: event.source_address, mono: true });
+    requestRows.push({
+      key: "来源地址",
+      html: `<span class="waf-event-id-row"><code class="ui-mono">${escapeText(event.source_address)}</code><button id="filter-event-source" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">筛选此 IP</button></span>`,
+    });
   }
   if (event.method) {
-    rows.push({ key: "HTTP 方法", value: event.method, mono: true });
+    requestRows.push({
+      key: "HTTP 方法",
+      html: `<span class="waf-method-pill" data-method="${escapeText(event.method.toUpperCase())}">${escapeText(event.method.toUpperCase())}</span>`,
+    });
   }
-  rows.push({ key: "站点", value: event.site || "未标记" });
-  rows.push({ key: "请求路径", value: event.path || "未提供", mono: Boolean(event.path) });
-  if (event.target) {
-    rows.push({ key: "命中目标", value: targetLabel(event.target) });
+  requestRows.push({ key: "站点", value: event.site || "未标记" });
+  requestRows.push({ key: "请求路径", value: event.path || "未提供", mono: Boolean(event.path) });
+
+  const diagRows = [];
+  diagRows.push({ key: "处理结果", value: eventLabel(event) });
+  diagRows.push({ key: "命中规则", value: ruleText, mono: Boolean(event.rule_id) });
+  if (event.rule_ids && event.rule_ids !== event.rule_id) {
+    diagRows.push({ key: "全部命中规则", value: event.rule_ids, mono: true });
   }
   if (event.category) {
-    rows.push({ key: "规则分类", value: categoryLabel(event.category) });
+    diagRows.push({ key: "规则分类", value: categoryLabel(event.category) });
+  }
+  if (event.target) {
+    diagRows.push({ key: "命中目标", value: targetLabel(event.target) });
   }
   if (Number(event.score) > 0) {
-    rows.push({ key: "异常分值", value: String(event.score) });
+    diagRows.push({ key: "异常分值", value: String(event.score), mono: true });
   }
-  rows.push({ key: "命中规则", value: ruleText });
-  if (event.rule_ids && event.rule_ids !== event.rule_id) {
-    rows.push({ key: "全部命中规则", value: event.rule_ids, mono: true });
-  }
-  rows.push({ key: "检查说明", value: reasonLabel(event.reason, event) });
+  diagRows.push({ key: "检查说明", value: reasonLabel(event.reason, event) });
   if (event.digest || !event.source_address) {
-    rows.push({ key: "来源指纹", value: event.digest || "未提供", mono: Boolean(event.digest) });
+    diagRows.push({ key: "来源指纹", value: event.digest || "未提供", mono: Boolean(event.digest) });
   }
 
   let explanation = "";
@@ -2096,21 +2904,8 @@ const renderEventDetailContent = (event) => {
     explanation = "本次检查未完整完成，不能据此判断请求安全。请先查看检查说明。";
   }
 
-  const sampleHTML = event.matched_sample
-    ? `<div class="waf-sample-block">
-        <div class="waf-sample-block__head">
-          <strong>脱敏命中载荷片段</strong>
-          <span class="ui-tertiary">敏感凭据已在产源和宿主侧双重脱敏</span>
-        </div>
-        <pre class="waf-sample-code"><code>${escapeText(event.matched_sample)}</code></pre>
-      </div>`
-    : "";
-
-  const container = $("#event-detail");
-  if (!container) return;
-  container.innerHTML =
-    `<div class="waf-event-status">${eventBadge(event)}</div>` +
-    `<dl class="waf-event-fields">${rows
+  const renderRows = (list) =>
+    `<dl class="waf-event-fields">${list
       .map((item) => {
         const dd = item.html
           ? item.html
@@ -2119,9 +2914,38 @@ const renderEventDetailContent = (event) => {
             : escapeText(item.value);
         return `<div><dt>${item.key}</dt><dd>${dd}</dd></div>`;
       })
-      .join("")}</dl>` +
+      .join("")}</dl>`;
+
+  const sampleHTML = event.matched_sample
+    ? `<div class="waf-sample-block">
+        <div class="waf-sample-block__head">
+          <div>
+            <strong>脱敏命中载荷片段</strong>
+            <span class="ui-tertiary" aria-hidden="true"> · </span>
+            <span class="ui-tertiary">敏感凭据已在产源和宿主侧双重脱敏</span>
+          </div>
+          <button id="copy-event-sample" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">复制载荷</button>
+        </div>
+        <pre class="waf-sample-code"><code>${escapeText(event.matched_sample)}</code></pre>
+      </div>`
+    : "";
+
+  const scorePill =
+    Number(event.score) > 0
+      ? `<span class="ui-badge ui-badge--plain">${pickL("异常分", "Score")} ${escapeText(String(event.score))}</span>`
+      : "";
+
+  const container = $("#event-detail");
+  if (!container) return;
+  container.innerHTML =
+    `<div class="waf-event-hero">
+      <div class="waf-event-hero__badges">${eventBadge(event)}${scorePill}</div>
+      <button id="event-replay-sim" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">在模拟测试中重放</button>
+    </div>` +
+    `<section class="waf-detail-card"><h3 class="waf-detail-card__title">请求摘要</h3>${renderRows(requestRows)}</section>` +
+    `<section class="waf-detail-card"><h3 class="waf-detail-card__title">命中诊断</h3>${renderRows(diagRows)}</section>` +
     sampleHTML +
-    `<p class="waf-event-explanation">${explanation}</p>` +
+    `<p class="waf-event-explanation" data-tone="${mode === "deny" ? "danger" : mode === "skip" ? "warning" : "info"}">${explanation}</p>` +
     `<p class="ui-help-text">确认属于正常业务请求后，可按单条规则、所属规则组或当前路径前缀快捷创建排除。</p>`;
 
   const copyBtn = $("#copy-event-id");
@@ -2134,6 +2958,30 @@ const renderEventDetailContent = (event) => {
         if (copyBtn.isConnected) copyBtn.textContent = "复制";
       }, 1800);
     });
+  }
+
+  const copySampleBtn = $("#copy-event-sample");
+  if (copySampleBtn && event.matched_sample) {
+    copySampleBtn.addEventListener("click", async () => {
+      const ok = await copyToClipboard(event.matched_sample);
+      copySampleBtn.textContent = ok ? "已复制" : "复制失败";
+      setTimeout(() => {
+        if (copySampleBtn.isConnected) copySampleBtn.textContent = "复制载荷";
+      }, 1800);
+    });
+  }
+
+  const filterSrcBtn = $("#filter-event-source");
+  if (filterSrcBtn && event.source_address) {
+    filterSrcBtn.addEventListener("click", () => {
+      closeKitDialog(eventDialog);
+      showEvents({ source: event.source_address });
+    });
+  }
+
+  const replayBtn = $("#event-replay-sim");
+  if (replayBtn) {
+    replayBtn.addEventListener("click", () => replayEventInSimulator(event));
   }
 
   const ruleBtn = $("#event-create-exclusion");
@@ -2166,30 +3014,41 @@ const eventDetail = (event) => {
 
 const eventRow = (event) => {
   const row = document.createElement("tr");
+  row.className = "waf-event-row";
   const timeCell = document.createElement("td");
-  timeCell.className = "ui-mono";
+  timeCell.className = "ui-mono waf-event-time";
   timeCell.textContent = formatEventTime(event.created_at);
 
   const siteCell = document.createElement("td");
+  const headLine = document.createElement("div");
+  headLine.className = "waf-event-site-head";
+  if (event.method) {
+    const m = document.createElement("span");
+    m.className = "waf-method-pill";
+    m.dataset.method = event.method.toUpperCase();
+    m.textContent = event.method.toUpperCase();
+    headLine.append(m);
+  }
   const site = document.createElement("strong");
-  const methodPrefix = event.method ? `${event.method} ` : "";
-  site.textContent = `${methodPrefix}${event.site || pickL("未标记站点", "Unlabeled Site")}`;
-  siteCell.append(site);
+  site.textContent = event.site || pickL("未标记站点", "Unlabeled Site");
+  headLine.append(site);
+  siteCell.append(headLine);
   if (event.path) {
     const pathLine = document.createElement("small");
-    pathLine.className = "ui-mono";
+    pathLine.className = "ui-mono waf-event-path";
     pathLine.textContent = event.path;
     siteCell.append(pathLine);
   }
   if (event.source_address) {
     const srcLine = document.createElement("small");
-    srcLine.className = "ui-mono";
+    srcLine.className = "ui-mono waf-event-source";
     srcLine.textContent = event.source_address;
     siteCell.append(srcLine);
   }
 
   const ruleCell = document.createElement("td");
   const rule = document.createElement("span");
+  rule.className = event.rule_id ? "ui-mono waf-event-rule" : "waf-event-rule";
   rule.textContent =
     event.rule_id ||
     (eventMode(event) === "skip"
@@ -2218,8 +3077,16 @@ const eventRow = (event) => {
     "aria-label",
     event.site ? `查看 ${event.site} 详情` : "查看事件详情",
   );
-  detailButton.addEventListener("click", () => eventDetail(event));
+  detailButton.addEventListener("click", (e) => {
+    e.stopPropagation();
+    eventDetail(event);
+  });
   actionCell.append(detailButton);
+
+  row.addEventListener("click", (e) => {
+    if (e.target && e.target.closest && e.target.closest("button, a, input, select")) return;
+    eventDetail(event);
+  });
 
   row.append(timeCell, siteCell, ruleCell, statusCell, actionCell);
   return row;
@@ -2245,6 +3112,7 @@ const renderEvents = () => {
   if ($("#event-count"))
     $("#event-count").textContent = eventFailure ? "—" : latestEvents?.total ?? events.length;
   renderEventCursorPagination();
+  syncEventFilterUI();
   if ($("#event-retention"))
     $("#event-retention").textContent =
       "展示宿主策略事件存储返回的近期记录，支持按时间、路径、规则、分类、来源与结果筛选及服务端游标翻页。";
@@ -2307,8 +3175,14 @@ const fetchManagedRules = async () => {
 
 const renderManagedGroupOverrides = (groupOverrides = {}) => {
   const container = $("#managed-group-overrides");
+  const countBadge = $("#managed-group-override-count");
   if (!container) return;
   container.replaceChildren();
+  const activeCount = Object.values(groupOverrides || {}).filter((v) => v && v.mode && v.mode !== "inherit").length;
+  if (countBadge) {
+    countBadge.hidden = activeCount === 0;
+    countBadge.textContent = `${activeCount} 项已覆盖`;
+  }
   CANONICAL_CATEGORIES.forEach((cat) => {
     const row = document.createElement("div");
     row.className = "waf-group-override-item";
@@ -2334,6 +3208,7 @@ const renderManagedGroupOverrides = (groupOverrides = {}) => {
     select.value = current;
     select.addEventListener("change", async () => {
       select.disabled = true;
+      syncCustomSelect(select);
       try {
         await panelJSON(`api/managed-rules/groups/${encodeURIComponent(cat.key)}`, {
           method: "PUT",
@@ -2345,10 +3220,12 @@ const renderManagedGroupOverrides = (groupOverrides = {}) => {
         showStatus(err.message, true);
       } finally {
         select.disabled = false;
+        syncCustomSelect(select);
       }
     });
     row.append(label, select);
     container.append(row);
+    enhanceSelect(select, { compact: true, pill: true, toneMap: OVERRIDE_TONE_MAP });
   });
 };
 
@@ -2402,12 +3279,17 @@ const renderManagedCatalog = () => {
     }
     const summary = document.createElement("summary");
     const titleWrap = document.createElement("span");
+    titleWrap.className = "managed-group__title";
     const strong = document.createElement("strong");
     strong.textContent = categoryLabel(catKey);
-    const small = document.createElement("small");
+    titleWrap.append(strong);
     const grpOv = groupOverrides[catKey]?.mode;
-    small.textContent = grpOv ? `${pickL("已覆盖", "Overridden")}: ${grpOv}` : catKey;
-    titleWrap.append(strong, small);
+    if (grpOv && grpOv !== "inherit") {
+      const ovTag = document.createElement("span");
+      ovTag.className = "ui-badge ui-badge--info ui-badge--plain";
+      ovTag.textContent = `${pickL("已覆盖", "Overridden")}: ${actionLabel(grpOv)}`;
+      titleWrap.append(ovTag);
+    }
     const badge = document.createElement("span");
     badge.className = "ui-badge ui-badge--plain";
     badge.textContent = `${rules.length} 项检测`;
@@ -2424,34 +3306,35 @@ const renderManagedCatalog = () => {
 
       const head = document.createElement("div");
       head.className = "waf-managed-row__head";
-      const idEl = document.createElement("strong");
-      idEl.className = "ui-mono";
+      const displayName = isEnLocale() ? rule.name_en || rule.name_zh || "" : rule.name_zh || rule.name_en || "";
+      if (displayName) {
+        const nameEl = document.createElement("strong");
+        nameEl.className = "waf-managed-row__name";
+        nameEl.textContent = displayName;
+        head.append(nameEl);
+      }
+      const idEl = document.createElement("code");
+      idEl.className = "waf-managed-row__id ui-mono";
       idEl.textContent = rule.id;
-      const nameEl = document.createElement("span");
-      nameEl.textContent = isEnLocale() ? rule.name_en || rule.name_zh || "" : rule.name_zh || rule.name_en || "";
-      const scoreBadge = document.createElement("span");
-      scoreBadge.className = "ui-badge ui-badge--plain";
-      scoreBadge.textContent = `分值 ${rule.effective_score || rule.score || 5}`;
-      const profBadge = document.createElement("span");
-      profBadge.className = "ui-badge ui-badge--plain";
-      profBadge.textContent = profileLabel(rule.min_profile || "balanced");
       head.append(idEl);
-      if (nameEl.textContent) head.append(nameEl);
-      head.append(scoreBadge, profBadge);
 
+      const meta = document.createElement("div");
+      meta.className = "waf-managed-row__meta";
       const targets = Array.isArray(rule.targets) && rule.targets.length ? rule.targets : rule.target ? [rule.target] : [];
-      targets.forEach((t) => {
-        const tb = document.createElement("span");
-        tb.className = "ui-badge ui-badge--info ui-badge--plain";
-        tb.textContent = targetLabel(t);
-        head.append(tb);
-      });
+      const metaParts = [
+        `${pickL("分值", "Score")} ${rule.effective_score || rule.score || 5}`,
+        translateUI(profileLabel(rule.min_profile || "balanced")),
+      ];
+      if (targets.length) {
+        metaParts.push(targets.map((t) => translateUI(targetLabel(t))).join(" / "));
+      }
+      meta.textContent = metaParts.join(" · ");
 
       const desc = document.createElement("p");
       desc.className = "waf-managed-row__desc";
       desc.textContent = isEnLocale() ? rule.desc_en || rule.desc_zh || "" : rule.desc_zh || rule.desc_en || "";
 
-      main.append(head);
+      main.append(head, meta);
       if (desc.textContent) main.append(desc);
 
       const controls = document.createElement("div");
@@ -2478,6 +3361,7 @@ const renderManagedCatalog = () => {
       ovSelect.value = rule.override_mode || "inherit";
       ovSelect.addEventListener("change", async () => {
         ovSelect.disabled = true;
+        syncCustomSelect(ovSelect);
         try {
           await panelJSON(`api/managed-rules/${encodeURIComponent(rule.id)}`, {
             method: "PUT",
@@ -2489,12 +3373,14 @@ const renderManagedCatalog = () => {
           showStatus(err.message, true);
         } finally {
           ovSelect.disabled = false;
+          syncCustomSelect(ovSelect);
         }
       });
 
       controls.append(effBadge, ovSelect);
       row.append(main, controls);
       rowsWrap.append(row);
+      enhanceSelect(ovSelect, { compact: true, pill: true, toneMap: OVERRIDE_TONE_MAP });
     });
 
     details.append(summary, rowsWrap);
@@ -2584,6 +3470,7 @@ const renderCustomRulesList = () => {
     selectWrap.className = "waf-record-select";
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
+    checkbox.className = "waf-checkbox";
     checkbox.checked = selectedCustomIDs.has(rule.id);
     checkbox.setAttribute("aria-label", rule.id);
     checkbox.addEventListener("change", () => {
@@ -2752,6 +3639,7 @@ const renderExclusionsList = () => {
     if (excl.id) {
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
+      checkbox.className = "waf-checkbox";
       checkbox.checked = selectedExclusionIDs.has(excl.id);
       checkbox.setAttribute("aria-label", excl.id);
       checkbox.addEventListener("change", () => {
@@ -2873,7 +3761,38 @@ const renderRules = () => {
 
 const createConditionRow = (cond = {}) => {
   const row = document.createElement("div");
-  row.className = "waf-condition-row";
+  row.className = "waf-condition-row waf-condition-card";
+
+  const cardHead = document.createElement("div");
+  cardHead.className = "waf-condition-card__head";
+  const badgeWrap = document.createElement("div");
+  badgeWrap.className = "waf-condition-card__badges";
+  const idxBadge = document.createElement("span");
+  idxBadge.className = "waf-condition-card__index";
+  idxBadge.dataset.condIndex = "true";
+  idxBadge.textContent = "条件 #1";
+  const logicBadge = document.createElement("span");
+  logicBadge.className = "waf-condition-card__logic";
+  logicBadge.dataset.condLogic = "true";
+  logicBadge.textContent = ($("#custom-logic")?.value || "all") === "any" ? "OR" : "AND";
+  badgeWrap.append(idxBadge, logicBadge);
+
+  const removeBtn = document.createElement("button");
+  removeBtn.type = "button";
+  removeBtn.className = "ui-btn ui-btn--danger-soft ui-btn--sm";
+  removeBtn.dataset.condRemove = "true";
+  removeBtn.textContent = "移除";
+  removeBtn.addEventListener("click", () => {
+    const list = $("#custom-conditions-list");
+    if (list && list.children.length > 1) {
+      row.remove();
+      syncConditionRemoveButtons();
+    }
+  });
+  cardHead.append(badgeWrap, removeBtn);
+
+  const fieldsGrid = document.createElement("div");
+  fieldsGrid.className = "waf-condition-card__grid";
 
   const fieldWrap = document.createElement("div");
   fieldWrap.className = "ui-field";
@@ -2960,20 +3879,25 @@ const createConditionRow = (cond = {}) => {
   opWrap.append(opLabel, opSelect);
 
   const valWrap = document.createElement("div");
-  valWrap.className = "ui-field";
+  valWrap.className = "ui-field waf-condition-card__val";
   const valLabel = document.createElement("label");
   valLabel.className = "ui-label";
   valLabel.textContent = "匹配值";
   const valInput = document.createElement("input");
-  valInput.className = "ui-input";
+  valInput.className = "ui-input ui-mono";
   valInput.dataset.condValue = "true";
   valInput.maxLength = 512;
   valInput.placeholder = "/private/admin";
   valInput.value = cond.value || "";
   valWrap.append(valLabel, valInput);
 
+  fieldsGrid.append(fieldWrap, headerWrap, opWrap, valWrap);
+
+  const flagsRow = document.createElement("div");
+  flagsRow.className = "waf-condition-card__flags";
+
   const negWrap = document.createElement("label");
-  negWrap.className = "waf-check-label";
+  negWrap.className = "waf-chip-check";
   const negInput = document.createElement("input");
   negInput.type = "checkbox";
   negInput.dataset.condNegate = "true";
@@ -2983,7 +3907,7 @@ const createConditionRow = (cond = {}) => {
   negWrap.append(negInput, negText);
 
   const rawWrap = document.createElement("label");
-  rawWrap.className = "waf-check-label";
+  rawWrap.className = "waf-chip-check";
   const rawInput = document.createElement("input");
   rawInput.type = "checkbox";
   rawInput.dataset.condRaw = "true";
@@ -2992,23 +3916,15 @@ const createConditionRow = (cond = {}) => {
   rawText.textContent = "原始视图";
   rawWrap.append(rawInput, rawText);
 
-  const removeBtn = document.createElement("button");
-  removeBtn.type = "button";
-  removeBtn.className = "ui-btn ui-btn--danger-soft ui-btn--sm";
-  removeBtn.textContent = "移除";
-  removeBtn.addEventListener("click", () => {
-    const list = $("#custom-conditions-list");
-    if (list && list.children.length > 1) {
-      row.remove();
-      syncConditionRemoveButtons();
-    }
-  });
+  flagsRow.append(negWrap, rawWrap);
 
   fieldSelect.addEventListener("change", () => {
     headerWrap.hidden = fieldSelect.value !== "header";
   });
 
-  row.append(fieldWrap, headerWrap, opWrap, valWrap, negWrap, rawWrap, removeBtn);
+  row.append(cardHead, fieldsGrid, flagsRow);
+  enhanceSelect(fieldSelect, { compact: true });
+  enhanceSelect(opSelect, { compact: true });
   return row;
 };
 
@@ -3016,13 +3932,22 @@ const syncConditionRemoveButtons = () => {
   const list = $("#custom-conditions-list");
   if (!list) return;
   const rows = Array.from(list.children);
-  rows.forEach((row) => {
-    const btn = row.querySelector("button");
+  const logicTxt = ($("#custom-logic")?.value || "all") === "any" ? "OR" : "AND";
+  rows.forEach((row, index) => {
+    const btn = row.querySelector("[data-cond-remove]");
     if (btn) btn.disabled = rows.length <= 1;
+    const idxEl = row.querySelector("[data-cond-index]");
+    if (idxEl) idxEl.textContent = `条件 #${index + 1}`;
+    const logicEl = row.querySelector("[data-cond-logic]");
+    if (logicEl) {
+      logicEl.textContent = logicTxt;
+      logicEl.hidden = index === 0;
+    }
   });
   const addBtn = $("#add-condition-btn");
   if (addBtn) addBtn.disabled = rows.length >= 8;
 };
+$("#custom-logic")?.addEventListener("change", syncConditionRemoveButtons);
 
 const readConditionsFromBuilder = () => {
   const list = $("#custom-conditions-list");
@@ -3057,7 +3982,7 @@ const renderCustomSkipGroups = (selected = []) => {
   });
   items.forEach((cat) => {
     const lbl = document.createElement("label");
-    lbl.className = "waf-check-label";
+    lbl.className = "waf-chip-check";
     const cb = document.createElement("input");
     cb.type = "checkbox";
     cb.value = cat.key;
@@ -3177,6 +4102,7 @@ const syncExclusionRuleOptions = (preferredRuleID = "") => {
     seen.add(previous);
   }
   select.value = seen.has(previous) ? previous : "";
+  syncCustomSelect(select);
 };
 
 const openRuleDialog = (kind, prefill = null, editItem = null) => {
@@ -3257,6 +4183,7 @@ const openRuleDialog = (kind, prefill = null, editItem = null) => {
 
   markFormClean(customForm);
   markFormClean(exclusionForm);
+  syncAllCustomSelects(ruleDialog);
   openKitDialog(ruleDialog);
 };
 
@@ -3319,6 +4246,8 @@ const askConfirm = ({ title, desc, label, danger = true }) =>
     const accept = $("#confirm-accept");
     accept.textContent = label;
     accept.className = danger ? "ui-btn ui-btn--danger" : "ui-btn";
+    const iconEl = $("#confirm-icon");
+    if (iconEl) iconEl.dataset.tone = danger ? "danger" : "info";
     pendingConfirm = { resolve, done: false };
     openKitDialog(confirmDialog);
   });
@@ -3653,6 +4582,7 @@ const openImportDialog = (kind) => {
       kind === "rules" ? '{"rules": [...]}' : '{"exclusions": [...]}';
   }
   if ($("#import-file")) $("#import-file").value = "";
+  if ($("#import-file-name")) $("#import-file-name").textContent = "未选择文件";
   if ($("#import-dialog-error")) {
     $("#import-dialog-error").hidden = true;
     $("#import-dialog-error").textContent = "";
@@ -3661,6 +4591,7 @@ const openImportDialog = (kind) => {
     $("#import-preview-box").hidden = true;
     $("#import-preview-box").innerHTML = "";
   }
+  syncAllCustomSelects(importDialog);
   openKitDialog(importDialog);
 };
 
@@ -3672,6 +4603,9 @@ document.querySelectorAll("[data-close-import]").forEach((btn) =>
 
 $("#import-file")?.addEventListener("change", async (e) => {
   const file = e.target.files && e.target.files[0];
+  if ($("#import-file-name")) {
+    $("#import-file-name").textContent = file ? file.name : "未选择文件";
+  }
   if (!file) return;
   try {
     const text = await file.text();
@@ -3772,11 +4706,21 @@ $("#import-form")?.addEventListener("submit", (e) => {
 // Entry Advanced Overlay Drawer
 // ============================================================================
 
+const wrapMiniField = (labelText, control) => {
+  const wrap = document.createElement("div");
+  wrap.className = "ui-field";
+  const lbl = document.createElement("label");
+  lbl.className = "ui-label";
+  lbl.textContent = labelText;
+  wrap.append(lbl, control);
+  return wrap;
+};
+
 const createOverlayRuleOverrideRow = (ruleID = "", mode = "off", score = 0) => {
   const row = document.createElement("div");
-  row.className = "waf-condition-row";
+  row.className = "waf-condition-row waf-overlay-row";
   const idInput = document.createElement("input");
-  idInput.className = "ui-input";
+  idInput.className = "ui-input ui-mono";
   idInput.dataset.ovRuleId = "true";
   idInput.placeholder = "managed-xss-script";
   idInput.value = ruleID;
@@ -3807,16 +4751,22 @@ const createOverlayRuleOverrideRow = (ruleID = "", mode = "off", score = 0) => {
   rm.className = "ui-btn ui-btn--danger-soft ui-btn--sm";
   rm.textContent = "移除";
   rm.addEventListener("click", () => row.remove());
-  row.append(idInput, modeSel, scoreInput, rm);
+  row.append(
+    wrapMiniField("规则 ID", idInput),
+    wrapMiniField("覆盖模式", modeSel),
+    wrapMiniField("异常分值", scoreInput),
+    rm,
+  );
+  enhanceSelect(modeSel, { compact: true, toneMap: OVERRIDE_TONE_MAP });
   return row;
 };
 
 const createOverlayExclusionRow = (ex = {}) => {
   const row = document.createElement("div");
-  row.className = "waf-condition-row";
+  row.className = "waf-condition-row waf-overlay-row";
   row._origExcl = ex && typeof ex === "object" ? { ...ex } : null;
   const ruleInput = document.createElement("input");
-  ruleInput.className = "ui-input";
+  ruleInput.className = "ui-input ui-mono";
   ruleInput.dataset.ovExRule = "true";
   ruleInput.placeholder = "rule_id (*)";
   ruleInput.value = ex.rule_id || "";
@@ -3848,7 +4798,7 @@ const createOverlayExclusionRow = (ex = {}) => {
   });
   pathModeSel.value = ex.path ? "path" : "path_prefix";
   const pathInput = document.createElement("input");
-  pathInput.className = "ui-input";
+  pathInput.className = "ui-input ui-mono";
   pathInput.dataset.ovExPath = "true";
   pathInput.placeholder = "/api/upload";
   pathInput.value = ex.path || ex.path_prefix || "";
@@ -3857,21 +4807,29 @@ const createOverlayExclusionRow = (ex = {}) => {
   rm.className = "ui-btn ui-btn--danger-soft ui-btn--sm";
   rm.textContent = "移除";
   rm.addEventListener("click", () => row.remove());
-  row.append(ruleInput, grpSel, pathModeSel, pathInput, rm);
+  row.append(
+    wrapMiniField("规则 ID", ruleInput),
+    wrapMiniField("规则分类组", grpSel),
+    wrapMiniField("路径匹配方式", pathModeSel),
+    wrapMiniField("请求路径", pathInput),
+    rm,
+  );
+  enhanceSelect(grpSel, { compact: true });
+  enhanceSelect(pathModeSel, { compact: true });
   return row;
 };
 
 const createOverlayRateRow = (rr = {}) => {
   const row = document.createElement("div");
-  row.className = "waf-condition-row";
+  row.className = "waf-condition-row waf-overlay-row";
   row._origRate = rr && typeof rr === "object" ? { ...rr } : null;
   const idInput = document.createElement("input");
-  idInput.className = "ui-input";
+  idInput.className = "ui-input ui-mono";
   idInput.dataset.ovRrId = "true";
   idInput.placeholder = "entry-login";
   idInput.value = rr.id || "";
   const pathInput = document.createElement("input");
-  pathInput.className = "ui-input";
+  pathInput.className = "ui-input ui-mono";
   pathInput.dataset.ovRrPath = "true";
   pathInput.placeholder = "/api/login";
   pathInput.value = rr.path_prefix || "";
@@ -3907,7 +4865,15 @@ const createOverlayRateRow = (rr = {}) => {
   rm.className = "ui-btn ui-btn--danger-soft ui-btn--sm";
   rm.textContent = "移除";
   rm.addEventListener("click", () => row.remove());
-  row.append(idInput, pathInput, qpsInput, burstInput, actionSel, rm);
+  row.append(
+    wrapMiniField("频控规则 ID", idInput),
+    wrapMiniField("路径前缀（可选）", pathInput),
+    wrapMiniField("单源 IP QPS", qpsInput),
+    wrapMiniField("Burst", burstInput),
+    wrapMiniField("超限动作", actionSel),
+    rm,
+  );
+  enhanceSelect(actionSel, { compact: true, toneMap: OVERRIDE_TONE_MAP });
   return row;
 };
 
@@ -3936,7 +4902,7 @@ const openOverlayDialog = (entry) => {
     const disabledSet = new Set(Array.isArray(ov.disabled_groups) ? ov.disabled_groups : []);
     CANONICAL_CATEGORIES.forEach((cat) => {
       const lbl = document.createElement("label");
-      lbl.className = "waf-check-label";
+      lbl.className = "waf-chip-check";
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.value = cat.key;
@@ -3974,6 +4940,7 @@ const openOverlayDialog = (entry) => {
     });
   }
 
+  syncAllCustomSelects(overlayDialog);
   openKitDialog(overlayDialog);
 };
 
@@ -4268,8 +5235,18 @@ const openRateRuleDialog = (rr = null) => {
       : "";
   }
   if ($("#rr-enabled")) $("#rr-enabled").checked = rr ? rr.enabled !== false : true;
+  syncAllCustomSelects(rateRuleDialog);
   openKitDialog(rateRuleDialog);
 };
+
+document.querySelectorAll("[data-fill-target]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const target = document.getElementById(btn.dataset.fillTarget);
+    if (!target) return;
+    target.value = btn.dataset.fillVal || "";
+    target.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+});
 
 $("#add-rate-rule")?.addEventListener("click", () => openRateRuleDialog(null));
 document.querySelectorAll("[data-close-rate-rule]").forEach((btn) =>
@@ -4404,6 +5381,11 @@ const renderActiveBans = () => {
   const degraded = Boolean(bansData && (bansData.degraded || bansData.available === false));
 
   if (countNode) countNode.textContent = degraded ? "—" : String(bans.length);
+  const tabBansBadge = $("#tab-bans-badge");
+  if (tabBansBadge) {
+    tabBansBadge.hidden = degraded || bans.length === 0;
+    tabBansBadge.textContent = String(bans.length);
+  }
   if (banner) {
     banner.hidden = !degraded;
     banner.textContent = degraded
@@ -4493,12 +5475,16 @@ const syncSimulatorEntryOptions = () => {
     select.append(opt);
   });
   select.value = current;
+  syncCustomSelect(select);
 };
 
 document.querySelectorAll("[data-sim-preset]").forEach((btn) => {
   btn.addEventListener("click", () => {
     const p = SIM_PRESETS[btn.dataset.simPreset];
     if (!p) return;
+    document.querySelectorAll("[data-sim-preset]").forEach((el) => {
+      el.setAttribute("aria-pressed", String(el === btn));
+    });
     if ($("#sim-method")) $("#sim-method").value = p.method;
     if ($("#sim-host")) $("#sim-host").value = p.host;
     if ($("#sim-path")) $("#sim-path").value = p.path;
@@ -4507,13 +5493,18 @@ document.querySelectorAll("[data-sim-preset]").forEach((btn) => {
     if ($("#sim-body")) $("#sim-body").value = p.body;
     if ($("#sim-source-ip")) $("#sim-source-ip").value = p.source_ip;
     if ($("#sim-body-truncated")) $("#sim-body-truncated").checked = Boolean(p.body_truncated);
+    syncAllCustomSelects($("#simulator-form"));
   });
 });
 
 $("#sim-reset")?.addEventListener("click", () => {
   latestSimResult = null;
+  document.querySelectorAll("[data-sim-preset]").forEach((el) => {
+    el.setAttribute("aria-pressed", "false");
+  });
   $("#simulator-form")?.reset();
   if ($("#sim-path")) $("#sim-path").value = "/";
+  syncAllCustomSelects($("#simulator-form"));
   if ($("#sim-result")) $("#sim-result").hidden = true;
   if ($("#sim-result-empty")) $("#sim-result-empty").hidden = false;
 });
@@ -4572,27 +5563,38 @@ const renderSimulationResult = (res) => {
       </div>`
     : "";
 
+  const scoreNum = Number(res.score ?? 0);
+  const thresholdNum = Math.max(1, Number(res.anomaly_threshold ?? 5));
+  const scorePct = Math.min(100, Math.round((scoreNum / thresholdNum) * 100));
+  const scoreTone = disp === "deny" ? "danger" : scoreNum > 0 ? "warning" : "success";
+
   root.innerHTML = `
-    <div class="waf-sim-decision">
-      <div>${decisionBadge}</div>
-      <div class="waf-sim-decision__score">
-        HTTP ${escapeText(String(res.status_code || 200))} · ${pickL("异常分", "Score")}: ${escapeText(String(res.score ?? 0))} / ${escapeText(String(res.anomaly_threshold ?? 5))}
+    <div class="waf-sim-decision" data-tone="${disp}">
+      <div class="waf-sim-decision__top">
+        <div>${decisionBadge}</div>
+        <div class="waf-sim-decision__score">
+          <span class="waf-http-pill" data-tone="${disp}">HTTP ${escapeText(String(res.status_code || 200))}</span>
+          <span>${pickL("异常分", "Score")}: ${escapeText(String(scoreNum))} / ${escapeText(String(thresholdNum))}</span>
+        </div>
+      </div>
+      <div class="waf-score-meter" aria-hidden="true">
+        <span class="waf-score-meter__fill" data-tone="${scoreTone}" style="width: ${scorePct}%"></span>
       </div>
     </div>
-    <dl class="waf-event-fields">
+    <dl class="waf-event-fields waf-detail-card">
       <div><dt>生效模式</dt><dd>${escapeText(res.effective_mode || "observe")}</dd></div>
       <div><dt>生效档位</dt><dd>${escapeText(profileLabel(res.effective_profile || "balanced"))}</dd></div>
       <div><dt>检查说明</dt><dd>${escapeText(reasonLabel(res.reason))}</dd></div>
       ${res.block_message ? `<div><dt>拦截提示</dt><dd>${escapeText(res.block_message)}</dd></div>` : ""}
     </dl>
     ${sampleHTML}
-    <div>
+    <div class="waf-sim-block">
       <h3 class="ui-label">命中规则轨迹</h3>
       ${matchedHTML}
     </div>
     ${excludedHTML}
     <details class="waf-group-bar-wrap">
-      <summary>规范化解码视图</summary>
+      <summary class="waf-group-bar__summary"><span class="waf-group-bar__title">规范化解码视图</span></summary>
       <dl class="waf-event-fields">
         <div><dt>Path (decoded)</dt><dd><code class="ui-mono">${escapeText(norm.path_decoded || "")}</code></dd></div>
         <div><dt>Path (canonical)</dt><dd><code class="ui-mono">${escapeText(norm.path_canonical || "")}</code></dd></div>
@@ -4643,6 +5645,25 @@ $("#simulator-form")?.addEventListener("submit", async (e) => {
 // Overview: Global Settings, Scenario Presets, Top Aggregations, Coverage
 // ============================================================================
 
+const syncGlobalSettingsDirty = () => {
+  if (!latestState) return;
+  const dirty =
+    ($("#cfg-default-mode")?.value || "observe") !== (latestState.default_mode || "observe") ||
+    ($("#cfg-profile")?.value || "balanced") !== (latestState.profile || "balanced") ||
+    (Number($("#cfg-anomaly-threshold")?.value) || 0) !== (Number(latestState.anomaly_threshold) || 0) ||
+    (Number($("#cfg-body-max-bytes")?.value) || 8192) !== (Number(latestState.body_inspect_max_bytes) || 8192) ||
+    ($("#cfg-body-truncated-action")?.value || "observe_skip") !==
+      (latestState.body_truncated_action || "observe_skip");
+  if ($("#global-settings-dirty")) $("#global-settings-dirty").hidden = !dirty;
+  const saveBtn = $("#save-global-settings");
+  if (saveBtn) {
+    saveBtn.className = dirty ? "ui-btn ui-btn--sm" : "ui-btn ui-btn--secondary ui-btn--sm";
+  }
+};
+
+$("#global-settings-form")?.addEventListener("input", syncGlobalSettingsDirty);
+$("#global-settings-form")?.addEventListener("change", syncGlobalSettingsDirty);
+
 const syncGlobalSettingsForm = () => {
   if (!latestState) return;
   if ($("#cfg-default-mode")) $("#cfg-default-mode").value = latestState.default_mode || "observe";
@@ -4656,6 +5677,8 @@ const syncGlobalSettingsForm = () => {
   if ($("#cfg-body-truncated-action")) {
     $("#cfg-body-truncated-action").value = latestState.body_truncated_action || "observe_skip";
   }
+  syncAllCustomSelects($("#global-settings-form"));
+  syncGlobalSettingsDirty();
   const effThreshold = latestState.effective_anomaly_threshold || 5;
   if ($("#cfg-threshold-hint")) {
     $("#cfg-threshold-hint").textContent = `当前生效阈值：${effThreshold}`;
@@ -4697,32 +5720,52 @@ const renderPresets = () => {
   if (!root) return;
   const presets = Array.isArray(latestState?.presets) ? latestState.presets : [];
   root.replaceChildren();
+  const modeCopy = (m) =>
+    m === "deny" ? pickL("检测并拦截", "Block") : m === "observe" ? pickL("仅检测", "Observe") : pickL("关闭", "Off");
+
   presets.forEach((preset) => {
+    const s = preset.settings || {};
+    const isMatched =
+      Boolean(latestState) &&
+      (latestState.default_mode || "observe") === (s.default_mode || "deny") &&
+      (latestState.profile || "balanced") === (s.profile || "balanced") &&
+      Number(latestState.body_inspect_max_bytes || 8192) === Number(s.body_inspect_max_bytes || 8192) &&
+      (latestState.body_truncated_action || "observe_skip") === (s.body_truncated_action || "allow_silent");
+
     const item = document.createElement("div");
     item.className = "waf-preset-item";
+    if (isMatched) item.dataset.active = "true";
 
     const copy = document.createElement("div");
     copy.className = "waf-preset-item__copy";
+    const titleLine = document.createElement("div");
+    titleLine.className = "waf-preset-item__title-line";
     const strong = document.createElement("strong");
     strong.textContent = isEnLocale() ? preset.name_en || preset.name_zh : preset.name_zh || preset.name_en;
+    titleLine.append(strong);
+    if (isMatched) {
+      const matchBadge = document.createElement("span");
+      matchBadge.className = "ui-badge ui-badge--success ui-badge--plain";
+      matchBadge.textContent = "当前匹配";
+      titleLine.append(matchBadge);
+    }
     const desc = document.createElement("p");
     desc.textContent = isEnLocale() ? preset.desc_en || preset.desc_zh : preset.desc_zh || preset.desc_en;
 
     const tags = document.createElement("div");
     tags.className = "waf-preset-item__tags";
-    const s = preset.settings || {};
     [
-      s.default_mode || "deny",
-      profileLabel(s.profile || "balanced"),
-      `T=${s.anomaly_threshold || 5}`,
-      `${Math.round((s.body_inspect_max_bytes || 8192) / 1024)} KiB`,
-    ].forEach((txt) => {
+      { text: modeCopy(s.default_mode || "deny"), tone: s.default_mode === "deny" ? "info" : "" },
+      { text: profileLabel(s.profile || "balanced"), tone: "" },
+      { text: `${pickL("阈值", "Threshold")} ${s.anomaly_threshold || 5}`, tone: "" },
+      { text: `${Math.round((s.body_inspect_max_bytes || 8192) / 1024)} KiB`, tone: "" },
+    ].forEach(({ text, tone }) => {
       const b = document.createElement("span");
-      b.className = "ui-badge ui-badge--plain";
-      b.textContent = txt;
+      b.className = tone ? `ui-badge ui-badge--${tone} ui-badge--plain` : "ui-badge ui-badge--plain";
+      b.textContent = text;
       tags.append(b);
     });
-    copy.append(strong, desc, tags);
+    copy.append(titleLine, desc, tags);
 
     const btn = document.createElement("button");
     btn.type = "button";
@@ -4787,13 +5830,17 @@ const renderTopAggregations = () => {
       ul.append(li);
       return;
     }
-    list.slice(0, 6).forEach((bucket) => {
+    const topSlice = list.slice(0, 6);
+    const maxCount = Math.max(1, ...topSlice.map((b) => Number(b.count) || 0));
+    topSlice.forEach((bucket) => {
       const li = document.createElement("li");
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "waf-agg-btn";
+      const pct = Math.max(8, Math.round(((Number(bucket.count) || 0) / maxCount) * 100));
+      btn.style.setProperty("--waf-bar-pct", `${pct}%`);
       const keySpan = document.createElement("span");
-      keySpan.className = "waf-agg-btn__key ui-mono";
+      keySpan.className = formatKey ? "waf-agg-btn__key" : "waf-agg-btn__key ui-mono";
       keySpan.textContent = formatKey ? formatKey(bucket.key) : bucket.key;
       keySpan.title = bucket.key;
       const cnt = document.createElement("span");
@@ -4949,6 +5996,17 @@ const renderOverview = () => {
       node.textContent = available ? (overviewSummary[mode] ?? 0) : "—";
     }
   });
+  const totalSummaryEvents =
+    (Number(overviewSummary.deny) || 0) +
+    (Number(overviewSummary.observe) || 0) +
+    (Number(overviewSummary.skip) || 0);
+  if ($("#tab-events-badge")) {
+    $("#tab-events-badge").hidden = !available || totalSummaryEvents === 0;
+    $("#tab-events-badge").textContent = String(totalSummaryEvents);
+  }
+  if ($("#tab-scope-dot")) {
+    $("#tab-scope-dot").hidden = gap === 0;
+  }
   const status = $("#event-source-status");
   if (status) {
     status.dataset.state = eventFailure ? "warning" : "info";
@@ -5040,20 +6098,43 @@ const renderOverview = () => {
   }
 
   const managed = latestState?.managed_rules || managedRulesCache || [];
-  if ($("#capability-list")) {
+  const capRoot = $("#capability-list");
+  if (capRoot) {
     const counts = new Map();
     managed.forEach((r) => {
       const cat = r.category || r.group || "protocol_anomaly";
       counts.set(cat, (counts.get(cat) || 0) + 1);
     });
-    const listHTML = CANONICAL_CATEGORIES.filter((c) => counts.get(c.key) > 0)
-      .slice(0, 6)
-      .map(
-        (cat) =>
-          `<div class="waf-capability"><span class="waf-status-icon" data-tone="success" aria-hidden="true">✓</span><span class="waf-capability__copy"><strong>${escapeText(pickL(cat.zh, cat.en))}</strong><small>${escapeText(cat.key)}</small></span><span class="ui-badge ui-badge--plain">${counts.get(cat.key)}</span></div>`,
-      )
-      .join("");
-    $("#capability-list").innerHTML = listHTML;
+    capRoot.replaceChildren();
+    CANONICAL_CATEGORIES.filter((c) => counts.get(c.key) > 0).forEach((cat) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "waf-capability waf-capability--btn";
+      btn.title = translateUI("点击按此分类筛选内置规则");
+      const dot = document.createElement("span");
+      dot.className = "waf-status-icon";
+      dot.dataset.tone = "success";
+      dot.setAttribute("aria-hidden", "true");
+      dot.textContent = "✓";
+      const name = document.createElement("strong");
+      name.className = "waf-capability__name";
+      name.textContent = pickL(cat.zh, cat.en);
+      const cnt = document.createElement("span");
+      cnt.className = "ui-badge ui-badge--plain";
+      cnt.textContent = String(counts.get(cat.key));
+      btn.append(dot, name, cnt);
+      btn.addEventListener("click", () => {
+        listState.managed.page = 1;
+        listState.managed.category = cat.key;
+        if ($("#managed-category")) {
+          $("#managed-category").value = cat.key;
+          syncCustomSelect($("#managed-category"));
+        }
+        switchTab("rules");
+        switchRuleTab("managed");
+      });
+      capRoot.append(btn);
+    });
   }
   if ($("#policy-summary")) {
     $("#policy-summary").textContent =
@@ -5227,11 +6308,13 @@ let refreshInFlight = 0;
 
 const refreshWorkspace = async (scope = "all", opts = {}) => {
   const refreshButton = $("#refresh-state");
+  const refreshLabel = $("#refresh-state [data-refresh-label]");
   refreshInFlight += 1;
   if (refreshButton) {
     refreshButton.disabled = true;
     refreshButton.setAttribute("aria-busy", "true");
-    refreshButton.textContent = "正在刷新…";
+    if (refreshLabel) refreshLabel.textContent = "正在刷新…";
+    else refreshButton.textContent = "正在刷新…";
   }
   try {
     await renderWorkspace(scope, opts);
@@ -5248,7 +6331,8 @@ const refreshWorkspace = async (scope = "all", opts = {}) => {
     if (refreshInFlight === 0 && refreshButton) {
       refreshButton.disabled = false;
       refreshButton.removeAttribute("aria-busy");
-      refreshButton.textContent = "刷新数据";
+      if (refreshLabel) refreshLabel.textContent = "刷新数据";
+      else refreshButton.textContent = "刷新数据";
     }
   }
 };
@@ -5422,6 +6506,8 @@ agentPicker.onChange = async (value) => {
   ].forEach((sel) => {
     if ($(sel)) $(sel).value = "";
   });
+  syncAllCustomSelects();
+  syncEventFilterUI();
   const url = new URL(window.location.href);
   if (selectedAgentID) url.searchParams.set("agent_id", selectedAgentID);
   else url.searchParams.delete("agent_id");
@@ -5637,6 +6723,7 @@ if (
 ) {
   window.NREUI.i18n.onChange(() => {
     agentPicker.refresh();
+    syncAllCustomSelects();
     if (latestState && latestState.ready !== false) {
       renderEvents();
       renderOverview();
@@ -5667,6 +6754,7 @@ $("#app-unavailable-retry")?.addEventListener("click", () => void start());
 $("#app-denied-retry")?.addEventListener("click", () => void start());
 
 const start = async () => {
+  enhanceAllStaticSelects();
   setLoading(true, "正在加载防护状态…");
   hideFailure();
   try {
