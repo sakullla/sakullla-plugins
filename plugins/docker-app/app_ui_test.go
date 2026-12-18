@@ -9728,10 +9728,19 @@ func TestServiceActionLocalizedActivitySummariesAndPayloadCompatibility(t *testi
 	}
 
 	// 4. Helper alias & fallback check.
-	if got := serviceActionLabel("service-start"); got != "启动" {
-		t.Fatalf("serviceActionLabel(service-start) = %q, want 启动", got)
-	}
-	if got := serviceActionLabel("custom"); got != "custom" {
-		t.Fatalf("serviceActionLabel(custom) = %q, want custom", got)
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{raw: "service-start", want: "启动"},
+		{raw: "service-stop", want: "停止"},
+		{raw: "service-restart", want: "重启"},
+		{raw: "service-recreate", want: "重建"},
+		{raw: "custom", want: "custom"},
+		{raw: "", want: ""},
+	} {
+		if got := serviceActionLabel(tc.raw); got != tc.want {
+			t.Fatalf("serviceActionLabel(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
 	}
 }
