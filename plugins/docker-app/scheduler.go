@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -517,6 +518,52 @@ func (controller *Controller) runScheduledAutoUpdates(ctx context.Context, state
 	}
 }
 
+func formatAutoUpdateSkipReason(reason string) string {
+	trimmed := strings.TrimSpace(reason)
+	if trimmed == "" {
+		return ""
+	}
+	svc := ""
+	code := trimmed
+	if idx := strings.LastIndex(trimmed, ":"); idx >= 0 {
+		svc = strings.TrimSpace(trimmed[:idx])
+		code = strings.TrimSpace(trimmed[idx+1:])
+	}
+	switch {
+	case trimmed == "offline_or_not_ready":
+		return "节点离线或未就绪"
+	case trimmed == "high_risk_confirmation_required":
+		return "包含高风险确认项"
+	case code == "major_version_bump":
+		if svc != "" {
+			return fmt.Sprintf("服务 %s 仅存在跨主版本更新", svc)
+		}
+		return "仅存在跨主版本更新"
+	case strings.HasPrefix(code, "delay_guard_") && strings.HasSuffix(code, "h"):
+		rawHours := strings.TrimSuffix(strings.TrimPrefix(code, "delay_guard_"), "h")
+		if hours, err := strconv.Atoi(rawHours); err == nil && hours >= 0 {
+			if svc != "" {
+				return fmt.Sprintf("服务 %s 处于新版本 %d 小时延迟观察期", svc, hours)
+			}
+			return fmt.Sprintf("处于新版本 %d 小时延迟观察期", hours)
+		}
+	}
+	return trimmed
+}
+
+func formatAutoUpdateSkipReasons(reasons []string) string {
+	formatted := make([]string, 0, len(reasons))
+	for _, reason := range reasons {
+		if text := formatAutoUpdateSkipReason(reason); text != "" {
+			formatted = append(formatted, text)
+		}
+	}
+	if len(formatted) == 0 {
+		return "暂无满足条件的安全更新"
+	}
+	return sanitizeBoundedText(strings.Join(formatted, "；"), MaxActivityTextRunes)
+}
+
 func (controller *Controller) recordSkippedAutoUpdate(ctx context.Context, app App, now time.Time, reason string) {
 	cleanReason := sanitizeBoundedText(reason, MaxActivityTextRunes)
 	if controller.scheduleStore != nil {
@@ -701,11 +748,7 @@ func (controller *Controller) evaluateAndMaybeApplyAutoUpdate(ctx context.Contex
 	if len(selected) == 0 {
 		item.Status = ActivityStatusSkipped
 		if source == ActivitySourceSchedule {
-			reason := strings.Join(item.SkippedReasons, "; ")
-			if reason == "" {
-				reason = "暂无满足条件的安全更新"
-			}
-			controller.recordSkippedAutoUpdate(ctx, app, now, reason)
+			controller.recordSkippedAutoUpdate(ctx, app, now, formatAutoUpdateSkipReasons(item.SkippedReasons))
 		}
 		return item
 	}

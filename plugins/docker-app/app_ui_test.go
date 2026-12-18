@@ -9582,3 +9582,153 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceActionLocalizedActivitySummariesAndPayloadCompatibility(t *testing.T) {
+	t.Parallel()
+	catalog := NewReportedEngineCatalog()
+	catalog.Replace(AgentEngineReport{AgentID: "agent-1", Online: true, Installed: true, Version: "27.1.1"})
+
+	var (
+		mu             sync.Mutex
+		nextResult     ServiceActionResult
+		nextErr        error
+		recordedAction string
+	)
+	controller := newSchedulerTestController(t, ControllerConfig{
+		UIEngineSource: catalog,
+		UIApply:        AppApplyExecutorFunc(func(context.Context, App) error { return nil }),
+		UIServiceAction: ServiceActionExecutorFunc(func(_ context.Context, _ App, service, action string) (ServiceActionResult, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			recordedAction = action
+			if nextErr != nil {
+				return ServiceActionResult{}, nextErr
+			}
+			res := nextResult
+			if res.Service == "" {
+				res.Service = service
+			}
+			if res.Action == "" {
+				res.Action = action
+			}
+			return res, nil
+		}),
+	})
+	uiDeployCompose(t, controller, "media", "agent-1", "services:\n  web:\n    image: nginx:1.27.0\n")
+
+	seenActivityIDs := map[string]struct{}{}
+	nextServiceActionActivity := func(t *testing.T, label string) ActivityRecord {
+		t.Helper()
+		acts, _, err := controller.asyncJobs.ListActivities(context.Background(), ActivityFilter{Kind: TaskKindServiceAction, AppID: "media"})
+		if err != nil {
+			t.Fatalf("%s list activities: %v", label, err)
+		}
+		var fresh []ActivityRecord
+		for _, act := range acts {
+			if _, ok := seenActivityIDs[act.ID]; !ok {
+				fresh = append(fresh, act)
+			}
+		}
+		if len(fresh) != 1 {
+			t.Fatalf("%s expected 1 new service.action activity, got %d (%#v)", label, len(fresh), fresh)
+		}
+		seenActivityIDs[fresh[0].ID] = struct{}{}
+		return fresh[0]
+	}
+
+	// 1. All four actions succeed: JSON response retains canonical English action;
+	// activity summary uses localized Chinese label without raw English verbs.
+	cases := []struct {
+		inputAction string
+		wireAction  string
+		wantSummary string
+	}{
+		{inputAction: "start", wireAction: "start", wantSummary: "服务 web 已执行启动"},
+		{inputAction: "stop", wireAction: "stop", wantSummary: "服务 web 已执行停止"},
+		{inputAction: "restart", wireAction: "restart", wantSummary: "服务 web 已执行重启"},
+		{inputAction: "recreate", wireAction: "recreate", wantSummary: "服务 web 已执行重建"},
+	}
+	for _, tc := range cases {
+		mu.Lock()
+		nextResult = ServiceActionResult{Accepted: true, Supported: true}
+		nextErr = nil
+		mu.Unlock()
+
+		rec := httptest.NewRecorder()
+		controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/apps/media/service-action", `{"service":"web","action":"`+tc.inputAction+`"}`))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("action=%s status=%d body=%s", tc.inputAction, rec.Code, rec.Body.String())
+		}
+		var payload appAPIResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("action=%s unmarshal: %v", tc.inputAction, err)
+		}
+		if !payload.Accepted || payload.ServiceAction == nil || !payload.ServiceAction.Accepted || !payload.ServiceAction.Supported || payload.ServiceAction.Action != tc.wireAction || payload.ServiceAction.Service != "web" {
+			t.Fatalf("action=%s payload=%+v, want unchanged canonical service_action fields", tc.inputAction, payload)
+		}
+		mu.Lock()
+		gotRecorded := recordedAction
+		mu.Unlock()
+		if gotRecorded != tc.wireAction {
+			t.Fatalf("executor received action=%q, want %q", gotRecorded, tc.wireAction)
+		}
+
+		latest := nextServiceActionActivity(t, "action="+tc.inputAction)
+		if latest.Status != ActivityStatusSucceeded || latest.Summary != tc.wantSummary {
+			t.Fatalf("action=%s activity=(status=%q summary=%q), want (succeeded, %q)", tc.inputAction, latest.Status, latest.Summary, tc.wantSummary)
+		}
+		for _, rawVerb := range []string{"start", "stop", "restart", "recreate"} {
+			if strings.Contains(strings.ToLower(latest.Summary), rawVerb) {
+				t.Fatalf("action=%s summary %q leaked raw English verb %q", tc.inputAction, latest.Summary, rawVerb)
+			}
+		}
+	}
+
+	// 2. Execution failure: summary uses Chinese label and keeps SafeError/redaction intact.
+	mu.Lock()
+	nextResult = ServiceActionResult{}
+	nextErr = &SafeError{Class: ErrOperationFailed, Message: "broker operation failed"}
+	mu.Unlock()
+
+	failRec := httptest.NewRecorder()
+	controller.ServeHTTP(failRec, uiJSONRequest(http.MethodPost, "/api/apps/media/service-action", `{"service":"web","action":"restart"}`))
+	if failRec.Code != http.StatusInternalServerError {
+		t.Fatalf("failed service-action status=%d body=%s", failRec.Code, failRec.Body.String())
+	}
+	failAct := nextServiceActionActivity(t, "failed restart")
+	if failAct.Status != ActivityStatusFailed || failAct.Summary != "服务 web 执行重启失败" {
+		t.Fatalf("failed activity = %+v, want localized failure summary", failAct)
+	}
+
+	// 3. Unsupported legacy Agent: JSON payload preserves supported=false & canonical action;
+	// activity summary uses Chinese label.
+	mu.Lock()
+	nextResult = ServiceActionResult{Accepted: false, Supported: false, UnsupportedReason: "legacy_agent"}
+	nextErr = nil
+	mu.Unlock()
+
+	unsupRec := httptest.NewRecorder()
+	controller.ServeHTTP(unsupRec, uiJSONRequest(http.MethodPost, "/api/apps/media/service-action", `{"service":"web","action":"recreate"}`))
+	if unsupRec.Code != http.StatusOK {
+		t.Fatalf("unsupported service-action status=%d body=%s", unsupRec.Code, unsupRec.Body.String())
+	}
+	var unsupPayload appAPIResponse
+	if err := json.Unmarshal(unsupRec.Body.Bytes(), &unsupPayload); err != nil {
+		t.Fatalf("unmarshal unsupported payload: %v", err)
+	}
+	if unsupPayload.Accepted || unsupPayload.ServiceAction == nil || unsupPayload.ServiceAction.Supported || unsupPayload.ServiceAction.Action != "recreate" || unsupPayload.ServiceAction.UnsupportedReason != "legacy_agent" {
+		t.Fatalf("unsupported payload = %+v, want preserved fields", unsupPayload)
+	}
+	unsupAct := nextServiceActionActivity(t, "unsupported recreate")
+	if unsupAct.Status != ActivityStatusSkipped || unsupAct.Summary != "目标节点暂不支持单服务重建，请升级 Agent" {
+		t.Fatalf("unsupported activity = %+v, want localized unsupported summary", unsupAct)
+	}
+
+	// 4. Helper alias & fallback check.
+	if got := serviceActionLabel("service-start"); got != "启动" {
+		t.Fatalf("serviceActionLabel(service-start) = %q, want 启动", got)
+	}
+	if got := serviceActionLabel("custom"); got != "custom" {
+		t.Fatalf("serviceActionLabel(custom) = %q, want custom", got)
+	}
+}

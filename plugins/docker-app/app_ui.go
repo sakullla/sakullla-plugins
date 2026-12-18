@@ -5449,6 +5449,24 @@ func (controller *Controller) decorateSingleAppMeta(ctx context.Context, view *a
 	}
 }
 
+func serviceActionLabel(action string) string {
+	if norm, ok := normalizeServiceAction(action); ok {
+		action = norm
+	}
+	switch action {
+	case ServiceActionStart:
+		return "启动"
+	case ServiceActionStop:
+		return "停止"
+	case ServiceActionRestart:
+		return "重启"
+	case ServiceActionRecreate:
+		return "重建"
+	default:
+		return action
+	}
+}
+
 func (controller *Controller) serveAppServiceAction(writer http.ResponseWriter, request *http.Request, app App) {
 	if request.Method != http.MethodPost {
 		writer.Header().Set("Allow", http.MethodPost)
@@ -5478,6 +5496,7 @@ func (controller *Controller) serveAppServiceAction(writer http.ResponseWriter, 
 	defer releaseLock()
 
 	startedAt := controller.activityClock()
+	actionLabel := serviceActionLabel(normAction)
 	result, execErr := controller.ExecuteServiceAction(request.Context(), controller.uiServiceAction, app, service, normAction)
 	if execErr != nil {
 		if controller.asyncJobs != nil {
@@ -5491,7 +5510,7 @@ func (controller *Controller) serveAppServiceAction(writer http.ResponseWriter, 
 				AppID:      app.ID,
 				AgentID:    app.AgentID,
 				Service:    service,
-				Summary:    fmt.Sprintf("服务 %s 执行 %s 失败", service, normAction),
+				Summary:    fmt.Sprintf("服务 %s 执行%s失败", service, actionLabel),
 				Error:      publicAppActionError(execErr, "service-action"),
 				StartedAt:  startedAt.UTC().Format(time.RFC3339),
 				UpdatedAt:  now.Format(time.RFC3339),
@@ -5508,13 +5527,13 @@ func (controller *Controller) serveAppServiceAction(writer http.ResponseWriter, 
 		status := ActivityStatusSucceeded
 		stage := "completed"
 		progress := 100
-		summary := fmt.Sprintf("服务 %s 已执行 %s", service, normAction)
+		summary := fmt.Sprintf("服务 %s 已执行%s", service, actionLabel)
 		errText := ""
 		if !result.Supported {
 			status = ActivityStatusSkipped
 			stage = "skipped"
 			progress = 0
-			summary = fmt.Sprintf("目标节点暂不支持单服务 %s，请升级 Agent", normAction)
+			summary = fmt.Sprintf("目标节点暂不支持单服务%s，请升级 Agent", actionLabel)
 			errText = result.UnsupportedReason
 		}
 		controller.asyncJobs.RecordSync(request.Context(), ActivityRecord{

@@ -602,6 +602,9 @@ func TestSchedulerAutoUpdateSkipsRecordActivityForBusyOfflineMajorAndDelay(t *te
 		if err != nil || len(acts) != 1 {
 			t.Fatalf("app %s expected 1 skipped auto.update activity, got acts=%#v err=%v", appID, acts, err)
 		}
+		if strings.Contains(acts[0].Summary, "major_version_bump") || strings.Contains(acts[0].Summary, "delay_guard_") {
+			t.Fatalf("app %s summary leaked raw English skip token: %q", appID, acts[0].Summary)
+		}
 	}
 }
 
@@ -805,5 +808,118 @@ func TestSchedulerStopForConsistencyInvalidatesRuntimeAndStatsCaches(t *testing.
 	}
 	if statsCalls.Load() <= beforeStats {
 		t.Fatalf("NodeStatsCache was not invalidated after stop-for-consistency backup: before=%d after=%d", beforeStats, statsCalls.Load())
+	}
+}
+
+func TestSchedulerAutoUpdateSkipSummariesLocalizedAndPreserveSkippedReasons(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC)
+	catalog := NewReportedEngineCatalog()
+	catalog.Replace(AgentEngineReport{AgentID: "agent-1", Online: true, Installed: true, Version: "test"})
+	catalog.Replace(AgentEngineReport{AgentID: "agent-offline", Online: false, Installed: true, Version: "test"})
+
+	imgObserver := &fakeSchedulerImageObserver{
+		tagsByImage: map[string][]string{
+			"redis:7.2.0":  {"7.2.0", "8.0.0"},
+			"nginx:1.27.0": {"1.27.0", "1.27.1"},
+		},
+	}
+	controller := newSchedulerTestController(t, ControllerConfig{
+		UIEngineSource:  catalog,
+		UIImageObserver: imgObserver,
+		UIApply:         AppApplyExecutorFunc(func(context.Context, App) error { return nil }),
+		SchedulerNow:    func() time.Time { return now },
+	})
+	autoTrue := true
+	makeComposeApp := func(id, agentID, compose string) App {
+		a := App{
+			ID:         id,
+			AgentID:    agentID,
+			Generation: "g1",
+			AutoUpdate: &autoTrue,
+			Compose:    compose,
+		}
+		if err := a.bindCompose(); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	controller.mu.Lock()
+	controller.apps = []App{
+		makeComposeApp("major-app", "agent-1", "services:\n  cache:\n    image: redis:7.2.0\n"),
+		makeComposeApp("delay-app", "agent-1", "services:\n  web:\n    image: nginx:1.27.0\n"),
+		makeComposeApp("mixed-app", "agent-1", "services:\n  web:\n    image: nginx:1.27.0\n  cache:\n    image: redis:7.2.0\n"),
+		makeComposeApp("offline-app", "agent-offline", "services:\n  web:\n    image: nginx:1.27.0\n"),
+	}
+	controller.mu.Unlock()
+
+	if _, err := controller.scheduleStore.SetAutoUpdatePolicy(context.Background(), AutoUpdateSchedulePolicy{
+		Enabled:       true,
+		IntervalHours: 1,
+		DelayHours:    24,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Manual CheckUpdatesNow MUST preserve machine-readable skipped_reasons semantics.
+	report, err := controller.CheckUpdatesNow(context.Background(), automationCheckUpdatesRequest{Apply: false})
+	if err != nil {
+		t.Fatalf("CheckUpdatesNow: %v", err)
+	}
+	reasonsByApp := map[string][]string{}
+	for _, item := range report.Items {
+		reasonsByApp[item.AppID] = item.SkippedReasons
+	}
+	if got := strings.Join(reasonsByApp["major-app"], ","); got != "cache:major_version_bump" {
+		t.Fatalf("major-app skipped_reasons = %q, want cache:major_version_bump", got)
+	}
+	if got := strings.Join(reasonsByApp["delay-app"], ","); got != "web:delay_guard_24h" {
+		t.Fatalf("delay-app skipped_reasons = %q, want web:delay_guard_24h", got)
+	}
+	if got := strings.Join(reasonsByApp["offline-app"], ","); got != "offline_or_not_ready" {
+		t.Fatalf("offline-app skipped_reasons = %q, want offline_or_not_ready", got)
+	}
+
+	// 2. Scheduled tick MUST record readable Chinese skip summaries without raw English skip tokens.
+	controller.RunSchedulerTick(context.Background())
+
+	wantSummaries := map[string][]string{
+		"major-app": {"跳过自动更新：服务 cache 仅存在跨主版本更新"},
+		"delay-app": {"跳过自动更新：服务 web 处于新版本 24 小时延迟观察期"},
+		"mixed-app": {"跳过自动更新：", "服务 web 处于新版本 24 小时延迟观察期", "服务 cache 仅存在跨主版本更新"},
+	}
+	for appID, wantParts := range wantSummaries {
+		acts, _, err := controller.asyncJobs.ListActivities(context.Background(), ActivityFilter{
+			Kind:   TaskKindAutoUpdate,
+			Source: ActivitySourceSchedule,
+			AppID:  appID,
+			Status: ActivityStatusSkipped,
+		})
+		if err != nil || len(acts) != 1 {
+			t.Fatalf("app %s expected 1 skipped activity, got acts=%#v err=%v", appID, acts, err)
+		}
+		summary := acts[0].Summary
+		for _, part := range wantParts {
+			if !strings.Contains(summary, part) {
+				t.Fatalf("app %s summary = %q, want substring %q", appID, summary, part)
+			}
+		}
+		for _, rawToken := range []string{"major_version_bump", "delay_guard_", "offline_or_not_ready", "high_risk_confirmation_required"} {
+			if strings.Contains(summary, rawToken) {
+				t.Fatalf("app %s summary %q leaked raw token %q", appID, summary, rawToken)
+			}
+		}
+	}
+
+	// 3. Direct formatter coverage: bare tokens, empty fallback, and secret/SafeError sanitization.
+	if got := formatAutoUpdateSkipReasons(nil); got != "暂无满足条件的安全更新" {
+		t.Fatalf("formatAutoUpdateSkipReasons(nil) = %q", got)
+	}
+	if got := formatAutoUpdateSkipReasons([]string{"offline_or_not_ready", "high_risk_confirmation_required", "major_version_bump", "delay_guard_12h"}); got != "节点离线或未就绪；包含高风险确认项；仅存在跨主版本更新；处于新版本 12 小时延迟观察期" {
+		t.Fatalf("formatAutoUpdateSkipReasons(bare tokens) = %q", got)
+	}
+	sanitized := formatAutoUpdateSkipReasons([]string{"custom failure password=super-secret-value /var/run/docker.sock"})
+	if strings.Contains(sanitized, "super-secret-value") || strings.Contains(sanitized, "docker.sock") {
+		t.Fatalf("formatAutoUpdateSkipReasons leaked sensitive content: %q", sanitized)
 	}
 }
