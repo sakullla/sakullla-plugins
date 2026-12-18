@@ -368,7 +368,7 @@
       const leftInput = document.createElement("input");
       leftInput.type = "text";
       leftInput.className = "ui-input";
-      leftInput.name = kind === "env" ? "wizard_env_key" : `wizard_${kind}_host`;
+      leftInput.dataset.wizardField = kind === "env" ? "env_key" : `${kind}_host`;
       leftInput.autocomplete = "off";
       leftInput.spellcheck = false;
       leftInput.value = kind === "env" ? (initial.key || "") : (initial.host || "");
@@ -383,7 +383,7 @@
       const rightInput = document.createElement("input");
       rightInput.type = "text";
       rightInput.className = "ui-input";
-      rightInput.name = kind === "env" ? "wizard_env_value" : `wizard_${kind}_target`;
+      rightInput.dataset.wizardField = kind === "env" ? "env_value" : `${kind}_target`;
       rightInput.autocomplete = "off";
       rightInput.spellcheck = false;
       rightInput.value = kind === "env" ? (initial.value ?? "") : (initial.container || "");
@@ -558,6 +558,10 @@
       getMode: () => mode,
       reset() {
         if (warningBox) warningBox.hidden = true;
+        preservedEnvComments = [];
+        if (portsList) portsList.replaceChildren();
+        if (volumesList) volumesList.replaceChildren();
+        if (envList) envList.replaceChildren();
         setMode("yaml");
       },
       syncFromYaml() {

@@ -280,7 +280,7 @@
   const parseHHMM = (raw) => {
     const text = String(raw || "").trim();
     if (!text) return null;
-    const m = text.match(/^(\d{1,2}):(\d{2})$/);
+    const m = text.match(/^(\d{2}):(\d{2})$/);
     if (!m) return null;
     const h = Number(m[1]);
     const min = Number(m[2]);
@@ -288,11 +288,26 @@
     return h * 60 + min;
   };
 
+  const validateIntInput = (input, min, max, label) => {
+    const raw = String(input?.value ?? "").trim();
+    if (input?.validity?.badInput || !raw || !/^-?\d+$/.test(raw)) {
+      input?.setAttribute("aria-invalid", "true");
+      return { valid: false, error: `${label}需为 ${min}–${max} 之间的整数。`, input };
+    }
+    const value = Number(raw);
+    if (!Number.isSafeInteger(value) || value < min || value > max) {
+      input?.setAttribute("aria-invalid", "true");
+      return { valid: false, error: `${label}需在 ${min}–${max} 之间。`, input };
+    }
+    input?.removeAttribute("aria-invalid");
+    return { valid: true, value, input };
+  };
+
   const isWithinMaintenanceWindow = (startRaw, endRaw, now = new Date()) => {
     const start = parseHHMM(startRaw);
     const end = parseHHMM(endRaw);
     if (start === null || end === null) return { configured: false, active: true };
-    if (start === end) return { configured: true, active: true };
+    if (start === end) return { configured: false, active: true };
     const current = now.getHours() * 60 + now.getMinutes();
     const active = start < end
       ? (current >= start && current < end)
@@ -606,6 +621,7 @@
       keepInput.name = "keep_last";
       keepInput.min = "1";
       keepInput.max = "64";
+      keepInput.step = "1";
       keepInput.value = String(eff.keep_last || 7);
       keepField.append(keepInput);
 
@@ -618,7 +634,8 @@
       ageInput.name = "max_age_days";
       ageInput.min = "0";
       ageInput.max = "365";
-      ageInput.value = String(eff.max_age_days ?? 0);
+      ageInput.step = "1";
+      ageInput.value = String(Number(eff.max_age_days || 0));
       ageField.append(ageInput);
 
       const { wrap: stopWrap, input: stopInput } = makeSwitch({
@@ -635,6 +652,14 @@
       cronInput.addEventListener("input", () => {
         presetSelect.value = presetForCron(cronInput.value);
         updateCronPreviewEl(cronPreview, cronInput);
+      });
+      keepInput.addEventListener("input", () => {
+        const res = validateIntInput(keepInput, 1, 64, "保留最近快照数");
+        setOverrideFeedback(res.valid ? "" : res.error);
+      });
+      ageInput.addEventListener("input", () => {
+        const res = validateIntInput(ageInput, 0, 365, "最长保留天数");
+        setOverrideFeedback(res.valid ? "" : res.error);
       });
       enInput.addEventListener("change", syncMuted);
       syncMuted();
@@ -657,16 +682,24 @@
         validateAndCollect: () => {
           const cronCheck = updateCronPreviewEl(cronPreview, cronInput);
           if (!cronCheck.valid) {
-            return { error: cronCheck.error };
+            return { error: cronCheck.error, focusEl: cronInput };
+          }
+          const keepCheck = validateIntInput(keepInput, 1, 64, "保留最近快照数");
+          if (!keepCheck.valid) {
+            return { error: keepCheck.error, focusEl: keepInput };
+          }
+          const ageCheck = validateIntInput(ageInput, 0, 365, "最长保留天数");
+          if (!ageCheck.valid) {
+            return { error: ageCheck.error, focusEl: ageInput };
           }
           return {
             endpoint: `api/schedules/backup/apps/${encodeURIComponent(app.id)}`,
             payload: {
               enabled: enInput.checked,
-              cron: cronInput.value.trim() || CRON_PRESETS.daily,
+              cron: cronInput.value.trim(),
               repository_id: repoSelect.value,
-              keep_last: Math.max(1, Math.min(64, Number(keepInput.value) || 7)),
-              max_age_days: Math.max(0, Math.min(365, Number(ageInput.value) || 0)),
+              keep_last: keepCheck.value,
+              max_age_days: ageCheck.value,
               stop_for_consistency: stopInput.checked,
             },
           };
@@ -736,7 +769,9 @@
       delayInput.name = "delay_hours";
       delayInput.min = "0";
       delayInput.max = "168";
-      delayInput.value = String(ov?.delay_hours ?? policy.delay_hours ?? 24);
+      delayInput.step = "1";
+      const globalDelayHours = Number(policy.delay_hours || 0);
+      delayInput.value = String(ov?.delay_hours != null ? Number(ov.delay_hours) : globalDelayHours);
       delayField.append(delayInput);
 
       const { wrap: backupWrap, input: backupInput } = makeSwitch({
@@ -750,6 +785,10 @@
       const syncS3Notice = () => {
         emptyS3Notice.hidden = repos.length > 0 || !backupInput.checked;
       };
+      delayInput.addEventListener("input", () => {
+        const res = validateIntInput(delayInput, 0, 168, "新版本延迟防雷小时数");
+        setOverrideFeedback(res.valid ? "" : res.error);
+      });
       backupInput.addEventListener("change", syncS3Notice);
       enInput.addEventListener("change", syncMuted);
       syncMuted();
@@ -766,15 +805,15 @@
         app,
         hasOverride: Boolean(ov),
         validateAndCollect: () => {
-          const delayVal = Number(delayInput.value);
-          if (!Number.isFinite(delayVal) || delayVal < 0 || delayVal > 168) {
-            return { error: "新版本延迟防雷小时数需在 0–168 之间。" };
+          const delayCheck = validateIntInput(delayInput, 0, 168, "新版本延迟防雷小时数");
+          if (!delayCheck.valid) {
+            return { error: delayCheck.error, focusEl: delayInput };
           }
           return {
             endpoint: `api/schedules/auto-update/apps/${encodeURIComponent(app.id)}`,
             payload: {
               enabled: enInput.checked,
-              delay_hours: Math.round(delayVal),
+              delay_hours: delayCheck.value,
               backup_before_update: backupInput.checked,
             },
           };
@@ -793,6 +832,7 @@
         const result = activeOverride.validateAndCollect();
         if (result.error) {
           setOverrideFeedback(result.error);
+          if (result.focusEl) result.focusEl.focus();
           return;
         }
         setOverrideFeedback("");
@@ -953,6 +993,7 @@
       keepInput.name = "keep_last";
       keepInput.min = "1";
       keepInput.max = "64";
+      keepInput.step = "1";
       keepInput.value = String(def.keep_last || 7);
       keepField.append(keepInput);
 
@@ -965,8 +1006,14 @@
       ageInput.name = "max_age_days";
       ageInput.min = "0";
       ageInput.max = "365";
-      ageInput.value = String(def.max_age_days || 0);
+      ageInput.step = "1";
+      ageInput.value = String(Number(def.max_age_days || 0));
       ageField.append(ageInput);
+
+      const retErrorEl = document.createElement("p");
+      retErrorEl.className = "ui-error-text ui-field--full";
+      retErrorEl.setAttribute("role", "alert");
+      retErrorEl.hidden = true;
 
       const { wrap: stopWrap, input: stopInput } = makeSwitch({
         name: "stop_for_consistency",
@@ -975,7 +1022,7 @@
       });
       stopWrap.classList.add("ui-field--full");
 
-      retGrid.append(repoField, keepField, ageField, stopWrap);
+      retGrid.append(repoField, keepField, ageField, retErrorEl, stopWrap);
       retSection.append(retGrid);
 
       sections.append(schedSection, retSection);
@@ -1004,11 +1051,22 @@
         stop_for_consistency: stopInput.checked,
       });
       const initialSnap = snapshotBackupForm();
+      const validateBackupForm = () => {
+        const cronInfo = updateCronPreviewEl(cronPreview, cronInput);
+        const keepCheck = validateIntInput(keepInput, 1, 64, "保留最近快照数");
+        const ageCheck = validateIntInput(ageInput, 0, 365, "最长保留天数");
+        const rangeErr = !keepCheck.valid ? keepCheck.error : (!ageCheck.valid ? ageCheck.error : "");
+        retErrorEl.textContent = rangeErr;
+        retErrorEl.hidden = !rangeErr;
+        if (!cronInfo.valid) return { valid: false, error: cronInfo.error, focusEl: cronInput };
+        if (!keepCheck.valid) return { valid: false, error: keepCheck.error, focusEl: keepInput };
+        if (!ageCheck.valid) return { valid: false, error: ageCheck.error, focusEl: ageInput };
+        return { valid: true, cronInfo, keepCheck, ageCheck };
+      };
       const syncBackupUI = () => {
         sections.dataset.muted = String(!enableInput.checked);
         dirtyEl.hidden = snapshotBackupForm() === initialSnap;
-        const cronInfo = updateCronPreviewEl(cronPreview, cronInput);
-        saveBtn.disabled = !cronInfo.valid;
+        validateBackupForm();
       };
 
       presetSelect.addEventListener("change", () => {
@@ -1033,20 +1091,20 @@
 
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
-        const cronInfo = updateCronPreviewEl(cronPreview, cronInput);
-        if (!cronInfo.valid) {
-          showStatus(cronInfo.error, true);
-          cronInput.focus();
+        const check = validateBackupForm();
+        if (!check.valid) {
+          showStatus(check.error, true);
+          if (check.focusEl) check.focusEl.focus();
           return;
         }
         saveBtn.disabled = true;
         try {
           const payload = await sendPluginJSON("api/schedules/backup/default", {
             enabled: enableInput.checked,
-            cron: cronInput.value.trim() || CRON_PRESETS.daily,
+            cron: cronInput.value.trim(),
             repository_id: repoSelect.value,
-            keep_last: Math.max(1, Math.min(64, Number(keepInput.value) || 7)),
-            max_age_days: Math.max(0, Math.min(365, Number(ageInput.value) || 0)),
+            keep_last: check.keepCheck.value,
+            max_age_days: check.ageCheck.value,
             stop_for_consistency: stopInput.checked,
           }, { method: "PUT" });
           if (payload.schedules) scheduleState = payload.schedules;
@@ -1226,10 +1284,11 @@
       strip.className = "ui-metric-grid auto-status-strip";
       strip.setAttribute("aria-label", "后台自动更新调度状态总览");
 
-      const winStart = policy.window_start || "02:00";
-      const winEnd = policy.window_end || "05:00";
+      const winStart = String(policy.window_start || "").trim();
+      const winEnd = String(policy.window_end || "").trim();
       const winInfo = isWithinMaintenanceWindow(winStart, winEnd);
       const intervalHours = Number(policy.interval_hours || 6);
+      const delayHours = Number(policy.delay_hours || 0);
 
       let nextCheckText = "已暂停";
       if (policy.enabled) {
@@ -1269,7 +1328,7 @@
         {
           label: "下次预计巡检",
           value: nextCheckText,
-          sub: policy.delay_hours ? `新版本延迟观察 ${policy.delay_hours} 小时` : "发现安全更新立即符合条件",
+          sub: delayHours > 0 ? `新版本延迟观察 ${delayHours} 小时` : "发现安全更新立即符合条件",
         },
         {
           label: "最近巡检",
@@ -1375,6 +1434,7 @@
       intervalInput.name = "interval_hours";
       intervalInput.min = "1";
       intervalInput.max = "168";
+      intervalInput.step = "1";
       intervalInput.value = String(policy.interval_hours || 6);
       intervalField.append(intervalInput);
 
@@ -1385,7 +1445,7 @@
       winStartInput.type = "text";
       winStartInput.className = "ui-input";
       winStartInput.name = "window_start";
-      winStartInput.value = policy.window_start || "02:00";
+      winStartInput.value = policy.window_start || "";
       winStartInput.placeholder = "02:00";
       winStartInput.autocomplete = "off";
       winStartField.append(winStartInput);
@@ -1397,7 +1457,7 @@
       winEndInput.type = "text";
       winEndInput.className = "ui-input";
       winEndInput.name = "window_end";
-      winEndInput.value = policy.window_end || "05:00";
+      winEndInput.value = policy.window_end || "";
       winEndInput.placeholder = "05:00";
       winEndInput.autocomplete = "off";
       winEndField.append(winEndInput);
@@ -1429,8 +1489,15 @@
       delayInput.name = "delay_hours";
       delayInput.min = "0";
       delayInput.max = "168";
-      delayInput.value = String(policy.delay_hours ?? 24);
+      delayInput.step = "1";
+      const globalDelayHours = Number(policy.delay_hours || 0);
+      delayInput.value = String(globalDelayHours);
       delayField.append(delayInput);
+
+      const safeErrorEl = document.createElement("p");
+      safeErrorEl.className = "ui-error-text ui-field--full";
+      safeErrorEl.setAttribute("role", "alert");
+      safeErrorEl.hidden = true;
 
       const { wrap: backupWrap, input: backupInput } = makeSwitch({
         name: "backup_before_update",
@@ -1441,7 +1508,7 @@
 
       const emptyS3Notice = buildEmptyS3Notice("尚未配置 S3 仓库，请先配置仓库后再启用「更新前自动创建备份快照」。");
 
-      safeGrid.append(delayField, backupWrap);
+      safeGrid.append(delayField, safeErrorEl, backupWrap);
       safeSection.append(safeGrid, emptyS3Notice);
       sections.append(winSection, safeSection);
 
@@ -1472,20 +1539,48 @@
       const validateWindow = () => {
         const ws = winStartInput.value.trim();
         const we = winEndInput.value.trim();
-        if (!ws && !we) return "";
-        if ((ws && parseHHMM(ws) === null) || (we && parseHHMM(we) === null) || Boolean(ws) !== Boolean(we)) {
-          return "维护时间窗需同时填写合法的 24 小时 HH:MM（例如 02:00 与 05:00）";
+        if (!ws && !we) {
+          winStartInput.removeAttribute("aria-invalid");
+          winEndInput.removeAttribute("aria-invalid");
+          return { valid: true, start: "", end: "" };
         }
-        return "";
+        const wsOk = Boolean(ws) && parseHHMM(ws) !== null;
+        const weOk = Boolean(we) && parseHHMM(we) !== null;
+        if (!wsOk || !weOk) {
+          if (!wsOk) winStartInput.setAttribute("aria-invalid", "true");
+          else winStartInput.removeAttribute("aria-invalid");
+          if (!weOk) winEndInput.setAttribute("aria-invalid", "true");
+          else winEndInput.removeAttribute("aria-invalid");
+          return {
+            valid: false,
+            error: "维护时间窗需同时填写合法的 24 小时 HH:MM（例如 02:00 与 05:00）",
+            focusEl: !wsOk ? winStartInput : winEndInput,
+          };
+        }
+        winStartInput.removeAttribute("aria-invalid");
+        winEndInput.removeAttribute("aria-invalid");
+        return { valid: true, start: ws, end: we };
+      };
+      const validateAutoForm = () => {
+        const intervalCheck = validateIntInput(intervalInput, 1, 168, "检查周期小时数");
+        const winCheck = validateWindow();
+        const delayCheck = validateIntInput(delayInput, 0, 168, "新版本延迟防雷小时数");
+        const winErr = !intervalCheck.valid ? intervalCheck.error : (!winCheck.valid ? winCheck.error : "");
+        winErrorEl.textContent = winErr;
+        winErrorEl.hidden = !winErr;
+        const safeErr = !delayCheck.valid ? delayCheck.error : "";
+        safeErrorEl.textContent = safeErr;
+        safeErrorEl.hidden = !safeErr;
+        if (!intervalCheck.valid) return { valid: false, error: intervalCheck.error, focusEl: intervalInput };
+        if (!winCheck.valid) return { valid: false, error: winCheck.error, focusEl: winCheck.focusEl };
+        if (!delayCheck.valid) return { valid: false, error: delayCheck.error, focusEl: delayInput };
+        return { valid: true, intervalCheck, winCheck, delayCheck };
       };
       const syncAutoUI = () => {
         sections.dataset.muted = String(!enableInput.checked);
         emptyS3Notice.hidden = repos.length > 0 || !backupInput.checked;
         dirtyEl.hidden = snapshotAutoForm() === initialSnap;
-        const winErr = validateWindow();
-        winErrorEl.textContent = winErr;
-        winErrorEl.hidden = !winErr;
-        saveBtn.disabled = Boolean(winErr);
+        validateAutoForm();
       };
 
       [enableInput, intervalInput, delayInput, winStartInput, winEndInput, backupInput].forEach((el) => {
@@ -1497,19 +1592,20 @@
       form.append(enableWrap, sections, footer);
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
-        const winErr = validateWindow();
-        if (winErr) {
-          showStatus(winErr, true);
+        const check = validateAutoForm();
+        if (!check.valid) {
+          showStatus(check.error, true);
+          if (check.focusEl) check.focusEl.focus();
           return;
         }
         saveBtn.disabled = true;
         try {
           const payload = await sendPluginJSON("api/schedules/auto-update", {
             enabled: enableInput.checked,
-            interval_hours: Math.max(1, Math.min(168, Number(intervalInput.value) || 6)),
-            delay_hours: Math.max(0, Math.min(168, Number(delayInput.value) || 0)),
-            window_start: winStartInput.value.trim(),
-            window_end: winEndInput.value.trim(),
+            interval_hours: check.intervalCheck.value,
+            delay_hours: check.delayCheck.value,
+            window_start: check.winCheck.start,
+            window_end: check.winCheck.end,
             backup_before_update: backupInput.checked,
           }, { method: "PUT" });
           if (payload.schedules) scheduleState = payload.schedules;
@@ -1626,7 +1722,7 @@
           ovWrap.className = "auto-policy-cell";
           const mainText = document.createElement("span");
           if (ov) {
-            const delayHours = ov.delay_hours ?? policy.delay_hours ?? 0;
+            const delayHours = ov.delay_hours != null ? Number(ov.delay_hours) : globalDelayHours;
             mainText.textContent = `${ov.enabled === false ? "独立禁用" : "独立启用"} · 延迟 ${delayHours} 小时`;
           } else {
             mainText.textContent = "继承全局策略";
@@ -1641,7 +1737,7 @@
               chip.textContent = "已禁用自动更新";
               diffStrip.append(chip);
             }
-            if (ov.delay_hours != null && ov.delay_hours !== (policy.delay_hours ?? 24)) {
+            if (ov.delay_hours != null && Number(ov.delay_hours) !== globalDelayHours) {
               const chip = document.createElement("span");
               chip.className = "app-meta-chip app-meta-chip--group";
               chip.textContent = `自定义延迟 ${ov.delay_hours}h`;

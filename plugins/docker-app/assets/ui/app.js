@@ -2058,6 +2058,7 @@ const readComposeForm = (form) => Object.fromEntries(Array.from(form.elements)
 const restoreComposeForm = (form, values) => {
   Object.entries(values).forEach(([name, value]) => {
     const field = form.elements.namedItem(name);
+    if (!field) return;
     if (field.type === "checkbox") field.checked = value;
     else { field.value = value; if (field.tagName === "TEXTAREA") paintCodeEditor(field); }
   });
@@ -2065,6 +2066,9 @@ const restoreComposeForm = (form, values) => {
   const scope = form === createForm ? "create" : "compose";
   if (typeof envEditors !== "undefined" && envEditors[scope]) {
     envEditors[scope].syncFromTextarea();
+  }
+  if (scope === "create" && typeof createWizardController !== "undefined" && createWizardController) {
+    createWizardController.syncFromYaml();
   }
   if (typeof clearPreflight === "function") clearPreflight(scope);
 };
@@ -2868,6 +2872,9 @@ const openCreate = async (options = {}) => {
   markCreateTemplate("blank");
   envEditors.create.setMode("raw");
   envEditors.create.syncFromTextarea();
+  if (typeof createWizardController !== "undefined" && createWizardController) {
+    createWizardController.reset();
+  }
   clearPreflight("create");
   createDraft.capture();
   updateDraftIndicators();
@@ -2942,6 +2949,9 @@ const closeCreate = () => {
   clearPreflight("create");
   envEditors.create.setMode("raw");
   envEditors.create.syncFromTextarea();
+  if (typeof createWizardController !== "undefined" && createWizardController) {
+    createWizardController.reset();
+  }
   createDraft.capture();
   updateDraftIndicators();
   if (idInput) {

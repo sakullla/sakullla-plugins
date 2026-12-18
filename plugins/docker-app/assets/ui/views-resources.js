@@ -42,7 +42,7 @@
     if (!text) return "—";
     if (/^less than a second ago$/i.test(text) || /^just now$/i.test(text)) return "刚刚";
     if (/^yesterday$/i.test(text)) return "1 天前";
-    const aboutMatch = text.match(/^about\s+(?:a|an)\s+(second|minute|hour|day|week|month|year)\s+ago$/i);
+    const aboutMatch = text.match(/^(?:about\s+)?(?:a|an)\s+(second|minute|hour|day|week|month|year)\s+ago$/i);
     if (aboutMatch) {
       const unitMap = {
         second: "1 秒前",
@@ -453,13 +453,18 @@
       const headTr = document.createElement("tr");
       const checkTh = document.createElement("th");
       checkTh.className = "resources-col-check";
+      let allCb = null;
+      const syncAllCb = () => {
+        if (!allCb) return;
+        allCb.checked = unusedRefs.length > 0 && unusedRefs.every((ref) => selectedImages.has(ref));
+        allCb.indeterminate = !allCb.checked && unusedRefs.some((ref) => selectedImages.has(ref));
+      };
       if (unusedRefs.length) {
-        const allCb = document.createElement("input");
+        allCb = document.createElement("input");
         allCb.type = "checkbox";
         allCb.setAttribute("aria-label", "全选未使用镜像");
         allCb.title = "全选当前未使用镜像";
-        allCb.checked = unusedRefs.every((ref) => selectedImages.has(ref));
-        allCb.indeterminate = !allCb.checked && unusedRefs.some((ref) => selectedImages.has(ref));
+        syncAllCb();
         allCb.addEventListener("change", () => {
           unusedRefs.forEach((ref) => {
             if (allCb.checked) selectedImages.add(ref);
@@ -506,6 +511,7 @@
           cb.addEventListener("change", () => {
             if (cb.checked) selectedImages.add(ref);
             else selectedImages.delete(ref);
+            syncAllCb();
             syncRemoveSelectedBtn();
           });
         }
@@ -924,8 +930,13 @@
 
         const groupPorts = collectGroupPorts(group);
         const managedConflicts = groupPorts.filter((p) => managedPortOwners.has(p));
-        const crossGroupConflicts = groupPorts.filter((p) => !managedPortOwners.has(p) && (portGroupCount.get(p) || 0) > 1);
-        const selfOccupiedPorts = group.running_count > 0
+        const isRunningGroup = (group.running_count || 0) > 0;
+        const crossGroupConflicts = groupPorts.filter((p) => {
+          if (managedPortOwners.has(p)) return false;
+          if (isRunningGroup) return (portGroupCount.get(p) || 0) > 1;
+          return (portGroupCount.get(p) || 0) > 0 || occupiedPorts.has(p);
+        });
+        const selfOccupiedPorts = isRunningGroup
           ? groupPorts.filter((p) => !managedPortOwners.has(p) && !crossGroupConflicts.includes(p) && occupiedPorts.has(p))
           : [];
 
