@@ -2653,6 +2653,7 @@ const applyCreateTemplate = async (name) => {
   updateDraftIndicators();
   envEditors.create.renderVariables();
   schedulePreflight("create");
+  if (typeof syncCreateIngressPorts === "function") syncCreateIngressPorts();
   composeInput.focus();
 };
 
@@ -2717,6 +2718,7 @@ const convertDockerRunCommand = async () => {
     updateDraftIndicators();
     envEditors.create.renderVariables();
     schedulePreflight("create", true);
+    if (typeof syncCreateIngressPorts === "function") syncCreateIngressPorts();
     showStatus("已将 docker run 转换为 Compose 配置。", false);
   } catch (error) {
     // Preserve existing editor inputs on conversion error.
@@ -7919,6 +7921,7 @@ const loadBackupCenter = async () => {
     if (seq !== backupCenterSeq) return false;
     backupCenterState = payload.backup_center || { repositories: [], default_repository_id: "", records: [] };
     renderBackupCenter();
+    if (typeof updateWorkspaceFreshness === "function") updateWorkspaceFreshness(new Date(), { section: "automation" });
     return true;
   } catch (error) {
     if (seq !== backupCenterSeq) return false;
@@ -7959,7 +7962,6 @@ const openBackupCenter = async (tab = "snapshots") => {
   renderBackupCenter();
   backupCenterTitle?.focus();
   await loadBackupCenter();
-  if (typeof updateWorkspaceFreshness === "function") updateWorkspaceFreshness(new Date(), { section: "automation" });
 };
 
 const leaveBackupCenter = async () => {
@@ -10474,6 +10476,7 @@ const renderFleetWorkspace = async ({ seq, snapshot, navigation, keepDetailID, k
   const deployedSet = new Set(agentsCache.map((agent) => agent.id));
   const fleetApps = (Array.isArray(payload.apps) ? payload.apps : []).filter((app) => !deployedSet.size || !app.agent_id || deployedSet.has(app.agent_id));
   renderApps(fleetApps);
+  if (typeof syncAutomationViewApps === "function") syncAutomationViewApps();
   if (!forceRefresh) {
     void hydrateAppsRuntime({ seq, snapshot, apps: fleetApps });
   }
@@ -10544,6 +10547,7 @@ const renderWorkspace = async () => {
     lastRenderedAgentID = "";
     if (view === "detail") leaveDetail({ force: true });
     renderEngineBadge(null);
+    if (typeof syncAutomationViewApps === "function") syncAutomationViewApps();
     if (primarySection === "apps") showContext(agentsCache.length ? "empty" : "undeployed");
     return;
   }
@@ -10555,6 +10559,7 @@ const renderWorkspace = async () => {
     lastRenderedAgentID = "";
     workspaceNode.hidden = true;
     renderApps([]);
+    if (typeof syncAutomationViewApps === "function") syncAutomationViewApps();
     if (view === "detail") leaveDetail({ force: true });
     renderEngineBadge(null);
     if (primarySection === "apps") showContext("offline");
@@ -10582,6 +10587,7 @@ const renderWorkspace = async () => {
     lastRenderedAgentID = "";
     workspaceNode.hidden = true;
     renderApps([]);
+    if (typeof syncAutomationViewApps === "function") syncAutomationViewApps();
     if (view === "detail") leaveDetail({ force: true });
     renderEngineBadge(null);
     if (primarySection === "apps") {
@@ -10598,6 +10604,7 @@ const renderWorkspace = async () => {
     lastRenderedAgentID = "";
     workspaceNode.hidden = true;
     renderApps([]);
+    if (typeof syncAutomationViewApps === "function") syncAutomationViewApps();
     if (view === "detail") leaveDetail({ force: true });
     if (primarySection === "apps") {
       renderGuide(engine);
@@ -10633,6 +10640,7 @@ const renderWorkspace = async () => {
   // Collection data belongs to the node; restoring a detail page also belongs to
   // the exact navigation and detail object that initiated this refresh.
   renderApps(payload.apps);
+  if (typeof syncAutomationViewApps === "function") syncAutomationViewApps();
   if (!forceRefresh) {
     void hydrateAppsRuntime({ seq, snapshot, apps: payload.apps });
   }
@@ -10738,7 +10746,7 @@ agentPicker.onChange = async (value) => {
     } else if (primarySection === "automation" || view === "backup-center") {
       await loadBackupCenter();
       await loadAutomationSchedules();
-      void renderWorkspace().catch(() => {});
+      void renderWorkspace().then(() => syncDeployToggleVisibility()).catch(() => {});
     } else if (primarySection === "activity") {
       await activityView.refresh();
       void renderWorkspace().catch(() => {});
@@ -13997,7 +14005,13 @@ const automationView = window.DockerAppAutomationView
     autoUpdatePanel: document.querySelector("#backup-center-autoupdate"),
     overrideDialog: scheduleOverrideDialog,
     openDialog,
-    panelJSON,
+    panelJSON: async (...args) => {
+      const res = await panelJSON(...args);
+      if (typeof updateWorkspaceFreshness === "function") {
+        updateWorkspaceFreshness(new Date(), { section: "automation" });
+      }
+      return res;
+    },
     sendPluginJSON,
     sendPluginDelete,
     showStatus,
@@ -14006,6 +14020,11 @@ const automationView = window.DockerAppAutomationView
     getRepositories: () => Array.isArray(backupCenterState.repositories) ? backupCenterState.repositories : [],
     formatTime: formatCompactTime,
     onTrackTask: (task, opts) => trackAsyncTask(task, opts),
+    onFreshness: (observedAt) => {
+      if (observedAt && typeof updateWorkspaceFreshness === "function") {
+        updateWorkspaceFreshness(observedAt, { section: "automation" });
+      }
+    },
     onOpenReposTab: () => setPrimarySection("automation", { tab: "repos" }),
     onOpenAppCompose: async (appID) => {
       await setPrimarySection("apps");
@@ -14013,6 +14032,14 @@ const automationView = window.DockerAppAutomationView
     },
   })
   : { load() {}, render() {} };
+
+function syncAutomationViewApps() {
+  if ((primarySection === "automation" || view === "backup-center")
+    && (backupCenterTab === "schedules" || backupCenterTab === "autoupdate")
+    && typeof automationView?.render === "function") {
+    automationView.render();
+  }
+}
 
 function loadAutomationSchedules() {
   return automationView.load();

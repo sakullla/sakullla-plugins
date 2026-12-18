@@ -4354,7 +4354,7 @@ func TestAppUIBackupCenterAndS3PoolContract(t *testing.T) {
 	css := string(cssBytes)
 
 	for _, want := range []string{
-		`id="backup-center-toggle"`,
+		`id="nav-tab-automation"`,
 		`id="backup-center-view"`,
 		`id="backup-center-offline-notice"`,
 		`id="backup-tab-snapshots"`,
@@ -4370,6 +4370,9 @@ func TestAppUIBackupCenterAndS3PoolContract(t *testing.T) {
 		if !strings.Contains(html, want) {
 			t.Fatalf("index.html missing backup redesign hook %q", want)
 		}
+	}
+	if strings.Contains(html, `id="backup-center-toggle"`) {
+		t.Fatal("index.html still contains redundant topbar backup-center-toggle button")
 	}
 	for _, want := range []string{
 		`api/backup/center`,
@@ -4867,7 +4870,7 @@ func TestAppUIListDetailFilesLogsAndConfirm(t *testing.T) {
 	if !strings.Contains(html, `data-section="backup"`) || !strings.Contains(html, `id="detail-backup"`) {
 		t.Fatal("detail page is missing the backup section")
 	}
-	if !strings.Contains(html, `id="backup-center-toggle"`) || !strings.Contains(html, `id="backup-center-view"`) {
+	if !strings.Contains(html, `id="nav-tab-automation"`) || !strings.Contains(html, `id="backup-center-view"`) {
 		t.Fatal("page is missing the top-level Backup Center view")
 	}
 	if !strings.Contains(html, `id="restore-dialog"`) || !strings.Contains(html, `id="restore-agent"`) || !strings.Contains(html, `id="restore-overwrite-box"`) {

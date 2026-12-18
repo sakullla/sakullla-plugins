@@ -1797,7 +1797,7 @@ main.deck {
 .app-card-actions [data-action="stop"]:hover:not(:disabled) { color: var(--ui-danger-text); background: var(--ui-danger-soft); }
 
 .app-card-actions [data-action="edit-meta"] {
-  padding: 0 0.4rem;
+  padding: 0;
   color: var(--ui-text-tertiary);
 }
 
@@ -5846,12 +5846,13 @@ dialog.ui-dialog--drawer > .ui-dialog__footer { flex: 0 0 auto; }
 
   .app-card-image-row { gap: 0.35rem; }
   .app-card-version { display: none; }
-  .app-card-actions .ui-btn { padding: 0 0.55rem; }
-  .app-card-actions .ui-btn .ui-icon { display: none; }
+  .app-card-actions .ui-btn:not(.ui-btn--icon) { padding: 0 0.55rem; }
+  .app-card-actions .ui-btn:not(.ui-btn--icon) .ui-icon { display: none; }
+  .app-card-actions .ui-btn--icon { width: 2rem; min-width: 2rem; padding: 0; }
 
   .detail-head-actions { gap: 0.35rem; }
-  .detail-head-actions .ui-btn { flex: 1 1 auto; }
-  .detail-head-actions .ui-btn .ui-icon { display: none; }
+  .detail-head-actions .ui-btn:not(.ui-btn--icon) { flex: 1 1 auto; }
+  .detail-head-actions .ui-btn:not(.ui-btn--icon) .ui-icon { display: none; }
   .detail-mark { display: none; }
 
   .create-template-list { grid-template-columns: minmax(0, 1fr); }
