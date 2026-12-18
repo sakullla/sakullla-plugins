@@ -167,15 +167,12 @@
             <input type="hidden" id="agent-select" name="agent_id" value="" autocomplete="off">
             <div class="agent-search-select" data-agent-picker="workspace"></div>
           </label>
-          <button id="workspace-refresh" class="ui-btn ui-btn--secondary ui-btn--icon node-refresh" type="button" title="刷新节点状态" aria-label="刷新节点状态">
+          <button id="workspace-refresh" class="ui-btn ui-btn--secondary ui-btn--icon node-refresh" type="button" title="刷新当前视图" aria-label="刷新节点状态">
             <svg class="ui-icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
           </button>
         </div>
         <p id="engine-status" class="engine-status" hidden></p>
       </div>
-      <button id="backup-center-toggle" class="ui-btn ui-btn--secondary topbar__backup" type="button" aria-label="备份中心" aria-pressed="false" title="备份中心">
-        <svg class="ui-icon" aria-hidden="true"><use href="#i-database"></use></svg><span>备份中心</span>
-      </button>
       <button id="deploy-toggle" class="ui-btn topbar__deploy" type="button" aria-label="部署应用" hidden>
         <svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg><span>部署应用</span>
       </button>
@@ -367,8 +364,8 @@
           <button id="batch-mode-toggle" class="ui-btn ui-btn--secondary" type="button" aria-pressed="false" hidden>
             <svg class="ui-icon" aria-hidden="true"><use href="#i-check"></use></svg><span>批量操作</span>
           </button>
-          <button id="disk-cleanup" class="ui-btn ui-btn--secondary" type="button">
-            <svg class="ui-icon" aria-hidden="true"><use href="#i-trash"></use></svg>清理磁盘
+          <button id="disk-cleanup" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-trash"></use></svg><span>清理磁盘</span>
           </button>
         </div>
       </div>
@@ -400,16 +397,18 @@
             </label>
           </div>
           <div id="inventory-controls-row" class="inventory-controls-row">
-            <select id="app-group-filter" class="ui-select" aria-label="按分组筛选">
-              <option value="all">全部分组</option>
-            </select>
-            <select id="app-sort" class="ui-select" aria-label="排序方式">
-              <option value="attention">需关注优先</option>
-              <option value="name">按名称排序</option>
-              <option value="status">按状态排序</option>
-              <option value="cpu">按 CPU 占用</option>
-              <option value="mem">按内存占用</option>
-            </select>
+            <div class="inventory-controls-group">
+              <select id="app-group-filter" class="ui-select" aria-label="按分组筛选">
+                <option value="all">全部分组</option>
+              </select>
+              <select id="app-sort" class="ui-select" aria-label="排序方式">
+                <option value="attention">需关注优先</option>
+                <option value="name">按名称排序</option>
+                <option value="status">按状态排序</option>
+                <option value="cpu">按 CPU 占用</option>
+                <option value="mem">按内存占用</option>
+              </select>
+            </div>
             <div id="view-mode-switch" class="ui-segmented view-mode-switch" role="group" aria-label="视图切换">
               <button type="button" class="ui-segmented__btn" data-view-mode="cards" aria-pressed="true">卡片视图</button>
               <button type="button" class="ui-segmented__btn" data-view-mode="table" aria-pressed="false">表格视图</button>
@@ -441,10 +440,30 @@
             <table id="app-table" class="ui-table app-table">
               <thead>
                 <tr>
-                  <th class="resources-col-check"><span class="ui-sr-only">选择应用</span></th>
-                  <th>应用</th>
-                  <th>状态</th>
-                  <th>CPU / 内存</th>
+                  <th class="resources-col-check">
+                    <input id="app-table-select-all" type="checkbox" aria-label="全选当前应用">
+                  </th>
+                  <th aria-sort="none">
+                    <button type="button" class="app-table__sort-btn" data-sort-col="name">
+                      <span>应用</span><span class="app-table__sort-ind" aria-hidden="true"></span>
+                    </button>
+                  </th>
+                  <th aria-sort="none">
+                    <button type="button" class="app-table__sort-btn" data-sort-col="status">
+                      <span>状态</span><span class="app-table__sort-ind" aria-hidden="true"></span>
+                    </button>
+                  </th>
+                  <th aria-sort="none">
+                    <span class="app-table__sort-pair">
+                      <button type="button" class="app-table__sort-btn" data-sort-col="cpu">
+                        <span>CPU</span><span class="app-table__sort-ind" aria-hidden="true"></span>
+                      </button>
+                      <span class="app-table__sort-sep" aria-hidden="true">/</span>
+                      <button type="button" class="app-table__sort-btn" data-sort-col="mem">
+                        <span>内存</span><span class="app-table__sort-ind" aria-hidden="true"></span>
+                      </button>
+                    </span>
+                  </th>
                   <th>端口与入口</th>
                   <th>操作</th>
                 </tr>
@@ -647,7 +666,7 @@
                     <button id="logs-color" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">ANSI 彩色</button>
                   </div>
                   <button id="logs-refresh" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">刷新快照</button>
-                  <button id="logs-pause" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">暂停</button>
+                  <button id="logs-pause" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">暂停</button>
                   <button id="logs-follow" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="true">跟随最新</button>
                   <p id="logs-status" class="hint">自动刷新</p>
                 </div>
@@ -704,12 +723,9 @@
     <section id="backup-center-view" class="backup-center-region" aria-labelledby="backup-center-title" hidden>
       <header class="backup-center-head">
         <div class="backup-center-head__left">
-          <button id="backup-center-back" class="ui-btn ui-btn--ghost ui-btn--sm back-link" type="button" aria-label="返回应用列表" title="返回应用列表">
-            <svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-left"></use></svg><span>返回列表</span>
-          </button>
           <div class="backup-center-head__copy">
-            <h2 id="backup-center-title" class="ui-title" tabindex="-1">备份中心</h2>
-            <p class="backup-center-head__sub">统一管理 S3 备份仓库、同步远端元数据并向任意就绪节点恢复快照</p>
+            <h2 id="backup-center-title" class="ui-title" tabindex="-1">自动化与备份</h2>
+            <p class="backup-center-head__sub">统一管理 S3 备份仓库、快照恢复、定时备份计划与后台自动更新</p>
           </div>
         </div>
         <div class="backup-center-head__actions">
@@ -729,7 +745,7 @@
         <svg class="ui-icon" aria-hidden="true"><use href="#i-alert"></use></svg>
         <p>当前没有在线节点。请选择或等待在线节点后，再执行 S3 同步或连接测试。</p>
       </div>
-      <nav id="backup-center-tabs" class="ui-tabs backup-center-tabs" role="tablist" data-ui-tabs aria-label="备份中心分区">
+      <nav id="backup-center-tabs" class="ui-tabs backup-center-tabs" role="tablist" data-ui-tabs aria-label="自动化与备份分区">
         <button type="button" class="ui-tab" role="tab" id="backup-tab-snapshots" data-backup-tab="snapshots" aria-selected="true" aria-controls="backup-center-snapshots">
           <svg class="ui-icon" aria-hidden="true"><use href="#i-database"></use></svg><span>快照列表</span>
         </button>
@@ -757,11 +773,10 @@
         </div>
         <div class="section-header-bar__actions">
           <label id="resources-agent-wrap" class="backup-center-agent" hidden>
-            <span class="backup-center-agent__label">节点</span>
-            <select id="resources-agent" class="ui-select" aria-label="目标节点"></select>
+            <span class="backup-center-agent__label">查看节点</span>
+            <select id="resources-agent" class="ui-select" aria-label="查看节点"></select>
           </label>
-          <span id="resources-freshness" class="freshness-pill" hidden></span>
-          <button id="resources-refresh" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+          <button id="resources-refresh" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" hidden>
             <svg class="ui-icon" aria-hidden="true"><use href="#i-refresh"></use></svg><span>刷新</span>
           </button>
           <button id="resources-disk-cleanup" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
@@ -803,6 +818,7 @@
           <p class="hint">查看实时进行中的异步任务（可取消）与持久化运维活动历史</p>
         </div>
         <div class="section-header-bar__actions activity-filters">
+          <input id="activity-search" class="ui-input activity-search-input" type="search" placeholder="搜索应用、节点、类型或摘要…" aria-label="搜索活动记录" autocomplete="off">
           <select id="activity-filter-status" class="ui-select" aria-label="按状态筛选">
             <option value="">全部状态</option>
             <option value="running">进行中</option>
@@ -1101,52 +1117,55 @@
           <div class="create-templates-head">
             <span class="create-templates-label">选择起步模板</span>
             <p class="hint">内置离线模板仅填入可编辑 YAML，之后仍可自由修改。</p>
+            <button type="button" id="create-templates-toggle" class="ui-btn ui-btn--ghost ui-btn--sm create-templates-toggle" aria-expanded="true" aria-controls="create-templates-body">收起模板</button>
           </div>
-          <div id="create-template-categories" class="ui-segmented create-template-categories" role="group" aria-label="起步模板分类">
-            <button type="button" class="ui-segmented__btn" data-template-category="all" aria-pressed="true">常用</button>
-            <button type="button" class="ui-segmented__btn" data-template-category="web" aria-pressed="false">Web</button>
-            <button type="button" class="ui-segmented__btn" data-template-category="media" aria-pressed="false">媒体与文件</button>
-            <button type="button" class="ui-segmented__btn" data-template-category="data" aria-pressed="false">数据库与缓存</button>
-            <button type="button" class="ui-segmented__btn" data-template-category="tools" aria-pressed="false">实用工具</button>
-            <button type="button" class="ui-segmented__btn" data-template-category="custom" aria-pressed="false">自定义</button>
-          </div>
-          <div id="create-template-list" class="create-template-list" role="group" aria-label="起步模板">
-            <button type="button" class="template-card" data-template="site" aria-pressed="false">
-              <span class="template-card-icon" data-kind="site" aria-hidden="true">
-                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M3 8h14"/></svg>
-              </span>
-              <span class="template-card-copy">
-                <strong>静态站点</strong>
-                <span>Nginx 页面</span>
-              </span>
-            </button>
-            <button type="button" class="template-card" data-template="media" aria-pressed="false">
-              <span class="template-card-icon" data-kind="media" aria-hidden="true">
-                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M8.2 7.2 13.2 10 8.2 12.8z" fill="currentColor" stroke="none"/></svg>
-              </span>
-              <span class="template-card-copy">
-                <strong>媒体库</strong>
-                <span>Jellyfin</span>
-              </span>
-            </button>
-            <button type="button" class="template-card" data-template="files" aria-pressed="false">
-              <span class="template-card-icon" data-kind="files" aria-hidden="true">
-                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3.5 7.5V6A1.5 1.5 0 0 1 5 4.5h3l1.5 2H15A1.5 1.5 0 0 1 16.5 8v7A1.5 1.5 0 0 1 15 16.5H5A1.5 1.5 0 0 1 3.5 15z"/></svg>
-              </span>
-              <span class="template-card-copy">
-                <strong>文件站点</strong>
-                <span>文件浏览</span>
-              </span>
-            </button>
-            <button type="button" class="template-card" data-template="blank" aria-pressed="true">
-              <span class="template-card-icon" data-kind="blank" aria-hidden="true">
-                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M10 5.5v9M5.5 10h9"/></svg>
-              </span>
-              <span class="template-card-copy">
-                <strong>空白</strong>
-                <span>手写 YAML</span>
-              </span>
-            </button>
+          <div id="create-templates-body" class="create-templates-body">
+            <div id="create-template-categories" class="ui-segmented create-template-categories" role="group" aria-label="起步模板分类">
+              <button type="button" class="ui-segmented__btn" data-template-category="all" aria-pressed="true">常用</button>
+              <button type="button" class="ui-segmented__btn" data-template-category="web" aria-pressed="false">Web</button>
+              <button type="button" class="ui-segmented__btn" data-template-category="media" aria-pressed="false">媒体与文件</button>
+              <button type="button" class="ui-segmented__btn" data-template-category="data" aria-pressed="false">数据库与缓存</button>
+              <button type="button" class="ui-segmented__btn" data-template-category="tools" aria-pressed="false">实用工具</button>
+              <button type="button" class="ui-segmented__btn" data-template-category="custom" aria-pressed="false">自定义</button>
+            </div>
+            <div id="create-template-list" class="create-template-list" role="group" aria-label="起步模板">
+              <button type="button" class="template-card" data-template="site" aria-pressed="false">
+                <span class="template-card-icon" data-kind="site" aria-hidden="true">
+                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M3 8h14"/></svg>
+                </span>
+                <span class="template-card-copy">
+                  <strong>静态站点</strong>
+                  <span>Nginx 页面</span>
+                </span>
+              </button>
+              <button type="button" class="template-card" data-template="media" aria-pressed="false">
+                <span class="template-card-icon" data-kind="media" aria-hidden="true">
+                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M8.2 7.2 13.2 10 8.2 12.8z" fill="currentColor" stroke="none"/></svg>
+                </span>
+                <span class="template-card-copy">
+                  <strong>媒体库</strong>
+                  <span>Jellyfin</span>
+                </span>
+              </button>
+              <button type="button" class="template-card" data-template="files" aria-pressed="false">
+                <span class="template-card-icon" data-kind="files" aria-hidden="true">
+                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3.5 7.5V6A1.5 1.5 0 0 1 5 4.5h3l1.5 2H15A1.5 1.5 0 0 1 16.5 8v7A1.5 1.5 0 0 1 15 16.5H5A1.5 1.5 0 0 1 3.5 15z"/></svg>
+                </span>
+                <span class="template-card-copy">
+                  <strong>文件站点</strong>
+                  <span>文件浏览</span>
+                </span>
+              </button>
+              <button type="button" class="template-card" data-template="blank" aria-pressed="true">
+                <span class="template-card-icon" data-kind="blank" aria-hidden="true">
+                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M10 5.5v9M5.5 10h9"/></svg>
+                </span>
+                <span class="template-card-copy">
+                  <strong>空白</strong>
+                  <span>手写 YAML</span>
+                </span>
+              </button>
+            </div>
           </div>
         </div>
         <div class="create-mode-row">
@@ -1195,6 +1214,13 @@
               <button type="button" id="wizard-add-volume" class="ui-btn ui-btn--secondary ui-btn--sm">添加挂载</button>
             </div>
             <div id="wizard-volumes-list" class="wizard-pair-list"></div>
+          </div>
+          <div class="wizard-section">
+            <div class="wizard-section__head">
+              <strong>环境变量（同步 .env）</strong>
+              <button type="button" id="wizard-add-env" class="ui-btn ui-btn--secondary ui-btn--sm">添加变量</button>
+            </div>
+            <div id="wizard-env-list" class="wizard-pair-list"></div>
           </div>
         </div>
         <div id="create-yaml-pane" class="editor-card">
@@ -1252,7 +1278,7 @@
         </div>
         <div id="create-env-vars" class="env-vars-strip" role="status" aria-live="polite" hidden></div>
         <details id="create-ingress-panel" class="create-ingress-panel">
-          <summary>同时配置 HTTP 入口（可选）</summary>
+          <summary><span>同时配置 HTTP 入口（可选）</span><span id="create-ingress-port-count" class="create-ingress-count" hidden></span></summary>
           <div class="create-ingress-body">
             <p class="hint">部署完成后自动创建反代入口；若入口创建失败，不会回滚已成功部署的应用。</p>
             <label class="ui-switch">
@@ -1701,11 +1727,42 @@
           <label class="ui-field ui-field--full">模板描述（可选）
             <input id="save-template-desc" class="ui-input" name="description" maxlength="240" autocomplete="off">
           </label>
+          <label id="save-template-compose-wrap" class="ui-field ui-field--full" hidden>Compose YAML
+            <textarea id="save-template-compose" class="ui-textarea" name="compose" rows="7" spellcheck="false"></textarea>
+          </label>
+          <label id="save-template-env-wrap" class="ui-field ui-field--full" hidden>环境变量键名占位（逗号分隔，不保存明文值）
+            <input id="save-template-env-keys" class="ui-input" name="env_keys" autocomplete="off" spellcheck="false" placeholder="DB_PASSWORD, APP_SECRET">
+          </label>
         </div>
       </div>
       <div class="ui-dialog__footer dialog-actions">
         <button type="button" class="ui-btn ui-btn--secondary" id="save-template-cancel">取消</button>
         <button type="submit" class="ui-btn" id="save-template-submit">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="schedule-app-override-dialog" class="ui-dialog schedule-override-dialog" aria-labelledby="schedule-override-title">
+    <form id="schedule-override-form" class="files-dialog-form" novalidate>
+      <div class="ui-dialog__head">
+        <div>
+          <p id="schedule-override-kicker" class="section-kicker">APP SCHEDULE POLICY</p>
+          <h3 id="schedule-override-title" class="ui-dialog__title">配置单应用策略</h3>
+          <p id="schedule-override-desc" class="ui-dialog__desc"></p>
+        </div>
+        <button id="schedule-override-close" class="ui-btn ui-btn--ghost ui-btn--icon" type="button" aria-label="关闭单应用策略编辑">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+      <div class="ui-dialog__body">
+        <p id="schedule-override-feedback" class="form-feedback" role="alert" hidden></p>
+        <div id="schedule-override-fields" class="schedule-override-fields"></div>
+      </div>
+      <div class="ui-dialog__footer dialog-actions schedule-override-footer">
+        <button type="button" class="ui-btn ui-btn--ghost" id="schedule-override-reset" hidden>恢复继承全局</button>
+        <span class="ui-spacer"></span>
+        <button type="button" class="ui-btn ui-btn--secondary" id="schedule-override-cancel">取消</button>
+        <button type="submit" class="ui-btn" id="schedule-override-submit">保存策略</button>
       </div>
     </form>
   </dialog>

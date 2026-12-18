@@ -34,9 +34,7 @@ const overviewPanel = document.querySelector("#detail-overview");
 const filesPanel = document.querySelector("#detail-files");
 const httpPanel = document.querySelector("#detail-http");
 const backupPanel = document.querySelector("#detail-backup");
-const backupCenterToggle = document.querySelector("#backup-center-toggle");
 const backupCenterView = document.querySelector("#backup-center-view");
-const backupCenterBack = document.querySelector("#backup-center-back");
 const backupCenterTitle = document.querySelector("#backup-center-title");
 const backupCenterRefresh = document.querySelector("#backup-center-refresh");
 const backupRepoAdd = document.querySelector("#backup-repo-add");
@@ -2617,6 +2615,20 @@ const renderCreateTemplates = (category = activeTemplateCategory) => {
   });
 };
 
+const createTemplatesToggle = document.querySelector("#create-templates-toggle");
+const createTemplatesBody = document.querySelector("#create-templates-body");
+const syncCreateTemplatesCollapsed = (collapsed) => {
+  if (!createTemplatesBody || !createTemplatesToggle) return;
+  createTemplatesBody.hidden = Boolean(collapsed);
+  createTemplatesToggle.setAttribute("aria-expanded", String(!collapsed));
+  createTemplatesToggle.textContent = collapsed ? "展开模板" : "收起模板";
+};
+if (createTemplatesToggle && createTemplatesBody) {
+  createTemplatesToggle.addEventListener("click", () => {
+    syncCreateTemplatesCollapsed(!createTemplatesBody.hidden);
+  });
+}
+
 if (createTemplateCategories) {
   createTemplateCategories.addEventListener("click", (event) => {
     const btn = event.target instanceof HTMLElement ? event.target.closest("[data-template-category]") : null;
@@ -2849,6 +2861,7 @@ const openCreate = async (options = {}) => {
     }
   }
   resetDockerRunPanel();
+  syncCreateTemplatesCollapsed(false);
   renderCreateTemplates("all");
   markCreateTemplate("blank");
   envEditors.create.setMode("raw");
@@ -2856,6 +2869,7 @@ const openCreate = async (options = {}) => {
   clearPreflight("create");
   createDraft.capture();
   updateDraftIndicators();
+  if (typeof syncCreateIngressPorts === "function") syncCreateIngressPorts();
   document.querySelector("#create-context").textContent = cloneSource
     ? `克隆自 ${cloneSource.id} · 目标节点：${targetName}`
     : `目标节点：${targetName}`;
@@ -2947,6 +2961,17 @@ const closeCreate = () => {
   syncListPanel();
 };
 
+const canDeployNow = () => {
+  if (!selectedAgentID) return false;
+  if (isFleetMode()) return readyAgents().length > 0;
+  return Boolean(agentOnline && engineReady);
+};
+
+const syncDeployToggleVisibility = () => {
+  if (!deployToggle) return;
+  deployToggle.hidden = !canDeployNow();
+};
+
 const syncListPanel = () => {
   const hasApps = listNode && listNode.children.length > 0;
   const inDetail = view === "detail";
@@ -2961,8 +2986,8 @@ const syncListPanel = () => {
   if (workspaceNode) workspaceNode.dataset.view = inDetail ? "detail" : "list";
   if (workspaceHead) workspaceHead.hidden = false;
   if (inventoryChipsNode) inventoryChipsNode.hidden = !hasApps;
-  const canOperate = isFleetMode() ? readyAgents().length > 0 : Boolean(selectedAgentID && engineReady && agentOnline);
-  if (deployToggle) deployToggle.hidden = !inApps || !canOperate;
+  const canOperate = canDeployNow();
+  syncDeployToggleVisibility();
   if (diskCleanup) diskCleanup.hidden = !canOperate;
   syncBatchUI();
   if (typeof syncAppsViewMode === "function") syncAppsViewMode(hasApps && document.querySelector("#app-no-results")?.hidden !== false);
@@ -5195,19 +5220,19 @@ const renderApp = (app) => {
     const meta = app.meta || null;
     if (meta?.pinned) {
       const pb = document.createElement("span");
-      pb.className = "ui-badge ui-badge--primary";
+      pb.className = "app-meta-chip app-meta-chip--pin";
       pb.textContent = "已置顶";
       metaStrip.append(pb);
     }
     if (meta?.group) {
       const gb = document.createElement("span");
-      gb.className = "ui-badge";
+      gb.className = "app-meta-chip app-meta-chip--group";
       gb.textContent = `分组：${meta.group}`;
       metaStrip.append(gb);
     }
     (Array.isArray(meta?.tags) ? meta.tags : []).slice(0, 4).forEach((tag) => {
       const tb = document.createElement("span");
-      tb.className = "ui-badge";
+      tb.className = "app-meta-chip app-meta-chip--tag";
       tb.textContent = `#${tag}`;
       metaStrip.append(tb);
     });
@@ -5432,6 +5457,20 @@ const renderApp = (app) => {
   if (hasUpdate) addShortcut(offered.get("update"));
   addShortcut(offered.get("restart"));
   addShortcut(offered.get("stop"));
+  if (actionsHost && detailButton && typeof openAppMetaDialog === "function") {
+    const metaBtn = document.createElement("button");
+    metaBtn.type = "button";
+    metaBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm";
+    metaBtn.dataset.action = "edit-meta";
+    metaBtn.title = "编辑元信息";
+    metaBtn.setAttribute("aria-label", `编辑 ${app.meta?.display_name || app.name || app.id} 元信息`);
+    metaBtn.append(iconNode("edit"));
+    metaBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!busy) openAppMetaDialog(app);
+    });
+    actionsHost.insertBefore(metaBtn, detailButton);
+  }
   if (detailButton) {
     detailButton.textContent = "详情";
     detailButton.addEventListener("click", (event) => {
@@ -5728,6 +5767,8 @@ const renderOverview = (app) => {
       item.className = "overview-service";
       const versionState = String(service.version_state || "").trim();
       if (versionState) item.dataset.versionState = versionState;
+
+      // Tier 1: service identity + inline runtime/health state + image + policy notes + version flag
       const head = document.createElement("div");
       head.className = "overview-service-head";
       const serviceMark = document.createElement("span");
@@ -5735,24 +5776,13 @@ const renderOverview = (app) => {
       serviceMark.append(iconNode("image"));
       const identity = document.createElement("div");
       identity.className = "overview-service__identity";
+
+      const titleRow = document.createElement("div");
+      titleRow.className = "overview-service__title-row";
       const name = document.createElement("strong");
       name.textContent = service.name;
-      const imageNameNode = document.createElement("span");
-      imageNameNode.className = "overview-mono";
-      imageNameNode.textContent = service.image || service.tag || "未解析镜像";
-      identity.append(name, imageNameNode);
-      head.append(serviceMark, identity);
-      const serviceImage = service.image || service.tag || "";
-      if (serviceImage) head.append(copyIconButton(serviceImage, `镜像 ${service.name}`, "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm overview-service-copy"));
-      const status = serviceImageStatus(service);
-      if (status.text) {
-        const flag = document.createElement("p");
-        flag.className = "overview-service-flag";
-        flag.dataset.state = status.state;
-        flag.textContent = status.text;
-        head.append(flag);
-      }
-      item.append(head);
+      titleRow.append(name);
+
       const runtimeRow = document.createElement("div");
       runtimeRow.className = "overview-service-runtime";
       const rtMeta = runtimeStateMeta(service.runtime_state, service.health, service.exit_code);
@@ -5790,14 +5820,19 @@ const renderOverview = (app) => {
         statusText.title = summaryText;
         runtimeRow.append(statusText);
       }
-      if (runtimeRow.childNodes.length) item.append(runtimeRow);
-      if (typeof renderServiceStatsRow === "function") {
-        const statsBar = renderServiceStatsRow(app, service.name);
-        if (statsBar) item.append(statsBar);
-      }
-      if (typeof renderServiceLifecycleBar === "function") {
-        item.append(renderServiceLifecycleBar(app, service, nodeOperable));
-      }
+      if (runtimeRow.childNodes.length) titleRow.append(runtimeRow);
+      identity.append(titleRow);
+
+      const imageRow = document.createElement("div");
+      imageRow.className = "overview-service__image-row";
+      const imageNameNode = document.createElement("span");
+      imageNameNode.className = "overview-mono";
+      imageNameNode.textContent = service.image || service.tag || "未解析镜像";
+      imageRow.append(imageNameNode);
+      const serviceImage = service.image || service.tag || "";
+      if (serviceImage) imageRow.append(copyIconButton(serviceImage, `镜像 ${service.name}`, "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm overview-service-copy"));
+      identity.append(imageRow);
+
       const tools = document.createElement("div");
       tools.className = "overview-service-tools";
       const latest = String(service.latest || "").trim();
@@ -5839,6 +5874,31 @@ const renderOverview = (app) => {
         }
         tools.append(candidates);
       }
+      if (tools.childNodes.length) identity.append(tools);
+
+      head.append(serviceMark, identity);
+      const status = serviceImageStatus(service);
+      if (status.text) {
+        const flag = document.createElement("p");
+        flag.className = "overview-service-flag";
+        flag.dataset.state = status.state;
+        flag.textContent = status.text;
+        head.append(flag);
+      }
+      item.append(head);
+
+      // Tier 2: aligned CPU / MEM / Net / Block / PIDs metrics strip
+      if (typeof renderServiceStatsRow === "function") {
+        const statsBar = renderServiceStatsRow(app, service.name);
+        if (statsBar) item.append(statsBar);
+      }
+
+      // Tier 3: unified action bar (state-aware lifecycle on left, logs/inspect/policy/update on right)
+      const actionBar = document.createElement("div");
+      actionBar.className = "overview-service-bar";
+      if (typeof renderServiceLifecycleBar === "function") {
+        actionBar.append(renderServiceLifecycleBar(app, service, nodeOperable));
+      }
       const serviceActions = document.createElement("div");
       serviceActions.className = "overview-service-actions";
       const logsJump = actionButton({ id: "service-logs" }, "ui-btn ui-btn--ghost ui-btn--sm", "查看日志");
@@ -5846,6 +5906,15 @@ const renderOverview = (app) => {
       logsJump.prepend(iconNode("terminal"));
       logsJump.addEventListener("click", () => { if (!busy) openServiceLogs(service.name); });
       serviceActions.append(logsJump);
+      if (typeof openInspectDrawer === "function") {
+        const inspectBtn = document.createElement("button");
+        inspectBtn.type = "button";
+        inspectBtn.className = "ui-btn ui-btn--ghost ui-btn--sm overview-service-inspect-btn";
+        inspectBtn.dataset.serviceInspect = service.name;
+        inspectBtn.append(iconNode("search"), document.createTextNode("容器详情"));
+        inspectBtn.addEventListener("click", () => openInspectDrawer(app, service.name));
+        serviceActions.append(inspectBtn);
+      }
       const manage = actionButton({ id: "service-policy" }, "ui-btn ui-btn--secondary ui-btn--sm", "管理版本策略");
       manage.dataset.service = service.name;
       if (isFleetMode() && !nodeOperable) manage.disabled = true;
@@ -5858,8 +5927,8 @@ const renderOverview = (app) => {
         update.addEventListener("click", () => runAppAction(app, {id:"update", service:service.name}));
         serviceActions.append(update);
       }
-      if (tools.childNodes.length) item.append(tools);
-      item.append(serviceActions);
+      actionBar.append(serviceActions);
+      item.append(actionBar);
       list.append(item);
     });
     servicesBlock.append(list);
@@ -6303,11 +6372,30 @@ const formatBackupSize = (size) => {
   return `${(value / 1024 ** 3).toFixed(2)} GiB`;
 };
 
-const formatBackupTime = (created) => {
-  const ts = parseAgentTime(created);
-  if (!ts) return String(created || "");
-  return new Date(ts).toLocaleString();
+const formatCompactTime = (input, { seconds = false, timeOnly = false } = {}) => {
+  if (input === null || input === undefined || input === "") return "";
+  let d = null;
+  if (input instanceof Date) {
+    d = input;
+  } else {
+    const ts = parseAgentTime(input);
+    d = ts ? new Date(ts) : new Date(input);
+  }
+  if (!d || Number.isNaN(d.getTime())) return String(input || "");
+  const pad = (n) => String(n).padStart(2, "0");
+  const hh = pad(d.getHours());
+  const mm = pad(d.getMinutes());
+  const ss = pad(d.getSeconds());
+  const timePart = seconds ? `${hh}:${mm}:${ss}` : `${hh}:${mm}`;
+  if (timeOnly) return timePart;
+  const yyyy = d.getFullYear();
+  const mo = pad(d.getMonth() + 1);
+  const dd = pad(d.getDate());
+  return `${yyyy}-${mo}-${dd} ${timePart}`;
 };
+window.DockerAppFormatCompactTime = formatCompactTime;
+
+const formatBackupTime = (created) => formatCompactTime(created);
 
 const backupAgentName = (agentID) => {
   const known = agentsCache.find((agent) => agent && agent.id === agentID);
@@ -6338,9 +6426,12 @@ const pickBackupExecutionAgent = (preferredAgentID = "") => {
   return online[0].id;
 };
 
+const isBackupCenterS3Tab = (tab = backupCenterTab) => tab === "snapshots" || tab === "repos";
+
 const syncBackupCenterAgentPicker = () => {
   const online = onlineBackupAgents();
-  if (backupCenterOfflineNotice) backupCenterOfflineNotice.hidden = online.length > 0;
+  const s3Tab = isBackupCenterS3Tab();
+  if (backupCenterOfflineNotice) backupCenterOfflineNotice.hidden = !s3Tab || online.length > 0;
   if (!backupCenterAgent || !backupCenterAgentWrap) return;
   backupCenterAgent.replaceChildren();
   online.forEach((agent) => {
@@ -6351,7 +6442,7 @@ const syncBackupCenterAgentPicker = () => {
   });
   const active = pickBackupExecutionAgent();
   if (active) backupCenterAgent.value = active;
-  backupCenterAgentWrap.hidden = online.length <= 1;
+  backupCenterAgentWrap.hidden = !s3Tab || online.length <= 1;
 };
 
 const backupRecordSummary = (record) => [
@@ -7768,12 +7859,19 @@ const renderBackupCenterRepos = () => {
 const setBackupCenterTab = (tab) => {
   const valid = new Set(["snapshots", "repos", "schedules", "autoupdate"]);
   backupCenterTab = valid.has(tab) ? tab : "snapshots";
+  const s3Tab = isBackupCenterS3Tab(backupCenterTab);
   if (backupCenterTabs) {
     backupCenterTabs.querySelectorAll("[data-backup-tab]").forEach((button) => {
       const selected = button.dataset.backupTab === backupCenterTab;
       button.setAttribute("aria-selected", String(selected));
       button.tabIndex = selected ? 0 : -1;
     });
+    const activeTabBtn = backupCenterTabs.querySelector(`[data-backup-tab="${backupCenterTab}"]`);
+    if (activeTabBtn && backupCenterTabs.scrollWidth > backupCenterTabs.clientWidth + 1
+      && typeof activeTabBtn.scrollIntoView === "function") {
+      activeTabBtn.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    if (typeof syncTabScrollCues === "function") syncTabScrollCues(backupCenterTabs);
   }
   const schedulesPanel = document.querySelector("#backup-center-schedules");
   const autoupdatePanel = document.querySelector("#backup-center-autoupdate");
@@ -7782,9 +7880,11 @@ const setBackupCenterTab = (tab) => {
   if (schedulesPanel) schedulesPanel.hidden = backupCenterTab !== "schedules";
   if (autoupdatePanel) autoupdatePanel.hidden = backupCenterTab !== "autoupdate";
   if (backupRepoAdd) {
+    backupRepoAdd.hidden = !s3Tab;
     const primary = backupCenterTab === "repos" || (backupCenterState.repositories || []).length === 0;
     backupRepoAdd.className = primary ? "ui-btn ui-btn--sm" : "ui-btn ui-btn--secondary ui-btn--sm";
   }
+  syncBackupCenterAgentPicker();
   if ((backupCenterTab === "schedules" || backupCenterTab === "autoupdate") && typeof loadAutomationSchedules === "function") {
     loadAutomationSchedules();
   }
@@ -7848,24 +7948,18 @@ const openBackupCenter = async (tab = "snapshots") => {
   backupCenterTab = validBackupTabs.has(tab) ? tab : "snapshots";
   if (sectionResourcesEl) sectionResourcesEl.hidden = true;
   if (sectionActivityEl) sectionActivityEl.hidden = true;
-  if (backupCenterToggle) backupCenterToggle.setAttribute("aria-pressed", "true");
-  if (backupCenterBack) {
-    const label = backupCenterBack.querySelector("span");
-    const text = backupCenterReturn ? "返回应用" : "返回列表";
-    if (label) label.textContent = text;
-    backupCenterBack.title = text;
-    backupCenterBack.setAttribute("aria-label", text);
-  }
-  if (deployToggle) deployToggle.hidden = true;
+  syncDeployToggleVisibility();
   if (workspaceNode) workspaceNode.hidden = true;
   if (contextNode) contextNode.hidden = true;
   if (engineGuide) engineGuide.hidden = true;
   if (workspaceStaleNode) workspaceStaleNode.hidden = true;
   if (backupCenterView) backupCenterView.hidden = false;
+  if (typeof renderWorkspaceFreshness === "function") renderWorkspaceFreshness();
   syncLocation();
   renderBackupCenter();
   backupCenterTitle?.focus();
   await loadBackupCenter();
+  if (typeof updateWorkspaceFreshness === "function") updateWorkspaceFreshness(new Date(), { section: "automation" });
 };
 
 const leaveBackupCenter = async () => {
@@ -7876,7 +7970,6 @@ const leaveBackupCenter = async () => {
   view = "list";
   primarySection = "apps";
   syncPrimaryNavUI();
-  if (backupCenterToggle) backupCenterToggle.setAttribute("aria-pressed", "false");
   if (backupCenterView) backupCenterView.hidden = true;
   if (returnTo && selectedAgentID) {
     restoreTarget = { app: returnTo.appID, section: returnTo.section };
@@ -7889,18 +7982,16 @@ const leaveBackupCenter = async () => {
   }
 };
 
-if (backupCenterToggle) {
-  backupCenterToggle.addEventListener("click", () => {
-    if (busy) return;
-    if (view === "backup-center") leaveBackupCenter();
-    else setPrimarySection("automation", { tab: "snapshots" });
-  });
-}
-if (backupCenterBack) {
-  backupCenterBack.addEventListener("click", () => leaveBackupCenter());
-}
+const openAutomationDefault = () => setPrimarySection("automation", { tab: "snapshots" });
 if (backupCenterRefresh) {
-  backupCenterRefresh.addEventListener("click", () => { if (!busy) loadBackupCenter(); });
+  backupCenterRefresh.addEventListener("click", () => {
+    if (busy) return;
+    if (backupCenterTab === "schedules" || backupCenterTab === "autoupdate") {
+      loadAutomationSchedules();
+    } else {
+      loadBackupCenter();
+    }
+  });
 }
 if (backupRepoAdd) {
   backupRepoAdd.addEventListener("click", () => { if (!busy) openBackupRepoDialog(null); });
@@ -8510,7 +8601,7 @@ const fetchLogs = async () => {
     paintLogsView();
     // A fresh snapshot keeps following the reader who was at the end.
     if (logsFollowing) scrollLogsToEnd();
-    setLogsState(`${logsPaused ? "已暂停自动刷新" : "自动刷新"} · 最近读取 ${new Date().toLocaleTimeString()}`, false);
+    setLogsState(`${logsPaused ? "已暂停自动刷新" : "自动刷新"} · 最近读取 ${formatCompactTime(new Date(), { timeOnly: true, seconds: true })}`, false);
   } catch (error) {
     if (isAbortError(error) || !current()) return;
     logsFailures += 1;
@@ -8595,10 +8686,14 @@ const paintDetail = (app, composeRevision) => {
   detailApp = app;
   selectedAppID = app.id;
   markSelectedApp(app.id);
-  if (detailTitle) detailTitle.textContent = app.name || app.id;
+  const displayTitle = app.meta?.display_name || app.name || app.id;
+  if (detailTitle) {
+    if (app.meta?.display_name) detailTitle.textContent = app.meta.display_name;
+    else detailTitle.textContent = app.name || app.id;
+  }
   const detailMark = document.querySelector("#detail-mark");
   if (detailMark) {
-    const mark = appMark(app.name || app.id);
+    const mark = appMark(displayTitle);
     detailMark.textContent = mark.letters;
     detailMark.dataset.tone = mark.tone;
   }
@@ -8703,6 +8798,7 @@ const setDetailSection = async (section) => {
       && typeof activeTab.scrollIntoView === "function") {
       activeTab.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
+    if (typeof syncTabScrollCues === "function") syncTabScrollCues(detailNav);
   }
   if (next === "files" && detailApp) filesWorkspace.bind(detailApp);
   if (next === "compose") {
@@ -8730,11 +8826,23 @@ const syncLocation = () => {
   const url = new URL(window.location.href);
   if (selectedAgentID) url.searchParams.set("agent_id", selectedAgentID);
   else url.searchParams.delete("agent_id");
-  if (view === "backup-center") {
-    url.searchParams.set("view", "backup-center");
-    url.searchParams.set("tab", backupCenterTab || "snapshots");
+  if (primarySection === "automation" || view === "backup-center") {
+    url.searchParams.delete("view");
     url.searchParams.delete("app");
-    url.searchParams.delete("section");
+    url.searchParams.set("section", "automation");
+    url.searchParams.set("tab", backupCenterTab || "snapshots");
+  } else if (primarySection === "resources") {
+    url.searchParams.delete("view");
+    url.searchParams.delete("app");
+    url.searchParams.set("section", "resources");
+    const resTab = typeof resourcesView?.getActiveTab === "function" ? resourcesView.getActiveTab() : "";
+    if (resTab) url.searchParams.set("tab", resTab);
+    else url.searchParams.delete("tab");
+  } else if (primarySection === "activity") {
+    url.searchParams.delete("view");
+    url.searchParams.delete("app");
+    url.searchParams.delete("tab");
+    url.searchParams.set("section", "activity");
   } else if (view === "detail" && selectedAppID) {
     url.searchParams.delete("view");
     url.searchParams.delete("tab");
@@ -9016,6 +9124,7 @@ const applyInventoryFilter = () => {
   if (query || filter !== "all" || nodeFilter !== "all" || groupFilter !== "all") summary.textContent = `${visible} / ${rows.length}`;
   else if (visibleAttention) summary.textContent = `${visibleAttention} 个需要关注`;
   else summary.textContent = `${rows.length} 个应用`;
+  if (typeof syncBatchUI === "function") syncBatchUI();
 };
 const searchInput = document.querySelector("#app-search");
 const searchClear = document.querySelector("#app-search-clear");
@@ -9073,11 +9182,6 @@ document.addEventListener("keydown", (event) => {
   if (busy) return;
   const target = event.target;
   if (target instanceof HTMLElement && (target.matches("input, textarea, select") || target.isContentEditable)) return;
-  if (view === "backup-center") {
-    event.preventDefault();
-    leaveBackupCenter();
-    return;
-  }
   if (view !== "detail") return;
   event.preventDefault();
   leaveDetail();
@@ -9440,6 +9544,30 @@ const syncBatchUI = () => {
       if (wrap) wrap.hidden = !batchMode;
       if (box) box.checked = checked;
     });
+  }
+  const tableBody = document.querySelector("#app-table-body");
+  const selectAllBox = document.querySelector("#app-table-select-all");
+  if (tableBody) {
+    let visibleOperable = 0;
+    let visibleChecked = 0;
+    tableBody.querySelectorAll("tr[data-app-row]").forEach((tr) => {
+      const id = tr.dataset.appRow || "";
+      const cb = tr.querySelector('input[type="checkbox"][data-table-batch-checkbox]');
+      const checked = batchSelected.has(id);
+      if (cb) {
+        cb.checked = checked;
+        if (!tr.hidden && !cb.disabled) {
+          visibleOperable += 1;
+          if (checked) visibleChecked += 1;
+        }
+      }
+      tr.dataset.batchSelected = String(batchMode && checked);
+    });
+    if (selectAllBox) {
+      selectAllBox.disabled = busy || visibleOperable === 0;
+      selectAllBox.checked = visibleOperable > 0 && visibleChecked === visibleOperable;
+      selectAllBox.indeterminate = visibleChecked > 0 && visibleChecked < visibleOperable;
+    }
   }
 };
 
@@ -10400,7 +10528,6 @@ const renderWorkspace = async () => {
     deniedNode.hidden = true;
     unavailableNode.hidden = true;
     if (backupCenterView) backupCenterView.hidden = true;
-    if (backupCenterToggle) backupCenterToggle.setAttribute("aria-pressed", "false");
     if (view === "backup-center") view = "list";
     closeCreate();
     showStatus("", false);
@@ -10553,20 +10680,37 @@ const loadAgents = async () => {
     });
   });
   agentsCache = remotes.filter((agent) => deployed.has(agent.id));
-  const requested = new URLSearchParams(window.location.search).get("agent_id") || "";
+  const params = new URLSearchParams(window.location.search);
+  const requested = params.get("agent_id") || "";
   selectedAgentID = (requested === ALL_NODES_ID && agentsCache.length >= 2)
     ? ALL_NODES_ID
     : agentsCache.some((agent) => agent.id === requested)
       ? requested
       : (agentsCache.length === 1 ? agentsCache[0].id : "");
   agentPicker.refresh(selectedAgentID);
-  const requestedApp = new URLSearchParams(window.location.search).get("app") || "";
-  const requestedSection = new URLSearchParams(window.location.search).get("section") || "overview";
-  restoreTarget = requestedApp && selectedAgentID ? { app: requestedApp, section: requestedSection } : null;
-  const requestedView = new URLSearchParams(window.location.search).get("view") || "";
-  const requestedTab = new URLSearchParams(window.location.search).get("tab") || "snapshots";
-  if (requestedView === "backup-center") {
-    restoreTarget = { backupCenter: true, tab: requestedTab === "repos" ? "repos" : "snapshots" };
+  const requestedApp = params.get("app") || "";
+  const requestedSection = params.get("section") || "";
+  const requestedView = params.get("view") || "";
+  const requestedTab = params.get("tab") || "";
+  const validAutoTabs = new Set(["snapshots", "repos", "schedules", "autoupdate"]);
+  const validResTabs = new Set(["images", "volumes", "networks", "unmanaged"]);
+  if (requestedView === "backup-center" || (!requestedApp && requestedSection === "automation")) {
+    restoreTarget = {
+      primarySection: "automation",
+      backupCenter: true,
+      tab: validAutoTabs.has(requestedTab) ? requestedTab : "snapshots",
+    };
+  } else if (!requestedApp && requestedSection === "resources") {
+    restoreTarget = {
+      primarySection: "resources",
+      tab: validResTabs.has(requestedTab) ? requestedTab : "images",
+    };
+  } else if (!requestedApp && requestedSection === "activity") {
+    restoreTarget = { primarySection: "activity" };
+  } else {
+    restoreTarget = requestedApp && selectedAgentID
+      ? { app: requestedApp, section: requestedSection || "overview" }
+      : null;
   }
 };
 
@@ -11519,6 +11663,7 @@ const ensureDeployDockObserver = (dockRoot) => {
   }
   if (deployDockObserver || typeof MutationObserver !== "function") return;
   deployDockObserver = new MutationObserver(() => {
+    if (primarySection === "activity") return;
     if (deployMinimized && deployWatch && !deployTerminalPhase(deployWatch.phase) && dockRoot.hidden) {
       // views-activity.js only hides #task-dock when its dockTasks map is empty (returning before clearing DOM).
       clearStaleActivityDock(dockRoot);
@@ -11602,6 +11747,10 @@ const syncDeployDockItem = ({ expand = false } = {}) => {
   item.addEventListener("click", () => showDeployDialog());
   slot.append(item);
 
+  if (primarySection === "activity") {
+    dockRoot.hidden = true;
+    return;
+  }
   dockRoot.hidden = false;
   if (expand || !wasActive) {
     syncDeployDockExpanded(dockRoot, true);
@@ -12160,7 +12309,14 @@ let appViewMode = (() => {
   }
 })();
 let appSortMode = "attention";
+let appSortDir = "asc";
 let primarySection = "apps";
+const sectionFreshness = {
+  apps: null,
+  resources: null,
+  automation: null,
+  activity: null,
+};
 let appStatsMap = new Map(); // key: `${agentID}/${appID}` -> AppStatsSnapshot
 let nodeStatsStatus = new Map(); // key: agentID -> { available: boolean, supported: boolean, unsupportedReason: string, error: string }
 let statsInFlight = false;
@@ -12168,14 +12324,69 @@ let statsAbortController = null;
 let statsRequestSeq = 0;
 let statsActiveTarget = "";
 
-function updateWorkspaceFreshness(observedAt = null, stale = false) {
+function renderWorkspaceFreshness() {
   if (!workspaceFreshnessEl) return;
-  const ts = observedAt ? new Date(observedAt) : new Date();
-  const label = Number.isNaN(ts.getTime()) ? String(observedAt || "") : ts.toLocaleTimeString();
-  workspaceFreshnessEl.textContent = stale ? `上次同步 ${label} · 缓存快照` : `上次同步 ${label}`;
-  workspaceFreshnessEl.dataset.stale = String(Boolean(stale));
+  const entry = sectionFreshness[primarySection] || null;
+  if (!entry || !entry.observedAt) {
+    workspaceFreshnessEl.hidden = true;
+    workspaceFreshnessEl.textContent = "";
+    delete workspaceFreshnessEl.dataset.stale;
+    return;
+  }
+  const timeText = formatCompactTime(entry.observedAt, { timeOnly: true, seconds: true });
+  const tags = [];
+  if (entry.stale) tags.push("缓存快照");
+  if (entry.refreshing) tags.push("后台刷新中…");
+  workspaceFreshnessEl.textContent = tags.length ? `上次同步 ${timeText} · ${tags.join(" · ")}` : `上次同步 ${timeText}`;
+  workspaceFreshnessEl.dataset.stale = String(Boolean(entry.stale));
   workspaceFreshnessEl.hidden = false;
 }
+
+function updateWorkspaceFreshness(observedAt = null, staleOrOptions = false) {
+  const opts = (staleOrOptions && typeof staleOrOptions === "object")
+    ? staleOrOptions
+    : { stale: Boolean(staleOrOptions) };
+  const targetSection = opts.section || "apps";
+  if (opts.clear) {
+    sectionFreshness[targetSection] = null;
+  } else {
+    sectionFreshness[targetSection] = {
+      observedAt: observedAt || new Date(),
+      stale: Boolean(opts.stale),
+      refreshing: Boolean(opts.refreshing),
+    };
+  }
+  renderWorkspaceFreshness();
+}
+
+function syncTabScrollCues(navEl) {
+  if (!navEl) return;
+  const maxScroll = navEl.scrollWidth - navEl.clientWidth;
+  if (maxScroll <= 2) {
+    navEl.dataset.scrollLeft = "false";
+    navEl.dataset.scrollRight = "false";
+    return;
+  }
+  navEl.dataset.scrollLeft = String(navEl.scrollLeft > 4);
+  navEl.dataset.scrollRight = String(navEl.scrollLeft < maxScroll - 4);
+}
+
+const bindScrollableTabNavs = () => {
+  const navs = [
+    primaryNav,
+    backupCenterTabs,
+    document.querySelector("#resources-tabs"),
+    detailNav,
+  ].filter(Boolean);
+  navs.forEach((nav) => {
+    nav.addEventListener("scroll", () => syncTabScrollCues(nav), { passive: true });
+    syncTabScrollCues(nav);
+  });
+  window.addEventListener("resize", () => {
+    navs.forEach((nav) => syncTabScrollCues(nav));
+  }, { passive: true });
+};
+bindScrollableTabNavs();
 
 function appStatsFor(app) {
   if (!app) return null;
@@ -12406,6 +12617,16 @@ async function runSingleServiceAction(app, serviceName, action) {
   if (!app || !serviceName) return;
   const labels = { start: "启动", stop: "停止", restart: "重启", recreate: "重建" };
   const label = labels[action] || action;
+  if (action === "recreate") {
+    const confirmed = await askConfirm({
+      title: "重建服务容器",
+      body: `确定要重建服务「${serviceName}」的容器吗？重建期间该服务将短暂中断，已挂载卷数据会保留。`,
+      confirm: "确认重建",
+      cancel: "取消",
+      danger: true,
+    });
+    if (!confirmed) return;
+  }
   try {
     showStatus(`正在${label}服务 ${serviceName}…`, false, "running");
     const payload = await sendPluginJSON(`api/apps/${encodeURIComponent(app.id)}/service-action`, {
@@ -12428,13 +12649,31 @@ function renderServiceLifecycleBar(app, service, nodeOperable) {
   const bar = document.createElement("div");
   bar.className = "overview-service-lifecycle";
   const disabled = isFleetMode() && !nodeOperable;
+  const rawState = String(service?.runtime_state || "").trim().toLowerCase();
+  const probeUnavailable = appRuntimeUnavailable(app);
 
-  [
-    { action: "start", label: "启动", icon: "play", cls: "ui-btn ui-btn--secondary ui-btn--sm" },
-    { action: "restart", label: "重启", icon: "refresh", cls: "ui-btn ui-btn--secondary ui-btn--sm" },
-    { action: "stop", label: "停止", icon: "stop", cls: "ui-btn ui-btn--danger-soft ui-btn--sm" },
-    { action: "recreate", label: "重建", icon: "layers", cls: "ui-btn ui-btn--secondary ui-btn--sm" },
-  ].forEach(({ action, label, icon, cls }) => {
+  let controls;
+  if (!probeUnavailable && (rawState === "running" || rawState === "starting" || rawState === "restarting" || rawState === "unhealthy")) {
+    controls = [
+      { action: "restart", label: "重启", icon: "refresh", cls: "ui-btn ui-btn--secondary ui-btn--sm" },
+      { action: "stop", label: "停止", icon: "stop", cls: "ui-btn ui-btn--danger-soft ui-btn--sm" },
+      { action: "recreate", label: "重建", icon: "layers", cls: "ui-btn ui-btn--ghost ui-btn--sm" },
+    ];
+  } else if (!probeUnavailable && (rawState === "exited" || rawState === "dead" || rawState === "created" || rawState === "missing" || rawState === "paused")) {
+    controls = [
+      { action: "start", label: "启动", icon: "play", cls: "ui-btn ui-btn--secondary ui-btn--sm overview-service-btn--start" },
+      { action: "recreate", label: "重建", icon: "layers", cls: "ui-btn ui-btn--ghost ui-btn--sm" },
+    ];
+  } else {
+    controls = [
+      { action: "start", label: "启动", icon: "play", cls: "ui-btn ui-btn--secondary ui-btn--sm" },
+      { action: "restart", label: "重启", icon: "refresh", cls: "ui-btn ui-btn--secondary ui-btn--sm" },
+      { action: "stop", label: "停止", icon: "stop", cls: "ui-btn ui-btn--danger-soft ui-btn--sm" },
+      { action: "recreate", label: "重建", icon: "layers", cls: "ui-btn ui-btn--ghost ui-btn--sm" },
+    ];
+  }
+
+  controls.forEach(({ action, label, icon, cls }) => {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = cls;
@@ -12446,20 +12685,12 @@ function renderServiceLifecycleBar(app, service, nodeOperable) {
     bar.append(btn);
   });
 
-  const inspectBtn = document.createElement("button");
-  inspectBtn.type = "button";
-  inspectBtn.className = "ui-btn ui-btn--secondary ui-btn--sm overview-service-inspect-btn";
-  inspectBtn.dataset.serviceInspect = service.name;
-  inspectBtn.append(iconNode("search"), document.createTextNode("容器详情"));
-  inspectBtn.addEventListener("click", () => openInspectDrawer(app, service.name));
-  bar.append(inspectBtn);
-
   return bar;
 }
 
 async function openInspectDrawer(app, serviceName) {
   if (!inspectDialog || !inspectBody || !app) return;
-  if (inspectContext) inspectContext.textContent = `${app.id} / ${serviceName}`;
+  if (inspectContext) inspectContext.textContent = `${app.meta?.display_name || app.id} / ${serviceName}`;
   inspectBody.replaceChildren();
   const loading = document.createElement("p");
   loading.className = "hint";
@@ -12467,6 +12698,19 @@ async function openInspectDrawer(app, serviceName) {
   inspectBody.append(loading);
   inspectDialog.hidden = false;
   openDialog(inspectDialog, inspectClose || inspectDone);
+
+  const makeCopyBtn = (label, value) => {
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm inspect-copy-btn";
+    copyBtn.setAttribute("aria-label", `复制${label}`);
+    copyBtn.title = `复制${label}`;
+    copyBtn.append(iconNode("copy"));
+    copyBtn.addEventListener("click", async () => {
+      if (await copyText(value)) showStatus(`已复制${label}`, false);
+    });
+    return copyBtn;
+  };
 
   try {
     const payload = await panelJSON(`api/apps/${encodeURIComponent(app.id)}/inspect?service=${encodeURIComponent(serviceName)}`);
@@ -12537,48 +12781,56 @@ async function openInspectDrawer(app, serviceName) {
         const valSpan = document.createElement("span");
         valSpan.textContent = String(v);
         dd.append(valSpan);
-        if (copyValue) {
-          const copyBtn = document.createElement("button");
-          copyBtn.type = "button";
-          copyBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm inspect-copy-btn";
-          copyBtn.setAttribute("aria-label", `复制${k}`);
-          copyBtn.title = `复制${k}`;
-          copyBtn.append(iconNode("copy"));
-          copyBtn.addEventListener("click", async () => {
-            if (await copyText(copyValue)) showStatus(`已复制${k}`, false);
-          });
-          dd.append(copyBtn);
-        }
+        if (copyValue) dd.append(makeCopyBtn(k, copyValue));
         item.append(dt, dd);
         kv.append(item);
       };
       addKV("容器 ID", String(c.id || "").slice(0, 12), { mono: true, copyValue: String(c.id || "") });
-      addKV("镜像", c.image, { mono: true });
+      addKV("镜像", c.image, { mono: true, copyValue: String(c.image || "") });
       addKV("镜像摘要", String(c.image_id || "").slice(0, 24), { mono: true, copyValue: String(c.image_id || "") });
-      addKV("启动时间", c.started_at ? formatBackupTime(c.started_at) : "");
+      addKV("启动时间", c.started_at ? formatCompactTime(c.started_at, { seconds: true }) : "");
       addKV("重启策略", c.restart_policy);
       addKV("重启次数", String(c.restart_count ?? 0));
       addKV("退出码", String(c.exit_code ?? 0));
-      addKV("工作目录", c.working_dir, { mono: true });
+      addKV("工作目录", c.working_dir, { mono: true, copyValue: String(c.working_dir || "") });
       addKV("运行用户", c.user, { mono: true });
-      addKV("启动命令", [...(c.entrypoint || []), ...(c.cmd || [])].join(" "), { mono: true, wide: true });
+      const cmdText = [...(c.entrypoint || []), ...(c.cmd || [])].join(" ").trim();
+      addKV("启动命令", cmdText, { mono: true, wide: true, copyValue: cmdText });
       if (c.memory_limit > 0) addKV("内存上限", formatFileSize(c.memory_limit));
       if (c.nano_cpus > 0) addKV("CPU 配额", `${(c.nano_cpus / 1e9).toFixed(2)} CPU`);
       card.append(kv);
 
-      // Port Mappings
+      // Port Mappings (structured rows + copy)
       if (Array.isArray(c.ports) && c.ports.length) {
         const h = document.createElement("h4");
         h.className = "inspect-subhead";
         h.textContent = "端口映射";
         card.append(h);
         const ul = document.createElement("ul");
-        ul.className = "unmanaged-container-list";
+        ul.className = "inspect-struct-list";
         c.ports.forEach((p) => {
           const li = document.createElement("li");
-          const target = `${p.container_port || "—"}${p.protocol ? `/${p.protocol}` : ""}`;
-          const host = p.host_port ? `${p.host_ip ? `${p.host_ip}:` : ""}${p.host_port}` : "—";
-          li.textContent = `${target} → ${host}`;
+          li.className = "inspect-struct-row";
+          const main = document.createElement("div");
+          main.className = "inspect-struct-main";
+          const protoTag = document.createElement("span");
+          protoTag.className = "inspect-struct-tag";
+          protoTag.textContent = String(p.protocol || "tcp").toLowerCase();
+          const containerVal = document.createElement("span");
+          containerVal.className = "inspect-struct-val";
+          containerVal.textContent = String(p.container_port || "—");
+          const arrow = document.createElement("span");
+          arrow.className = "inspect-struct-arrow";
+          arrow.textContent = "→";
+          const hostStr = p.host_port ? `${p.host_ip ? `${p.host_ip}:` : ""}${p.host_port}` : "未发布";
+          const hostVal = document.createElement("span");
+          hostVal.className = "inspect-struct-val";
+          hostVal.textContent = hostStr;
+          main.append(protoTag, containerVal, arrow, hostVal);
+          li.append(main);
+          if (p.host_port) {
+            li.append(makeCopyBtn("端口映射", `${hostStr}:${p.container_port || ""}`));
+          }
           ul.append(li);
         });
         card.append(ul);
@@ -12597,8 +12849,8 @@ async function openInspectDrawer(app, serviceName) {
           const headLine = document.createElement("div");
           headLine.className = "inspect-health-log__head";
           const timeSpan = document.createElement("span");
-          const startStr = entry.start ? formatBackupTime(entry.start) : "";
-          const endStr = entry.end ? formatBackupTime(entry.end) : "";
+          const startStr = entry.start ? formatCompactTime(entry.start, { seconds: true }) : "";
+          const endStr = entry.end ? formatCompactTime(entry.end, { timeOnly: true, seconds: true }) : "";
           timeSpan.textContent = startStr && endStr ? `${startStr} – ${endStr}` : (startStr || endStr || "—");
           const codeBadge = document.createElement("span");
           const code = Number(entry.exit_code ?? 0);
@@ -12617,63 +12869,133 @@ async function openInspectDrawer(app, serviceName) {
         card.append(ul);
       }
 
-      // Networks
+      // Networks (structured rows + copy IP)
       if (Array.isArray(c.networks) && c.networks.length) {
         const h = document.createElement("h4");
         h.className = "inspect-subhead";
         h.textContent = "网络配置";
         card.append(h);
         const ul = document.createElement("ul");
-        ul.className = "unmanaged-container-list";
+        ul.className = "inspect-struct-list";
         c.networks.forEach((n) => {
           const li = document.createElement("li");
-          li.textContent = `${n.name}: ${n.ip_address || "—"}${n.gateway ? ` (gw ${n.gateway})` : ""}`;
+          li.className = "inspect-struct-row";
+          const main = document.createElement("div");
+          main.className = "inspect-struct-main";
+          const nameTag = document.createElement("span");
+          nameTag.className = "inspect-struct-tag";
+          nameTag.textContent = n.name || "network";
+          const ipVal = document.createElement("span");
+          ipVal.className = "inspect-struct-val";
+          ipVal.textContent = n.ip_address || "—";
+          main.append(nameTag, ipVal);
+          if (n.gateway) {
+            const gwTag = document.createElement("span");
+            gwTag.className = "inspect-struct-tag";
+            gwTag.textContent = `网关 ${n.gateway}`;
+            main.append(gwTag);
+          }
+          li.append(main);
+          if (n.ip_address) {
+            li.append(makeCopyBtn(`网络 ${n.name || ""} IP`, n.ip_address));
+          }
           ul.append(li);
         });
         card.append(ul);
       }
 
-      // Mounts
+      // Mounts (structured rows with type & rw/ro badges + copy path)
       if (Array.isArray(c.mounts) && c.mounts.length) {
         const h = document.createElement("h4");
         h.className = "inspect-subhead";
         h.textContent = "挂载点";
         card.append(h);
         const ul = document.createElement("ul");
-        ul.className = "unmanaged-container-list";
+        ul.className = "inspect-struct-list";
         c.mounts.forEach((m) => {
           const li = document.createElement("li");
-          li.textContent = `[${m.type || "bind"}] ${m.source || m.name || "—"} → ${m.destination || "—"} (${m.rw ? "rw" : "ro"})`;
+          li.className = "inspect-struct-row";
+          const main = document.createElement("div");
+          main.className = "inspect-struct-main";
+          const typeTag = document.createElement("span");
+          typeTag.className = "inspect-struct-tag";
+          typeTag.textContent = m.type || "bind";
+          const rwTag = document.createElement("span");
+          rwTag.className = "inspect-struct-tag inspect-struct-rw";
+          rwTag.dataset.rw = String(Boolean(m.rw));
+          rwTag.textContent = m.rw ? "rw" : "ro";
+          const srcVal = document.createElement("span");
+          srcVal.className = "inspect-struct-val";
+          srcVal.textContent = m.source || m.name || "—";
+          const arrow = document.createElement("span");
+          arrow.className = "inspect-struct-arrow";
+          arrow.textContent = "→";
+          const dstVal = document.createElement("span");
+          dstVal.className = "inspect-struct-val";
+          dstVal.textContent = m.destination || "—";
+          main.append(typeTag, rwTag, srcVal, arrow, dstVal);
+          li.append(main);
+          const mountCopy = m.destination || m.source || m.name || "";
+          if (mountCopy) li.append(makeCopyBtn("挂载路径", `${m.source || m.name || ""}:${m.destination || ""}`));
           ul.append(li);
         });
         card.append(ul);
       }
 
-      // Environment keys only (REDACT badge)
+      // Environment keys only (single section-level redaction notice + search filter, no per-key badge)
+      const keys = Array.isArray(c.env_keys) ? c.env_keys : [];
+      const envHeadRow = document.createElement("div");
+      envHeadRow.className = "inspect-env-head";
       const envHead = document.createElement("h4");
       envHead.className = "inspect-subhead";
-      envHead.textContent = "环境变量（仅键名）";
-      card.append(envHead);
+      envHead.textContent = "环境变量";
+      const envMeta = document.createElement("span");
+      envMeta.className = "inspect-env-meta";
+      envMeta.textContent = `共 ${keys.length} 项 · 仅键名，已脱敏`;
+      envHeadRow.append(envHead, envMeta);
+      card.append(envHeadRow);
+
+      let envSearchInput = null;
+      if (keys.length > 0) {
+        envSearchInput = document.createElement("input");
+        envSearchInput.type = "search";
+        envSearchInput.className = "ui-input inspect-env-search";
+        envSearchInput.placeholder = "筛选环境变量键名…";
+        envSearchInput.setAttribute("aria-label", "筛选环境变量键名");
+        envSearchInput.autocomplete = "off";
+        card.append(envSearchInput);
+      }
+
       const envWrap = document.createElement("div");
       envWrap.className = "inspect-env-keys";
-      const keys = Array.isArray(c.env_keys) ? c.env_keys : [];
-      if (!keys.length) {
-        const none = document.createElement("span");
-        none.className = "hint";
-        none.textContent = "—";
-        envWrap.append(none);
-      } else {
-        keys.forEach((key) => {
+      const renderEnvKeys = (filterText = "") => {
+        envWrap.replaceChildren();
+        const q = String(filterText || "").trim().toLowerCase();
+        const matched = q ? keys.filter((k) => String(k).toLowerCase().includes(q)) : keys;
+        if (!keys.length) {
+          const none = document.createElement("span");
+          none.className = "hint";
+          none.textContent = "—";
+          envWrap.append(none);
+          return;
+        }
+        if (!matched.length) {
+          const none = document.createElement("span");
+          none.className = "hint";
+          none.textContent = "没有匹配的环境变量键名";
+          envWrap.append(none);
+          return;
+        }
+        matched.forEach((key) => {
           const pill = document.createElement("span");
           pill.className = "inspect-env-key";
-          const kSpan = document.createElement("span");
-          kSpan.textContent = key;
-          const red = document.createElement("span");
-          red.className = "ui-badge";
-          red.textContent = "已脱敏";
-          pill.append(kSpan, red);
+          pill.textContent = key;
           envWrap.append(pill);
         });
+      };
+      renderEnvKeys("");
+      if (envSearchInput) {
+        envSearchInput.addEventListener("input", () => renderEnvKeys(envSearchInput.value));
       }
       card.append(envWrap);
       inspectBody.append(card);
@@ -12699,36 +13021,31 @@ function renderOverviewMetaCard(app) {
   const meta = app.meta || {};
   const strip = document.createElement("div");
   strip.className = "app-card-meta-strip";
-  if (meta.display_name) {
-    const strong = document.createElement("strong");
-    strong.textContent = meta.display_name;
-    strip.append(strong);
-  }
   if (meta.pinned) {
     const p = document.createElement("span");
-    p.className = "ui-badge ui-badge--primary";
+    p.className = "app-meta-chip app-meta-chip--pin";
     p.textContent = "已置顶";
     strip.append(p);
   }
   if (meta.group) {
     const g = document.createElement("span");
-    g.className = "ui-badge";
+    g.className = "app-meta-chip app-meta-chip--group";
     g.textContent = `分组：${meta.group}`;
     strip.append(g);
   }
   (Array.isArray(meta.tags) ? meta.tags : []).forEach((t) => {
     const tb = document.createElement("span");
-    tb.className = "ui-badge";
+    tb.className = "app-meta-chip app-meta-chip--tag";
     tb.textContent = `#${t}`;
     strip.append(tb);
   });
-  if (!strip.childElementCount) {
+  if (!strip.childElementCount && !meta.note) {
     const empty = document.createElement("span");
     empty.className = "hint";
-    empty.textContent = "可设置展示别名、所属分组、标签与备注，便于在多应用工作台中快速筛选。";
+    empty.textContent = "可设置展示别名、分组、标签与备注，便于在工作台中快速筛选。";
     strip.append(empty);
   }
-  body.append(strip);
+  if (strip.childElementCount) body.append(strip);
   if (meta.note) {
     const note = document.createElement("p");
     note.className = "overview-meta-card__note";
@@ -12783,6 +13100,7 @@ appMetaForm?.addEventListener("submit", async (event) => {
       if (inList) inList.meta = payload.app_meta;
       if (detailApp && detailApp.id === editingMetaApp.id) {
         detailApp.meta = payload.app_meta;
+        if (detailTitle) detailTitle.textContent = detailApp.meta?.display_name || detailApp.name || detailApp.id;
         renderOverview(detailApp);
       }
       renderApps(lastApps);
@@ -12798,20 +13116,47 @@ appMetaForm?.addEventListener("submit", async (event) => {
 });
 
 // ── Dual View (Card / Table), Group Filter & Multi-Sort ───────────────────
+const defaultSortDirFor = (mode) => (mode === "cpu" || mode === "mem" ? "desc" : "asc");
+
+function syncTableSortHeaders() {
+  const table = document.querySelector("#app-table");
+  if (!table) return;
+  table.querySelectorAll("thead th[aria-sort]").forEach((th) => {
+    th.setAttribute("aria-sort", "none");
+  });
+  table.querySelectorAll("[data-sort-col]").forEach((btn) => {
+    const col = btn.dataset.sortCol;
+    const active = appSortMode === col;
+    btn.dataset.active = String(active);
+    const ind = btn.querySelector(".app-table__sort-ind");
+    if (ind) ind.textContent = active ? (appSortDir === "asc" ? "↑" : "↓") : "";
+    if (active) {
+      const th = btn.closest("th");
+      if (th) th.setAttribute("aria-sort", appSortDir === "asc" ? "ascending" : "descending");
+    }
+  });
+}
+
 function sortAppsByPreference(apps) {
   const list = [...apps];
   const pinnedWeight = (a) => (a?.meta?.pinned ? 0 : 1);
+  const dir = appSortDir === "desc" ? -1 : 1;
   if (appSortMode === "name") {
-    return list.sort((a, b) => pinnedWeight(a) - pinnedWeight(b) || String(a.meta?.display_name || a.name || a.id).localeCompare(String(b.meta?.display_name || b.name || b.id)));
+    return list.sort((a, b) => pinnedWeight(a) - pinnedWeight(b)
+      || dir * String(a.meta?.display_name || a.name || a.id).localeCompare(String(b.meta?.display_name || b.name || b.id), "zh"));
   }
   if (appSortMode === "status") {
-    return list.sort((a, b) => pinnedWeight(a) - pinnedWeight(b) || String(a.status || "").localeCompare(String(b.status || "")) || String(a.id).localeCompare(String(b.id)));
+    return list.sort((a, b) => pinnedWeight(a) - pinnedWeight(b)
+      || dir * (fleetRank(a) - fleetRank(b) || String(a.status || "").localeCompare(String(b.status || ""), "zh"))
+      || String(a.id).localeCompare(String(b.id)));
   }
   if (appSortMode === "cpu") {
-    return list.sort((a, b) => pinnedWeight(a) - pinnedWeight(b) || (appAggregateStats(b)?.cpu ?? -1) - (appAggregateStats(a)?.cpu ?? -1));
+    return list.sort((a, b) => pinnedWeight(a) - pinnedWeight(b)
+      || dir * ((appAggregateStats(a)?.cpu ?? -1) - (appAggregateStats(b)?.cpu ?? -1)));
   }
   if (appSortMode === "mem") {
-    return list.sort((a, b) => pinnedWeight(a) - pinnedWeight(b) || (appAggregateStats(b)?.memBytes ?? -1) - (appAggregateStats(a)?.memBytes ?? -1));
+    return list.sort((a, b) => pinnedWeight(a) - pinnedWeight(b)
+      || dir * ((appAggregateStats(a)?.memBytes ?? -1) - (appAggregateStats(b)?.memBytes ?? -1)));
   }
   return sortFleet(list).sort((a, b) => pinnedWeight(a) - pinnedWeight(b));
 }
@@ -12837,22 +13182,26 @@ function syncAppGroupFilterOptions(apps) {
 function renderAppsTable(apps) {
   if (!appTableBody) return;
   appTableBody.replaceChildren();
+  syncTableSortHeaders();
   (apps || []).forEach((app) => {
     const tr = document.createElement("tr");
+    const nodeOperable = isAppNodeReady(app);
     tr.dataset.appRow = app.id;
     tr.dataset.selected = String(selectedAppID === app.id);
+    if (isFleetMode() && !nodeOperable) tr.dataset.nodeOffline = "true";
 
     const checkTd = document.createElement("td");
     checkTd.className = "resources-col-check";
     const cb = document.createElement("input");
     cb.type = "checkbox";
+    cb.dataset.tableBatchCheckbox = "true";
     cb.checked = batchSelected.has(app.id);
-    cb.disabled = !isAppNodeReady(app);
-    cb.setAttribute("aria-label", `选择 ${app.name || app.id}`);
+    cb.disabled = !nodeOperable;
+    cb.setAttribute("aria-label", `选择 ${app.meta?.display_name || app.name || app.id}`);
     cb.addEventListener("click", (e) => e.stopPropagation());
     cb.addEventListener("change", (e) => {
       e.stopPropagation();
-      if (!batchMode) { batchMode = true; syncBatchUI(); }
+      if (!batchMode) { batchMode = true; }
       toggleBatchApp(app.id, cb.checked);
     });
     checkTd.append(cb);
@@ -12862,17 +13211,36 @@ function renderAppsTable(apps) {
     ident.className = "app-table__identity";
     const title = document.createElement("div");
     title.className = "app-table__title";
-    title.textContent = app.meta?.display_name || app.name || app.id;
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = app.meta?.display_name || app.name || app.id;
+    title.append(nameSpan);
+    if (app.meta?.pinned) {
+      const pb = document.createElement("span");
+      pb.className = "app-meta-chip app-meta-chip--pin";
+      pb.textContent = "已置顶";
+      title.append(pb);
+    }
     if (app.meta?.group) {
       const gb = document.createElement("span");
-      gb.className = "ui-badge";
+      gb.className = "app-meta-chip app-meta-chip--group";
       gb.textContent = app.meta.group;
       title.append(gb);
     }
+    (Array.isArray(app.meta?.tags) ? app.meta.tags : []).slice(0, 2).forEach((tag) => {
+      const tb = document.createElement("span");
+      tb.className = "app-meta-chip app-meta-chip--tag";
+      tb.textContent = `#${tag}`;
+      title.append(tb);
+    });
     const sub = document.createElement("span");
     sub.className = "app-table__sub";
     const nodeName = agentDisplayName(agentByID(app.agent_id)) || app.agent_id || "";
-    sub.textContent = [app.id, isFleetMode() ? nodeName : "", app.meta?.note || ""].filter(Boolean).join(" · ");
+    const svcCount = serviceImages(app).length || (Array.isArray(app.services) ? app.services.filter(Boolean).length : 0);
+    const nodeLabel = isFleetMode() ? (nodeOperable ? nodeName : `${nodeName}（离线）`) : "";
+    const svcLabel = app.runtime_summary && app.status === "运行中"
+      ? app.runtime_summary
+      : (svcCount > 0 ? `${svcCount} 个服务` : "");
+    sub.textContent = [app.id, nodeLabel, svcLabel, app.meta?.note || ""].filter(Boolean).join(" · ");
     ident.append(title, sub);
     idTd.append(ident);
 
@@ -12936,21 +13304,97 @@ function renderAppsTable(apps) {
     const actTd = document.createElement("td");
     const acts = document.createElement("div");
     acts.className = "app-table__actions";
-    const updateAction = (Array.isArray(app.actions) ? app.actions : []).find((item) => item && item.id === "update");
-    if (appHasUpdate(app) && updateAction && isAppNodeReady(app)) {
+    const offered = new Map((Array.isArray(app.actions) ? app.actions : []).map((item) => [item.id, item]));
+    const offlineTitle = "目标节点离线或未就绪，写操作已禁用";
+    if (primaryURL) {
+      const linkBtn = document.createElement("a");
+      linkBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm";
+      linkBtn.dataset.action = "open";
+      linkBtn.href = primaryURL;
+      linkBtn.target = "_blank";
+      linkBtn.rel = "noopener noreferrer";
+      linkBtn.title = "打开";
+      linkBtn.setAttribute("aria-label", `打开 ${app.meta?.display_name || app.id}`);
+      linkBtn.append(iconNode("external"));
+      linkBtn.addEventListener("click", (e) => e.stopPropagation());
+      acts.append(linkBtn);
+    }
+    const updateAction = offered.get("update");
+    if (appHasUpdate(app) && updateAction) {
       const upBtn = document.createElement("button");
       upBtn.type = "button";
       upBtn.className = "ui-btn ui-btn--secondary ui-btn--sm app-table__update-btn";
+      upBtn.dataset.action = "update";
       upBtn.textContent = "更新";
+      if (!nodeOperable) { upBtn.disabled = true; upBtn.title = offlineTitle; }
       upBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         if (!busy) runAppAction(app, updateAction);
       });
       acts.append(upBtn);
     }
+    const startAction = offered.get("start");
+    if (startAction) {
+      const startBtn = document.createElement("button");
+      startBtn.type = "button";
+      startBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+      startBtn.dataset.action = "start";
+      startBtn.append(iconNode("play"), document.createTextNode(startAction.label || "启动"));
+      if (!nodeOperable) { startBtn.disabled = true; startBtn.title = offlineTitle; }
+      startBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!busy) runAppAction(app, startAction);
+      });
+      acts.append(startBtn);
+    }
+    const restartAction = offered.get("restart");
+    if (restartAction) {
+      const restartBtn = document.createElement("button");
+      restartBtn.type = "button";
+      restartBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm";
+      restartBtn.dataset.action = "restart";
+      restartBtn.title = nodeOperable ? (restartAction.label || "重启") : offlineTitle;
+      restartBtn.setAttribute("aria-label", `${restartAction.label || "重启"} ${app.meta?.display_name || app.id}`);
+      restartBtn.append(iconNode("refresh"));
+      if (!nodeOperable) restartBtn.disabled = true;
+      restartBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!busy) runAppAction(app, restartAction);
+      });
+      acts.append(restartBtn);
+    }
+    const stopAction = offered.get("stop");
+    if (stopAction) {
+      const stopBtn = document.createElement("button");
+      stopBtn.type = "button";
+      stopBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm app-table__stop-btn";
+      stopBtn.dataset.action = "stop";
+      stopBtn.title = nodeOperable ? (stopAction.label || "停止") : offlineTitle;
+      stopBtn.setAttribute("aria-label", `${stopAction.label || "停止"} ${app.meta?.display_name || app.id}`);
+      stopBtn.append(iconNode("stop"));
+      if (!nodeOperable) stopBtn.disabled = true;
+      stopBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!busy) runAppAction(app, stopAction);
+      });
+      acts.append(stopBtn);
+    }
+    const metaBtn = document.createElement("button");
+    metaBtn.type = "button";
+    metaBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm";
+    metaBtn.dataset.action = "edit-meta";
+    metaBtn.title = "编辑元信息";
+    metaBtn.setAttribute("aria-label", `编辑 ${app.meta?.display_name || app.id} 元信息`);
+    metaBtn.append(iconNode("edit"));
+    metaBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!busy) openAppMetaDialog(app);
+    });
+    acts.append(metaBtn);
     const openBtn = document.createElement("button");
     openBtn.type = "button";
     openBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
+    openBtn.dataset.action = "detail";
     openBtn.textContent = "详情";
     openBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -12965,6 +13409,7 @@ function renderAppsTable(apps) {
     tr.append(checkTd, idTd, stTd, resTd, portTd, actTd);
     appTableBody.append(tr);
   });
+  syncBatchUI();
 }
 
 function syncAppsViewMode(hasVisible = true) {
@@ -12989,7 +13434,38 @@ viewModeSwitch?.addEventListener("click", (event) => {
 appGroupFilter?.addEventListener("change", applyInventoryFilter);
 appSortSelect?.addEventListener("change", () => {
   appSortMode = appSortSelect.value || "attention";
+  appSortDir = defaultSortDirFor(appSortMode);
   renderApps(lastApps);
+});
+document.querySelector("#app-table thead")?.addEventListener("click", (event) => {
+  const sortBtn = event.target.closest("[data-sort-col]");
+  if (!sortBtn) return;
+  const col = sortBtn.dataset.sortCol;
+  if (!col) return;
+  if (appSortMode === col) {
+    appSortDir = appSortDir === "asc" ? "desc" : "asc";
+  } else {
+    appSortMode = col;
+    appSortDir = defaultSortDirFor(col);
+  }
+  if (appSortSelect) appSortSelect.value = appSortMode;
+  renderApps(lastApps);
+});
+document.querySelector("#app-table-select-all")?.addEventListener("change", (event) => {
+  const checked = Boolean(event.target.checked);
+  if (!appTableBody) return;
+  const rows = Array.from(appTableBody.querySelectorAll("tr[data-app-row]"));
+  if (checked && !batchMode) batchMode = true;
+  rows.forEach((tr) => {
+    if (tr.hidden) return;
+    const cb = tr.querySelector('input[type="checkbox"][data-table-batch-checkbox]');
+    if (!cb || cb.disabled) return;
+    const id = tr.dataset.appRow || "";
+    if (!id) return;
+    if (checked) batchSelected.add(id);
+    else batchSelected.delete(id);
+  });
+  syncBatchUI();
 });
 
 // ── Custom Template Library (R9) ──────────────────────────────────────────
@@ -13003,6 +13479,15 @@ async function loadCustomTemplates() {
     customTemplatesLoaded = true;
   }
 }
+
+const CUSTOM_TEMPLATE_CATEGORY_LABELS = {
+  custom: "自定义",
+  web: "Web",
+  media: "媒体与文件",
+  data: "数据库与缓存",
+  tools: "实用工具",
+};
+let editingCustomTemplateID = "";
 
 function renderCustomTemplatesInto(container) {
   if (!customTemplatesLoaded) {
@@ -13032,16 +13517,40 @@ function renderCustomTemplatesInto(container) {
     const strong = document.createElement("strong");
     strong.textContent = tpl.name || tpl.id;
     const desc = document.createElement("span");
-    desc.textContent = tpl.description || ((tpl.env_keys || []).length ? `${tpl.env_keys.length} env keys` : tpl.category || "custom");
+    const catLabel = CUSTOM_TEMPLATE_CATEGORY_LABELS[tpl.category] || tpl.category || "自定义";
+    desc.textContent = tpl.description || ((tpl.env_keys || []).length ? `含 ${tpl.env_keys.length} 个变量占位` : catLabel);
     copy.append(strong, desc);
+
+    const actions = document.createElement("span");
+    actions.className = "custom-template-actions";
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "ui-btn ui-btn--ghost ui-btn--sm custom-template-edit";
+    editBtn.dataset.templateAction = "edit";
+    editBtn.setAttribute("aria-label", `编辑 ${tpl.name || tpl.id}`);
+    editBtn.textContent = "编辑";
+    editBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openSaveTemplateDialog(tpl.compose || "", "", tpl);
+    });
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "ui-btn ui-btn--ghost ui-btn--sm custom-template-delete";
+    delBtn.dataset.templateAction = "delete";
     delBtn.setAttribute("aria-label", `删除 ${tpl.name || tpl.id}`);
     delBtn.textContent = "删除";
     delBtn.addEventListener("click", async (e) => {
       e.stopPropagation();
+      const confirmed = await askConfirm({
+        title: "删除自定义模板",
+        body: `确定要删除自定义模板「${tpl.name || tpl.id}」吗？删除后无法恢复。`,
+        confirm: "确认删除",
+        cancel: "取消",
+        danger: true,
+      });
+      if (!confirmed) return;
       try {
         const payload = await sendPluginDelete(`api/templates/${encodeURIComponent(tpl.id)}`);
         customTemplatesCache = Array.isArray(payload.templates) ? payload.templates : customTemplatesCache.filter((t) => t.id !== tpl.id);
@@ -13051,6 +13560,7 @@ function renderCustomTemplatesInto(container) {
         showStatus(err.message || "删除模板失败", true);
       }
     });
+    actions.append(editBtn, delBtn);
 
     const applyCustom = () => {
       if (!composeInput) return;
@@ -13074,18 +13584,39 @@ function renderCustomTemplatesInto(container) {
     };
     card.addEventListener("click", applyCustom);
     card.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); applyCustom(); } });
-    card.append(copy, delBtn);
+    card.append(copy, actions);
     container.append(card);
   });
 }
 
-function openSaveTemplateDialog(composeText, envText) {
+function openSaveTemplateDialog(composeText, envText, editingTpl = null) {
   if (!saveTemplateDialog || !saveTemplateForm) return;
+  editingCustomTemplateID = editingTpl ? String(editingTpl.id || "").trim() : "";
   saveTemplateSource = { compose: String(composeText || ""), env: String(envText || "") };
-  document.querySelector("#save-template-name").value = "";
-  document.querySelector("#save-template-desc").value = "";
+  const titleEl = document.querySelector("#save-template-title");
+  const submitEl = document.querySelector("#save-template-submit");
+  const nameEl = document.querySelector("#save-template-name");
+  const catEl = document.querySelector("#save-template-category");
+  const descEl = document.querySelector("#save-template-desc");
+  const composeWrap = document.querySelector("#save-template-compose-wrap");
+  const composeField = document.querySelector("#save-template-compose");
+  const envWrap = document.querySelector("#save-template-env-wrap");
+  const envKeysField = document.querySelector("#save-template-env-keys");
+  if (titleEl) titleEl.textContent = editingCustomTemplateID ? "编辑自定义模板" : "保存自定义模板";
+  if (submitEl) submitEl.textContent = editingCustomTemplateID ? "保存修改" : "保存";
+  if (nameEl) nameEl.value = editingTpl?.name || "";
+  if (catEl) catEl.value = editingTpl?.category || "custom";
+  if (descEl) descEl.value = editingTpl?.description || "";
+  if (composeWrap && composeField) {
+    composeWrap.hidden = !editingCustomTemplateID;
+    composeField.value = editingTpl?.compose || "";
+  }
+  if (envWrap && envKeysField) {
+    envWrap.hidden = !editingCustomTemplateID;
+    envKeysField.value = Array.isArray(editingTpl?.env_keys) ? editingTpl.env_keys.join(", ") : "";
+  }
   if (saveTemplateFeedback) { saveTemplateFeedback.hidden = true; saveTemplateFeedback.textContent = ""; }
-  openDialog(saveTemplateDialog, document.querySelector("#save-template-name"));
+  openDialog(saveTemplateDialog, nameEl);
 }
 
 document.querySelector("#compose-save-template")?.addEventListener("click", () => {
@@ -13101,30 +13632,63 @@ saveTemplateForm?.addEventListener("submit", async (event) => {
   const name = String(document.querySelector("#save-template-name")?.value || "").trim();
   const description = String(document.querySelector("#save-template-desc")?.value || "").trim();
   const category = String(document.querySelector("#save-template-category")?.value || "custom").trim();
-  if (!name || !saveTemplateSource.compose.trim()) {
+  const isEditing = Boolean(editingCustomTemplateID);
+  const composeText = isEditing
+    ? String(document.querySelector("#save-template-compose")?.value || "")
+    : saveTemplateSource.compose;
+  if (!name || !composeText.trim()) {
     if (saveTemplateFeedback) {
       saveTemplateFeedback.textContent = "请填写模板名称并确保 Compose 内容非空。";
       saveTemplateFeedback.hidden = false;
     }
     return;
   }
-  const id = slugifyRepoID(name) || `tpl-${Date.now().toString(36)}`;
-  const envKeys = window.DockerAppComposeForm
-    ? window.DockerAppComposeForm.stripEnvValuesToKeys(saveTemplateSource.env)
-    : [];
+  let envKeys = [];
+  if (isEditing) {
+    const rawKeys = String(document.querySelector("#save-template-env-keys")?.value || "");
+    const normalizedLines = rawKeys
+      .split(/[\n,，]+/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .map((item) => (item.includes("=") ? item : `${item}=`))
+      .join("\n");
+    envKeys = window.DockerAppComposeForm
+      ? window.DockerAppComposeForm.stripEnvValuesToKeys(normalizedLines)
+      : normalizedLines.split("\n").map((line) => line.split("=")[0].trim()).filter(Boolean);
+  } else {
+    envKeys = window.DockerAppComposeForm
+      ? window.DockerAppComposeForm.stripEnvValuesToKeys(saveTemplateSource.env)
+      : [];
+  }
+  const id = isEditing ? editingCustomTemplateID : (slugifyRepoID(name) || `tpl-${Date.now().toString(36)}`);
   try {
-    const payload = await sendPluginJSON("api/templates", {
-      id,
-      name,
-      description,
-      category,
-      compose: saveTemplateSource.compose,
-      env_keys: envKeys,
-    });
+    const payload = isEditing
+      ? await sendPluginJSON(`api/templates/${encodeURIComponent(id)}`, {
+        id,
+        name,
+        description,
+        category,
+        compose: composeText,
+        env_keys: envKeys,
+      }, { method: "PUT" })
+      : await sendPluginJSON("api/templates", {
+        id,
+        name,
+        description,
+        category,
+        compose: composeText,
+        env_keys: envKeys,
+      });
     if (Array.isArray(payload.templates)) customTemplatesCache = payload.templates;
+    else if (payload.template) {
+      const idx = customTemplatesCache.findIndex((t) => t.id === payload.template.id);
+      if (idx >= 0) customTemplatesCache[idx] = payload.template;
+      else customTemplatesCache.push(payload.template);
+    }
     customTemplatesLoaded = true;
+    editingCustomTemplateID = "";
     if (saveTemplateDialog?.open) saveTemplateDialog.close();
-    showStatus(`已保存自定义模板「${name}」（敏感变量值已自动剥离）。`, false);
+    showStatus(isEditing ? `已更新自定义模板「${name}」（敏感变量值已自动剥离）。` : `已保存自定义模板「${name}」（敏感变量值已自动剥离）。`, false);
     if (activeTemplateCategory === "custom") renderCreateTemplates("custom");
   } catch (err) {
     if (saveTemplateFeedback) {
@@ -13138,11 +13702,16 @@ saveTemplateForm?.addEventListener("submit", async (event) => {
 const createIngressEnabled = document.querySelector("#create-ingress-enabled");
 const createIngressPort = document.querySelector("#create-ingress-port");
 const createIngressDomain = document.querySelector("#create-ingress-domain");
+const createIngressPortCount = document.querySelector("#create-ingress-port-count");
 
 function syncCreateIngressPorts() {
   if (!createIngressPort) return;
   const prev = createIngressPort.value;
   const ports = parsePublishedPorts(composeInput?.value || "");
+  if (createIngressPortCount) {
+    createIngressPortCount.textContent = ports.length ? `已识别 ${ports.length} 个端口` : "";
+    createIngressPortCount.hidden = ports.length === 0;
+  }
   createIngressPort.replaceChildren();
   if (!ports.length) {
     const opt = document.createElement("option");
@@ -13177,7 +13746,10 @@ const createWizardController = window.DockerAppComposeForm
     addPortBtn: document.querySelector("#wizard-add-port"),
     volumesList: document.querySelector("#wizard-volumes-list"),
     addVolumeBtn: document.querySelector("#wizard-add-volume"),
+    envList: document.querySelector("#wizard-env-list"),
+    addEnvBtn: document.querySelector("#wizard-add-env"),
     composeInput,
+    envInput,
     onSyncYaml: () => {
       createDraft.touch();
       paintCodeEditor(composeInput);
@@ -13185,6 +13757,13 @@ const createWizardController = window.DockerAppComposeForm
       envEditors.create?.renderVariables();
       schedulePreflight("create");
       syncCreateIngressPorts();
+    },
+    onSyncEnv: () => {
+      createDraft.touch();
+      paintCodeEditor(envInput);
+      envEditors.create?.syncFromTextarea();
+      envEditors.create?.renderVariables();
+      updateDraftIndicators();
     },
   })
   : null;
@@ -13351,6 +13930,14 @@ createPanel?.addEventListener("close", () => {
   createWizardController?.reset();
 });
 
+const scheduleOverrideDialog = document.querySelector("#schedule-app-override-dialog");
+document.querySelector("#schedule-override-close")?.addEventListener("click", () => {
+  if (scheduleOverrideDialog?.open) scheduleOverrideDialog.close();
+});
+document.querySelector("#schedule-override-cancel")?.addEventListener("click", () => {
+  if (scheduleOverrideDialog?.open) scheduleOverrideDialog.close();
+});
+
 // ── 4-Section Primary Navigation & Modular Views Initialization ───────────
 const resourcesView = window.DockerAppResourcesView
   ? window.DockerAppResourcesView.createResourcesView({
@@ -13361,13 +13948,23 @@ const resourcesView = window.DockerAppResourcesView
     showStatus,
     askConfirm,
     formatFileSize,
+    formatTime: formatCompactTime,
     getAgents: () => agentsCache,
+    getApps: () => lastApps,
     getSelectedAgentID: () => selectedAgentID,
     isFleetMode,
     isAgentOnline,
     agentDisplayName,
     openDiskCleanup: (agentID) => runDiskCleanup(agentID),
     openUnmanagedImportDraft,
+    onFreshness: (info) => {
+      if (!info || !info.observedAt) updateWorkspaceFreshness(null, { section: "resources", clear: true });
+      else updateWorkspaceFreshness(info.observedAt, { section: "resources", stale: Boolean(info.stale), refreshing: Boolean(info.refreshing) });
+    },
+    onTabChange: () => {
+      if (primarySection === "resources") syncLocation();
+      syncTabScrollCues(document.querySelector("#resources-tabs"));
+    },
   })
   : { activate() {}, deactivate() {}, refresh() {} };
 
@@ -13379,12 +13976,16 @@ const activityView = window.DockerAppActivityView
     panelJSON,
     sendPluginJSON,
     showStatus,
-    formatTime: formatBackupTime,
+    formatTime: formatCompactTime,
+    getApps: () => lastApps,
     resolveAgentName: (id) => {
       const agent = agentByID(id);
       return agent ? agentDisplayName(agent) : id;
     },
     onOpenActivitySection: () => setPrimarySection("activity"),
+    onFreshness: (observedAt) => {
+      if (observedAt) updateWorkspaceFreshness(observedAt, { section: "activity" });
+    },
   })
   : { activate() {}, deactivate() {}, bootstrap() {}, trackTask() {}, refresh() {} };
 
@@ -13394,6 +13995,8 @@ const automationView = window.DockerAppAutomationView
   ? window.DockerAppAutomationView.createAutomationView({
     backupSchedulesPanel: document.querySelector("#backup-center-schedules"),
     autoUpdatePanel: document.querySelector("#backup-center-autoupdate"),
+    overrideDialog: scheduleOverrideDialog,
+    openDialog,
     panelJSON,
     sendPluginJSON,
     sendPluginDelete,
@@ -13401,8 +14004,13 @@ const automationView = window.DockerAppAutomationView
     iconNode,
     getApps: () => lastApps,
     getRepositories: () => Array.isArray(backupCenterState.repositories) ? backupCenterState.repositories : [],
-    formatTime: formatBackupTime,
+    formatTime: formatCompactTime,
     onTrackTask: (task, opts) => trackAsyncTask(task, opts),
+    onOpenReposTab: () => setPrimarySection("automation", { tab: "repos" }),
+    onOpenAppCompose: async (appID) => {
+      await setPrimarySection("apps");
+      if (appID) showDetail(appID, "compose");
+    },
   })
   : { load() {}, render() {} };
 
@@ -13413,11 +14021,18 @@ function loadAutomationSchedules() {
 function syncPrimaryNavUI() {
   if (primaryNavBar) primaryNavBar.hidden = false;
   if (!primaryNav) return;
+  let activeBtn = null;
   primaryNav.querySelectorAll("[data-primary-nav]").forEach((btn) => {
     const active = btn.dataset.primaryNav === primarySection;
     btn.setAttribute("aria-selected", String(active));
     btn.tabIndex = active ? 0 : -1;
+    if (active) activeBtn = btn;
   });
+  if (activeBtn && primaryNav.scrollWidth > primaryNav.clientWidth + 1
+    && typeof activeBtn.scrollIntoView === "function") {
+    activeBtn.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  syncTabScrollCues(primaryNav);
 }
 
 async function setPrimarySection(nextSection, options = {}) {
@@ -13425,6 +14040,7 @@ async function setPrimarySection(nextSection, options = {}) {
   const target = valid.has(nextSection) ? nextSection : "apps";
   if (target === primarySection && target !== "automation") {
     syncPrimaryNavUI();
+    renderWorkspaceFreshness();
     return;
   }
   if (primarySection === "apps" && target !== "apps" && !(await confirmLeaveEditor())) return;
@@ -13435,16 +14051,17 @@ async function setPrimarySection(nextSection, options = {}) {
 
   primarySection = target;
   syncPrimaryNavUI();
+  renderWorkspaceFreshness();
 
   if (sectionResourcesEl) sectionResourcesEl.hidden = target !== "resources";
   if (sectionActivityEl) sectionActivityEl.hidden = target !== "activity";
 
   if (target === "automation") {
     await openBackupCenter(options.tab || backupCenterTab || "snapshots");
+    if (typeof syncDeployDockItem === "function") syncDeployDockItem();
     return;
   }
   if (backupCenterView) backupCenterView.hidden = true;
-  if (backupCenterToggle) backupCenterToggle.setAttribute("aria-pressed", "false");
   if (view === "backup-center") {
     view = "list";
     syncLocation();
@@ -13454,27 +14071,33 @@ async function setPrimarySection(nextSection, options = {}) {
     if (lastRenderedAgentID === selectedAgentID && (isFleetMode() || (agentOnline && engineReady))) {
       showContext("");
       if (workspaceNode) workspaceNode.hidden = false;
-      if (deployToggle) deployToggle.hidden = !(isFleetMode() ? readyAgents().length > 0 : (agentOnline && engineReady));
+      syncDeployToggleVisibility();
       syncListPanel();
       syncLocation();
       if (typeof hydrateAppStats === "function" && lastApps.length > 0) void hydrateAppStats();
     } else {
       await renderWorkspace().catch(() => {});
     }
+    if (typeof syncDeployDockItem === "function") syncDeployDockItem();
     return;
   }
 
   if (workspaceNode) workspaceNode.hidden = true;
   if (contextNode) contextNode.hidden = true;
   if (engineGuide) engineGuide.hidden = true;
-  if (deployToggle) deployToggle.hidden = true;
+  syncDeployToggleVisibility();
   syncLocation();
 
   if (target === "resources") {
     resourcesView.activate();
+    if (options.tab && typeof resourcesView.setTab === "function") {
+      await resourcesView.setTab(options.tab);
+    }
+    syncTabScrollCues(document.querySelector("#resources-tabs"));
   } else if (target === "activity") {
     activityView.activate();
   }
+  if (typeof syncDeployDockItem === "function") syncDeployDockItem();
 }
 
 primaryNav?.addEventListener("click", (event) => {
@@ -13488,12 +14111,22 @@ primaryNav?.addEventListener("click", (event) => {
     await loadAgents();
     if (primaryNavBar) primaryNavBar.hidden = false;
     syncPrimaryNavUI();
-    if (restoreTarget && restoreTarget.backupCenter) {
+    if (restoreTarget && restoreTarget.primarySection === "automation") {
       const initialTab = restoreTarget.tab || "snapshots";
       restoreTarget = null;
       primarySection = "automation";
       syncPrimaryNavUI();
       await openBackupCenter(initialTab);
+      void renderWorkspace().then(() => syncDeployToggleVisibility()).catch(() => {});
+    } else if (restoreTarget && restoreTarget.primarySection === "resources") {
+      const initialTab = restoreTarget.tab || "images";
+      restoreTarget = null;
+      await setPrimarySection("resources", { tab: initialTab });
+      void renderWorkspace().then(() => syncDeployToggleVisibility()).catch(() => {});
+    } else if (restoreTarget && restoreTarget.primarySection === "activity") {
+      restoreTarget = null;
+      await setPrimarySection("activity");
+      void renderWorkspace().then(() => syncDeployToggleVisibility()).catch(() => {});
     } else {
       await renderWorkspace();
     }
