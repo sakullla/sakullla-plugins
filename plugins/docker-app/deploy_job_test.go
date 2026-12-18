@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -286,6 +289,24 @@ func TestRefineDeployPhasePlainModeTransitionsAndTerminalImmutability(t *testing
 			want:  deployPhasePulling,
 		},
 		{
+			name:  "observer waiting for image pull keeps pulling",
+			phase: deployPhasePreparing,
+			logs:  "[12:00:02] 等待镜像拉取：nginx:1.27\n",
+			want:  deployPhasePulling,
+		},
+		{
+			name:  "observer all images ready transitions to starting even after earlier pulling line",
+			phase: deployPhasePulling,
+			logs:  "web Pulling\n[12:00:04] 镜像已本地就绪：nginx:1.27\n[12:00:04] 镜像已全部就绪，正在创建或启动容器。\n",
+			want:  deployPhaseStarting,
+		},
+		{
+			name:  "observer container transition transitions to starting",
+			phase: deployPhasePulling,
+			logs:  "web Pulling\n[12:00:06] 容器 web：运行中 · 健康 (running / healthy)\n",
+			want:  deployPhaseStarting,
+		},
+		{
 			name:  "terminal succeeded stays immutable",
 			phase: deployPhaseSucceeded,
 			logs:  "web Pulling\n",
@@ -310,5 +331,308 @@ func TestRefineDeployPhasePlainModeTransitionsAndTerminalImmutability(t *testing
 				t.Fatalf("refineDeployPhase(%q, %q) = %q, want %q", tc.phase, tc.logs, got, tc.want)
 			}
 		})
+	}
+}
+
+func withFastDeployObserverConfig(t *testing.T, interval, silence, probe time.Duration) {
+	t.Helper()
+	deployObserverMu.Lock()
+	prevInterval := deployObserverInterval
+	prevSilence := deployObserverSilenceThreshold
+	prevProbe := deployObserverProbeTimeout
+	deployObserverInterval = interval
+	deployObserverSilenceThreshold = silence
+	deployObserverProbeTimeout = probe
+	deployObserverMu.Unlock()
+	t.Cleanup(func() {
+		deployObserverMu.Lock()
+		deployObserverInterval = prevInterval
+		deployObserverSilenceThreshold = prevSilence
+		deployObserverProbeTimeout = prevProbe
+		deployObserverMu.Unlock()
+	})
+}
+
+func TestComposeDeployWritesImmediateRedactedStartupLogs(t *testing.T) {
+	root := t.TempDir()
+	controller := newCallController(t, root, nil, nil)
+	release := make(chan struct{})
+	controller.deployStarter = func(_ string, _ io.Writer, _ ...string) (func() error, func() error, error) {
+		// Simulate completely silent docker compose output at startup.
+		return func() error { <-release; return nil }, func() error { return nil }, nil
+	}
+
+	raw, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, []byte(`{"action":"deploy-start","app_id":"halo","compose":"services:\n  web:\n    image: nginx:1.27\n  cache:\n    image: redis:7\n","env":"DB_PASSWORD=super-secret-env-value\n"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var progress DeployProgress
+	if err := json.Unmarshal(raw, &progress); err != nil {
+		t.Fatal(err)
+	}
+	if progress.Phase != deployPhasePulling {
+		t.Fatalf("initial phase = %q, want %q", progress.Phase, deployPhasePulling)
+	}
+	tsLinePattern := regexp.MustCompile(`(?m)^\[\d{2}:\d{2}:\d{2}\] `)
+	if !tsLinePattern.MatchString(progress.Logs) {
+		t.Fatalf("expected timestamped startup milestone logs, got %q", progress.Logs)
+	}
+	for _, want := range []string{
+		"工作区已同步（应用 halo，包含 .env）",
+		"目标镜像（2）：nginx:1.27, redis:7",
+		"执行命令：docker compose up -d",
+	} {
+		if !strings.Contains(progress.Logs, want) {
+			t.Fatalf("startup logs missing %q; got:\n%s", want, progress.Logs)
+		}
+	}
+	if strings.Contains(progress.Logs, "super-secret-env-value") {
+		t.Fatalf("env secret leaked into startup logs: %q", progress.Logs)
+	}
+
+	close(release)
+	controller.deployMu.Lock()
+	run := controller.deployRuns["halo"]
+	controller.deployMu.Unlock()
+	if run != nil {
+		<-run.finished
+	}
+
+	raw, err = controller.Call(context.Background(), "generation-1", pluginCallComposeName, []byte(`{"action":"deploy-status","app_id":"halo"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &progress); err != nil {
+		t.Fatal(err)
+	}
+	if progress.Phase != deployPhaseSucceeded {
+		t.Fatalf("final phase = %q, want %q", progress.Phase, deployPhaseSucceeded)
+	}
+	if !strings.Contains(progress.Logs, "部署已完成。") {
+		t.Fatalf("completion log line missing; got:\n%s", progress.Logs)
+	}
+}
+
+func TestComposeDeployObserverStreamsLiveTransitionsAndHeartbeatWhenSilent(t *testing.T) {
+	withFastDeployObserverConfig(t, 20*time.Millisecond, 70*time.Millisecond, time.Second)
+
+	var (
+		stageMu      sync.Mutex
+		imageReady   bool
+		psPayload    string = `[{"Service":"web","State":"running","Image":"nginx:1.26"}]`
+		commandsSeen []string
+	)
+	setStage := func(ready bool, ps string) {
+		stageMu.Lock()
+		imageReady = ready
+		psPayload = ps
+		stageMu.Unlock()
+	}
+
+	runner := CommandRunnerFunc(func(_ context.Context, _ string, name string, args ...string) ([]byte, error) {
+		cmdLine := name + " " + strings.Join(args, " ")
+		stageMu.Lock()
+		commandsSeen = append(commandsSeen, cmdLine)
+		ready := imageReady
+		ps := psPayload
+		stageMu.Unlock()
+
+		// Enforce strict allowlist: ONLY `docker image inspect --format {{.Id}} <img...>` and `docker compose ps --all --format=json`.
+		if name == "docker" && len(args) == 5 && args[0] == "image" && args[1] == "inspect" && args[2] == "--format" && args[3] == "{{.Id}}" {
+			if !ready {
+				return nil, errors.New("Error: No such image")
+			}
+			return []byte("sha256:1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff\n"), nil
+		}
+		if name == "docker" && len(args) == 4 && args[0] == "compose" && args[1] == "ps" && args[2] == "--all" && args[3] == "--format=json" {
+			return []byte(ps), nil
+		}
+		return nil, fmt.Errorf("disallowed observer command: %s", cmdLine)
+	})
+
+	root := t.TempDir()
+	controller := newCallController(t, root, runner, nil)
+	release := make(chan struct{})
+	controller.deployStarter = func(_ string, _ io.Writer, _ ...string) (func() error, func() error, error) {
+		return func() error { <-release; return nil }, func() error { return nil }, nil
+	}
+
+	if _, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, []byte(`{"action":"deploy-start","app_id":"halo","compose":"services:\n  web:\n    image: nginx:1.27\n"}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	pollUntil := func(desc string, pred func(DeployProgress) bool) DeployProgress {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		var last DeployProgress
+		for time.Now().Before(deadline) {
+			raw, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, []byte(`{"action":"deploy-status","app_id":"halo"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(raw, &last); err != nil {
+				t.Fatal(err)
+			}
+			if pred(last) {
+				return last
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s; last progress=%#v", desc, last)
+		return last
+	}
+
+	// Stage 1: Image is missing while pre-existing container runs old image; phase MUST remain pulling and heartbeat should appear while silent.
+	p1 := pollUntil("missing image + silence heartbeat", func(p DeployProgress) bool {
+		return strings.Contains(p.Logs, "等待镜像拉取：nginx:1.27") &&
+			strings.Contains(p.Logs, "部署命令仍在执行中")
+	})
+	if p1.Phase != deployPhasePulling {
+		t.Fatalf("phase during missing image with old container = %q, want %q (logs:\n%s)", p1.Phase, deployPhasePulling, p1.Logs)
+	}
+	if strings.Contains(p1.Logs, "容器 web：") {
+		t.Fatalf("baseline pre-existing container should not prematurely log container transition while pulling; logs:\n%s", p1.Logs)
+	}
+	if count := strings.Count(p1.Logs, "部署命令仍在执行中"); count != 1 {
+		t.Fatalf("silence heartbeat count = %d, want 1", count)
+	}
+
+	// Stage 2: Image finishes pulling and container is created -> phase transitions to starting.
+	setStage(true, `[{"Service":"web","State":"created","Image":"nginx:1.27"}]`)
+	p2 := pollUntil("image ready + created container", func(p DeployProgress) bool {
+		return p.Phase == deployPhaseStarting &&
+			strings.Contains(p.Logs, "镜像已本地就绪：nginx:1.27") &&
+			strings.Contains(p.Logs, "镜像已全部就绪") &&
+			strings.Contains(p.Logs, "容器 web：已创建 (created)")
+	})
+	if p2.Phase != deployPhaseStarting {
+		t.Fatalf("phase after image ready = %q, want %q", p2.Phase, deployPhaseStarting)
+	}
+
+	// Stage 3: Container transitions to running + healthy.
+	setStage(true, `[{"Service":"web","State":"running","Health":"healthy","Image":"nginx:1.27"}]`)
+	pollUntil("running healthy container", func(p DeployProgress) bool {
+		return strings.Contains(p.Logs, "容器 web：运行中 · 健康 (running / healthy)")
+	})
+
+	// Stage 4: Compose finishes cleanly -> completion log appended.
+	close(release)
+	pFinal := pollUntil("deploy succeeded", func(p DeployProgress) bool {
+		return p.Phase == deployPhaseSucceeded
+	})
+	if !strings.Contains(pFinal.Logs, "部署已完成。") {
+		t.Fatalf("missing completion milestone in logs:\n%s", pFinal.Logs)
+	}
+
+	stageMu.Lock()
+	cmds := append([]string(nil), commandsSeen...)
+	stageMu.Unlock()
+	if len(cmds) == 0 {
+		t.Fatal("expected observer commands to be invoked")
+	}
+	for _, cmd := range cmds {
+		if cmd != "docker image inspect --format {{.Id}} nginx:1.27" && cmd != "docker compose ps --all --format=json" {
+			t.Fatalf("unexpected non-allowlisted command invoked by observer: %q", cmd)
+		}
+	}
+}
+
+func TestComposeDeployObserverCancelsCleanlyAndLogsCancelLine(t *testing.T) {
+	withFastDeployObserverConfig(t, 15*time.Millisecond, 50*time.Millisecond, time.Second)
+
+	var probeCalls atomic.Int32
+	firstProbe := make(chan struct{})
+	var firstOnce sync.Once
+	runner := CommandRunnerFunc(func(ctx context.Context, _ string, _ string, _ ...string) ([]byte, error) {
+		probeCalls.Add(1)
+		firstOnce.Do(func() { close(firstProbe) })
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+			return nil, errors.New("not ready yet")
+		}
+	})
+
+	root := t.TempDir()
+	controller := newCallController(t, root, runner, nil)
+	stopped := make(chan struct{})
+	var stopOnce sync.Once
+	controller.deployStarter = func(_ string, _ io.Writer, _ ...string) (func() error, func() error, error) {
+		wait := func() error {
+			<-stopped
+			return errors.New("signal: terminated")
+		}
+		stop := func() error {
+			stopOnce.Do(func() { close(stopped) })
+			return nil
+		}
+		return wait, stop, nil
+	}
+
+	if _, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, []byte(`{"action":"deploy-start","app_id":"halo","compose":"services:\n  web:\n    image: nginx:1.27\n"}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-firstProbe:
+	case <-time.After(2 * time.Second):
+		t.Fatal("observer did not start probing")
+	}
+
+	raw, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, []byte(`{"action":"deploy-cancel","app_id":"halo"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var progress DeployProgress
+	if err := json.Unmarshal(raw, &progress); err != nil {
+		t.Fatal(err)
+	}
+	if progress.Phase != deployPhaseCancelled {
+		t.Fatalf("cancel phase = %q, want %q", progress.Phase, deployPhaseCancelled)
+	}
+	if !strings.Contains(progress.Logs, "部署已取消。") {
+		t.Fatalf("missing cancel log line:\n%s", progress.Logs)
+	}
+
+	// Verify observer is completely stopped and makes zero further probes after cancel returns.
+	callsAfterCancel := probeCalls.Load()
+	time.Sleep(60 * time.Millisecond)
+	if after := probeCalls.Load(); after != callsAfterCancel {
+		t.Fatalf("observer continued probing after cancel: before=%d after=%d", callsAfterCancel, after)
+	}
+}
+
+func TestComposeDeployFailureAppendsTimestampedFailureLog(t *testing.T) {
+	root := t.TempDir()
+	controller := newCallController(t, root, nil, nil)
+	controller.deployStarter = func(_ string, output io.Writer, _ ...string) (func() error, func() error, error) {
+		_, _ = io.WriteString(output, "partial line without newline")
+		return func() error { return errors.New("exit status 1") }, func() error { return nil }, nil
+	}
+
+	if _, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, []byte(`{"action":"deploy-start","app_id":"halo","compose":"services:\n  web:\n    image: nginx:1.27\n"}`)); err != nil {
+		t.Fatal(err)
+	}
+	controller.deployMu.Lock()
+	run := controller.deployRuns["halo"]
+	controller.deployMu.Unlock()
+	if run != nil {
+		<-run.finished
+	}
+
+	raw, err := controller.Call(context.Background(), "generation-1", pluginCallComposeName, []byte(`{"action":"deploy-status","app_id":"halo"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var progress DeployProgress
+	if err := json.Unmarshal(raw, &progress); err != nil {
+		t.Fatal(err)
+	}
+	if progress.Phase != deployPhaseFailed || progress.Error != "部署失败" {
+		t.Fatalf("failure progress = %#v", progress)
+	}
+	if !strings.Contains(progress.Logs, "partial line without newline\n[") || !strings.Contains(progress.Logs, "部署失败。") {
+		t.Fatalf("expected newline-separated timestamped failure log, got:\n%s", progress.Logs)
 	}
 }

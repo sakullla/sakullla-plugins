@@ -34,7 +34,7 @@ func TestAgentDeployStartsProxyInInheritedProcessGroup(t *testing.T) {
 func TestDefaultDeployStarterSetsPlainComposeProgressEnv(t *testing.T) {
 	dir := t.TempDir()
 	fakeDocker := filepath.Join(dir, "docker")
-	script := "#!/bin/sh\nprintf 'COMPOSE_PROGRESS=%s\\nCOMPOSE_ANSI=%s\\nBUILDKIT_PROGRESS=%s\\n' \"$COMPOSE_PROGRESS\" \"$COMPOSE_ANSI\" \"$BUILDKIT_PROGRESS\"\n"
+	script := "#!/bin/sh\nprintf 'COMPOSE_PROGRESS=%s\\nCOMPOSE_ANSI=%s\\nBUILDKIT_PROGRESS=%s\\nNO_COLOR=%s\\n' \"$COMPOSE_PROGRESS\" \"$COMPOSE_ANSI\" \"$BUILDKIT_PROGRESS\" \"$NO_COLOR\"\n"
 	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestDefaultDeployStarterSetsPlainComposeProgressEnv(t *testing.T) {
 	if err := wait(); err != nil {
 		t.Fatal(err)
 	}
-	want := "COMPOSE_PROGRESS=plain\nCOMPOSE_ANSI=never\nBUILDKIT_PROGRESS=plain\n"
+	want := "COMPOSE_PROGRESS=plain\nCOMPOSE_ANSI=never\nBUILDKIT_PROGRESS=plain\nNO_COLOR=1\n"
 	if output.String() != want {
 		t.Fatalf("env output = %q, want %q", output.String(), want)
 	}
