@@ -4584,9 +4584,11 @@ dialog.ui-dialog[open] { animation: deck-dialog-in 200ms var(--ui-ease-out); }
 .deploy-progress { width: min(92vw, 46rem); }
 .deploy-progress__body { display: flex; flex-direction: column; gap: 0.65rem; }
 .deploy-progress__log-shell {
+  min-height: 11rem;
   max-height: min(48vh, 24rem);
   overflow: auto;
   background: var(--app-terminal-bg);
+  border: 1px solid var(--app-line);
   border-radius: var(--ui-radius-lg);
 }
 .deploy-progress__log {
@@ -5629,13 +5631,6 @@ dialog.ui-dialog--drawer > .ui-dialog__footer { flex: 0 0 auto; }
 
 @media (max-width: 768px) {
   .page-head.ui-page-head { align-items: stretch; }
-}
-
-@media (min-width: 721px) and (max-width: 768px) {
-  .page-head-agent:has(.topbar__deploy:not([hidden]), .engine-status:not([hidden])) .agent-search-select__dropdown {
-    left: 0;
-    right: auto;
-  }
 }
 
 @media (max-width: 720px) {

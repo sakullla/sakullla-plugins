@@ -459,7 +459,8 @@ try {
           const card = document.querySelector('.app-card');
           const r = card.getBoundingClientRect();
           return {search:card.dataset.search, images:card.querySelectorAll('.app-card-image').length, height:r.height, rem:parseFloat(getComputedStyle(document.documentElement).fontSize),
-            actions:[...card.querySelectorAll('.app-card-actions button')].filter(n=>n.getClientRects().length).map(n=>n.textContent),
+            actions:[...card.querySelectorAll('.app-card-actions button:not([data-action="edit-meta"])')].filter(n=>n.getClientRects().length).map(n=>n.textContent),
+            hasEditMeta:Boolean(card.querySelector('.app-card-actions button[data-action="edit-meta"]')),
             overflow:document.documentElement.scrollWidth > document.documentElement.clientWidth};
         })()`);
         assert.match(layout.search, /example\/gateway:v1\.2\.3/, "gateway image stays searchable from the row");
@@ -467,6 +468,7 @@ try {
         assert.equal(layout.images, 2, "both service versions stay on the card");
         assert.ok(layout.height < layout.rem * 16, `a multi-service app stays one card: ${layout.height}`);
         assert.equal(layout.overflow, false);
+        assert.equal(layout.hasEditMeta, true, "quick metadata edit button is present on card");
         assert.deepEqual(layout.actions, ["重启", "停止", "详情"]);
         await capture("multi-service-card", width);
       }
@@ -487,7 +489,7 @@ try {
         const rows = [...document.querySelectorAll('#app-list .app-card')];
         return {
           rows: rows.map((row) => ({id:row.dataset.id, status:row.dataset.status, bucket:row.dataset.bucket,
-            actions:[...row.querySelectorAll('.app-card-actions button, .app-card-actions a')].filter((node) => node.getClientRects().length).map((node) => node.textContent.trim()),
+            actions:[...row.querySelectorAll('.app-card-actions button:not([data-action="edit-meta"]), .app-card-actions a')].filter((node) => node.getClientRects().length).map((node) => node.textContent.trim()),
             primaries:[...row.querySelectorAll('.app-card-actions button')].filter((node) => node.getClientRects().length && brand(node)).length,
             updateHint:Boolean(row.querySelector('[data-update-hint]'))})),
           primaries:[...document.querySelectorAll('.ui-btn')].filter((node) => node.getClientRects().length && brand(node)).map((node) => node.textContent.trim()),
@@ -774,11 +776,11 @@ try {
         const card = document.querySelector(${JSON.stringify(`[data-id="${longApp.id}"]`)});
         const rects = (selector) => Array.from(card.querySelectorAll(selector)).filter(n => n.getClientRects().length).map(n => {
           const r = n.getBoundingClientRect();
-          return {text:n.textContent, left:r.left, right:r.right, top:r.top, bottom:r.bottom};
+          return {text:n.textContent, action:n.dataset.action || "", left:r.left, right:r.right, top:r.top, bottom:r.bottom};
         });
         return {labels:rects('.app-card-title-row, .app-card-meta, .app-port, .app-card-url'), buttons:rects('.app-card-actions button, .app-card-actions a')};
       })()`);
-      assert.deepEqual(contents.buttons.map((button) => button.text), ["打开", "停止", "详情"]);
+      assert.deepEqual(contents.buttons.filter((button) => button.action !== "edit-meta").map((button) => button.text), ["打开", "停止", "详情"]);
       const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
       for (const label of contents.labels) {
         for (const button of contents.buttons) assert.equal(overlaps(label, button), false, `label/action overlap at ${width}: ${JSON.stringify({ label, button })}`);
@@ -1332,7 +1334,8 @@ try {
       await page.click("#app-meta-submit");
       await eventually(async () => !(await page.visible("#app-meta-dialog")), "app meta dialog closed");
       assert.ok(v050State.calls.some((c) => c.action === "meta" && c.id === "alpha" && c.body.group === "infra" && c.body.pinned === true));
-      assert.match(await page.evaluate(`document.querySelector('.overview-meta-card')?.textContent || ''`), /Alpha Edge.*已置顶.*分组：infra.*#core/);
+      assert.equal(await page.evaluate(`document.querySelector('#detail-title')?.textContent?.trim() || ''`), "Alpha Edge", "detail title displays custom display_name");
+      assert.match(await page.evaluate(`document.querySelector('.overview-meta-card')?.textContent || ''`), /已置顶.*分组：infra.*#core/);
       await page.click("#detail-back");
       await page.waitVisible("#app-list");
     } finally {

@@ -295,7 +295,7 @@ export async function runExperience({page,test,navigate,capture,eventually,origi
 
   await test("backup center keeps keyboard focus, Escape navigation, and zero overflow across 1440/768/390", async () => {
     await navigate("?agent_id=node-a"); await page.waitVisible('[data-id="alpha"]');
-    await page.click("#backup-center-toggle"); await page.waitVisible("#backup-center-view");
+    await page.click("#nav-tab-automation"); await page.waitVisible("#backup-center-view");
     await page.waitVisible("#backup-center-snapshots .backup-list tbody tr");
     assert.equal(await page.evaluate(`document.activeElement?.id`), "backup-center-title", "opening Backup Center moves focus to its heading");
     try {

@@ -9194,6 +9194,11 @@ document.addEventListener("keydown", (event) => {
   if (busy) return;
   const target = event.target;
   if (target instanceof HTMLElement && (target.matches("input, textarea, select") || target.isContentEditable)) return;
+  if (view === "backup-center") {
+    event.preventDefault();
+    setPrimarySection("apps");
+    return;
+  }
   if (view !== "detail") return;
   event.preventDefault();
   leaveDetail();
@@ -11616,7 +11621,7 @@ const deployElapsed = () => {
   return minutes ? `已进行 ${minutes} 分 ${String(rest).padStart(2, "0")} 秒` : `已进行 ${rest} 秒`;
 };
 const deployPollDelayMs = (failures) => {
-  if (!failures || failures <= 0) return 1500;
+  if (!failures || failures <= 0) return deployMinimized ? 1500 : 1000;
   return Math.min(10000, 1500 * Math.pow(2, Math.min(failures, 3)));
 };
 const deployDockProgressPercent = (phase) => {
@@ -11799,7 +11804,10 @@ const renderDeployProgress = (deploy) => {
   deployProgressMeta.textContent = deployElapsed();
   const shell = deployProgressLog.parentElement;
   const nearEnd = !shell || shell.scrollHeight - shell.scrollTop - shell.clientHeight <= 48;
-  deployProgressLog.textContent = deploy.logs || "还没有日志。镜像开始拉取后，进度会出现在这里。";
+  const incomingLogs = typeof deploy.logs === "string" ? deploy.logs : "";
+  if (incomingLogs && deployWatch) deployWatch.lastLogs = incomingLogs;
+  const displayLogs = incomingLogs || deployWatch?.lastLogs || "还没有日志。镜像开始拉取后，进度会出现在这里。";
+  deployProgressLog.textContent = displayLogs;
   if (nearEnd && shell) shell.scrollTop = shell.scrollHeight;
   deployProgressHide.hidden = terminal || !deployWatch?.accepted;
   deployProgressCancel.hidden = terminal || !deployWatch?.accepted;
@@ -12102,7 +12110,7 @@ const submitCompose = async (form, updating) => {
       await finishDeployWatch(deploy, updating, currentWatch);
       return;
     }
-    scheduleDeployPoll(1500);
+    scheduleDeployPoll(1000);
   } catch (error) {
     if (currentWatch && deployWatch !== currentWatch) {
       releaseDeployBusy(currentWatch);

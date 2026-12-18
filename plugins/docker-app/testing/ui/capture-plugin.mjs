@@ -111,9 +111,9 @@ export const scenes = [
       await openWorkspace(ui);
       await ui.evaluate('fetch("/__capture/seed-task", { method: "POST" }).then((r) => r.json())');
       await ui.click("#nav-tab-activity");
+      await ui.waitFor("#activity-search");
       await ui.waitFor("#activity-active-list .activity-active-card");
       await ui.waitFor("#activity-history-body tr");
-      await ui.waitFor("#task-dock .task-dock-item");
     },
   },
   {
@@ -179,7 +179,7 @@ export async function startPreview({ root = moduleRoot } = {}) {
             source: "manual",
             app_id: "alpha",
             agent_id: "node-a",
-            summary: "Backup alpha to primary-s3",
+            summary: "备份 alpha 到 primary-s3",
             stage: "uploading",
             progress: 64,
             cancelable: true,

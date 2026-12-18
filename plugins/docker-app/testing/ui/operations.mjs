@@ -387,7 +387,7 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
   await test("backup center filters snapshots, syncs remote S3 metadata, and deletes with confirmation", async () => {
     state.reset();
     await navigate("?agent_id=node-a"); await page.waitVisible('[data-id="alpha"]');
-    await page.click("#backup-center-toggle"); await page.waitVisible("#backup-center-view");
+    await page.click("#nav-tab-automation"); await page.waitVisible("#backup-center-view");
     await page.waitVisible('#backup-center-snapshots .backup-list tbody tr[data-record="legacy-20261020T060000Z"]');
     assert.match(await text('#backup-center-snapshots tr[data-record="legacy-20261020T060000Z"]'), /legacy-wiki.*已删除.*内网 MinIO/);
     await capture("backup-center", 1440); await capture("backup-center", 375);
@@ -428,7 +428,7 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
   await test("S3 repositories support multi-repo CRUD, http plaintext warning, test connection, and zero extra confirm on save", async () => {
     state.reset();
     await navigate("?agent_id=node-a"); await page.waitVisible('[data-id="alpha"]');
-    await page.click("#backup-center-toggle"); await page.waitVisible("#backup-center-view");
+    await page.click("#nav-tab-automation"); await page.waitVisible("#backup-center-view");
     await page.click("#backup-tab-repos"); await page.waitVisible('[data-repo-id="primary-s3"]');
     assert.match(await text('[data-repo-id="primary-s3"]'), /默认仓库.*凭证已配置/);
     assert.match(await text('[data-repo-id="lan-minio"]'), /内网 HTTP 明文.*凭证已配置/);
@@ -525,7 +525,7 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     // 2) Deleted app cross-node restore onto zero-app node-b from Backup Center.
     state.reset();
     await navigate("?agent_id=node-a"); await page.waitVisible('[data-id="alpha"]');
-    await page.click("#backup-center-toggle"); await page.waitVisible("#backup-center-view");
+    await page.click("#nav-tab-automation"); await page.waitVisible("#backup-center-view");
     await page.waitVisible('#backup-center-snapshots tr[data-record="legacy-20261020T060000Z"]');
     await page.click('#backup-center-snapshots tr[data-record="legacy-20261020T060000Z"] [data-action="backup-restore"]');
     await page.waitVisible("#restore-dialog");
@@ -652,6 +652,20 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     })()`);
     await page.click("#schedule-backup-default-save");
     await eventually(() => v050.calls.some((c) => c.action === "schedule-backup-default" && c.body.cron === "0 4 * * *" && c.body.keep_last === 14 && c.body.stop_for_consistency === true), "PUT /api/schedules/backup/default saved");
+    assert.match(await text("#schedule-backup-default-form .cron-preview"), /每天 04:00 执行/, "live Cron explainer reflects saved schedule");
+
+    // Per-app backup override dialog saves custom override via PUT /api/schedules/backup/apps/alpha.
+    await page.evaluate(`Array.from(document.querySelectorAll('#backup-center-schedules button')).find((b) => b.textContent.trim() === '配置策略')?.click()`);
+    await page.waitVisible("#schedule-app-override-dialog[open]");
+    await page.evaluate(`(() => {
+      const form = document.querySelector('#schedule-override-form');
+      form.querySelector('input[name="cron"]').value = '30 2 * * *';
+      form.querySelector('input[name="cron"]').dispatchEvent(new Event('input', { bubbles: true }));
+      form.querySelector('input[name="keep_last"]').value = '5';
+    })()`);
+    await page.click("#schedule-override-submit");
+    await eventually(async () => !(await page.visible("#schedule-app-override-dialog[open]")), "override dialog closed");
+    assert.ok(v050.calls.some((c) => c.action === "schedule-backup-app" && c.id === "alpha" && c.body.cron === "30 2 * * *" && c.body.keep_last === 5), "PUT /api/schedules/backup/apps/alpha saved");
 
     // Switch to Background Auto-Update tab, save policy and run Check Updates Now.
     await page.click("#backup-tab-autoupdate");
@@ -695,14 +709,20 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
       await page.waitVisible("#section-activity");
       await page.waitVisible("#activity-active-list .activity-active-card");
       await page.waitVisible("#activity-history-body tr");
+      assert.equal(await page.visible("#task-dock"), false, "#task-dock auto-hides while Activity section is active");
+
+      // Keyword search filters activity history rows.
+      await fill("#activity-search", "定时备份");
+      await eventually(() => page.evaluate(`document.querySelectorAll('#activity-history-body tr').length === 1`), "activity search narrows history rows");
+      await fill("#activity-search", "");
 
       // Filter activity history by source=schedule.
       await choose("#activity-filter-source", "schedule");
       await eventually(() => page.evaluate(`Array.from(document.querySelectorAll('#activity-history-body tr')).every((r) => r.textContent.includes('定时调度'))`), "filtered by schedule source");
       await choose("#activity-filter-source", "");
 
-      // Cancel the running task from #task-dock.
-      await page.click('#task-dock .task-dock-item button');
+      // Cancel the running task from Activity active tasks list.
+      await page.click('#activity-active-list .activity-active-card button');
       await eventually(() => v050.calls.some((c) => c.action === "task-cancel"), "POST /api/tasks/{id}/cancel called");
       await eventually(() => page.evaluate(`document.querySelector('#activity-active-list')?.textContent?.includes('没有正在执行')`), "canceled task cleared from active list");
 
@@ -745,10 +765,12 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     await page.waitVisible("#inspect-body .inspect-container-card");
     const inspectText = await text("#inspect-body");
     assert.match(inspectText, /环境变量键名仅展示/);
-    assert.match(inspectText, /80\/tcp/);
+    assert.match(inspectText, /tcp\s*80\s*→\s*0\.0\.0\.0:8080/);
     assert.match(inspectText, /HTTP\/1\.1 200 OK/);
     assert.match(inspectText, /DB_PASSWORD/);
-    assert.match(inspectText, /已脱敏/);
+    assert.match(inspectText, /仅键名，已脱敏/);
+    await fill("#inspect-body .inspect-env-search", "DB_PASS");
+    await eventually(() => page.evaluate(`document.querySelectorAll('#inspect-body .inspect-env-key').length === 1`), "inspect env search filters keys");
     await page.click("#inspect-done");
     await eventually(async () => !(await page.visible("#inspect-dialog[open]")), "inspect dialog closed");
   });

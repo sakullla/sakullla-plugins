@@ -774,6 +774,69 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
     await close(true);
   });
 
+  await test("batch unused dangling image removal shows immediate progress, locks controls, avoids <none> refs, and clears selection", async () => {
+    v050.reset();
+    const resSnap = v050.nodeResourcesByAgent["node-a"];
+    resSnap.images = [
+      {
+        id: "sha256:aaaa000000001111",
+        repository: "nginx",
+        tag: "1.27",
+        ref: "nginx:1.27",
+        size: "187MB",
+        size_bytes: 187 * 1024 * 1024,
+        created_since: "2 weeks ago",
+        in_use: true,
+        dangling: false,
+      },
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        id: `873ec3df3b${String(idx).padStart(2, "0")}`,
+        repository: "eceasy/cli-proxy-api",
+        tag: "<none>",
+        ref: idx === 0 ? "eceasy/cli-proxy-api:<none>" : `873ec3df3b${String(idx).padStart(2, "0")}`,
+        size: "299MB",
+        size_bytes: 299 * 1024 * 1024,
+        created_since: "5 weeks ago",
+        in_use: false,
+        dangling: true,
+      })),
+    ];
+    await navigate("?agent_id=node-a");
+    await page.waitVisible("#nav-tab-resources");
+    await page.click("#nav-tab-resources");
+    await page.waitVisible("#resources-panel-images .resources-table tbody tr");
+    await choose("#resources-image-filter", "unused");
+    await eventually(() => page.evaluate(`document.querySelectorAll('#resources-panel-images tbody tr').length === 12`), "12 unused dangling rows visible");
+    await page.click('#resources-panel-images thead input[type="checkbox"]');
+    await page.waitVisible("#resources-remove-selected");
+    assert.match(await text("#resources-remove-selected"), /移除选中未使用镜像 \(12\)/);
+
+    const heldRemove = hold("/api/nodes/images/remove");
+    await page.click("#resources-remove-selected");
+    await close(true);
+    await eventually(() => heldRemove.seen, "first batch image remove request in flight");
+    const midFlight = await page.evaluate(`({
+      btnDisabled: Boolean(document.querySelector('#resources-remove-selected')?.disabled),
+      btnText: document.querySelector('#resources-remove-selected')?.textContent || '',
+      loadingVisible: !document.querySelector('#resources-loading')?.hidden,
+      loadingText: document.querySelector('#resources-loading')?.textContent || '',
+      statusVisible: !document.querySelector('#app-status')?.hidden,
+      statusText: document.querySelector('#app-status')?.textContent || '',
+    })`);
+    assert.equal(midFlight.btnDisabled, true, "batch remove button disables immediately while removing");
+    assert.match(midFlight.btnText, /正在移除 \d+\/12…/, `button shows live progress: ${midFlight.btnText}`);
+    assert.equal(midFlight.loadingVisible, true, "inline loading status shows progress");
+    assert.match(midFlight.loadingText, /正在安全移除未使用镜像 \(\d+\/12\)…/);
+    assert.equal(midFlight.statusVisible, true, "toast status shows live removal progress");
+
+    heldRemove.release();
+    await eventually(() => page.evaluate(`document.querySelector('#resources-remove-selected')?.hidden === true`), "batch remove button hides after all removed");
+    await eventually(() => page.evaluate(`document.querySelectorAll('#resources-panel-images tbody tr').length === 0`), "all 12 unused images removed");
+    const removedImages = v050.calls.filter((c) => c.action === "image-remove").map((c) => c.body.image);
+    assert.equal(removedImages.length, 12, "all 12 images requested for removal");
+    assert.equal(removedImages.some((r) => r.includes("<none>")), false, "never sends <none> image ref to backend");
+  });
+
   await test("weak-network logs enforce single-flight non-overlapping polling and failure backoff", async () => {
     await reset("logs", "alpha");
     await eventually(() => state.logsCalls.length >= 1, "initial logs snapshot");

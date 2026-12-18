@@ -643,10 +643,22 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await fill('#create-form textarea[name="env"]', "");
     await page.click('#create-template-categories [data-template-category="custom"]');
     await page.waitVisible('#create-template-list [data-custom-template-id="my-node-api"]');
-    await page.click('#create-template-list [data-custom-template-id="my-node-api"]');
+    await page.click('#create-template-list [data-custom-template-id="my-node-api"] .template-card-copy');
     assert.match(await value('#create-form textarea[name="compose"]'), /node:22-alpine/);
     assert.equal(await value('#create-form textarea[name="env"]'), "API_SECRET=", "applying custom template inserts key-only placeholder");
+    // Edit custom template via edit mode (PUT /api/templates/:id).
+    await page.click('#create-template-list [data-custom-template-id="my-node-api"] .custom-template-edit');
+    await page.waitVisible("#save-template-dialog");
+    await fill("#save-template-desc", "Updated node starter");
+    await page.click("#save-template-submit");
+    await eventually(async () => !(await page.visible("#save-template-dialog")), "template edit saved");
+    assert.match(await text('#create-template-list [data-custom-template-id="my-node-api"]'), /Updated node starter/);
+    // Delete custom template asks for confirmation; cancel keeps it, confirm deletes it.
     await page.click('#create-template-list [data-custom-template-id="my-node-api"] .custom-template-delete');
+    await confirm(false);
+    assert.equal(await page.visible('#create-template-list [data-custom-template-id="my-node-api"]'), true, "cancel preserves custom template");
+    await page.click('#create-template-list [data-custom-template-id="my-node-api"] .custom-template-delete');
+    await confirm(true);
     await eventually(async () => !(await page.visible('#create-template-list [data-custom-template-id="my-node-api"]')), "custom template deleted");
     await page.click("#create-cancel");
     await confirm(true);
@@ -667,8 +679,10 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await page.waitVisible('#compose-form .code-editor__findbar');
     await fill('#compose-form .code-editor__find-input', "nginx:1.27");
     assert.match(await text('#compose-form .code-editor__find-count'), /1 \/ 1/);
+    await page.key("Enter");
+    assert.equal(await page.evaluate(`document.activeElement?.classList?.contains('code-editor__find-input')`), true, "Enter in findbar keeps focus inside find input");
     await fill('#compose-form .code-editor__replace-input', "nginx:1.28");
-    await page.click('#compose-form .code-editor__findbar button:nth-of-type(3)');
+    await page.click('#compose-form .code-editor__findbar [data-find-action="replace"]');
     assert.match(await value('#compose-form textarea[name="compose"]'), /nginx:1\.28/, "replace updates editor text");
     await page.click('#compose-form .code-editor__find-input');
     await page.key("Escape");

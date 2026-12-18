@@ -182,7 +182,7 @@ const seedActivities = () => [
     progress: 100,
     app_id: "alpha",
     agent_id: "node-a",
-    summary: "Deploy alpha completed",
+    summary: "部署应用 alpha 完成",
     started_at: "2026-10-22T07:55:00Z",
     updated_at: "2026-10-22T07:55:12Z",
     finished_at: "2026-10-22T07:55:12Z",
@@ -197,7 +197,7 @@ const seedActivities = () => [
     progress: 100,
     app_id: "alpha",
     agent_id: "node-a",
-    summary: "Scheduled backup alpha completed",
+    summary: "定时备份应用 alpha 完成",
     started_at: "2026-10-22T03:00:00Z",
     updated_at: "2026-10-22T03:00:18Z",
     finished_at: "2026-10-22T03:00:18Z",
@@ -212,7 +212,7 @@ const seedActivities = () => [
     progress: 0,
     app_id: "alpha",
     agent_id: "node-a",
-    summary: "Auto update alpha skipped (delay guard 24h)",
+    summary: "自动更新 alpha 已跳过（新镜像发布延迟保护 24 小时）",
     started_at: "2026-10-22T02:15:00Z",
     updated_at: "2026-10-22T02:15:03Z",
     finished_at: "2026-10-22T02:15:03Z",
@@ -854,13 +854,41 @@ export async function handleV050Request({ url, request, json, state, apps, recor
     }
   }
   const tplMatch = path.match(/^\/api\/templates\/([^/]+)$/);
-  if (tplMatch && method === "DELETE") {
+  if (tplMatch) {
     const tplID = decodeURIComponent(tplMatch[1]);
-    record.action = "template-delete";
-    state.calls.push({ id: tplID, action: "template-delete" });
-    state.templates = state.templates.filter((t) => t.id !== tplID);
-    json({ accepted: true, templates: state.templates });
-    return true;
+    if (method === "GET") {
+      const found = state.templates.find((t) => t.id === tplID);
+      if (!found) {
+        json({ error: "模板不存在" }, 404);
+        return true;
+      }
+      json({ template: found });
+      return true;
+    }
+    if (method === "PUT" || method === "POST") {
+      const body = await readJSONBody(request);
+      record.action = "template-save";
+      state.calls.push({ id: tplID, action: "template-save", body });
+      const saved = {
+        id: tplID,
+        name: String(body.name || tplID).trim(),
+        description: String(body.description || "").trim(),
+        category: String(body.category || "custom").trim(),
+        compose: String(body.compose || ""),
+        env_keys: Array.isArray(body.env_keys) ? body.env_keys : [],
+        updated_at: new Date().toISOString(),
+      };
+      state.templates = [saved, ...state.templates.filter((t) => t.id !== tplID)];
+      json({ accepted: true, template: saved, templates: state.templates });
+      return true;
+    }
+    if (method === "DELETE") {
+      record.action = "template-delete";
+      state.calls.push({ id: tplID, action: "template-delete" });
+      state.templates = state.templates.filter((t) => t.id !== tplID);
+      json({ accepted: true, templates: state.templates });
+      return true;
+    }
   }
 
   // 15) POST /api/apps/batch

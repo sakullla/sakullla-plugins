@@ -162,6 +162,8 @@
     let unmanagedAbort = null;
     let unmanagedSeq = 0;
     let unmanagedLoading = false;
+    let imageRemoveRunning = false;
+    let imageRemoveProgress = null;
 
     const appDisplayLabel = (appID) => {
       if (!appID) return "";
@@ -239,7 +241,17 @@
     };
 
     const syncLoading = () => {
-      if (loadingEl) loadingEl.hidden = !(resourcesLoading || unmanagedLoading);
+      if (loadingEl) {
+        if (imageRemoveRunning && imageRemoveProgress) {
+          loadingEl.textContent = `正在安全移除未使用镜像 (${imageRemoveProgress.done}/${imageRemoveProgress.total})…`;
+          loadingEl.hidden = false;
+        } else {
+          loadingEl.textContent = "加载中…";
+          loadingEl.hidden = !(resourcesLoading || unmanagedLoading);
+        }
+      }
+      if (nodeSelect) nodeSelect.disabled = imageRemoveRunning;
+      if (refreshBtn) refreshBtn.disabled = imageRemoveRunning;
     };
 
     const syncSearchPlaceholder = () => {
@@ -327,16 +339,42 @@
       diskGrid.hidden = false;
     };
 
+    const imageRemoveRef = (img) => {
+      const rawRef = String(img?.ref || "").trim();
+      if (rawRef && !rawRef.includes("<none>")) return rawRef;
+      const repo = String(img?.repository || "").trim();
+      const tag = String(img?.tag || "").trim();
+      if (repo && tag && repo !== "<none>" && tag !== "<none>") {
+        return `${repo}:${tag}`;
+      }
+      return String(img?.id || "").trim();
+    };
+
     const syncRemoveSelectedBtn = () => {
       if (!removeSelectedBtn) return;
+      if (imageRemoveRunning && imageRemoveProgress) {
+        removeSelectedBtn.hidden = activeTab !== "images";
+        removeSelectedBtn.disabled = true;
+        removeSelectedBtn.setAttribute("aria-busy", "true");
+        removeSelectedBtn.textContent = `正在移除 ${imageRemoveProgress.done}/${imageRemoveProgress.total}…`;
+        return;
+      }
+      removeSelectedBtn.disabled = false;
+      removeSelectedBtn.removeAttribute("aria-busy");
       const count = selectedImages.size;
       removeSelectedBtn.hidden = activeTab !== "images" || count === 0;
       removeSelectedBtn.textContent = count > 0 ? `移除选中未使用镜像 (${count})` : "移除选中未使用镜像";
     };
 
     const removeSingleOrBatchImages = async (refs) => {
-      const list = (Array.isArray(refs) ? refs : [refs]).filter(Boolean);
-      if (!list.length || !activeAgentID) return;
+      if (imageRemoveRunning) return;
+      if (!activeAgentID) syncAgentSelect();
+      const list = [...new Set((Array.isArray(refs) ? refs : [refs]).map((v) => String(v || "").trim()).filter(Boolean))];
+      if (!list.length) return;
+      if (!activeAgentID) {
+        setError("当前没有可操作的节点。");
+        return;
+      }
       const ok = await askConfirm({
         title: "移除未使用镜像",
         body: `确定要安全移除 ${list.length} 个未使用镜像吗？\n${list.slice(0, 6).join("\n")}${list.length > 6 ? `\n…等 ${list.length} 个` : ""}\n系统不会强制删除正在被容器使用的镜像。`,
@@ -346,34 +384,92 @@
       });
       if (!ok) return;
 
+      const targetAgentID = activeAgentID;
       let removed = 0;
       let failed = 0;
+      let done = 0;
       let lastErr = "";
-      for (const ref of list) {
-        try {
-          const payload = await sendPluginJSON("api/nodes/images/remove", {
-            agent_id: activeAgentID,
-            image: ref,
-          });
-          if (payload.image_remove && payload.image_remove.supported === false) {
-            showStatus("目标节点 Agent 版本较旧，暂不支持此能力，请升级 Agent。", true);
-            return;
+      let unsupported = false;
+      const removedRefs = new Set();
+
+      imageRemoveRunning = true;
+      imageRemoveProgress = { done: 0, total: list.length };
+      setError("");
+      syncLoading();
+      syncRemoveSelectedBtn();
+      renderImages();
+      showStatus(`正在安全移除未使用镜像 (0/${list.length})…`, false, "running");
+
+      const updateProgress = () => {
+        imageRemoveProgress = { done, total: list.length };
+        syncLoading();
+        syncRemoveSelectedBtn();
+        showStatus(`正在安全移除未使用镜像 (${done}/${list.length})…`, false, "running");
+      };
+
+      try {
+        let cursor = 0;
+        const workerCount = Math.min(4, list.length);
+        const worker = async () => {
+          while (!unsupported) {
+            const idx = cursor;
+            if (idx >= list.length) break;
+            cursor += 1;
+            const ref = list[idx];
+            try {
+              const payload = await sendPluginJSON("api/nodes/images/remove", {
+                agent_id: targetAgentID,
+                image: ref,
+              });
+              if (payload.image_remove && payload.image_remove.supported === false) {
+                unsupported = true;
+                return;
+              }
+              if (payload.accepted) {
+                removed += 1;
+                removedRefs.add(ref);
+                selectedImages.delete(ref);
+              } else {
+                failed += 1;
+                lastErr = payload.error || payload.image_remove?.message || "移除被拒绝";
+              }
+            } catch (err) {
+              failed += 1;
+              lastErr = err?.message || "移除失败";
+            } finally {
+              if (!unsupported) {
+                done += 1;
+                if (removedRefs.size && resourcesSnap && Array.isArray(resourcesSnap.images)) {
+                  resourcesSnap.images = resourcesSnap.images.filter((img) => !removedRefs.has(imageRemoveRef(img)));
+                  removedRefs.clear();
+                  if (activeTab === "images") renderImages();
+                }
+                updateProgress();
+              }
+            }
           }
-          if (payload.accepted) {
-            removed += 1;
-            selectedImages.delete(ref);
-          } else {
-            failed += 1;
-            lastErr = payload.error || payload.image_remove?.message || "移除被拒绝";
-          }
-        } catch (err) {
-          failed += 1;
-          lastErr = err.message || "移除失败";
-        }
+        };
+        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      } finally {
+        imageRemoveRunning = false;
+        imageRemoveProgress = null;
+        syncLoading();
+        syncRemoveSelectedBtn();
+      }
+
+      if (unsupported) {
+        const msg = "目标节点 Agent 版本较旧，暂不支持此能力，请升级 Agent。";
+        setError(msg);
+        showStatus(msg, true);
+        renderImages();
+        return;
       }
       if (failed > 0) {
-        showStatus(`移除完成：成功 ${removed}，失败 ${failed}（${lastErr}）`, true, removed > 0 ? "partial" : "failed");
+        const msg = `移除完成：成功 ${removed}，失败 ${failed}（${lastErr}）`;
+        setError(msg);
+        showStatus(msg, true, removed > 0 ? "partial" : "failed");
       } else {
+        setError("");
         showStatus(`已安全移除 ${removed} 个未使用镜像。`, false);
       }
       await loadResources({ forceRefresh: true });
@@ -447,7 +543,7 @@
       table.className = "ui-table resources-table resources-table--images";
       const unusedRefs = filtered
         .filter((img) => !img.in_use)
-        .map((img) => img.ref || (img.repository && img.tag && img.repository !== "<none>" && img.tag !== "<none>" ? `${img.repository}:${img.tag}` : img.id))
+        .map((img) => imageRemoveRef(img))
         .filter(Boolean);
       const thead = document.createElement("thead");
       const headTr = document.createElement("tr");
@@ -462,6 +558,7 @@
       if (unusedRefs.length) {
         allCb = document.createElement("input");
         allCb.type = "checkbox";
+        allCb.disabled = imageRemoveRunning;
         allCb.setAttribute("aria-label", "全选未使用镜像");
         allCb.title = "全选当前未使用镜像";
         syncAllCb();
@@ -494,14 +591,14 @@
         tr.dataset.inUse = String(inUse);
         if (inUse) tr.className = "resources-row--protected";
 
-        const ref = img.ref || (img.repository && img.tag && img.repository !== "<none>" && img.tag !== "<none>" ? `${img.repository}:${img.tag}` : img.id);
+        const ref = imageRemoveRef(img);
         const spec = imageDisplaySpec(img);
 
         const checkTd = document.createElement("td");
         checkTd.className = "resources-col-check";
         const cb = document.createElement("input");
         cb.type = "checkbox";
-        cb.disabled = inUse;
+        cb.disabled = inUse || imageRemoveRunning;
         cb.checked = !inUse && selectedImages.has(ref);
         cb.setAttribute("aria-label", inUse ? `在用镜像受保护：${spec.label}` : `选择 ${spec.label}`);
         if (inUse) {
@@ -594,6 +691,7 @@
         } else {
           rmBtn.className = "ui-btn ui-btn--danger-soft ui-btn--sm";
           rmBtn.textContent = "移除";
+          rmBtn.disabled = imageRemoveRunning;
           rmBtn.addEventListener("click", () => removeSingleOrBatchImages([ref]));
         }
         actTd.append(rmBtn);
