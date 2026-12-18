@@ -162,7 +162,9 @@
     let unmanagedAbort = null;
     let unmanagedSeq = 0;
     let unmanagedLoading = false;
+    let viewActive = false;
     let imageRemoveRunning = false;
+    let imageRemoveAgentID = "";
     let imageRemoveProgress = null;
 
     const appDisplayLabel = (appID) => {
@@ -240,9 +242,12 @@
       errorEl.hidden = !msg;
     };
 
+    const isRemovingForCurrentNode = () => Boolean(imageRemoveRunning && imageRemoveAgentID && imageRemoveAgentID === activeAgentID);
+
     const syncLoading = () => {
+      const removingHere = isRemovingForCurrentNode();
       if (loadingEl) {
-        if (imageRemoveRunning && imageRemoveProgress) {
+        if (removingHere && imageRemoveProgress) {
           loadingEl.textContent = `正在安全移除未使用镜像 (${imageRemoveProgress.done}/${imageRemoveProgress.total})…`;
           loadingEl.hidden = false;
         } else {
@@ -250,8 +255,8 @@
           loadingEl.hidden = !(resourcesLoading || unmanagedLoading);
         }
       }
-      if (nodeSelect) nodeSelect.disabled = imageRemoveRunning;
-      if (refreshBtn) refreshBtn.disabled = imageRemoveRunning;
+      if (nodeSelect) nodeSelect.disabled = removingHere;
+      if (refreshBtn) refreshBtn.disabled = removingHere;
     };
 
     const syncSearchPlaceholder = () => {
@@ -352,7 +357,7 @@
 
     const syncRemoveSelectedBtn = () => {
       if (!removeSelectedBtn) return;
-      if (imageRemoveRunning && imageRemoveProgress) {
+      if (isRemovingForCurrentNode() && imageRemoveProgress) {
         removeSelectedBtn.hidden = activeTab !== "images";
         removeSelectedBtn.disabled = true;
         removeSelectedBtn.setAttribute("aria-busy", "true");
@@ -385,6 +390,7 @@
       if (!ok) return;
 
       const targetAgentID = activeAgentID;
+      const isSameContext = () => viewActive && activeAgentID === targetAgentID;
       let removed = 0;
       let failed = 0;
       let done = 0;
@@ -393,17 +399,22 @@
       const removedRefs = new Set();
 
       imageRemoveRunning = true;
+      imageRemoveAgentID = targetAgentID;
       imageRemoveProgress = { done: 0, total: list.length };
-      setError("");
-      syncLoading();
-      syncRemoveSelectedBtn();
-      renderImages();
+      if (isSameContext()) {
+        setError("");
+        syncLoading();
+        syncRemoveSelectedBtn();
+        renderImages();
+      }
       showStatus(`正在安全移除未使用镜像 (0/${list.length})…`, false, "running");
 
       const updateProgress = () => {
         imageRemoveProgress = { done, total: list.length };
-        syncLoading();
-        syncRemoveSelectedBtn();
+        if (isSameContext()) {
+          syncLoading();
+          syncRemoveSelectedBtn();
+        }
         showStatus(`正在安全移除未使用镜像 (${done}/${list.length})…`, false, "running");
       };
 
@@ -428,7 +439,7 @@
               if (payload.accepted) {
                 removed += 1;
                 removedRefs.add(ref);
-                selectedImages.delete(ref);
+                if (activeAgentID === targetAgentID) selectedImages.delete(ref);
               } else {
                 failed += 1;
                 lastErr = payload.error || payload.image_remove?.message || "移除被拒绝";
@@ -439,10 +450,12 @@
             } finally {
               if (!unsupported) {
                 done += 1;
-                if (removedRefs.size && resourcesSnap && Array.isArray(resourcesSnap.images)) {
+                if (removedRefs.size && isSameContext() && resourcesSnap && resourcesSnap.agent_id === targetAgentID && Array.isArray(resourcesSnap.images)) {
                   resourcesSnap.images = resourcesSnap.images.filter((img) => !removedRefs.has(imageRemoveRef(img)));
                   removedRefs.clear();
                   if (activeTab === "images") renderImages();
+                } else {
+                  removedRefs.clear();
                 }
                 updateProgress();
               }
@@ -452,27 +465,32 @@
         await Promise.all(Array.from({ length: workerCount }, () => worker()));
       } finally {
         imageRemoveRunning = false;
+        imageRemoveAgentID = "";
         imageRemoveProgress = null;
         syncLoading();
         syncRemoveSelectedBtn();
+        if (isSameContext() && activeTab === "images") {
+          renderImages();
+        }
       }
 
       if (unsupported) {
         const msg = "目标节点 Agent 版本较旧，暂不支持此能力，请升级 Agent。";
-        setError(msg);
+        if (isSameContext()) setError(msg);
         showStatus(msg, true);
-        renderImages();
         return;
       }
       if (failed > 0) {
         const msg = `移除完成：成功 ${removed}，失败 ${failed}（${lastErr}）`;
-        setError(msg);
+        if (isSameContext()) setError(msg);
         showStatus(msg, true, removed > 0 ? "partial" : "failed");
       } else {
-        setError("");
+        if (isSameContext()) setError("");
         showStatus(`已安全移除 ${removed} 个未使用镜像。`, false);
       }
-      await loadResources({ forceRefresh: true });
+      if (isSameContext()) {
+        await loadResources({ forceRefresh: true, preserveError: failed > 0 });
+      }
     };
 
     const imageDisplaySpec = (img) => {
@@ -558,7 +576,7 @@
       if (unusedRefs.length) {
         allCb = document.createElement("input");
         allCb.type = "checkbox";
-        allCb.disabled = imageRemoveRunning;
+        allCb.disabled = isRemovingForCurrentNode();
         allCb.setAttribute("aria-label", "全选未使用镜像");
         allCb.title = "全选当前未使用镜像";
         syncAllCb();
@@ -598,7 +616,7 @@
         checkTd.className = "resources-col-check";
         const cb = document.createElement("input");
         cb.type = "checkbox";
-        cb.disabled = inUse || imageRemoveRunning;
+        cb.disabled = inUse || isRemovingForCurrentNode();
         cb.checked = !inUse && selectedImages.has(ref);
         cb.setAttribute("aria-label", inUse ? `在用镜像受保护：${spec.label}` : `选择 ${spec.label}`);
         if (inUse) {
@@ -691,7 +709,7 @@
         } else {
           rmBtn.className = "ui-btn ui-btn--danger-soft ui-btn--sm";
           rmBtn.textContent = "移除";
-          rmBtn.disabled = imageRemoveRunning;
+          rmBtn.disabled = isRemovingForCurrentNode();
           rmBtn.addEventListener("click", () => removeSingleOrBatchImages([ref]));
         }
         actTd.append(rmBtn);
@@ -1197,7 +1215,7 @@
       syncRemoveSelectedBtn();
     };
 
-    const loadResources = async ({ forceRefresh = false } = {}) => {
+    const loadResources = async ({ forceRefresh = false, preserveError = false } = {}) => {
       syncAgentSelect();
       if (!activeAgentID) {
         setError("当前没有可查询的节点。");
@@ -1208,7 +1226,7 @@
       const seq = ++resourcesSeq;
       resourcesLoading = true;
       syncLoading();
-      setError("");
+      if (!preserveError) setError("");
       try {
         const qs = `agent_id=${encodeURIComponent(activeAgentID)}${forceRefresh ? "&refresh=1" : ""}`;
         const payload = await panelJSON(`api/nodes/resources?${qs}`, { signal: resourcesAbort.signal });
@@ -1303,6 +1321,7 @@
 
     return {
       activate() {
+        viewActive = true;
         const prevAgent = activeAgentID;
         syncAgentSelect();
         if (activeAgentID !== prevAgent) {
@@ -1320,6 +1339,7 @@
         if (activeTab === "unmanaged") loadUnmanaged({ forceRefresh: false });
       },
       deactivate() {
+        viewActive = false;
         if (resourcesAbort) {
           resourcesAbort.abort();
           resourcesAbort = null;

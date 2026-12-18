@@ -578,7 +578,7 @@ export async function handleV050Request({ url, request, json, state, apps, recor
       json({ error: "镜像不存在" }, 404);
       return true;
     }
-    if (target.in_use) {
+    if (target.in_use || state.imageRemoveInUse) {
       json({
         accepted: false,
         image_remove: { supported: true, accepted: false, in_use: true, message: "镜像正被容器使用，拒绝强制删除" },

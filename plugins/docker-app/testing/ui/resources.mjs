@@ -822,12 +822,16 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
       loadingText: document.querySelector('#resources-loading')?.textContent || '',
       statusVisible: !document.querySelector('#app-status')?.hidden,
       statusText: document.querySelector('#app-status')?.textContent || '',
+      allRowBtnsDisabled: Array.from(document.querySelectorAll('#resources-panel-images tbody button')).every((b) => b.disabled),
+      allRowCbsDisabled: Array.from(document.querySelectorAll('#resources-panel-images tbody input[type="checkbox"]')).every((c) => c.disabled),
     })`);
     assert.equal(midFlight.btnDisabled, true, "batch remove button disables immediately while removing");
     assert.match(midFlight.btnText, /正在移除 \d+\/12…/, `button shows live progress: ${midFlight.btnText}`);
     assert.equal(midFlight.loadingVisible, true, "inline loading status shows progress");
     assert.match(midFlight.loadingText, /正在安全移除未使用镜像 \(\d+\/12\)…/);
     assert.equal(midFlight.statusVisible, true, "toast status shows live removal progress");
+    assert.equal(midFlight.allRowBtnsDisabled, true, "row remove buttons lock during batch removal");
+    assert.equal(midFlight.allRowCbsDisabled, true, "row checkboxes lock during batch removal");
 
     heldRemove.release();
     await eventually(() => page.evaluate(`document.querySelector('#resources-remove-selected')?.hidden === true`), "batch remove button hides after all removed");
@@ -835,6 +839,19 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
     const removedImages = v050.calls.filter((c) => c.action === "image-remove").map((c) => c.body.image);
     assert.equal(removedImages.length, 12, "all 12 images requested for removal");
     assert.equal(removedImages.some((r) => r.includes("<none>")), false, "never sends <none> image ref to backend");
+
+    // Partial failure persists #resources-error after refresh and re-enables row controls.
+    resSnap.images = [
+      { id: "sha256:bad111111111", repository: "nginx", tag: "1.27", ref: "nginx:1.27", size: "187MB", size_bytes: 187 * 1024 * 1024, created_since: "2 weeks ago", in_use: false, dangling: false },
+    ];
+    v050.imageRemoveInUse = true;
+    await page.click("#workspace-refresh");
+    await eventually(() => page.evaluate(`document.querySelectorAll('#resources-panel-images tbody tr').length === 1`), "reloaded single unused row");
+    await page.click('#resources-panel-images tbody button');
+    await close(true);
+    await eventually(() => page.evaluate(`!document.querySelector('#resources-error')?.hidden && document.querySelector('#resources-error')?.textContent.includes('失败 1')`), "partial/failed removal persists #resources-error after refresh");
+    assert.equal(await page.evaluate(`Boolean(document.querySelector('#resources-panel-images tbody button')?.disabled)`), false, "row remove button re-enabled after failed removal");
+    v050.imageRemoveInUse = false;
   });
 
   await test("weak-network logs enforce single-flight non-overlapping polling and failure backoff", async () => {

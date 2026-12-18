@@ -11804,9 +11804,12 @@ const renderDeployProgress = (deploy) => {
   deployProgressMeta.textContent = deployElapsed();
   const shell = deployProgressLog.parentElement;
   const nearEnd = !shell || shell.scrollHeight - shell.scrollTop - shell.clientHeight <= 48;
-  const incomingLogs = typeof deploy.logs === "string" ? deploy.logs : "";
-  if (incomingLogs && deployWatch) deployWatch.lastLogs = incomingLogs;
-  const displayLogs = incomingLogs || deployWatch?.lastLogs || "还没有日志。镜像开始拉取后，进度会出现在这里。";
+  const incomingLogs = typeof deploy.logs === "string" && deploy.logs.trim() ? deploy.logs : "";
+  if (incomingLogs && deployWatch && deployWatch.accepted && deploy.phase !== "preparing") {
+    deployWatch.lastLogs = incomingLogs;
+  }
+  const fallbackLog = deploy.phase === "preparing" ? "等待部署日志…" : "还没有日志。镜像开始拉取后，进度会出现在这里。";
+  const displayLogs = incomingLogs || (deployWatch?.accepted ? deployWatch.lastLogs : "") || fallbackLog;
   deployProgressLog.textContent = displayLogs;
   if (nearEnd && shell) shell.scrollTop = shell.scrollHeight;
   deployProgressHide.hidden = terminal || !deployWatch?.accepted;
@@ -12098,7 +12101,7 @@ const submitCompose = async (form, updating) => {
     deployStartedAt = Date.now();
     deployFailures = 0;
     deployMinimized = false;
-    renderDeployProgress({ phase: "preparing", message: "正在连接节点…", logs: "等待部署日志…" });
+    renderDeployProgress({ phase: "preparing", message: "正在连接节点…", logs: "" });
     showDeployDialog();
     const started = await sendPluginJSON("api/deploy-jobs", payload);
     if (deployWatch !== currentWatch) return;
