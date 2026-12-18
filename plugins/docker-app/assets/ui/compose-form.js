@@ -218,6 +218,84 @@
     .map((k) => `${k.trim()}=`)
     .join("\n");
 
+  const parseEnvForWizard = (rawEnv) => {
+    const rows = [];
+    const comments = [];
+    String(rawEnv || "").split(/\r?\n/).forEach((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      if (trimmed.startsWith("#")) {
+        comments.push(line);
+        return;
+      }
+      const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+      if (m) {
+        let val = m[2];
+        if ((val.startsWith('"') && val.endsWith('"') && val.length >= 2)
+          || (val.startsWith("'") && val.endsWith("'") && val.length >= 2)) {
+          val = val.slice(1, -1);
+        }
+        rows.push({ key: m[1], value: val });
+      } else {
+        comments.push(line);
+      }
+    });
+    return { rows, comments };
+  };
+
+  const serializeEnvFromWizard = (rows, comments = []) => {
+    const lines = [...comments];
+    (Array.isArray(rows) ? rows : []).forEach(({ key, value }) => {
+      const k = String(key || "").trim();
+      if (!k) return;
+      const v = String(value ?? "");
+      const needsQuote = /[\s#"']/.test(v);
+      const formatted = needsQuote ? `"${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : v;
+      lines.push(`${k}=${formatted}`);
+    });
+    return lines.length ? `${lines.join("\n")}\n` : "";
+  };
+
+  const formatUnsupportedFieldLabel = (key) => {
+    const s = String(key || "").trim();
+    if (!s) return "";
+    if (s.startsWith("multi-service:")) {
+      return `多服务（${s.slice("multi-service:".length)}）`;
+    }
+    if (s === "volumes-mode") return "带权限后缀的 volumes";
+    return s;
+  };
+
+  const PAIR_SPECS = {
+    port: {
+      leftHeader: "宿主机端口",
+      rightHeader: "容器端口",
+      sep: ":",
+      leftPlaceholder: "8080",
+      rightPlaceholder: "80",
+      leftAria: "宿主机端口",
+      rightAria: "容器端口",
+    },
+    volume: {
+      leftHeader: "宿主机相对路径",
+      rightHeader: "容器内路径",
+      sep: ":",
+      leftPlaceholder: "./data",
+      rightPlaceholder: "/app/data",
+      leftAria: "宿主机相对路径",
+      rightAria: "容器内路径",
+    },
+    env: {
+      leftHeader: "变量名",
+      rightHeader: "变量值",
+      sep: "=",
+      leftPlaceholder: "APP_ENV",
+      rightPlaceholder: "production",
+      leftAria: "环境变量名",
+      rightAria: "环境变量值",
+    },
+  };
+
   const mountCreateFormWizard = (deps) => {
     const {
       modeSwitch,
@@ -233,8 +311,12 @@
       addPortBtn,
       volumesList,
       addVolumeBtn,
+      envList,
+      addEnvBtn,
       composeInput,
+      envInput,
       onSyncYaml,
+      onSyncEnv,
     } = deps;
 
     if (!modeSwitch || !formPane || !composeInput) {
@@ -247,36 +329,66 @@
     }
 
     let mode = "yaml";
+    let preservedEnvComments = [];
+    let syncingEnv = false;
+
+    const syncPairHeader = (container, kind) => {
+      if (!container) return;
+      const hasRows = container.querySelectorAll(".wizard-pair-row").length > 0;
+      let header = container.querySelector(":scope > .wizard-pair-header");
+      if (!hasRows) {
+        if (header) header.remove();
+        return;
+      }
+      if (!header) {
+        const spec = PAIR_SPECS[kind] || PAIR_SPECS.port;
+        header = document.createElement("div");
+        header.className = "wizard-pair-header";
+        header.setAttribute("aria-hidden", "true");
+        const left = document.createElement("span");
+        left.textContent = spec.leftHeader;
+        const sep = document.createElement("span");
+        sep.className = "wizard-pair-sep";
+        sep.textContent = spec.sep;
+        const right = document.createElement("span");
+        right.textContent = spec.rightHeader;
+        const act = document.createElement("span");
+        header.append(left, sep, right, act);
+        container.prepend(header);
+      }
+    };
 
     const addPairRow = (container, kind, initial = { host: "", container: "" }) => {
+      if (!container) return;
+      const spec = PAIR_SPECS[kind] || PAIR_SPECS.port;
       const row = document.createElement("div");
       row.className = "wizard-pair-row";
       row.dataset.wizardPair = kind;
 
-      const hostInput = document.createElement("input");
-      hostInput.type = "text";
-      hostInput.className = "ui-input";
-      hostInput.name = `wizard_${kind}_host`;
-      hostInput.autocomplete = "off";
-      hostInput.spellcheck = false;
-      hostInput.value = initial.host || "";
-      hostInput.placeholder = kind === "port" ? "8080" : "./data";
-      hostInput.setAttribute("aria-label", kind === "port" ? "宿主机端口" : "宿主机相对路径");
+      const leftInput = document.createElement("input");
+      leftInput.type = "text";
+      leftInput.className = "ui-input";
+      leftInput.name = kind === "env" ? "wizard_env_key" : `wizard_${kind}_host`;
+      leftInput.autocomplete = "off";
+      leftInput.spellcheck = false;
+      leftInput.value = kind === "env" ? (initial.key || "") : (initial.host || "");
+      leftInput.placeholder = spec.leftPlaceholder;
+      leftInput.setAttribute("aria-label", spec.leftAria);
 
       const sep = document.createElement("span");
       sep.className = "wizard-pair-sep";
-      sep.textContent = ":";
+      sep.textContent = spec.sep;
       sep.setAttribute("aria-hidden", "true");
 
-      const targetInput = document.createElement("input");
-      targetInput.type = "text";
-      targetInput.className = "ui-input";
-      targetInput.name = `wizard_${kind}_target`;
-      targetInput.autocomplete = "off";
-      targetInput.spellcheck = false;
-      targetInput.value = initial.container || "";
-      targetInput.placeholder = kind === "port" ? "80" : "/app/data";
-      targetInput.setAttribute("aria-label", kind === "port" ? "容器端口" : "容器内路径");
+      const rightInput = document.createElement("input");
+      rightInput.type = "text";
+      rightInput.className = "ui-input";
+      rightInput.name = kind === "env" ? "wizard_env_value" : `wizard_${kind}_target`;
+      rightInput.autocomplete = "off";
+      rightInput.spellcheck = false;
+      rightInput.value = kind === "env" ? (initial.value ?? "") : (initial.container || "");
+      rightInput.placeholder = spec.rightPlaceholder;
+      rightInput.setAttribute("aria-label", spec.rightAria);
 
       const removeBtn = document.createElement("button");
       removeBtn.type = "button";
@@ -284,13 +396,17 @@
       removeBtn.textContent = "删除";
       removeBtn.addEventListener("click", () => {
         row.remove();
-        syncFormToYaml();
+        syncPairHeader(container, kind);
+        if (kind === "env") syncWizardEnvToTextarea();
+        else syncFormToYaml();
       });
 
-      hostInput.addEventListener("input", syncFormToYaml);
-      targetInput.addEventListener("input", syncFormToYaml);
-      row.append(hostInput, sep, targetInput, removeBtn);
+      const onChange = kind === "env" ? syncWizardEnvToTextarea : syncFormToYaml;
+      leftInput.addEventListener("input", onChange);
+      rightInput.addEventListener("input", onChange);
+      row.append(leftInput, sep, rightInput, removeBtn);
       container.append(row);
+      syncPairHeader(container, kind);
     };
 
     const readFormState = () => {
@@ -310,6 +426,35 @@
       };
     };
 
+    const readEnvRows = () => Array.from(envList ? envList.querySelectorAll(".wizard-pair-row") : []).map((row) => {
+      const inputs = row.querySelectorAll("input");
+      return {
+        key: inputs[0] ? inputs[0].value.trim() : "",
+        value: inputs[1] ? inputs[1].value : "",
+      };
+    });
+
+    const fillEnvFromTextarea = () => {
+      if (!envList || !envInput) return;
+      const parsed = parseEnvForWizard(envInput.value);
+      preservedEnvComments = parsed.comments;
+      envList.replaceChildren();
+      parsed.rows.forEach((row) => addPairRow(envList, "env", row));
+      syncPairHeader(envList, "env");
+    };
+
+    const syncWizardEnvToTextarea = () => {
+      if (mode !== "form" || !envInput) return;
+      syncingEnv = true;
+      try {
+        const serialized = serializeEnvFromWizard(readEnvRows(), preservedEnvComments);
+        envInput.value = serialized;
+        if (typeof onSyncEnv === "function") onSyncEnv(serialized);
+      } finally {
+        syncingEnv = false;
+      }
+    };
+
     const fillFormState = (state) => {
       if (serviceInput) serviceInput.value = state.service || "web";
       if (imageInput) imageInput.value = state.image || "";
@@ -317,11 +462,14 @@
       if (portsList) {
         portsList.replaceChildren();
         (state.ports || []).forEach((p) => addPairRow(portsList, "port", p));
+        syncPairHeader(portsList, "port");
       }
       if (volumesList) {
         volumesList.replaceChildren();
         (state.volumes || []).forEach((v) => addPairRow(volumesList, "volume", v));
+        syncPairHeader(volumesList, "volume");
       }
+      fillEnvFromTextarea();
     };
 
     const syncFormToYaml = () => {
@@ -335,6 +483,20 @@
       modeSwitch.querySelectorAll("[data-create-mode]").forEach((btn) => {
         btn.setAttribute("aria-pressed", String(btn.dataset.createMode === mode));
       });
+    };
+
+    const updateWarningCopy = (unsupportedKeys) => {
+      if (!warningBox) return;
+      const p = warningBox.querySelector("p");
+      if (!p) return;
+      const labels = (Array.isArray(unsupportedKeys) ? unsupportedKeys : [])
+        .map(formatUnsupportedFieldLabel)
+        .filter(Boolean);
+      if (labels.length) {
+        p.textContent = `当前 YAML 包含可视化表单暂不支持的字段（${labels.join("、")}）。为避免丢失配置，请留在 YAML 模式编辑，或主动重置为表单。`;
+      } else {
+        p.textContent = "当前 YAML 缺少有效的单服务 services 定义，表单向导仅覆盖基础单服务项。为避免丢失配置，请保留 YAML 模式编辑。";
+      }
     };
 
     const setMode = (nextMode, { forceReset = false } = {}) => {
@@ -351,6 +513,7 @@
 
       const parsed = yamlToForm(composeInput.value);
       if (!parsed.supported && !forceReset) {
+        updateWarningCopy(parsed.unsupportedKeys);
         if (warningBox) warningBox.hidden = false;
         mode = "yaml";
         updateModeButtons();
@@ -383,6 +546,12 @@
     restartSelect?.addEventListener("change", syncFormToYaml);
     addPortBtn?.addEventListener("click", () => addPairRow(portsList, "port"));
     addVolumeBtn?.addEventListener("click", () => addPairRow(volumesList, "volume"));
+    addEnvBtn?.addEventListener("click", () => addPairRow(envList, "env"));
+    envInput?.addEventListener("input", () => {
+      if (mode === "form" && !syncingEnv) {
+        fillEnvFromTextarea();
+      }
+    });
 
     return {
       setMode,
@@ -406,6 +575,8 @@
     yamlToForm,
     stripEnvValuesToKeys,
     formatEnvPlaceholders,
+    parseEnvForWizard,
+    serializeEnvFromWizard,
     mountCreateFormWizard,
   };
 })();

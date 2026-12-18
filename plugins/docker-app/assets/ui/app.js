@@ -11642,6 +11642,7 @@ const clearStaleActivityDock = (dockRoot) => {
 const syncDeployDockExpanded = (dockRoot, expanded) => {
   const dockBody = dockRoot?.querySelector("#task-dock-body");
   const dockToggle = dockRoot?.querySelector("#task-dock-toggle");
+  if (dockRoot) dockRoot.dataset.collapsed = String(!expanded);
   if (dockBody) dockBody.hidden = !expanded;
   if (dockToggle) {
     dockToggle.setAttribute("aria-expanded", String(Boolean(expanded)));
@@ -11655,6 +11656,7 @@ const ensureDeployDockObserver = (dockRoot) => {
     if (dockToggle) {
       deployDockToggleBound = true;
       dockToggle.addEventListener("click", () => {
+        if (primarySection === "activity") return;
         if (!deployMinimized || !deployWatch || deployTerminalPhase(deployWatch.phase)) return;
         const dockBody = dockRoot.querySelector("#task-dock-body");
         const dockList = dockRoot.querySelector("#task-dock-list");
@@ -11761,7 +11763,9 @@ const syncDeployDockItem = ({ expand = false } = {}) => {
   }
   dockRoot.hidden = false;
   if (expand || !wasActive) {
-    syncDeployDockExpanded(dockRoot, true);
+    const compact = Boolean(window.matchMedia && window.matchMedia("(max-width: 420px)").matches);
+    if (compact) syncDeployDockExpanded(dockRoot, false);
+    else syncDeployDockExpanded(dockRoot, true);
   }
   const dockList = dockRoot.querySelector("#task-dock-list");
   const dockTitle = dockRoot.querySelector("#task-dock-title");

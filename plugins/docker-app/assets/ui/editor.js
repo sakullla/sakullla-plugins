@@ -267,20 +267,31 @@
   const paintGutter = (wrap, textarea) => {
     const gutter = ensureGutter(wrap);
     if (!gutter || !textarea) return;
-    const lineCount = Math.max(1, String(textarea.value || "").split("\n").length);
+    const rawValue = String(textarea.value || "");
     const errorLine = Number(wrap.dataset.errorLine || 0);
-    if (gutter.dataset.lines !== String(lineCount) || gutter.dataset.errorLine !== String(errorLine)) {
-      gutter.dataset.lines = String(lineCount);
-      gutter.dataset.errorLine = String(errorLine);
-      const parts = [];
-      for (let i = 1; i <= lineCount; i += 1) {
-        if (i === errorLine) {
-          parts.push(`<span class="code-editor__ln is-error" data-line="${i}">${i}</span>`);
-        } else {
-          parts.push(`<span class="code-editor__ln">${i}</span>`);
-        }
+    const isEmptyPlaceholder = rawValue.length === 0 && errorLine <= 0;
+    wrap.classList.toggle("code-editor--empty", isEmptyPlaceholder);
+    if (isEmptyPlaceholder) {
+      if (gutter.dataset.lines !== "0" || gutter.dataset.errorLine !== "0") {
+        gutter.dataset.lines = "0";
+        gutter.dataset.errorLine = "0";
+        gutter.innerHTML = "";
       }
-      gutter.innerHTML = parts.join("");
+    } else {
+      const lineCount = Math.max(1, rawValue.split("\n").length);
+      if (gutter.dataset.lines !== String(lineCount) || gutter.dataset.errorLine !== String(errorLine)) {
+        gutter.dataset.lines = String(lineCount);
+        gutter.dataset.errorLine = String(errorLine);
+        const parts = [];
+        for (let i = 1; i <= lineCount; i += 1) {
+          if (i === errorLine) {
+            parts.push(`<span class="code-editor__ln is-error" data-line="${i}">${i}</span>`);
+          } else {
+            parts.push(`<span class="code-editor__ln">${i}</span>`);
+          }
+        }
+        gutter.innerHTML = parts.join("");
+      }
     }
     const targetHeight = textarea.offsetHeight;
     gutter.style.height = targetHeight > 0 ? `${targetHeight}px` : "";
@@ -403,30 +414,49 @@
     const prevBtn = document.createElement("button");
     prevBtn.type = "button";
     prevBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
+    prevBtn.dataset.findAction = "prev";
     prevBtn.textContent = "上一条";
 
     const nextBtn = document.createElement("button");
     nextBtn.type = "button";
     nextBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
+    nextBtn.dataset.findAction = "next";
     nextBtn.textContent = "下一条";
 
     const replaceBtn = document.createElement("button");
     replaceBtn.type = "button";
     replaceBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+    replaceBtn.dataset.findAction = "replace";
     replaceBtn.textContent = "替换";
 
     const replaceAllBtn = document.createElement("button");
     replaceAllBtn.type = "button";
     replaceAllBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+    replaceAllBtn.dataset.findAction = "replace-all";
     replaceAllBtn.textContent = "全部替换";
 
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
+    closeBtn.dataset.findAction = "close";
     closeBtn.setAttribute("aria-label", "关闭查找栏");
     closeBtn.textContent = "关闭";
 
-    bar.append(findInput, countEl, prevBtn, nextBtn, replaceInput, replaceBtn, replaceAllBtn, closeBtn);
+    const searchRow = document.createElement("div");
+    searchRow.className = "code-editor__findrow code-editor__findrow--search";
+    const searchActions = document.createElement("div");
+    searchActions.className = "code-editor__findactions";
+    searchActions.append(prevBtn, nextBtn, closeBtn);
+    searchRow.append(findInput, countEl, searchActions);
+
+    const replaceRow = document.createElement("div");
+    replaceRow.className = "code-editor__findrow code-editor__findrow--replace";
+    const replaceActions = document.createElement("div");
+    replaceActions.className = "code-editor__findactions";
+    replaceActions.append(replaceBtn, replaceAllBtn);
+    replaceRow.append(replaceInput, replaceActions);
+
+    bar.append(searchRow, replaceRow);
 
     const cardBar = host.querySelector(":scope > .editor-card__bar");
     if (cardBar) cardBar.after(bar);
@@ -463,7 +493,7 @@
       countEl.textContent = `匹配 ${activeIdx + 1} / ${currentHits.length}`;
     };
 
-    const jump = (delta) => {
+    const jump = (delta, { keepFocus = false } = {}) => {
       const q = findInput.value;
       currentHits = findAllIndices(textarea.value, q);
       if (!currentHits.length) {
@@ -473,7 +503,7 @@
       }
       activeIdx = (activeIdx + delta + currentHits.length) % currentHits.length;
       const pos = currentHits[activeIdx];
-      textarea.focus();
+      if (!keepFocus) textarea.focus();
       textarea.setSelectionRange(pos, pos + q.length);
       scrollToSelection(pos);
       countEl.textContent = `匹配 ${activeIdx + 1} / ${currentHits.length}`;
@@ -528,7 +558,7 @@
     findInput.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         event.preventDefault();
-        jump(event.shiftKey ? -1 : 1);
+        jump(event.shiftKey ? -1 : 1, { keepFocus: true });
       } else if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -545,8 +575,15 @@
         closeBar();
       }
     });
-    prevBtn.addEventListener("click", () => jump(-1));
-    nextBtn.addEventListener("click", () => jump(1));
+    bar.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeBar();
+      }
+    });
+    prevBtn.addEventListener("click", () => jump(-1, { keepFocus: true }));
+    nextBtn.addEventListener("click", () => jump(1, { keepFocus: true }));
     replaceBtn.addEventListener("click", replaceCurrent);
     replaceAllBtn.addEventListener("click", replaceAll);
     closeBtn.addEventListener("click", closeBar);
