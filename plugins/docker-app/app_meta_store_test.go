@@ -19,12 +19,16 @@ func TestAppMetaStoreCRUDAndSanitization(t *testing.T) {
 		AppID:       "media-core",
 		DisplayName: "媒体中心 Main",
 		Group:       "Media",
+		Icon:        "media",
 		Tags:        []string{"prod", "media", "prod", "4k"},
 		Note:        "Primary node; password=mysecretpass unix:///var/run/docker.sock",
 		Pinned:      true,
 	})
 	if err != nil {
 		t.Fatalf("Set failed: %v", err)
+	}
+	if saved.Icon != "media" {
+		t.Fatalf("icon = %q, want media", saved.Icon)
 	}
 	if len(saved.Tags) != 3 {
 		t.Fatalf("deduped tags = %#v, want 3 items", saved.Tags)

@@ -444,7 +444,7 @@
     };
 
     const syncWizardEnvToTextarea = () => {
-      if (mode !== "form" || !envInput) return;
+      if ((mode !== "form" && mode !== "split") || !envInput) return;
       syncingEnv = true;
       try {
         const serialized = serializeEnvFromWizard(readEnvRows(), preservedEnvComments);
@@ -473,16 +473,24 @@
     };
 
     const syncFormToYaml = () => {
-      if (mode !== "form") return;
+      if (mode !== "form" && mode !== "split") return;
       const yaml = formToYaml(readFormState());
+      syncingYamlFromForm = true;
       composeInput.value = yaml;
       if (typeof onSyncYaml === "function") onSyncYaml(yaml);
+      syncingYamlFromForm = false;
+    };
+
+    const syncGridLayout = () => {
+      const grid = document.querySelector("#create-composer-grid");
+      if (grid) grid.dataset.layout = mode;
     };
 
     const updateModeButtons = () => {
       modeSwitch.querySelectorAll("[data-create-mode]").forEach((btn) => {
         btn.setAttribute("aria-pressed", String(btn.dataset.createMode === mode));
       });
+      syncGridLayout();
     };
 
     const updateWarningCopy = (unsupportedKeys) => {
@@ -499,13 +507,18 @@
       }
     };
 
+    let syncingYamlFromForm = false;
+    let pendingTargetMode = "form";
+
     const setMode = (nextMode, { forceReset = false } = {}) => {
-      const target = nextMode === "form" ? "form" : "yaml";
+      const target = nextMode === "form" ? "form" : (nextMode === "split" ? "split" : "yaml");
+      const codeCol = document.querySelector("#create-code-column");
       if (target === "yaml") {
         mode = "yaml";
         if (warningBox) warningBox.hidden = true;
         if (formPane) formPane.hidden = true;
         if (yamlPane) yamlPane.hidden = false;
+        if (codeCol) codeCol.hidden = false;
         updateModeButtons();
         if (window.DockerAppEditor) window.DockerAppEditor.paintCodeEditor(composeInput);
         return;
@@ -513,18 +526,24 @@
 
       const parsed = yamlToForm(composeInput.value);
       if (!parsed.supported && !forceReset) {
+        pendingTargetMode = target;
         updateWarningCopy(parsed.unsupportedKeys);
         if (warningBox) warningBox.hidden = false;
         mode = "yaml";
+        if (formPane) formPane.hidden = true;
+        if (yamlPane) yamlPane.hidden = false;
+        if (codeCol) codeCol.hidden = false;
         updateModeButtons();
         return;
       }
       if (warningBox) warningBox.hidden = true;
       fillFormState(parsed.state);
-      mode = "form";
+      mode = target;
       if (formPane) formPane.hidden = false;
-      if (yamlPane) yamlPane.hidden = true;
+      if (yamlPane) yamlPane.hidden = target === "form";
+      if (codeCol) codeCol.hidden = target === "form";
       updateModeButtons();
+      if (target === "split" && window.DockerAppEditor) window.DockerAppEditor.paintCodeEditor(composeInput);
     };
 
     modeSwitch.addEventListener("click", (event) => {
@@ -533,7 +552,7 @@
       setMode(btn.dataset.createMode);
     });
     warningResetBtn?.addEventListener("click", () => {
-      setMode("form", { forceReset: true });
+      setMode(pendingTargetMode || "form", { forceReset: true });
       syncFormToYaml();
     });
     warningBackBtn?.addEventListener("click", () => {
@@ -547,8 +566,14 @@
     addPortBtn?.addEventListener("click", () => addPairRow(portsList, "port"));
     addVolumeBtn?.addEventListener("click", () => addPairRow(volumesList, "volume"));
     addEnvBtn?.addEventListener("click", () => addPairRow(envList, "env"));
+    composeInput?.addEventListener("input", () => {
+      if (mode === "split" && !syncingYamlFromForm) {
+        const parsed = yamlToForm(composeInput.value);
+        if (parsed.supported) fillFormState(parsed.state);
+      }
+    });
     envInput?.addEventListener("input", () => {
-      if (mode === "form" && !syncingEnv) {
+      if ((mode === "form" || mode === "split") && !syncingEnv) {
         fillEnvFromTextarea();
       }
     });
@@ -565,7 +590,7 @@
         setMode("yaml");
       },
       syncFromYaml() {
-        if (mode === "form") {
+        if (mode === "form" || mode === "split") {
           const parsed = yamlToForm(composeInput.value);
           if (parsed.supported) fillFormState(parsed.state);
           else setMode("yaml");

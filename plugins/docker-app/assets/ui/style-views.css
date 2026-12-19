@@ -1840,13 +1840,6 @@
   border-bottom: 0;
 }
 
-@media (min-width: 769px) {
-  #companion-assistant[data-minimized="false"] ~ #task-dock {
-    right: 22rem;
-    bottom: 1.25rem;
-  }
-}
-
 .task-dock__head {
   display: flex;
   align-items: center;
@@ -2013,11 +2006,6 @@
     width: auto;
     bottom: 5.25rem;
   }
-
-  #companion-assistant[data-minimized="false"] ~ #task-dock {
-    bottom: auto;
-    top: 4.5rem;
-  }
 }
 
 @media (max-width: 420px) {
@@ -2092,5 +2080,1528 @@
   .unmanaged-grid,
   .activity-active-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+
+/* ==========================================================================
+   v0.6.0 Modern Console Redesign — Arcane / Linear / Dokploy Aesthetic
+   - Left fixed sidebar on desktop (>= 960px), sleek bottom tab bar on mobile
+   - Minimal translucent single-row top command bar + Cmd/Ctrl+K trigger
+   - Refined hairline surfaces (low visual noise, zero wireframe box clutter)
+   - Equal-height 3-segment App Cards with Smart Vector Icons & SVG Sparklines
+   - Node Health & Live Metrics Band + NRE Ingress & Port Topology View
+   - Full-width Immersive Detail Workbench + Quick App Switcher
+   - Wide Full-Focus Deploy Studio + 24-App Store + Dockge Split Live Composer
+   - Dozzle-Grade Logs with line numbers, level accents & error jump
+   ========================================================================== */
+
+/* ── 1. Console Shell (Sidebar + Main Column) ──────────────────────────── */
+.console-shell {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  min-height: 100vh;
+  max-width: 100%;
+  overflow-x: clip;
+  background: var(--ui-bg);
+}
+
+.console-sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+  padding: 1.125rem 0.875rem 1rem;
+  background: var(--ui-surface);
+  border-right: 1px solid var(--ui-border-subtle);
+}
+
+.console-sidebar__brand {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.2rem 0.35rem 0.4rem;
+}
+
+.console-sidebar__title {
+  display: block;
+  font-size: 0.975rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--ui-text);
+  line-height: 1.2;
+}
+
+.console-sidebar__subtitle {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--ui-text-tertiary);
+  line-height: 1.3;
+  margin-top: 0.1rem;
+}
+
+.sidebar-section-label {
+  margin: 0 0 0.45rem 0.65rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ui-text-tertiary);
+}
+
+.console-sidebar .primary-nav-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.2rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.console-sidebar .primary-nav {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.22rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  width: 100%;
+}
+
+.console-sidebar .primary-nav__tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.65rem;
+  width: 100%;
+  min-height: 2.45rem;
+  padding: 0.48rem 0.75rem;
+  border: 0;
+  border-radius: var(--ui-radius-lg);
+  background: transparent;
+  color: var(--ui-text-secondary);
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-align: left;
+  transition: background var(--ui-duration) var(--ui-ease), color var(--ui-duration) var(--ui-ease);
+}
+
+.console-sidebar .primary-nav__tab:hover {
+  background: var(--ui-hover);
+  color: var(--ui-text);
+}
+
+.console-sidebar .primary-nav__tab[aria-selected="true"] {
+  background: var(--ui-primary-soft);
+  color: var(--ui-primary);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.console-sidebar .primary-nav__tab[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 22%;
+  bottom: 22%;
+  width: 3px;
+  border-radius: var(--ui-radius-full);
+  background: var(--ui-primary);
+}
+
+.console-sidebar .primary-nav__tab::after {
+  display: none;
+}
+
+.console-sidebar .primary-nav__badge {
+  margin-left: auto;
+}
+
+.console-sidebar__footer {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--ui-border-subtle);
+}
+
+.sidebar-cmdk {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  min-height: 2.25rem;
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-sunken);
+  color: var(--ui-text-secondary);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color var(--ui-duration) var(--ui-ease), background var(--ui-duration) var(--ui-ease), color var(--ui-duration) var(--ui-ease);
+}
+
+.sidebar-cmdk:hover {
+  border-color: var(--app-line-strong);
+  background: var(--ui-hover);
+  color: var(--ui-text);
+}
+
+.sidebar-cmdk kbd {
+  margin-left: auto;
+  padding: 0.08rem 0.35rem;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: 0.35rem;
+  background: var(--ui-surface);
+  color: var(--ui-text-tertiary);
+  font-size: 0.6875rem;
+}
+
+.console-sidebar__footer .freshness-pill {
+  align-self: flex-start;
+  border-color: transparent;
+  background: transparent;
+  padding: 0.15rem 0.4rem;
+  font-size: 0.72rem;
+  color: var(--ui-text-tertiary);
+}
+
+.console-main-wrap {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+/* ── 2. Minimal Translucent Top Command Bar ────────────────────────────── */
+.console-main-wrap > .page-head.app-commandbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  min-height: 3.75rem;
+  padding: 0.55rem clamp(1rem, 2.4vw, 2rem);
+  background: color-mix(in srgb, var(--ui-bg) 86%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--ui-border-subtle);
+  box-shadow: none;
+  margin: 0;
+}
+
+@media (min-width: 961px) {
+  .console-main-wrap > .page-head.app-commandbar .topbar__brand {
+    display: none;
+  }
+
+  .console-main-wrap > .page-head.app-commandbar .page-head-agent {
+    width: 100%;
+    justify-content: space-between;
+  }
+}
+
+.cmdk-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex: 1 1 14rem;
+  max-width: 24rem;
+  min-height: 2.3rem;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-surface);
+  color: var(--ui-text-tertiary);
+  font-size: 0.84rem;
+  cursor: pointer;
+  box-shadow: var(--app-shadow-xs);
+  transition: border-color var(--ui-duration) var(--ui-ease), color var(--ui-duration) var(--ui-ease), box-shadow var(--ui-duration) var(--ui-ease);
+}
+
+.cmdk-trigger:hover {
+  border-color: var(--app-line-strong);
+  color: var(--ui-text-secondary);
+}
+
+.cmdk-trigger:focus-visible {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: 2px;
+}
+
+.cmdk-trigger__placeholder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmdk-trigger__kbd {
+  margin-left: auto;
+  padding: 0.1rem 0.38rem;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: 0.35rem;
+  background: var(--ui-sunken);
+  color: var(--ui-text-tertiary);
+  font-size: 0.6875rem;
+  line-height: 1.25;
+}
+
+.console-main-wrap .page-head-agent {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: nowrap;
+}
+
+.console-main-wrap .node-card {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  margin-left: auto;
+}
+
+.console-main-wrap .node-card__label {
+  display: none;
+}
+
+.console-main-wrap .agent-search-select__trigger {
+  min-height: 2.3rem;
+  border-color: var(--ui-border-subtle);
+  background: var(--ui-surface);
+  box-shadow: var(--app-shadow-xs);
+  border-radius: var(--ui-radius-lg);
+}
+
+.console-main-wrap .agent-search-select__trigger:hover {
+  border-color: var(--app-line-strong);
+}
+
+.console-main-wrap .node-refresh {
+  min-height: 2.3rem;
+  width: 2.3rem;
+  border-color: var(--ui-border-subtle);
+  background: var(--ui-surface);
+  box-shadow: var(--app-shadow-xs);
+}
+
+.console-main-wrap > main.ui-page.deck {
+  width: 100%;
+  max-width: 88rem;
+  margin: 0 auto;
+  padding: 1.35rem clamp(1rem, 2.4vw, 2rem) 2.5rem;
+  flex: 1 1 auto;
+}
+
+/* ── 3. Refined Hairline Surfaces (Remove Visual Noise) ────────────────── */
+.console-main-wrap .ui-card.panel,
+.console-main-wrap #app-list-panel.ui-card.panel {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+}
+
+.console-main-wrap .workspace-head {
+  margin-bottom: 1rem;
+  padding: 0;
+}
+
+.console-main-wrap .workspace-head h2 {
+  font-size: 1.375rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.console-main-wrap .workspace-head-note {
+  font-size: 0.84rem;
+  color: var(--ui-text-tertiary);
+}
+
+/* ── 4. Node Health & Live Metrics Band + Sparklines ───────────────────── */
+.node-health-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.health-tile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.9rem 1.05rem;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-xl);
+  background: var(--ui-surface);
+  box-shadow: var(--app-shadow-xs);
+  transition: transform var(--ui-duration) var(--ui-ease), border-color var(--ui-duration) var(--ui-ease), box-shadow var(--ui-duration) var(--ui-ease);
+}
+
+.health-tile[data-health-filter] {
+  cursor: pointer;
+}
+
+.health-tile[data-health-filter]:hover {
+  transform: translateY(-1px);
+  border-color: var(--app-line-strong);
+  box-shadow: var(--app-shadow-card);
+}
+
+.health-tile__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.health-tile__label {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--ui-text-tertiary);
+}
+
+.health-tile__value {
+  font-size: 1.3rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-text);
+  line-height: 1.15;
+}
+
+.health-tile__value small {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--ui-text-tertiary);
+}
+
+.health-tile__value--success { color: var(--ui-success-text); }
+.health-tile__value--warning { color: var(--ui-warning-text); }
+
+.health-tile__meta {
+  font-size: 0.72rem;
+  color: var(--ui-text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  padding: 0.18rem 0.5rem;
+  border-radius: var(--ui-radius-full);
+  background: var(--ui-sunken);
+}
+
+.health-tile__spark {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+}
+
+.sparkline {
+  display: block;
+  overflow: visible;
+}
+
+.sparkline__line {
+  stroke: var(--ui-primary);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.sparkline__area {
+  fill: color-mix(in srgb, var(--ui-primary) 16%, transparent);
+}
+
+.sparkline--accent .sparkline__line { stroke: var(--ui-accent); }
+.sparkline--accent .sparkline__area { fill: color-mix(in srgb, var(--ui-accent) 18%, transparent); }
+.sparkline--warning .sparkline__line { stroke: var(--ui-warning); }
+.sparkline--warning .sparkline__area { fill: color-mix(in srgb, var(--ui-warning) 18%, transparent); }
+.sparkline--danger .sparkline__line { stroke: var(--ui-danger); }
+.sparkline--danger .sparkline__area { fill: color-mix(in srgb, var(--ui-danger) 18%, transparent); }
+
+.micro-stat__spark {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 0.15rem;
+}
+
+/* ── 5. Compact Streamlined Inventory Toolbar ──────────────────────────── */
+.console-main-wrap .inventory-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.5rem 0.65rem;
+  margin-bottom: 0.65rem;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-xl);
+  background: var(--ui-surface);
+  box-shadow: var(--app-shadow-xs);
+}
+
+.console-main-wrap .inventory-chips {
+  border: 0;
+  background: var(--ui-sunken);
+  padding: 0.2rem;
+  border-radius: var(--ui-radius-lg);
+}
+
+.console-main-wrap .inventory-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0;
+  margin-bottom: 1rem;
+  border: 0;
+  background: transparent;
+}
+
+.console-main-wrap .inventory-controls-row .ui-select {
+  background: var(--ui-surface);
+  border-color: var(--ui-border-subtle);
+  box-shadow: var(--app-shadow-xs);
+  min-height: 2.15rem;
+}
+
+.console-main-wrap .view-mode-switch {
+  border: 1px solid var(--ui-border-subtle);
+  background: var(--ui-surface);
+  padding: 0.18rem;
+  border-radius: var(--ui-radius-lg);
+  box-shadow: var(--app-shadow-xs);
+}
+
+/* ── 6. Equal-Height 3-Segment App Cards & Smart Vector Icons ──────────── */
+.console-main-wrap .app-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(23.5rem, 1fr));
+  gap: 0.9rem;
+  align-items: stretch;
+}
+
+.console-main-wrap .app-card.ui-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 0.78rem 1rem 0.65rem;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-xl);
+  background: var(--ui-surface);
+  box-shadow: var(--app-shadow-xs);
+  transition: transform var(--ui-duration) var(--ui-ease), border-color var(--ui-duration) var(--ui-ease), box-shadow var(--ui-duration) var(--ui-ease);
+}
+
+.console-main-wrap .app-card.ui-card:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--ui-primary) 38%, var(--ui-border-subtle));
+  box-shadow: var(--app-shadow-card);
+}
+
+.console-main-wrap .app-card-head {
+  gap: 0.65rem;
+  margin-bottom: 0.4rem;
+}
+
+.app-card-mark,
+.detail-mark,
+.topology-app-icon,
+.template-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-primary-soft);
+  color: var(--ui-primary);
+  border: 1px solid color-mix(in srgb, var(--ui-primary) 16%, transparent);
+  flex: 0 0 auto;
+}
+
+.app-card-mark {
+  width: 2.55rem;
+  height: 2.55rem;
+}
+
+.detail-mark {
+  width: 2.65rem;
+  height: 2.65rem;
+}
+
+.app-vec-icon {
+  width: 1.25rem;
+  height: 1.25rem;
+  display: block;
+}
+
+[data-icon-tone="emerald"] {
+  background: var(--ui-success-soft);
+  color: var(--ui-success-text);
+  border-color: color-mix(in srgb, var(--ui-success) 20%, transparent);
+}
+
+[data-icon-tone="amber"] {
+  background: var(--ui-warning-soft);
+  color: var(--ui-warning-text);
+  border-color: color-mix(in srgb, var(--ui-warning) 22%, transparent);
+}
+
+[data-icon-tone="rose"] {
+  background: var(--ui-danger-soft);
+  color: var(--ui-danger-text);
+  border-color: color-mix(in srgb, var(--ui-danger) 20%, transparent);
+}
+
+[data-icon-tone="sky"],
+[data-icon-tone="violet"],
+[data-icon-tone="indigo"],
+[data-icon-tone="pink"] {
+  background: color-mix(in srgb, var(--ui-accent) 14%, var(--ui-surface));
+  color: var(--ui-primary);
+  border-color: color-mix(in srgb, var(--ui-accent) 24%, transparent);
+}
+
+.console-main-wrap .app-card-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+/* Keep cards sleek & uniform height: hide noisy raw image list on cards
+   (full per-service images, versions & release links shine in Detail & Table). */
+.console-main-wrap .app-card .app-card-images {
+  display: none;
+}
+
+.console-main-wrap .app-card .app-card-note {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 0.78rem;
+  color: var(--ui-text-tertiary);
+}
+
+.console-main-wrap .app-card .micro-stats {
+  margin-top: auto;
+  padding-top: 0.15rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.console-main-wrap .micro-stat {
+  border-color: var(--ui-border-subtle);
+  background: var(--ui-sunken);
+  padding: 0.16rem 0.45rem;
+  border-radius: var(--ui-radius-md);
+}
+
+.console-main-wrap .app-card-actions {
+  margin-top: 0.45rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--ui-border-subtle);
+  gap: 0.25rem;
+  flex-wrap: wrap;
+}
+
+.console-main-wrap .app-card-actions .ui-btn--sm:not(.ui-btn--icon) {
+  padding-inline: 0.5rem;
+}
+
+/* ── 7. Full-Width Immersive Detail Workbench ──────────────────────────── */
+.workspace-region[data-view="detail"] .workspace-layout {
+  display: block;
+}
+
+.workspace-region[data-view="detail"] .detail-stage {
+  width: 100%;
+  max-width: none;
+}
+
+.workspace-region[data-view="detail"] #app-detail.ui-card.panel {
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-2xl);
+  background: var(--ui-surface);
+  box-shadow: var(--app-shadow-xs);
+  padding: 1.25rem 1.4rem 1.5rem;
+}
+
+.detail-switcher-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+
+.detail-app-switcher {
+  min-height: 2rem;
+  max-width: 14rem;
+  font-size: 0.8125rem;
+  padding-top: 0.2rem;
+  padding-bottom: 0.2rem;
+  border-color: var(--ui-border-subtle);
+  background: var(--ui-sunken);
+}
+
+.console-main-wrap .detail-head {
+  border-bottom: 1px solid var(--ui-border-subtle);
+  padding-bottom: 0;
+  margin-bottom: 1.25rem;
+}
+
+.console-main-wrap .overview-facts {
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-xl);
+  background: var(--ui-sunken);
+}
+
+.console-main-wrap .overview-block {
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-xl);
+  background: var(--ui-surface);
+  box-shadow: none;
+}
+
+.console-main-wrap .overview-service {
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-lg);
+  background: color-mix(in srgb, var(--ui-sunken) 45%, var(--ui-surface));
+}
+
+.overview-release-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+  padding: 0.14rem 0.45rem;
+  border-radius: var(--ui-radius-full);
+  background: var(--ui-primary-soft);
+  color: var(--ui-primary);
+  font-size: 0.72rem;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background var(--ui-duration) var(--ui-ease);
+}
+
+.overview-release-link:hover {
+  background: color-mix(in srgb, var(--ui-primary) 18%, transparent);
+}
+
+.overview-release-link .ui-icon {
+  width: 0.78rem;
+  height: 0.78rem;
+}
+
+/* ── 8. NRE Domain & Port Ingress Topology View ────────────────────────── */
+.topology-view {
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+}
+
+.topology-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.topology-metric {
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-xl);
+  background: var(--ui-surface);
+  padding: 0.95rem 1.05rem;
+  box-shadow: var(--app-shadow-xs);
+}
+
+.topology-metric--primary .ui-metric__value { color: var(--ui-primary); }
+.topology-metric--warning .ui-metric__value { color: var(--ui-warning-text); }
+.topology-metric--danger .ui-metric__value { color: var(--ui-danger-text); }
+.topology-metric--success .ui-metric__value { color: var(--ui-success-text); }
+
+.topology-section {
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-xl);
+  background: var(--ui-surface);
+  padding: 1.05rem 1.15rem;
+  box-shadow: var(--app-shadow-xs);
+}
+
+.topology-section--conflict {
+  border-color: color-mix(in srgb, var(--ui-danger) 42%, var(--ui-border-subtle));
+  background: color-mix(in srgb, var(--ui-danger-soft) 35%, var(--ui-surface));
+}
+
+.topology-section__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.85rem;
+}
+
+.topology-section__head h3 {
+  font-size: 0.975rem;
+  font-weight: 650;
+  margin-bottom: 0.15rem;
+}
+
+.topology-flow-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.topology-flow-card {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1.35fr) auto minmax(6.5rem, 0.7fr) auto minmax(11rem, 1.15fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-sunken);
+  transition: border-color var(--ui-duration) var(--ui-ease);
+}
+
+.topology-flow-card:hover {
+  border-color: var(--app-line-strong);
+}
+
+.topology-node {
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+  min-width: 0;
+}
+
+.topology-node--app {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.topology-node__kicker {
+  font-size: 0.6875rem;
+  color: var(--ui-text-tertiary);
+}
+
+.topology-domain-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-weight: 600;
+  font-size: 0.875rem;
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topology-domain-link:hover { text-decoration: underline; }
+.topology-ext { width: 0.8rem; height: 0.8rem; opacity: 0.7; flex: 0 0 auto; }
+
+.topology-arrow {
+  color: var(--ui-text-tertiary);
+  display: inline-flex;
+  align-items: center;
+}
+
+.topology-port-chip {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 0.16rem 0.55rem;
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border-subtle);
+  font-family: var(--app-mono);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ui-text);
+}
+
+.topology-port-chip--conflict {
+  background: var(--ui-danger-soft);
+  color: var(--ui-danger-text);
+  border-color: color-mix(in srgb, var(--ui-danger) 35%, transparent);
+}
+
+.topology-app-icon {
+  width: 2.15rem;
+  height: 2.15rem;
+}
+
+.topology-app-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.topology-app-copy strong {
+  font-size: 0.875rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.topology-unbound-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(17.5rem, 1fr));
+  gap: 0.65rem;
+}
+
+.topology-unbound-card {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-sunken);
+}
+
+.topology-unbound-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.topology-unbound-copy strong {
+  font-size: 0.85rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topology-unbound-copy span {
+  font-size: 0.75rem;
+  color: var(--ui-text-secondary);
+}
+
+.topology-conflict-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.topology-conflict-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.topology-conflict-owners {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.topology-conflict-owners .ui-btn {
+  max-width: 18rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topology-empty {
+  padding: 1rem;
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-sunken);
+  color: var(--ui-text-secondary);
+  font-size: 0.85rem;
+  text-align: center;
+}
+
+/* ── 9. Wide Full-Focus Deploy Studio & Dockge Split Composer ──────────── */
+#app-create.ui-dialog.ui-dialog--drawer {
+  width: min(78rem, calc(100vw - 2rem));
+  max-width: min(78rem, calc(100vw - 2rem));
+  height: min(90vh, 58rem);
+  max-height: min(90vh, 58rem);
+  margin: auto;
+  inset: 0;
+  border-radius: var(--ui-radius-2xl);
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  box-shadow: var(--app-shadow-float);
+}
+
+#app-create.ui-dialog--drawer .create-templates-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-bottom: 0.65rem;
+}
+
+#app-create.ui-dialog--drawer .create-templates-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex: 1 1 14rem;
+  justify-content: flex-end;
+}
+
+.create-template-search {
+  max-width: 17rem;
+  min-height: 2rem;
+  font-size: 0.8125rem;
+}
+
+#app-create.ui-dialog--drawer .create-template-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12.25rem, 1fr));
+  gap: 0.55rem;
+  max-height: 15.5rem;
+  overflow-y: auto;
+  padding: 0.15rem;
+}
+
+#app-create.ui-dialog--drawer .template-card {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-surface);
+  text-align: left;
+  transition: border-color var(--ui-duration) var(--ui-ease), background var(--ui-duration) var(--ui-ease), transform var(--ui-duration) var(--ui-ease);
+}
+
+#app-create.ui-dialog--drawer .template-card:hover {
+  border-color: color-mix(in srgb, var(--ui-primary) 45%, var(--ui-border-subtle));
+  background: var(--ui-hover);
+}
+
+#app-create.ui-dialog--drawer .template-card[aria-pressed="true"] {
+  border-color: var(--ui-primary);
+  background: var(--ui-primary-soft);
+}
+
+#app-create.ui-dialog--drawer .template-card-icon {
+  width: 2.15rem;
+  height: 2.15rem;
+}
+
+.create-composer-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.9rem;
+  align-items: start;
+}
+
+.create-composer-grid[data-layout="split"] {
+  grid-template-columns: minmax(19rem, 0.92fr) minmax(0, 1.08fr);
+}
+
+.create-code-column {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+/* ── 10. Dozzle-Grade Logs Diagnostics Workbench ───────────────────────── */
+.console-main-wrap .logs-panel {
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-xl);
+  overflow: hidden;
+  box-shadow: var(--app-shadow-xs);
+}
+
+.console-main-wrap .logs-terminal {
+  padding: 0.5rem 0;
+}
+
+.console-main-wrap .log-line {
+  position: relative;
+  display: block;
+  padding: 0.1rem 0.85rem 0.1rem 3.45rem;
+  border-left: 2px solid transparent;
+  transition: background 100ms ease;
+}
+
+.console-main-wrap .log-line::before {
+  content: attr(data-line);
+  position: absolute;
+  left: 0;
+  top: 0.14rem;
+  width: 2.75rem;
+  text-align: right;
+  color: rgb(148 163 184 / 0.48);
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.72rem;
+  pointer-events: none;
+}
+
+.console-main-wrap .log-line:hover {
+  background: rgb(255 255 255 / 0.045);
+}
+
+.console-main-wrap .log-line[data-level="error"] {
+  border-left-color: var(--app-terminal-error);
+  background: rgb(239 68 68 / 0.09);
+}
+
+.console-main-wrap .log-line[data-level="warn"] {
+  border-left-color: var(--app-terminal-warn);
+  background: rgb(245 158 11 / 0.07);
+}
+
+.console-main-wrap .log-line[data-level="debug"] {
+  opacity: 0.72;
+}
+
+/* ── 11. Global Cmd/Ctrl+K Command Palette ─────────────────────────────── */
+.cmdk-dialog.ui-dialog {
+  width: min(38rem, calc(100vw - 1.5rem));
+  max-width: min(38rem, calc(100vw - 1.5rem));
+  padding: 0;
+  margin-top: min(12vh, 6rem);
+  overflow: hidden;
+  border-radius: var(--ui-radius-2xl);
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  box-shadow: var(--app-shadow-float);
+}
+
+.cmdk-dialog::backdrop {
+  background: var(--ui-overlay);
+  backdrop-filter: blur(5px);
+}
+
+.cmdk-shell {
+  display: flex;
+  flex-direction: column;
+}
+
+.cmdk-search-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.85rem 1rem;
+  border-bottom: 1px solid var(--ui-border-subtle);
+}
+
+.cmdk-search-icon {
+  color: var(--ui-text-tertiary);
+  flex: 0 0 auto;
+}
+
+.cmdk-input {
+  flex: 1 1 auto;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ui-text);
+  font-size: 0.975rem;
+  min-width: 0;
+}
+
+.cmdk-input::placeholder {
+  color: var(--ui-text-tertiary);
+}
+
+.cmdk-esc {
+  padding: 0.12rem 0.42rem;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: 0.35rem;
+  background: var(--ui-sunken);
+  color: var(--ui-text-tertiary);
+  font-size: 0.7rem;
+}
+
+.cmdk-list {
+  max-height: min(56vh, 24rem);
+  overflow-y: auto;
+  padding: 0.45rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+
+.cmdk-group {
+  padding: 0.45rem 0.6rem 0.25rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ui-text-tertiary);
+}
+
+.cmdk-item {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  width: 100%;
+  padding: 0.55rem 0.65rem;
+  border: 0;
+  border-radius: var(--ui-radius-lg);
+  background: transparent;
+  color: var(--ui-text);
+  text-align: left;
+  cursor: pointer;
+  transition: background 100ms ease;
+}
+
+.cmdk-item[aria-selected="true"],
+.cmdk-item:hover {
+  background: var(--ui-primary-soft);
+}
+
+.cmdk-item__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-sunken);
+  color: var(--ui-primary);
+  flex: 0 0 auto;
+}
+
+.cmdk-item__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.08rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.cmdk-item__title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmdk-item__sub {
+  font-size: 0.75rem;
+  color: var(--ui-text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmdk-item__badge {
+  flex: 0 0 auto;
+}
+
+.cmdk-empty {
+  margin: 0;
+  padding: 2rem 1rem;
+  text-align: center;
+  color: var(--ui-text-tertiary);
+  font-size: 0.875rem;
+}
+
+.cmdk-footer {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.55rem 1rem;
+  border-top: 1px solid var(--ui-border-subtle);
+  background: var(--ui-sunken);
+  font-size: 0.72rem;
+  color: var(--ui-text-tertiary);
+}
+
+.cmdk-footer kbd {
+  padding: 0.05rem 0.3rem;
+  margin-right: 0.2rem;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: 0.3rem;
+  background: var(--ui-surface);
+  font-size: 0.68rem;
+}
+
+/* ── 12. Unified Polish for Resources, Automation & Activity ───────────── */
+.console-main-wrap .auto-card.ui-card,
+.console-main-wrap .backup-center-panel .ui-card,
+.console-main-wrap #section-resources .ui-metric {
+  border-color: var(--ui-border-subtle);
+  border-radius: var(--ui-radius-xl);
+  box-shadow: var(--app-shadow-xs);
+}
+
+.console-main-wrap #task-dock {
+  right: 1.25rem;
+  bottom: 1.25rem;
+  border-color: var(--ui-border-subtle);
+  box-shadow: var(--app-shadow-float);
+}
+
+/* ── 13. Full Responsive & Touch Adaptation (<= 960px & <= 560px) ──────── */
+@media (max-width: 1120px) {
+  .create-composer-grid[data-layout="split"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .topology-flow-card {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.45rem;
+  }
+
+  .topology-arrow {
+    display: none;
+  }
+}
+
+@media (max-width: 960px) {
+  .console-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .console-sidebar {
+    position: fixed;
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: auto;
+    z-index: 45;
+    flex-direction: row;
+    align-items: center;
+    padding: 0.35rem 0.5rem calc(0.35rem + env(safe-area-inset-bottom, 0px));
+    border-right: 0;
+    border-top: 1px solid var(--ui-border-subtle);
+    background: color-mix(in srgb, var(--ui-surface) 92%, transparent);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    box-shadow: 0 -4px 18px rgb(var(--ui-shadow-rgb) / 0.08);
+  }
+
+  .console-sidebar__brand,
+  .sidebar-section-label,
+  .console-sidebar__footer {
+    display: none;
+  }
+
+  .console-sidebar .primary-nav-bar {
+    width: 100%;
+  }
+
+  .console-sidebar .primary-nav {
+    flex-direction: row;
+    justify-content: space-around;
+    gap: 0.15rem;
+  }
+
+  .console-sidebar .primary-nav__tab {
+    flex: 1 1 0;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 0.18rem;
+    min-height: 3.1rem;
+    padding: 0.3rem 0.25rem;
+    font-size: 0.6875rem;
+    text-align: center;
+    border-radius: var(--ui-radius-md);
+  }
+
+  .console-sidebar .primary-nav__tab[aria-selected="true"]::before {
+    display: none;
+  }
+
+  .console-sidebar .primary-nav__badge {
+    position: absolute;
+    top: 0.2rem;
+    right: 0.35rem;
+    margin-left: 0;
+    font-size: 0.625rem;
+    padding: 0 0.32rem;
+    min-height: 1.05rem;
+  }
+
+  .console-main-wrap {
+    padding-bottom: 4.5rem;
+  }
+
+  .console-main-wrap > .page-head.app-commandbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.5rem;
+    padding: 0.6rem 0.85rem;
+    height: auto;
+  }
+
+  .console-main-wrap > .page-head.app-commandbar .page-head-copy,
+  .console-main-wrap > .page-head.app-commandbar .topbar__brand {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+
+  .console-main-wrap .page-head-agent {
+    flex: 0 0 auto;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+
+  .console-main-wrap .node-card {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-left: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+  }
+
+  .console-main-wrap .node-strip {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-width: 0;
+  }
+
+  .console-main-wrap .agent-field {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .console-main-wrap .agent-search-select {
+    min-width: 0;
+  }
+
+  .console-main-wrap .agent-search-select__trigger {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .console-main-wrap .agent-search-select__dropdown {
+    left: auto;
+    right: 0;
+    width: min(26rem, calc(100vw - 1.5rem));
+    max-width: calc(100vw - 1.5rem);
+  }
+
+  .console-main-wrap .node-refresh,
+  .console-main-wrap #deploy-toggle {
+    flex: 0 0 auto;
+  }
+
+  .cmdk-trigger {
+    flex: 0 0 auto;
+    width: auto;
+    padding: 0.35rem 0.55rem;
+  }
+
+  .cmdk-trigger__placeholder {
+    display: none;
+  }
+
+  .node-health-strip,
+  .topology-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #app-create.ui-dialog.ui-dialog--drawer {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    margin: 0;
+  }
+
+  .console-main-wrap #task-dock {
+    bottom: 4.75rem;
+  }
+}
+
+@media (max-width: 720px) {
+  .console-main-wrap .node-card {
+    flex: 1 1 0;
+    margin-left: 0;
+    align-items: stretch;
+  }
+
+  .console-main-wrap .node-strip {
+    width: 100%;
+  }
+
+  .console-main-wrap .agent-field {
+    flex: 1 1 0;
+    width: auto;
+  }
+
+  .console-main-wrap .agent-search-select,
+  .console-main-wrap .agent-search-select__trigger {
+    width: 100%;
+  }
+
+  .console-main-wrap .agent-search-select__dropdown {
+    left: 0;
+    right: auto;
+  }
+}
+
+@media (max-width: 560px) {
+  .console-main-wrap .agent-search-select__trigger,
+  .console-main-wrap .node-refresh,
+  .detail-app-switcher {
+    min-height: var(--app-touch);
+  }
+
+  .health-tile {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.35rem;
+    padding: 0.75rem 0.85rem;
+  }
+
+  .console-main-wrap .app-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .console-main-wrap .inventory-toolbar {
+    flex-wrap: wrap;
+  }
+
+  .cmdk-trigger {
+    display: none;
+  }
+
+  .workspace-region[data-view="detail"] #app-detail.ui-card.panel {
+    padding: 0.9rem 0.85rem 1.2rem;
+    border-radius: var(--ui-radius-xl);
   }
 }

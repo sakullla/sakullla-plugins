@@ -488,68 +488,73 @@
       return detailTr;
     };
 
+    let lastActiveSignature = "";
     const renderSection = () => {
       if (!sectionRoot) return;
       if (activeListEl) {
-        activeListEl.replaceChildren();
         const running = activeTasks.filter((t) => !isTerminal(t.status));
-        if (!running.length) {
-          const empty = document.createElement("p");
-          empty.className = "hint";
-          empty.textContent = "当前没有正在执行的后台任务。";
-          activeListEl.append(empty);
-        } else {
-          running.forEach((task) => {
-            const card = document.createElement("article");
-            card.className = "ui-card activity-active-card";
-            card.dataset.taskId = task.id || "";
-            const head = document.createElement("div");
-            head.className = "activity-active-card__head";
-            const title = document.createElement("strong");
-            title.textContent = localizeActivitySummary(task.summary, task, resolveAppDisplayName);
-            const badge = document.createElement("span");
-            badge.className = statusBadgeClass(task.status);
-            badge.textContent = `${STATUS_LABELS[task.status] || task.status} · ${task.progress || 0}%`;
-            head.append(title, badge);
+        const sig = running.map((t) => `${t.id}|${t.status}|${t.progress}|${t.stage}|${t.summary}|${t.cancelable}`).join(";;");
+        if (sig !== lastActiveSignature || activeListEl.childElementCount === 0) {
+          lastActiveSignature = sig;
+          activeListEl.replaceChildren();
+          if (!running.length) {
+            const empty = document.createElement("p");
+            empty.className = "hint";
+            empty.textContent = "当前没有正在执行的后台任务。";
+            activeListEl.append(empty);
+          } else {
+            running.forEach((task) => {
+              const card = document.createElement("article");
+              card.className = "ui-card activity-active-card";
+              card.dataset.taskId = task.id || "";
+              const head = document.createElement("div");
+              head.className = "activity-active-card__head";
+              const title = document.createElement("strong");
+              title.textContent = localizeActivitySummary(task.summary, task, resolveAppDisplayName);
+              const badge = document.createElement("span");
+              badge.className = statusBadgeClass(task.status);
+              badge.textContent = `${STATUS_LABELS[task.status] || task.status} · ${task.progress || 0}%`;
+              head.append(title, badge);
 
-            const meta = document.createElement("p");
-            meta.className = "hint";
-            const appLabel = task.app_id ? resolveAppDisplayName(task.app_id) : "";
-            const metaParts = [
-              KIND_LABELS[task.kind] || task.kind,
-              SOURCE_LABELS[task.source] || task.source,
-              appLabel ? `应用 ${appLabel}` : "",
-              localizeStage(task.stage),
-            ].filter(Boolean);
-            metaParts.forEach((part, idx) => {
-              if (idx > 0) meta.append(document.createTextNode(" · "));
-              const span = document.createElement("span");
-              span.textContent = part;
-              meta.append(span);
+              const meta = document.createElement("p");
+              meta.className = "hint";
+              const appLabel = task.app_id ? resolveAppDisplayName(task.app_id) : "";
+              const metaParts = [
+                KIND_LABELS[task.kind] || task.kind,
+                SOURCE_LABELS[task.source] || task.source,
+                appLabel ? `应用 ${appLabel}` : "",
+                localizeStage(task.stage),
+              ].filter(Boolean);
+              metaParts.forEach((part, idx) => {
+                if (idx > 0) meta.append(document.createTextNode(" · "));
+                const span = document.createElement("span");
+                span.textContent = part;
+                meta.append(span);
+              });
+
+              const bar = document.createElement("div");
+              bar.className = "task-dock-progress";
+              const fill = document.createElement("div");
+              fill.className = "task-dock-progress__fill";
+              fill.style.width = `${Math.max(5, Math.min(99, Number(task.progress || 10)))}%`;
+              bar.append(fill);
+
+              card.append(head, meta, bar);
+              if (task.cancelable) {
+                const actions = document.createElement("div");
+                actions.className = "activity-active-card__actions";
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "ui-btn ui-btn--danger-soft ui-btn--sm";
+                btn.dataset.cancelTask = task.id || "";
+                btn.textContent = "取消任务";
+                btn.addEventListener("click", () => cancelTask(task.id));
+                actions.append(btn);
+                card.append(actions);
+              }
+              activeListEl.append(card);
             });
-
-            const bar = document.createElement("div");
-            bar.className = "task-dock-progress";
-            const fill = document.createElement("div");
-            fill.className = "task-dock-progress__fill";
-            fill.style.width = `${Math.max(5, Math.min(99, Number(task.progress || 10)))}%`;
-            bar.append(fill);
-
-            card.append(head, meta, bar);
-            if (task.cancelable) {
-              const actions = document.createElement("div");
-              actions.className = "activity-active-card__actions";
-              const btn = document.createElement("button");
-              btn.type = "button";
-              btn.className = "ui-btn ui-btn--danger-soft ui-btn--sm";
-              btn.dataset.cancelTask = task.id || "";
-              btn.textContent = "取消任务";
-              btn.addEventListener("click", () => cancelTask(task.id));
-              actions.append(btn);
-              card.append(actions);
-            }
-            activeListEl.append(card);
-          });
+          }
         }
       }
 

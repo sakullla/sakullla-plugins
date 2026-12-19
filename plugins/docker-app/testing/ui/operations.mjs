@@ -30,8 +30,14 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
   const cancelEsc = async (id = "confirm") => { await dialog(id); await page.key("Escape"); await eventually(async () => !(await page.visible(`#${id}-dialog`)), "Escape closes dialog"); await idle(); };
   const closeRisk = async (ok) => {
     await page.waitVisible("#risk-confirm-dialog");
+    const sequence = await page.evaluate(`(() => {
+      const dialog = document.querySelector("#risk-confirm-dialog");
+      const next = Number(dialog.dataset.testCloseSequence || 0) + 1;
+      dialog.addEventListener("close", () => { dialog.dataset.testCloseSequence = String(next); }, {once:true});
+      return next;
+    })()`);
     await page.click(ok ? "#risk-confirm-ok" : "#risk-confirm-cancel");
-    await eventually(async () => !(await page.visible("#risk-confirm-dialog")), "risk dialog closed");
+    await eventually(() => page.evaluate(`Number(document.querySelector("#risk-confirm-dialog").dataset.testCloseSequence || 0) >= ${sequence}`), "risk dialog closed");
     await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
   };
   const waitCleanupLoaded = () => eventually(

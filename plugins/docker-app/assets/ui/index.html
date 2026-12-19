@@ -146,40 +146,104 @@
     <symbol id="i-eye-off" viewBox="0 0 24 24">
       <path d="M3 3l18 18M10.6 10.6a2.75 2.75 0 0 0 3.8 3.8M9.9 5.3A9.8 9.8 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-3.1 4.1M6.4 6.4A17.2 17.2 0 0 0 2.5 12s3.5 6.5 9.5 6.5a9.6 9.6 0 0 0 3.7-.7"/>
     </symbol>
+    <symbol id="i-command" viewBox="0 0 24 24">
+      <path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/>
+    </symbol>
+    <symbol id="i-route" viewBox="0 0 24 24">
+      <circle cx="5.5" cy="18.5" r="2.5"/>
+      <circle cx="18.5" cy="5.5" r="2.5"/>
+      <path d="M8 18.5h4.5a3.5 3.5 0 0 0 0-7h-1a3.5 3.5 0 0 1 0-7H16"/>
+    </symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24">
+      <rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/>
+      <rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/>
+      <rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/>
+      <rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/>
+    </symbol>
+    <symbol id="i-list" viewBox="0 0 24 24">
+      <path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>
+    </symbol>
   </svg>
 
-  <header class="page-head ui-page-head app-commandbar">
-    <div class="page-head-copy topbar__brand">
-      <span class="deck-brand__mark" aria-hidden="true">
-        <svg class="ui-icon ui-icon--lg"><use href="#i-container"></use></svg>
-      </span>
-      <div class="deck-brand__text">
-        <h1 class="ui-title">Docker 应用</h1>
-        <p class="topbar__subtitle">节点上的 Compose 应用<span class="ui-sr-only"> · 应用镜像版本</span></p>
+  <div class="console-shell">
+    <aside class="console-sidebar" aria-label="主导航侧栏">
+      <div class="console-sidebar__brand">
+        <span class="deck-brand__mark" aria-hidden="true">
+          <svg class="ui-icon ui-icon--lg"><use href="#i-container"></use></svg>
+        </span>
+        <div class="deck-brand__text">
+          <strong class="console-sidebar__title">Docker 应用</strong>
+          <span class="console-sidebar__subtitle">Compose 控制面</span>
+        </div>
       </div>
-    </div>
-    <div class="ui-page-actions page-head-agent">
-      <div class="node-card">
-        <span class="node-card__label"><svg class="ui-icon" aria-hidden="true"><use href="#i-server"></use></svg>目标节点</span>
-        <div class="node-strip">
-          <label class="agent-field">
-            <span class="ui-sr-only">节点</span>
-            <input type="hidden" id="agent-select" name="agent_id" value="" autocomplete="off">
-            <div class="agent-search-select" data-agent-picker="workspace"></div>
-          </label>
-          <button id="workspace-refresh" class="ui-btn ui-btn--secondary ui-btn--icon node-refresh" type="button" title="刷新当前视图" aria-label="刷新节点状态">
-            <svg class="ui-icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
+
+      <div id="primary-nav-bar" class="primary-nav-bar" hidden>
+        <p class="sidebar-section-label">工作区</p>
+        <nav id="primary-nav" class="ui-tabs primary-nav" role="tablist" data-ui-tabs aria-label="主导航工作区">
+          <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-apps" data-primary-nav="apps" aria-selected="true" aria-controls="app-workspace">
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-container"></use></svg><span>应用</span>
+          </button>
+          <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-resources" data-primary-nav="resources" aria-selected="false" aria-controls="section-resources">
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-server"></use></svg><span>节点与资源</span>
+          </button>
+          <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-automation" data-primary-nav="automation" aria-selected="false" aria-controls="backup-center-view">
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-database"></use></svg><span>自动化与备份</span>
+          </button>
+          <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-activity" data-primary-nav="activity" aria-selected="false" aria-controls="section-activity">
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-pulse"></use></svg><span>活动与任务</span>
+            <span id="primary-nav-activity-badge" class="ui-badge ui-badge--primary primary-nav__badge" hidden>0</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="console-sidebar__footer">
+        <button id="sidebar-cmdk" class="sidebar-cmdk" type="button" aria-label="打开命令面板">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-command"></use></svg>
+          <span>快速命令</span>
+          <kbd>⌘K</kbd>
+        </button>
+        <span id="workspace-freshness" class="freshness-pill" role="status" hidden></span>
+      </div>
+    </aside>
+
+    <div class="console-main-wrap">
+      <header class="page-head ui-page-head app-commandbar">
+        <div class="page-head-copy topbar__brand">
+          <span class="deck-brand__mark topbar__mobile-mark" aria-hidden="true">
+            <svg class="ui-icon ui-icon--lg"><use href="#i-container"></use></svg>
+          </span>
+          <div class="deck-brand__text">
+            <h1 class="ui-title">Docker 应用</h1>
+            <p class="topbar__subtitle">节点上的 Compose 应用<span class="ui-sr-only"> · 应用镜像版本</span></p>
+          </div>
+        </div>
+        <div class="ui-page-actions page-head-agent">
+          <button id="cmdk-trigger" class="cmdk-trigger" type="button" aria-label="打开全局命令面板">
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-search"></use></svg>
+            <span class="cmdk-trigger__placeholder">搜索应用、模板或指令…</span>
+            <kbd class="cmdk-trigger__kbd">⌘K</kbd>
+          </button>
+          <div class="node-card">
+            <span class="node-card__label"><svg class="ui-icon" aria-hidden="true"><use href="#i-server"></use></svg>目标节点</span>
+            <div class="node-strip">
+              <label class="agent-field">
+                <span class="ui-sr-only">节点</span>
+                <input type="hidden" id="agent-select" name="agent_id" value="" autocomplete="off">
+                <div class="agent-search-select" data-agent-picker="workspace"></div>
+              </label>
+              <button id="workspace-refresh" class="ui-btn ui-btn--secondary ui-btn--icon node-refresh" type="button" title="刷新当前视图" aria-label="刷新节点状态">
+                <svg class="ui-icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
+              </button>
+            </div>
+            <p id="engine-status" class="engine-status" hidden></p>
+          </div>
+          <button id="deploy-toggle" class="ui-btn topbar__deploy" type="button" aria-label="部署应用" hidden>
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg><span>部署应用</span>
           </button>
         </div>
-        <p id="engine-status" class="engine-status" hidden></p>
-      </div>
-      <button id="deploy-toggle" class="ui-btn topbar__deploy" type="button" aria-label="部署应用" hidden>
-        <svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg><span>部署应用</span>
-      </button>
-    </div>
-  </header>
+      </header>
 
-  <main class="ui-page deck">
+      <main class="ui-page deck">
     <div id="app-loading" class="ui-loading deck-loading" role="status" aria-live="polite">
       <div class="deck-loading__status"><span class="ui-spinner" aria-hidden="true"></span><span>正在连接节点并读取应用…</span></div>
       <div class="deck-skeleton" aria-hidden="true">
@@ -222,25 +286,6 @@
       <button id="app-stale-retry" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
         <svg class="ui-icon" aria-hidden="true"><use href="#i-refresh"></use></svg>重试
       </button>
-    </div>
-
-    <div id="primary-nav-bar" class="primary-nav-bar" hidden>
-      <nav id="primary-nav" class="ui-tabs primary-nav" role="tablist" data-ui-tabs aria-label="主导航工作区">
-        <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-apps" data-primary-nav="apps" aria-selected="true" aria-controls="app-workspace">
-          <svg class="ui-icon" aria-hidden="true"><use href="#i-container"></use></svg><span>应用</span>
-        </button>
-        <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-resources" data-primary-nav="resources" aria-selected="false" aria-controls="section-resources">
-          <svg class="ui-icon" aria-hidden="true"><use href="#i-server"></use></svg><span>节点与资源</span>
-        </button>
-        <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-automation" data-primary-nav="automation" aria-selected="false" aria-controls="backup-center-view">
-          <svg class="ui-icon" aria-hidden="true"><use href="#i-database"></use></svg><span>自动化与备份</span>
-        </button>
-        <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-activity" data-primary-nav="activity" aria-selected="false" aria-controls="section-activity">
-          <svg class="ui-icon" aria-hidden="true"><use href="#i-pulse"></use></svg><span>活动与任务</span>
-          <span id="primary-nav-activity-badge" class="ui-badge ui-badge--primary primary-nav__badge" hidden>0</span>
-        </button>
-      </nav>
-      <span id="workspace-freshness" class="freshness-pill" role="status" hidden></span>
     </div>
 
     <div id="ingress-retry-banner" class="ingress-retry-banner" role="alert" hidden>
@@ -373,6 +418,7 @@
       <div class="workspace-layout">
         <section class="ui-card panel" id="app-list-panel" aria-labelledby="app-list-title">
           <section id="fleet-summary" class="fleet-summary" aria-label="多节点总览" hidden></section>
+          <section id="node-health-strip" class="node-health-strip" aria-label="节点实时健康概览" hidden></section>
           <div id="runtime-probe-banner" class="runtime-probe-banner" role="status" hidden>
             <svg class="ui-icon" aria-hidden="true"><use href="#i-alert"></use></svg>
             <p id="runtime-probe-copy" class="runtime-probe-banner__copy">实时状态暂不可用（显示上次已知状态）。</p>
@@ -412,6 +458,7 @@
             <div id="view-mode-switch" class="ui-segmented view-mode-switch" role="group" aria-label="视图切换">
               <button type="button" class="ui-segmented__btn" data-view-mode="cards" aria-pressed="true">卡片视图</button>
               <button type="button" class="ui-segmented__btn" data-view-mode="table" aria-pressed="false">表格视图</button>
+              <button type="button" class="ui-segmented__btn" data-view-mode="topology" aria-pressed="false">入口拓扑</button>
             </div>
           </div>
           <div class="inventory-meta" hidden></div>
@@ -471,6 +518,7 @@
               <tbody id="app-table-body"></tbody>
             </table>
           </div>
+          <div id="app-topology-wrap" class="app-topology-wrap" hidden></div>
           <p id="app-no-results" class="inventory-no-results" role="status" hidden>没有匹配的应用，试试其他名称或状态。</p>
           <div id="app-empty" class="ui-empty app-empty" hidden>
             <span class="ui-empty__icon" aria-hidden="true"><svg class="ui-icon ui-icon--lg"><use href="#i-container"></use></svg></span>
@@ -490,6 +538,10 @@
                   <button id="detail-back" class="ui-btn ui-btn--ghost ui-btn--sm back-link" type="button" aria-label="返回应用列表" title="返回应用列表">
                     <svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-left"></use></svg><span>返回列表</span>
                   </button>
+                  <label class="detail-switcher-wrap" id="detail-switcher-wrap" hidden>
+                    <span class="ui-sr-only">快速切换应用</span>
+                    <select id="detail-app-switcher" class="ui-select detail-app-switcher" aria-label="快速切换应用"></select>
+                  </label>
                   <span id="detail-mark" class="detail-mark" aria-hidden="true"></span>
                   <div class="detail-title-copy">
                     <div class="detail-title-line">
@@ -693,6 +745,7 @@
                       <span class="ui-segmented__dot ui-segmented__dot--warning" aria-hidden="true"></span><span>警告</span><span class="ui-segmented__count" data-logs-level-count="warn">0</span>
                     </button>
                   </div>
+                  <button id="logs-jump-error" class="ui-btn ui-btn--danger-soft ui-btn--sm" type="button" hidden>跳到最近错误</button>
                 </div>
                 <div id="logs-legacy-banner" class="logs-legacy-banner" role="status" hidden>
                   <svg class="ui-icon" aria-hidden="true"><use href="#i-alert"></use></svg>
@@ -1066,7 +1119,26 @@
         </div>
       </section>
     </template>
-  </main>
+      </main>
+    </div>
+  </div>
+
+  <dialog id="command-palette-dialog" class="ui-dialog cmdk-dialog" aria-label="全局命令面板" hidden>
+    <div class="cmdk-shell">
+      <div class="cmdk-search-row">
+        <svg class="ui-icon cmdk-search-icon" aria-hidden="true"><use href="#i-search"></use></svg>
+        <input id="cmdk-input" class="cmdk-input" type="search" placeholder="输入应用名、节点、模板或指令…" aria-label="搜索命令、应用或模板" autocomplete="off" spellcheck="false">
+        <kbd class="cmdk-esc">Esc</kbd>
+      </div>
+      <div id="cmdk-list" class="cmdk-list" role="listbox" aria-label="命令建议"></div>
+      <p id="cmdk-empty" class="cmdk-empty" hidden>没有匹配的命令、应用或模板。</p>
+      <div class="cmdk-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+        <span><kbd>↵</kbd> 执行</span>
+        <span><kbd>Esc</kbd> 关闭</span>
+      </div>
+    </div>
+  </dialog>
 
   <dialog id="app-create" class="ui-dialog ui-dialog--drawer" aria-labelledby="app-create-title" hidden>
     <form id="create-form" method="post" aria-describedby="create-feedback">
@@ -1115,61 +1187,44 @@
         </details>
         <div class="create-templates" id="create-templates">
           <div class="create-templates-head">
-            <span class="create-templates-label">选择起步模板</span>
-            <p class="hint">内置离线模板仅填入可编辑 YAML，之后仍可自由修改。</p>
-            <button type="button" id="create-templates-toggle" class="ui-btn ui-btn--ghost ui-btn--sm create-templates-toggle" aria-expanded="true" aria-controls="create-templates-body">收起模板</button>
+            <div>
+              <span class="create-templates-label">精选应用模板库</span>
+              <p class="hint">内置 24 款自托管应用模板，点选自动填充可编辑 Compose 与 .env 引导。</p>
+            </div>
+            <div class="create-templates-head-actions">
+              <input id="create-template-search" class="ui-input create-template-search" type="search" placeholder="搜索模板（如 Emby、Redis、OpenList）…" aria-label="搜索应用模板" autocomplete="off">
+              <button type="button" id="create-templates-toggle" class="ui-btn ui-btn--ghost ui-btn--sm create-templates-toggle" aria-expanded="true" aria-controls="create-templates-body">收起模板</button>
+            </div>
           </div>
           <div id="create-templates-body" class="create-templates-body">
             <div id="create-template-categories" class="ui-segmented create-template-categories" role="group" aria-label="起步模板分类">
-              <button type="button" class="ui-segmented__btn" data-template-category="all" aria-pressed="true">常用</button>
-              <button type="button" class="ui-segmented__btn" data-template-category="web" aria-pressed="false">Web</button>
-              <button type="button" class="ui-segmented__btn" data-template-category="media" aria-pressed="false">媒体与文件</button>
+              <button type="button" class="ui-segmented__btn" data-template-category="all" aria-pressed="true">精选常用</button>
+              <button type="button" class="ui-segmented__btn" data-template-category="web" aria-pressed="false">Web 与建站</button>
+              <button type="button" class="ui-segmented__btn" data-template-category="media" aria-pressed="false">影音与相册</button>
+              <button type="button" class="ui-segmented__btn" data-template-category="files" aria-pressed="false">网盘与文件</button>
               <button type="button" class="ui-segmented__btn" data-template-category="data" aria-pressed="false">数据库与缓存</button>
-              <button type="button" class="ui-segmented__btn" data-template-category="tools" aria-pressed="false">实用工具</button>
-              <button type="button" class="ui-segmented__btn" data-template-category="custom" aria-pressed="false">自定义</button>
+              <button type="button" class="ui-segmented__btn" data-template-category="tools" aria-pressed="false">网络与工具</button>
+              <button type="button" class="ui-segmented__btn" data-template-category="custom" aria-pressed="false">我的模板</button>
             </div>
             <div id="create-template-list" class="create-template-list" role="group" aria-label="起步模板">
               <button type="button" class="template-card" data-template="site" aria-pressed="false">
-                <span class="template-card-icon" data-kind="site" aria-hidden="true">
-                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M3 8h14"/></svg>
-                </span>
-                <span class="template-card-copy">
-                  <strong>静态站点</strong>
-                  <span>Nginx 页面</span>
-                </span>
+                <span class="template-card-copy"><strong>静态站点</strong><span>Nginx 页面</span></span>
               </button>
               <button type="button" class="template-card" data-template="media" aria-pressed="false">
-                <span class="template-card-icon" data-kind="media" aria-hidden="true">
-                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="M8.2 7.2 13.2 10 8.2 12.8z" fill="currentColor" stroke="none"/></svg>
-                </span>
-                <span class="template-card-copy">
-                  <strong>媒体库</strong>
-                  <span>Jellyfin</span>
-                </span>
+                <span class="template-card-copy"><strong>媒体库</strong><span>Jellyfin</span></span>
               </button>
               <button type="button" class="template-card" data-template="files" aria-pressed="false">
-                <span class="template-card-icon" data-kind="files" aria-hidden="true">
-                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3.5 7.5V6A1.5 1.5 0 0 1 5 4.5h3l1.5 2H15A1.5 1.5 0 0 1 16.5 8v7A1.5 1.5 0 0 1 15 16.5H5A1.5 1.5 0 0 1 3.5 15z"/></svg>
-                </span>
-                <span class="template-card-copy">
-                  <strong>文件站点</strong>
-                  <span>文件浏览</span>
-                </span>
+                <span class="template-card-copy"><strong>文件站点</strong><span>文件浏览</span></span>
               </button>
               <button type="button" class="template-card" data-template="blank" aria-pressed="true">
-                <span class="template-card-icon" data-kind="blank" aria-hidden="true">
-                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M10 5.5v9M5.5 10h9"/></svg>
-                </span>
-                <span class="template-card-copy">
-                  <strong>空白</strong>
-                  <span>手写 YAML</span>
-                </span>
+                <span class="template-card-copy"><strong>空白</strong><span>手写 YAML</span></span>
               </button>
             </div>
           </div>
         </div>
         <div class="create-mode-row">
           <div id="create-mode-switch" class="ui-segmented" role="group" aria-label="编辑模式">
+            <button type="button" class="ui-segmented__btn" data-create-mode="split" aria-pressed="false">分屏编排</button>
             <button type="button" class="ui-segmented__btn" data-create-mode="yaml" aria-pressed="true">Compose YAML</button>
             <button type="button" class="ui-segmented__btn" data-create-mode="form" aria-pressed="false">可视化表单</button>
           </div>
@@ -1184,99 +1239,103 @@
             <button type="button" id="create-form-force-reset" class="ui-btn ui-btn--danger-soft ui-btn--sm">仍要重置为表单</button>
           </div>
         </div>
-        <div id="create-wizard-pane" class="wizard-form-pane" hidden>
-          <div class="ui-form-grid">
-            <label class="ui-field">服务名称
-              <input id="wizard-service-name" class="ui-input" type="text" value="web" placeholder="web" autocomplete="off" spellcheck="false">
-            </label>
-            <label class="ui-field">重启策略
-              <select id="wizard-restart" class="ui-select">
-                <option value="unless-stopped">unless-stopped</option>
-                <option value="always">always</option>
-                <option value="on-failure">on-failure</option>
-                <option value="no">no</option>
-              </select>
-            </label>
-            <label class="ui-field ui-field--full">容器镜像
-              <input id="wizard-image" class="ui-input" type="text" placeholder="nginx:1.27" autocomplete="off" spellcheck="false">
-            </label>
-          </div>
-          <div class="wizard-section">
-            <div class="wizard-section__head">
-              <strong>端口映射</strong>
-              <button type="button" id="wizard-add-port" class="ui-btn ui-btn--secondary ui-btn--sm">添加端口</button>
+        <div id="create-composer-grid" class="create-composer-grid" data-layout="yaml">
+          <div id="create-wizard-pane" class="wizard-form-pane" hidden>
+            <div class="ui-form-grid">
+              <label class="ui-field">服务名称
+                <input id="wizard-service-name" class="ui-input" type="text" value="web" placeholder="web" autocomplete="off" spellcheck="false">
+              </label>
+              <label class="ui-field">重启策略
+                <select id="wizard-restart" class="ui-select">
+                  <option value="unless-stopped">unless-stopped</option>
+                  <option value="always">always</option>
+                  <option value="on-failure">on-failure</option>
+                  <option value="no">no</option>
+                </select>
+              </label>
+              <label class="ui-field ui-field--full">容器镜像
+                <input id="wizard-image" class="ui-input" type="text" placeholder="nginx:1.27" autocomplete="off" spellcheck="false">
+              </label>
             </div>
-            <div id="wizard-ports-list" class="wizard-pair-list"></div>
-          </div>
-          <div class="wizard-section">
-            <div class="wizard-section__head">
-              <strong>相对路径挂载</strong>
-              <button type="button" id="wizard-add-volume" class="ui-btn ui-btn--secondary ui-btn--sm">添加挂载</button>
+            <div class="wizard-section">
+              <div class="wizard-section__head">
+                <strong>端口映射</strong>
+                <button type="button" id="wizard-add-port" class="ui-btn ui-btn--secondary ui-btn--sm">添加端口</button>
+              </div>
+              <div id="wizard-ports-list" class="wizard-pair-list"></div>
             </div>
-            <div id="wizard-volumes-list" class="wizard-pair-list"></div>
-          </div>
-          <div class="wizard-section">
-            <div class="wizard-section__head">
-              <strong>环境变量（同步 .env）</strong>
-              <button type="button" id="wizard-add-env" class="ui-btn ui-btn--secondary ui-btn--sm">添加变量</button>
+            <div class="wizard-section">
+              <div class="wizard-section__head">
+                <strong>相对路径挂载</strong>
+                <button type="button" id="wizard-add-volume" class="ui-btn ui-btn--secondary ui-btn--sm">添加挂载</button>
+              </div>
+              <div id="wizard-volumes-list" class="wizard-pair-list"></div>
             </div>
-            <div id="wizard-env-list" class="wizard-pair-list"></div>
+            <div class="wizard-section">
+              <div class="wizard-section__head">
+                <strong>环境变量（同步 .env）</strong>
+                <button type="button" id="wizard-add-env" class="ui-btn ui-btn--secondary ui-btn--sm">添加变量</button>
+              </div>
+              <div id="wizard-env-list" class="wizard-pair-list"></div>
+            </div>
+          </div>
+          <div id="create-code-column" class="create-code-column">
+            <div id="create-yaml-pane" class="editor-card">
+              <div class="editor-card__bar">
+                <span class="editor-card__dot" aria-hidden="true"></span>
+                <span class="editor-card__name">compose.yaml</span>
+                <span class="editor-card__hint">YAML</span>
+                <button id="create-find-btn" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" title="查找与替换">
+                  <svg class="ui-icon" aria-hidden="true"><use href="#i-search"></use></svg><span>查找</span>
+                </button>
+                <button id="create-import-compose" class="ui-btn ui-btn--ghost ui-btn--sm editor-card__action" type="button">
+                  <svg class="ui-icon" aria-hidden="true"><use href="#i-upload"></use></svg><span>导入 YAML</span>
+                </button>
+                <input id="create-import-compose-input" type="file" accept=".yaml,.yml,text/yaml,text/plain" class="ui-sr-only" tabindex="-1" aria-hidden="true">
+              </div>
+              <label class="code-field code-field--flush">Compose YAML
+                <span class="code-editor" data-lang="yaml">
+                  <pre class="code-editor__highlight" aria-hidden="true"></pre>
+                  <textarea name="compose" class="code-editor__input" required spellcheck="false" placeholder="services:&#10;  web:&#10;    image: nginx:1.27&#10;    ports:&#10;      - &quot;8080:80&quot;"></textarea>
+                </span>
+              </label>
+            </div>
+            <div id="create-preflight" class="preflight-panel" role="status" aria-live="polite" hidden></div>
+            <div class="editor-card editor-card--env" data-env-editor="create">
+              <div class="editor-card__bar">
+                <span class="editor-card__dot" aria-hidden="true"></span>
+                <span class="editor-card__name">.env</span>
+                <div class="ui-segmented env-mode-switch" role="group" aria-label=".env 编辑模式" data-env-mode-group="create">
+                  <button type="button" class="ui-segmented__btn" data-env-mode="raw" aria-pressed="true">原始文本</button>
+                  <button type="button" class="ui-segmented__btn" data-env-mode="kv" aria-pressed="false">键值表格</button>
+                </div>
+                <button id="create-import-env" class="ui-btn ui-btn--ghost ui-btn--sm editor-card__action" type="button">
+                  <svg class="ui-icon" aria-hidden="true"><use href="#i-upload"></use></svg><span>导入 .env</span>
+                </button>
+                <input id="create-import-env-input" type="file" accept=".env,text/plain" class="ui-sr-only" tabindex="-1" aria-hidden="true">
+              </div>
+              <div data-env-pane="raw">
+                <label class="code-field code-field--flush">Compose .env
+                  <span class="code-editor" data-lang="env">
+                    <pre class="code-editor__highlight" aria-hidden="true"></pre>
+                    <textarea name="env" class="code-editor__input" spellcheck="false" autocomplete="off" placeholder="可选：VARIABLE=value"></textarea>
+                  </span>
+                </label>
+              </div>
+              <div class="env-kv-pane" data-env-pane="kv" hidden>
+                <p class="env-kv-preserved" data-env-preserved hidden></p>
+                <div class="env-kv-list" data-env-kv-list></div>
+                <div class="env-kv-footer">
+                  <button type="button" class="ui-btn ui-btn--secondary ui-btn--sm" data-env-add>
+                    <svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg><span>新增变量</span>
+                  </button>
+                  <span class="hint">敏感变量默认掩码展示，点击右侧按钮可单行显隐。</span>
+                </div>
+              </div>
+            </div>
+            <div id="create-env-vars" class="env-vars-strip" role="status" aria-live="polite" hidden></div>
           </div>
         </div>
-        <div id="create-yaml-pane" class="editor-card">
-          <div class="editor-card__bar">
-            <span class="editor-card__dot" aria-hidden="true"></span>
-            <span class="editor-card__name">compose.yaml</span>
-            <span class="editor-card__hint">YAML</span>
-            <button id="create-find-btn" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" title="查找与替换">
-              <svg class="ui-icon" aria-hidden="true"><use href="#i-search"></use></svg><span>查找</span>
-            </button>
-            <button id="create-import-compose" class="ui-btn ui-btn--ghost ui-btn--sm editor-card__action" type="button">
-              <svg class="ui-icon" aria-hidden="true"><use href="#i-upload"></use></svg><span>导入 YAML</span>
-            </button>
-            <input id="create-import-compose-input" type="file" accept=".yaml,.yml,text/yaml,text/plain" class="ui-sr-only" tabindex="-1" aria-hidden="true">
-          </div>
-          <label class="code-field code-field--flush">Compose YAML
-            <span class="code-editor" data-lang="yaml">
-              <pre class="code-editor__highlight" aria-hidden="true"></pre>
-              <textarea name="compose" class="code-editor__input" required spellcheck="false" placeholder="services:&#10;  web:&#10;    image: nginx:1.27&#10;    ports:&#10;      - &quot;8080:80&quot;"></textarea>
-            </span>
-          </label>
-        </div>
-        <div id="create-preflight" class="preflight-panel" role="status" aria-live="polite" hidden></div>
-        <div class="editor-card editor-card--env" data-env-editor="create">
-          <div class="editor-card__bar">
-            <span class="editor-card__dot" aria-hidden="true"></span>
-            <span class="editor-card__name">.env</span>
-            <div class="ui-segmented env-mode-switch" role="group" aria-label=".env 编辑模式" data-env-mode-group="create">
-              <button type="button" class="ui-segmented__btn" data-env-mode="raw" aria-pressed="true">原始文本</button>
-              <button type="button" class="ui-segmented__btn" data-env-mode="kv" aria-pressed="false">键值表格</button>
-            </div>
-            <button id="create-import-env" class="ui-btn ui-btn--ghost ui-btn--sm editor-card__action" type="button">
-              <svg class="ui-icon" aria-hidden="true"><use href="#i-upload"></use></svg><span>导入 .env</span>
-            </button>
-            <input id="create-import-env-input" type="file" accept=".env,text/plain" class="ui-sr-only" tabindex="-1" aria-hidden="true">
-          </div>
-          <div data-env-pane="raw">
-            <label class="code-field code-field--flush">Compose .env
-              <span class="code-editor" data-lang="env">
-                <pre class="code-editor__highlight" aria-hidden="true"></pre>
-                <textarea name="env" class="code-editor__input" spellcheck="false" autocomplete="off" placeholder="可选：VARIABLE=value"></textarea>
-              </span>
-            </label>
-          </div>
-          <div class="env-kv-pane" data-env-pane="kv" hidden>
-            <p class="env-kv-preserved" data-env-preserved hidden></p>
-            <div class="env-kv-list" data-env-kv-list></div>
-            <div class="env-kv-footer">
-              <button type="button" class="ui-btn ui-btn--secondary ui-btn--sm" data-env-add>
-                <svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg><span>新增变量</span>
-              </button>
-              <span class="hint">敏感变量默认掩码展示，点击右侧按钮可单行显隐。</span>
-            </div>
-          </div>
-        </div>
-        <div id="create-env-vars" class="env-vars-strip" role="status" aria-live="polite" hidden></div>
         <details id="create-ingress-panel" class="create-ingress-panel">
           <summary><span>同时配置 HTTP 入口（可选）</span><span id="create-ingress-port-count" class="create-ingress-count" hidden></span></summary>
           <div class="create-ingress-body">
@@ -1310,28 +1369,6 @@
       </div>
     </form>
   </dialog>
-
-  <aside id="companion-assistant" class="companion-assistant" data-minimized="true" aria-label="看板娘快捷帮助">
-    <p id="companion-message" class="companion-message" role="status" hidden></p>
-    <section id="companion-panel" class="ui-card companion-panel" aria-labelledby="companion-title" hidden>
-      <div class="companion-panel-head"><strong id="companion-title">应用小助手</strong><button id="companion-close" class="ui-btn ui-btn--ghost ui-btn--icon" type="button" aria-label="关闭快捷帮助"><svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
-      <p id="companion-copy">应用的日常管理，交给这里就好。</p>
-      <div class="companion-shortcuts">
-        <button type="button" data-companion-action="deploy" class="ui-btn ui-btn--secondary ui-btn--sm">部署应用</button>
-        <button type="button" data-companion-action="refresh" class="ui-btn ui-btn--secondary ui-btn--sm">刷新状态</button>
-      </div>
-      <div class="companion-foot">
-        <button type="button" id="companion-minimize" class="ui-btn ui-btn--ghost ui-btn--sm">收起看板娘</button>
-        <button type="button" id="companion-pause" class="ui-btn ui-btn--ghost ui-btn--sm" aria-pressed="false">暂停动作</button>
-        <button type="button" id="companion-dismiss" class="ui-btn ui-btn--ghost ui-btn--sm">关闭助手</button>
-      </div>
-    </section>
-    <button id="companion-tools" class="ui-btn ui-btn--secondary ui-btn--icon companion-tools" type="button" aria-label="看板娘设置与快捷操作" aria-controls="companion-panel" aria-expanded="false">⋯</button>
-    <button id="companion-toggle" class="companion-toggle" type="button" aria-label="展开看板娘">
-      <svg class="console-companion" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 14.6 9.4 21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6Z" fill="currentColor"/><circle cx="19.5" cy="4.5" r="1.5" fill="currentColor" opacity=".5"/></svg>
-      <span class="companion-restore" aria-hidden="true">✦</span>
-    </button>
-  </aside>
 
   <dialog id="update-dialog" class="ui-dialog update-dialog" aria-labelledby="update-title">
     <form method="dialog" id="update-form" class="files-dialog-form">
@@ -1677,6 +1714,11 @@
           <label class="ui-field">所属分组
             <input id="app-meta-group" class="ui-input" name="group" maxlength="32" autocomplete="off" placeholder="media / infra">
           </label>
+          <label class="ui-field ui-field--full">应用图标
+            <select id="app-meta-icon" class="ui-select" name="icon">
+              <option value="">自动根据镜像匹配</option>
+            </select>
+          </label>
           <label class="ui-field ui-field--full">标签（逗号分隔，最多 8 个）
             <input id="app-meta-tags" class="ui-input" name="tags" autocomplete="off" placeholder="web, public">
           </label>
@@ -1784,12 +1826,13 @@
   </aside>
 
   <script src="i18n-dict.js" defer></script>
+  <script src="catalog-icons.js" defer></script>
+  <script src="console-ux.js" defer></script>
   <script src="editor.js" defer></script>
   <script src="compose-form.js" defer></script>
   <script src="views-resources.js" defer></script>
   <script src="views-automation.js" defer></script>
   <script src="views-activity.js" defer></script>
   <script src="app.js" defer></script>
-  <script src="companion.js" type="module"></script>
 </body>
 </html>

@@ -64,6 +64,8 @@ type appServiceView struct {
 	VersionState string `json:"version_state,omitempty"`
 	// Floating marks a service that follows a moving tag such as latest.
 	Floating bool `json:"floating,omitempty"`
+	// ReleaseURL is a safe HTTPS upstream tags or releases page for this image.
+	ReleaseURL string `json:"release_url,omitempty"`
 	// Live container runtime fields populated by AppRuntimeObserver.
 	RuntimeState string `json:"runtime_state,omitempty"`
 	Health       string `json:"health,omitempty"`
@@ -134,6 +136,7 @@ func projectServiceView(app App, service ServiceImage, listing serviceTagListing
 		Lock:        lock,
 		Ignored:     ignored,
 		LockOptions: serviceLockOptions(service.Image),
+		ReleaseURL:  imageReleaseURL(service.Image),
 	}
 	running := digest.Running
 	if running == "" && digest.Current {
@@ -375,4 +378,83 @@ func knownComposeService(app App, name string) bool {
 		}
 	}
 	return false
+}
+
+// imageReleaseURL derives a safe HTTPS upstream tags or releases link for known
+// public container registries so operators can inspect release notes before updating.
+func imageReleaseURL(image string) string {
+	ref := strings.TrimSpace(image)
+	if ref == "" {
+		return ""
+	}
+	if idx := strings.IndexByte(ref, '@'); idx >= 0 {
+		ref = ref[:idx]
+	}
+	// Strip tag while preserving registry port (e.g. registry:5000/repo:tag).
+	lastSlash := strings.LastIndexByte(ref, '/')
+	if lastColon := strings.LastIndexByte(ref, ':'); lastColon > lastSlash {
+		ref = ref[:lastColon]
+	}
+	ref = strings.Trim(strings.ToLower(ref), "/")
+	if ref == "" {
+		return ""
+	}
+	parts := strings.Split(ref, "/")
+	isRegistryHost := func(seg string) bool {
+		return strings.Contains(seg, ".") || strings.Contains(seg, ":") || seg == "localhost"
+	}
+	validSlug := func(seg string) bool {
+		if seg == "" || len(seg) > 128 {
+			return false
+		}
+		for i := 0; i < len(seg); i++ {
+			c := seg[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+				return false
+			}
+		}
+		return seg != "." && seg != ".."
+	}
+	if len(parts) == 1 {
+		if !validSlug(parts[0]) {
+			return ""
+		}
+		return "https://hub.docker.com/_/" + parts[0] + "/tags"
+	}
+	if !isRegistryHost(parts[0]) {
+		if len(parts) == 2 && validSlug(parts[0]) && validSlug(parts[1]) {
+			if parts[0] == "library" {
+				return "https://hub.docker.com/_/" + parts[1] + "/tags"
+			}
+			return "https://hub.docker.com/r/" + parts[0] + "/" + parts[1] + "/tags"
+		}
+		return ""
+	}
+	host := parts[0]
+	rest := parts[1:]
+	switch host {
+	case "docker.io", "index.docker.io", "registry-1.docker.io":
+		if len(rest) == 1 && validSlug(rest[0]) {
+			return "https://hub.docker.com/_/" + rest[0] + "/tags"
+		}
+		if len(rest) == 2 && validSlug(rest[0]) && validSlug(rest[1]) {
+			if rest[0] == "library" {
+				return "https://hub.docker.com/_/" + rest[1] + "/tags"
+			}
+			return "https://hub.docker.com/r/" + rest[0] + "/" + rest[1] + "/tags"
+		}
+	case "ghcr.io":
+		if len(rest) >= 2 && validSlug(rest[0]) && validSlug(rest[1]) {
+			return "https://github.com/" + rest[0] + "/" + rest[1] + "/releases"
+		}
+	case "lscr.io":
+		if len(rest) == 2 && rest[0] == "linuxserver" && validSlug(rest[1]) {
+			return "https://github.com/linuxserver/docker-" + rest[1] + "/releases"
+		}
+	case "quay.io":
+		if len(rest) == 2 && validSlug(rest[0]) && validSlug(rest[1]) {
+			return "https://quay.io/repository/" + rest[0] + "/" + rest[1] + "?tab=tags"
+		}
+	}
+	return ""
 }

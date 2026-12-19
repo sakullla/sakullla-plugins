@@ -15,7 +15,6 @@ import { runResources } from "./resources.mjs";
 import { runExperience } from "./experience.mjs";
 import { runAll } from "./all.mjs";
 import { runHost } from "./host.mjs";
-import { runCompanion } from "./companion.mjs";
 import { createResourcesState, handleResourcesRequest } from "./fixtures/resources.mjs";
 import { createOperationsState, handleOperationsRequest, projectBackupCenter } from "./fixtures/operations.mjs";
 import { createV050State, handleV050Request } from "./fixtures/v050.mjs";
@@ -24,7 +23,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../../../..");
 const assets = resolve(here, "../../assets/ui");
 const suite = process.argv[process.argv.indexOf("--suite") + 1];
-if (!["workspace", "compose", "operations", "resources", "experience", "all", "host", "companion"].includes(suite)) throw new Error(`Suite ${suite || "<missing>"} is not implemented; no tests were run.`);
+if (!["workspace", "compose", "operations", "resources", "experience", "all", "host"].includes(suite)) throw new Error(`Suite ${suite || "<missing>"} is not implemented; no tests were run.`);
 
 if (suite === "all") {
   try { await runAll({runner:fileURLToPath(import.meta.url),repo,assets}); }
@@ -116,12 +115,6 @@ class Page {
     assert.ok(index >= 0, `node option ${id}`);
     await this.click(`.agent-search-select__option:nth-child(${index + 1})`);
   }
-}
-
-if (suite === "companion") {
-  try {await runCompanion({Page,eventually,findBrowser,repo});}
-  catch(error) {console.error(error);process.exitCode=1;}
-  process.exit(process.exitCode || 0);
 }
 
 if (suite === "host") {

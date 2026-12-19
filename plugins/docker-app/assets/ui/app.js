@@ -419,89 +419,43 @@ const ENGINE_CACHE_MS = 120000;
 const ENGINE_PROBE_CONCURRENCY = 3;
 const LOG_REFRESH_MS = 4000;
 const OFFICIAL_INSTALL_SCRIPT = "curl -fsSL https://get.docker.com | sh";
-const COMPOSE_TEMPLATES = {
-  blank: {
-    id: "blank",
-    category: "web",
-    featured: true,
-    name: "空白",
-    desc: "手写 YAML",
-    kind: "blank",
-    compose: "",
-  },
-  site: {
-    id: "site",
-    category: "web",
-    featured: true,
-    name: "静态站点",
-    desc: "Nginx 页面",
-    kind: "site",
-    compose: "services:\n  web:\n    image: nginx:1.27\n    ports:\n      - \"8080:80\"\n    volumes:\n      - ./html:/usr/share/nginx/html\n",
-  },
-  caddy: {
-    id: "caddy",
-    category: "web",
-    featured: false,
-    name: "反向代理",
-    desc: "Caddy 服务",
-    kind: "site",
-    compose: "services:\n  caddy:\n    image: caddy:2-alpine\n    restart: unless-stopped\n    ports:\n      - \"8080:80\"\n    volumes:\n      - ./Caddyfile:/etc/caddy/Caddyfile\n      - ./data:/data\n      - ./config:/config\n",
-  },
-  media: {
-    id: "media",
-    category: "media",
-    featured: true,
-    name: "媒体库",
-    desc: "Jellyfin",
-    kind: "media",
-    compose: "services:\n  media:\n    image: jellyfin/jellyfin:latest\n    ports:\n      - \"8096:8096\"\n    volumes:\n      - ./config:/config\n      - ./media:/media\n",
-  },
-  files: {
-    id: "files",
-    category: "media",
-    featured: true,
-    name: "文件站点",
-    desc: "文件浏览",
-    kind: "files",
-    compose: "services:\n  files:\n    image: filebrowser/filebrowser:latest\n    ports:\n      - \"8080:80\"\n    volumes:\n      - ./data:/srv\n",
-  },
-  postgres: {
-    id: "postgres",
-    category: "data",
-    featured: false,
-    name: "PostgreSQL",
-    desc: "关系数据库",
-    kind: "data",
-    compose: "services:\n  db:\n    image: postgres:16-alpine\n    restart: unless-stopped\n    ports:\n      - \"5432:5432\"\n    environment:\n      POSTGRES_USER: ${POSTGRES_USER:-app}\n      POSTGRES_DB: ${POSTGRES_DB:-app}\n      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请设置数据库密码}\n    volumes:\n      - ./pgdata:/var/lib/postgresql/data\n",
-    env: "POSTGRES_USER=app\nPOSTGRES_DB=app\nPOSTGRES_PASSWORD=\n",
-  },
-  redis: {
-    id: "redis",
-    category: "data",
-    featured: false,
-    name: "Redis",
-    desc: "内存缓存",
-    kind: "data",
-    compose: "services:\n  redis:\n    image: redis:7-alpine\n    restart: unless-stopped\n    command: [\"redis-server\", \"--appendonly\", \"yes\", \"--requirepass\", \"${REDIS_PASSWORD:?请设置缓存密码}\"]\n    ports:\n      - \"6379:6379\"\n    volumes:\n      - ./redis:/data\n",
-    env: "REDIS_PASSWORD=\n",
-  },
-  uptime: {
-    id: "uptime",
-    category: "tools",
-    featured: false,
-    name: "服务探活",
-    desc: "Uptime Kuma",
-    kind: "tools",
-    compose: "services:\n  uptime:\n    image: louislam/uptime-kuma:1\n    restart: unless-stopped\n    ports:\n      - \"3001:3001\"\n    volumes:\n      - ./data:/app/data\n",
-  },
-};
+const COMPOSE_TEMPLATES = {};
 const TEMPLATE_CATEGORY_ORDER = {
-  all: ["site", "media", "files", "blank"],
-  web: ["site", "caddy", "blank"],
-  media: ["media", "files"],
-  data: ["postgres", "redis"],
-  tools: ["uptime"],
+  all: [],
+  web: [],
+  media: [],
+  files: [],
+  data: [],
+  tools: [],
 };
+const initCatalogTemplates = () => {
+  const catalog = window.DockerAppCatalog?.TEMPLATES || [];
+  catalog.forEach((tpl) => {
+    COMPOSE_TEMPLATES[tpl.id] = {
+      id: tpl.id,
+      category: tpl.category || "web",
+      featured: Boolean(tpl.featured),
+      name: tpl.name || tpl.id,
+      desc: tpl.tagline || "",
+      kind: tpl.icon || "container",
+      defaultAppId: tpl.defaultAppId || "",
+      defaultPort: tpl.defaultPort || 0,
+      compose: tpl.compose || "",
+      env: tpl.env ?? "",
+    };
+    if (tpl.featured) TEMPLATE_CATEGORY_ORDER.all.push(tpl.id);
+    if (TEMPLATE_CATEGORY_ORDER[tpl.category]) TEMPLATE_CATEGORY_ORDER[tpl.category].push(tpl.id);
+  });
+  if (!COMPOSE_TEMPLATES.blank) {
+    COMPOSE_TEMPLATES.blank = { id: "blank", category: "web", featured: true, name: "空白", desc: "手写 YAML", kind: "blank", compose: "", env: "" };
+    TEMPLATE_CATEGORY_ORDER.all.push("blank");
+  }
+  if (!TEMPLATE_CATEGORY_ORDER.web.includes("blank")) TEMPLATE_CATEGORY_ORDER.web.push("blank");
+};
+initCatalogTemplates();
+const statsRing = window.DockerAppUX ? window.DockerAppUX.createStatsRing(18) : null;
+const conditionalApiCache = window.DockerAppUX ? window.DockerAppUX.createConditionalCache() : null;
+let pendingIngressPortForApp = null;
 
 const panelAuthHeaders = () => {
   const headers = { "Content-Type": "application/json" };
@@ -553,11 +507,20 @@ const newOperationKey = () => {
 };
 
 const panelJSON = async (path, options = {}) => {
+  const isConditionalGet = conditionalApiCache
+    && (!options.method || options.method === "GET")
+    && /^api\/apps(\?|$)|^api\/apps\/runtime-status(\?|$)/.test(path)
+    && !/[?&]refresh=1(?:&|$)/.test(path);
+  const conditionalHeaders = isConditionalGet ? conditionalApiCache.headersFor(path) : {};
   const response = await fetch(path, {
     credentials: "same-origin",
     ...options,
-    headers: { ...panelAuthHeaders(), ...(options.headers || {}) },
+    headers: { ...panelAuthHeaders(), ...conditionalHeaders, ...(options.headers || {}) },
   });
+  if (response.status === 304 && isConditionalGet) {
+    const cached = conditionalApiCache.cachedData(path);
+    if (cached) return cached;
+  }
   const payload = await response.json().catch(() => ({}));
   if (response.status === 403) {
     throw Object.assign(new Error(payload.error || payload.message || "无权访问"), { denied: true, status: 403 });
@@ -565,10 +528,12 @@ const panelJSON = async (path, options = {}) => {
   if (!response.ok) {
     throw Object.assign(new Error(payload.error || payload.message || "请求失败"), { status: response.status });
   }
+  if (isConditionalGet) conditionalApiCache.record(path, response, payload);
   return payload;
 };
 
 const sendPluginJSON = async (path, body, options = {}) => {
+  conditionalApiCache?.clear();
   const response = await fetch(path, {
     method: options.method || "POST",
     credentials: "same-origin",
@@ -2578,6 +2543,7 @@ const markCreateTemplate = (name) => {
   });
 };
 
+const createTemplateSearch = document.querySelector("#create-template-search");
 const renderCreateTemplates = (category = activeTemplateCategory) => {
   activeTemplateCategory = (category === "custom" || TEMPLATE_CATEGORY_ORDER[category]) ? category : "all";
   if (createTemplateCategories) {
@@ -2593,8 +2559,26 @@ const renderCreateTemplates = (category = activeTemplateCategory) => {
     }
     return;
   }
-  const ids = TEMPLATE_CATEGORY_ORDER[activeTemplateCategory] || TEMPLATE_CATEGORY_ORDER.all;
-  ids.forEach((id) => {
+  const query = String(createTemplateSearch?.value || "").trim().toLowerCase();
+  const baseIds = query
+    ? Object.keys(COMPOSE_TEMPLATES)
+    : (TEMPLATE_CATEGORY_ORDER[activeTemplateCategory] || TEMPLATE_CATEGORY_ORDER.all);
+  const filteredIds = query
+    ? baseIds.filter((id) => {
+      const tpl = COMPOSE_TEMPLATES[id];
+      if (!tpl) return false;
+      const hay = `${tpl.id} ${tpl.name} ${tpl.desc} ${tpl.category}`.toLowerCase();
+      return hay.includes(query);
+    })
+    : baseIds;
+  if (!filteredIds.length) {
+    const empty = document.createElement("p");
+    empty.className = "hint";
+    empty.textContent = "没有匹配的应用模板，试试其他关键词或直接手写 YAML。";
+    createTemplateList.append(empty);
+    return;
+  }
+  filteredIds.forEach((id) => {
     const template = COMPOSE_TEMPLATES[id];
     if (!template) return;
     const button = document.createElement("button");
@@ -2604,9 +2588,13 @@ const renderCreateTemplates = (category = activeTemplateCategory) => {
     button.setAttribute("aria-pressed", String(selectedTemplateName === id));
     const iconWrap = document.createElement("span");
     iconWrap.className = "template-card-icon";
-    iconWrap.dataset.kind = template.kind || "site";
+    iconWrap.dataset.kind = template.kind || "container";
+    const spec = window.DockerAppCatalog?.ICONS?.[template.kind];
+    if (spec?.tone) iconWrap.dataset.iconTone = spec.tone;
     iconWrap.setAttribute("aria-hidden", "true");
-    iconWrap.innerHTML = TEMPLATE_SVG[template.kind] || TEMPLATE_SVG.site;
+    iconWrap.innerHTML = window.DockerAppCatalog
+      ? window.DockerAppCatalog.renderIconSVG(template.kind || "container")
+      : (TEMPLATE_SVG[template.kind] || TEMPLATE_SVG.site);
     const copy = document.createElement("span");
     copy.className = "template-card-copy";
     const strong = document.createElement("strong");
@@ -2618,6 +2606,7 @@ const renderCreateTemplates = (category = activeTemplateCategory) => {
     createTemplateList.append(button);
   });
 };
+createTemplateSearch?.addEventListener("input", () => renderCreateTemplates(activeTemplateCategory));
 
 const createTemplatesToggle = document.querySelector("#create-templates-toggle");
 const createTemplatesBody = document.querySelector("#create-templates-body");
@@ -2645,6 +2634,9 @@ const applyCreateTemplate = async (name) => {
   const template = COMPOSE_TEMPLATES[name];
   if (!template || !composeInput || busy) return;
   if (composeInput.value !== createDraft.baseline.compose && !(await confirmDiscardDrafts(["create"], { discard: false }))) return;
+  if (idInput && !idInput.value.trim() && template.defaultAppId) {
+    idInput.value = template.defaultAppId;
+  }
   composeInput.value = template.compose || "";
   if (envInput && template.env !== undefined) {
     envInput.value = template.env;
@@ -2658,6 +2650,7 @@ const applyCreateTemplate = async (name) => {
   envEditors.create.renderVariables();
   schedulePreflight("create");
   if (typeof syncCreateIngressPorts === "function") syncCreateIngressPorts();
+  createWizardController?.syncFromYaml();
   composeInput.focus();
 };
 
@@ -2984,23 +2977,48 @@ const syncDeployToggleVisibility = () => {
   deployToggle.hidden = !canDeployNow();
 };
 
+const syncDetailAppSwitcher = () => {
+  const wrap = document.querySelector("#detail-switcher-wrap");
+  const select = document.querySelector("#detail-app-switcher");
+  if (!wrap || !select) return;
+  const inDetail = view === "detail" && lastApps.length > 1;
+  wrap.hidden = !inDetail;
+  if (!inDetail) return;
+  select.replaceChildren();
+  lastApps.forEach((item) => {
+    const opt = document.createElement("option");
+    opt.value = item.id;
+    const name = item.meta?.display_name || item.name || item.id;
+    const nodeSuffix = isFleetMode() && item.agent_id ? ` · ${agentDisplayName(agentByID(item.agent_id)) || item.agent_id}` : "";
+    opt.textContent = `${name}${nodeSuffix}`;
+    select.append(opt);
+  });
+  if (selectedAppID) select.value = selectedAppID;
+};
+document.querySelector("#detail-app-switcher")?.addEventListener("change", (event) => {
+  const nextID = event.target.value;
+  if (nextID && nextID !== selectedAppID && !busy) {
+    showDetail(nextID, detailSection || "overview");
+  }
+});
+
 const syncListPanel = () => {
   const hasApps = listNode && listNode.children.length > 0;
   const inDetail = view === "detail";
   const inApps = primarySection === "apps";
   if (!inApps && workspaceNode) workspaceNode.hidden = true;
   if (emptyNode) emptyNode.hidden = inDetail || !selectedAgentID || (!isFleetMode() && !engineReady) || hasApps;
-  // The home page is the card list. The idle board only covers an empty node,
-  // and opening an application replaces the cards instead of sitting beside them.
-  if (listPanel) listPanel.hidden = false;
+  // Immersive full-width detail: hide the inventory list & header while inspecting an app.
+  if (listPanel) listPanel.hidden = inDetail;
   if (detailPanel) detailPanel.hidden = !inDetail;
   if (detailIdle) detailIdle.hidden = inDetail || !selectedAgentID || hasApps;
   if (workspaceNode) workspaceNode.dataset.view = inDetail ? "detail" : "list";
-  if (workspaceHead) workspaceHead.hidden = false;
+  if (workspaceHead) workspaceHead.hidden = inDetail;
   if (inventoryChipsNode) inventoryChipsNode.hidden = !hasApps;
   const canOperate = canDeployNow();
   syncDeployToggleVisibility();
   if (diskCleanup) diskCleanup.hidden = !canOperate;
+  syncDetailAppSwitcher();
   syncBatchUI();
   if (typeof syncAppsViewMode === "function") syncAppsViewMode(hasApps && document.querySelector("#app-no-results")?.hidden !== false);
 };
@@ -5264,9 +5282,13 @@ const renderApp = (app) => {
   if (nameNode) nameNode.textContent = app.meta?.display_name || app.name || app.id;
   const markNode = card.querySelector("[data-app-mark]");
   if (markNode) {
-    const mark = appMark(app.name || app.id);
-    markNode.textContent = mark.letters;
-    markNode.dataset.tone = mark.tone;
+    if (window.DockerAppCatalog) {
+      window.DockerAppCatalog.applyAppIconNode(markNode, app);
+    } else {
+      const mark = appMark(app.name || app.id);
+      markNode.textContent = mark.letters;
+      markNode.dataset.tone = mark.tone;
+    }
   }
   const hasUpdate = appHasUpdate(app);
   const statusHook = card.querySelector("[data-app-status]");
@@ -5843,6 +5865,17 @@ const renderOverview = (app) => {
       imageRow.append(imageNameNode);
       const serviceImage = service.image || service.tag || "";
       if (serviceImage) imageRow.append(copyIconButton(serviceImage, `镜像 ${service.name}`, "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm overview-service-copy"));
+      const releaseUrl = service.release_url || (window.DockerAppCatalog ? window.DockerAppCatalog.releaseUrlForImage(serviceImage) : "");
+      if (releaseUrl) {
+        const relLink = document.createElement("a");
+        relLink.className = "overview-release-link";
+        relLink.href = releaseUrl;
+        relLink.target = "_blank";
+        relLink.rel = "noopener noreferrer";
+        relLink.title = "查看上游镜像版本与发布说明";
+        relLink.append(document.createTextNode("上游版本"), iconNode("external"));
+        imageRow.append(relLink);
+      }
       identity.append(imageRow);
 
       const tools = document.createElement("div");
@@ -8428,18 +8461,22 @@ const paintLogsView = () => {
   const lines = raw.replace(/\n$/, "").split("\n");
   const counts = { all: lines.length, error: 0, warn: 0 };
   let shownLines = 0;
-  lines.forEach((line) => {
+  let lastErrorRow = null;
+  lines.forEach((line, idx) => {
     const plain = stripLogControls(line);
     const lower = plain.toLowerCase();
     let level = "";
-    if (/\b(error|fatal|panic|fail|failed)\b/.test(lower)) { level = "error"; counts.error += 1; }
+    if (/\b(error|fatal|panic|fail|failed|exception|err)\b/.test(lower)) { level = "error"; counts.error += 1; }
     else if (/\b(warn|warning)\b/.test(lower)) { level = "warn"; counts.warn += 1; }
     else if (/\b(ready|started|listening)\b/.test(lower)) { level = "ok"; }
+    else if (/\b(debug|trace)\b/.test(lower)) { level = "debug"; }
+    else if (/\binfo\b/.test(lower)) { level = "info"; }
 
     // Advance ANSI state even for filtered-out lines so cross-line colors stay faithful.
     const lineHasANSI = line.includes("\x1b") || Object.keys(ansi).length > 0;
     const row = document.createElement("span");
     row.className = "log-line";
+    row.dataset.line = String(idx + 1);
     if (level) row.dataset.level = level;
 
     let searchHit = false;
@@ -8501,10 +8538,23 @@ const paintLogsView = () => {
 
     if (!visible) return;
     shownLines += 1;
+    if (level === "error") lastErrorRow = row;
     if (searchHit) logsMatchedRows.push(row);
     frag.append(row);
   });
   logsView.replaceChildren(frag);
+  const jumpErrorBtn = document.querySelector("#logs-jump-error");
+  if (jumpErrorBtn) {
+    jumpErrorBtn.hidden = !lastErrorRow;
+    jumpErrorBtn.onclick = () => {
+      if (!lastErrorRow || !lastErrorRow.isConnected) return;
+      logsFollowing = false;
+      syncLogsFollow();
+      lastErrorRow.scrollIntoView({ block: "center" });
+      lastErrorRow.classList.add("is-current-match");
+      setTimeout(() => lastErrorRow?.classList.remove("is-current-match"), 1600);
+    };
+  }
   if (logsMatchedRows.length) {
     logsActiveMatchIndex = previousMatchIndex >= 0
       ? Math.min(previousMatchIndex, logsMatchedRows.length - 1)
@@ -8705,9 +8755,13 @@ const paintDetail = (app, composeRevision) => {
   }
   const detailMark = document.querySelector("#detail-mark");
   if (detailMark) {
-    const mark = appMark(displayTitle);
-    detailMark.textContent = mark.letters;
-    detailMark.dataset.tone = mark.tone;
+    if (window.DockerAppCatalog) {
+      window.DockerAppCatalog.applyAppIconNode(detailMark, app);
+    } else {
+      const mark = appMark(displayTitle);
+      detailMark.textContent = mark.letters;
+      detailMark.dataset.tone = mark.tone;
+    }
   }
   document.querySelector("#detail-context").textContent = `节点：${agentDisplayName(effectiveAgentFor(app)) || app.agent_id || ""} · 应用：${app.id}`;
   const detailOperable = isAppNodeReady(app);
@@ -8942,9 +8996,6 @@ const showDetail = async (appID, section, composeRevision = composeDraft.revisio
     syncListPanel();
     if (previousNavigation.view !== "detail" || previousNavigation.app !== appID) {
       detailTitle?.focus();
-      // Leave application controls clear when entering a management view.
-      document.querySelector("#companion-assistant").dataset.minimized = "true";
-      document.querySelector("#companion-toggle").setAttribute("aria-label", "展开看板娘");
     }
     return !app.rules_error;
   } catch (error) {
@@ -10226,6 +10277,7 @@ const renderApps = (apps) => {
   countNode.textContent = `${list.length} 个`;
   markSelectedApp(view === "detail" ? selectedAppID : listSelectionID);
   renderFleetSummary(list);
+  if (typeof renderNodeHealthStrip === "function") renderNodeHealthStrip(list);
   renderRuntimeProbeBanner(list);
   renderInventoryChips(list);
   renderFleetFocus(list);
@@ -12167,121 +12219,6 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-const companion = document.querySelector("#companion-assistant");
-const companionToggle = document.querySelector("#companion-toggle");
-const companionTools = document.querySelector("#companion-tools");
-const companionPanel = document.querySelector("#companion-panel");
-const companionMessage = document.querySelector("#companion-message");
-// The companion starts as a small, closable helper at every width. Its artwork
-// is loaded by companion.js on the first expand, so the first screen stays light.
-let companionMessageTimer;
-let companionGreeting = 0;
-let companionDragged = false;
-const closeCompanion = (restoreFocus = false) => {
-  companionPanel.hidden = true;
-  companionTools.setAttribute("aria-expanded", "false");
-  if (restoreFocus) (companion.dataset.minimized === "true" || !companionTools.getClientRects().length ? companionToggle : companionTools).focus();
-};
-const greetCompanion = () => {
-  const greetings = ["在呢，今天也一起照看应用吧。", "配置记得保存哦。", "想找什么功能？点旁边的 ··· 就好。"];
-  companionMessage.textContent = busy ? "操作还在进行，稍等一下哦。" : greetings[companionGreeting++ % greetings.length];
-  companionMessage.hidden = false;
-  clearTimeout(companionMessageTimer);
-  companionMessageTimer = setTimeout(() => {companionMessage.hidden = true;}, 3500);
-  document.dispatchEvent(new CustomEvent("companion-motion"));
-};
-companionToggle.addEventListener("click", () => {
-  if (companionDragged) {companionDragged = false; return;}
-  if (companion.dataset.minimized === "true") {
-    companion.dataset.minimized = "false";
-    companionToggle.setAttribute("aria-label", "与看板娘打招呼");
-    document.dispatchEvent(new CustomEvent("companion-expand"));
-    return;
-  }
-  if (!companion.dataset.renderer || companion.dataset.renderer === "failed") {companionTools.click(); return;}
-  closeCompanion();
-  greetCompanion();
-});
-companionTools.addEventListener("click", () => {
-  if (!companionPanel.hidden) {closeCompanion(); return;}
-  companionMessage.hidden = true;
-  document.querySelector("#companion-copy").textContent = "点角色可以打招呼，拖动角色可以换位置。应用操作仍会经过原有确认。";
-  companionPanel.querySelector('[data-companion-action="deploy"]').disabled = busy || !deployToggle?.getClientRects().length || deployToggle.disabled;
-  companionPanel.querySelector('[data-companion-action="refresh"]').disabled = busy;
-  const paused = companion.dataset.motion === "paused";
-  document.querySelector("#companion-pause").setAttribute("aria-pressed", String(paused));
-  document.querySelector("#companion-pause").textContent = paused ? "播放动作" : "暂停动作";
-  companionPanel.hidden = false;
-  companionTools.setAttribute("aria-expanded", "true");
-  document.dispatchEvent(new CustomEvent("companion-expand"));
-});
-document.querySelector("#companion-close").addEventListener("click", () => closeCompanion(true));
-document.querySelector("#companion-dismiss")?.addEventListener("click", () => {
-  closeCompanion();
-  companion.hidden = true;
-});
-document.querySelector("#companion-minimize").addEventListener("click", () => {
-  companionMessage.hidden = true;
-  companion.dataset.minimized = "true";
-  companionToggle.setAttribute("aria-label", "展开看板娘");
-  closeCompanion(true);
-});
-const companionPause = document.querySelector("#companion-pause");
-companionPause.addEventListener("click", () => {
-  const paused = companion.dataset.motion !== "paused";
-  companion.dataset.motion = paused ? "paused" : "playing";
-  companionPause.setAttribute("aria-pressed", String(paused));
-  companionPause.textContent = paused ? "播放动作" : "暂停动作";
-  document.dispatchEvent(new CustomEvent("companion-pause", {detail:{paused}}));
-});
-companionPanel.querySelectorAll("[data-companion-action]").forEach((button) => {
-  button.addEventListener("click", () => {
-    if (busy) return;
-    closeCompanion();
-    const target = button.dataset.companionAction === "deploy" ? deployToggle : document.querySelector("#workspace-refresh");
-    if (target && !target.disabled && target.getClientRects().length) {target.focus(); target.click();}
-  });
-});
-let companionDrag;
-companionToggle.addEventListener("pointerdown", event => {
-  if (event.button !== 0 || companion.dataset.minimized === "true") return;
-  const bounds = companionToggle.getBoundingClientRect();
-  companionDrag = {id:event.pointerId,x:event.clientX,y:event.clientY,right:innerWidth-bounds.right,bottom:innerHeight-bounds.bottom};
-  companionDragged = false;
-  companionToggle.setPointerCapture(event.pointerId);
-});
-companionToggle.addEventListener("pointermove", event => {
-  if (!companionDrag || event.pointerId !== companionDrag.id) return;
-  const dx = event.clientX-companionDrag.x, dy = event.clientY-companionDrag.y;
-  if (!companionDragged && Math.hypot(dx,dy)<7) return;
-  companionDragged = true;
-  closeCompanion(); companionMessage.hidden = true;
-  const box = companionToggle.getBoundingClientRect();
-  companion.style.right = `${Math.max(8, Math.min(innerWidth-box.width-8, companionDrag.right-dx))}px`;
-  companion.style.bottom = `${Math.max(8, Math.min(innerHeight-box.height-8, companionDrag.bottom-dy))}px`;
-});
-const releaseCompanion = () => {companionDrag = null;};
-companionToggle.addEventListener("pointerup", releaseCompanion);
-companionToggle.addEventListener("pointercancel", releaseCompanion);
-window.addEventListener("resize", () => {
-  companion.style.right=""; companion.style.bottom=""; closeCompanion();
-  if (matchMedia("(max-width: 520px)").matches) {
-    companion.dataset.minimized="true";
-    companionToggle.setAttribute("aria-label", "展开看板娘");
-  }
-});
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") {companionMessage.hidden=true; if (!companionPanel.hidden) {event.preventDefault(); closeCompanion(companion.contains(document.activeElement));}}
-});
-document.addEventListener("pointerdown", event => {if (!companion.contains(event.target)) {closeCompanion(); companionMessage.hidden=true;}});
-document.addEventListener("focusin", event => {
-  companion.classList.remove("is-yielding");
-  if (companion.contains(event.target)) return;
-  closeCompanion(); companionMessage.hidden=true;
-  const focused = event.target.getBoundingClientRect?.(), mascot = companionToggle.getBoundingClientRect();
-  if (focused && focused.right>mascot.left && focused.left<mascot.right && focused.bottom>mascot.top && focused.top<mascot.bottom) companion.classList.add("is-yielding");
-});
-
 // ============================================================================
 // v0.5.0 Console Workbench Orchestration (R2–R12)
 // ============================================================================
@@ -12500,10 +12437,26 @@ function renderAppMicroStats(host, app) {
     host.hidden = true;
     return;
   }
-  host.append(
-    buildMicroBar("CPU", agg.cpu, `${agg.cpu.toFixed(1)}%`),
-    buildMicroBar("MEM", agg.memPct, agg.memBytes > 0 ? formatFileSize(agg.memBytes) : `${agg.memPct.toFixed(1)}%`),
-  );
+  const keyPrefix = `${app.agent_id || selectedAgentID || ""}/${app.id}`;
+  const cpuBar = buildMicroBar("CPU", agg.cpu, `${agg.cpu.toFixed(1)}%`);
+  const memBar = buildMicroBar("MEM", agg.memPct, agg.memBytes > 0 ? formatFileSize(agg.memBytes) : `${agg.memPct.toFixed(1)}%`);
+  if (statsRing && window.DockerAppUX) {
+    const cpuSamples = statsRing.get(`${keyPrefix}:cpu`);
+    if (cpuSamples.length) {
+      const sp = document.createElement("span");
+      sp.className = "micro-stat__spark";
+      sp.innerHTML = window.DockerAppUX.renderSparklineSVG(cpuSamples, { width: 44, height: 14, tone: agg.cpu >= 80 ? "danger" : (agg.cpu >= 50 ? "warning" : "primary"), minPeak: 15 });
+      cpuBar.append(sp);
+    }
+    const memSamples = statsRing.get(`${keyPrefix}:mem`);
+    if (memSamples.length) {
+      const sp = document.createElement("span");
+      sp.className = "micro-stat__spark";
+      sp.innerHTML = window.DockerAppUX.renderSparklineSVG(memSamples, { width: 44, height: 14, tone: agg.memPct >= 80 ? "danger" : (agg.memPct >= 50 ? "warning" : "accent"), minPeak: 64 });
+      memBar.append(sp);
+    }
+  }
+  host.append(cpuBar, memBar);
   host.hidden = false;
 }
 
@@ -12620,9 +12573,33 @@ async function hydrateAppStats(forceRefresh = false) {
       Object.entries(nodeSnap.apps).forEach(([appID, appSnap]) => {
         appStatsMap.set(`${agentID}/${appID}`, appSnap);
         appStatsMap.set(`/${appID}`, appSnap);
+        if (statsRing && appSnap && Array.isArray(appSnap.services)) {
+          let cpuSum = 0;
+          let memMB = 0;
+          appSnap.services.forEach((svc) => {
+            if (!svc || !svc.available) return;
+            cpuSum += Number(svc.cpu_percent || 0);
+            memMB += Number(svc.mem_usage_bytes || 0) / (1024 * 1024);
+          });
+          statsRing.push(`${agentID}/${appID}:cpu`, cpuSum);
+          statsRing.push(`${agentID}/${appID}:mem`, memMB);
+        }
       });
     });
+    if (statsRing && lastApps.length) {
+      let totalCpu = 0;
+      let totalMemMB = 0;
+      lastApps.forEach((a) => {
+        const agg = appAggregateStats(a);
+        if (!agg) return;
+        totalCpu += Number(agg.cpu || 0);
+        totalMemMB += Number(agg.memBytes || 0) / (1024 * 1024);
+      });
+      statsRing.push(`node:${targetKey}:cpu`, totalCpu);
+      statsRing.push(`node:${targetKey}:mem`, totalMemMB);
+    }
     patchVisibleStatsUI();
+    if (typeof renderNodeHealthStrip === "function") renderNodeHealthStrip(lastApps);
   } catch (err) {
     if (reqSeq !== statsRequestSeq) return;
     if (!isAbortError(err)) {
@@ -13101,6 +13078,18 @@ function openAppMetaDialog(app) {
   const meta = app.meta || {};
   document.querySelector("#app-meta-display-name").value = meta.display_name || "";
   document.querySelector("#app-meta-group").value = meta.group || "";
+  const iconSelect = document.querySelector("#app-meta-icon");
+  if (iconSelect) {
+    if (iconSelect.options.length <= 1 && window.DockerAppCatalog?.ICON_CHOICES) {
+      window.DockerAppCatalog.ICON_CHOICES.forEach((choice) => {
+        const opt = document.createElement("option");
+        opt.value = choice.id;
+        opt.textContent = choice.label;
+        iconSelect.append(opt);
+      });
+    }
+    iconSelect.value = meta.icon || "";
+  }
   document.querySelector("#app-meta-tags").value = Array.isArray(meta.tags) ? meta.tags.join(", ") : "";
   document.querySelector("#app-meta-note").value = meta.note || "";
   document.querySelector("#app-meta-pinned").checked = Boolean(meta.pinned);
@@ -13121,6 +13110,7 @@ appMetaForm?.addEventListener("submit", async (event) => {
   const body = {
     display_name: String(document.querySelector("#app-meta-display-name")?.value || "").trim(),
     group: String(document.querySelector("#app-meta-group")?.value || "").trim(),
+    icon: String(document.querySelector("#app-meta-icon")?.value || "").trim(),
     tags: rawTags,
     note: String(document.querySelector("#app-meta-note")?.value || "").trim(),
     pinned: Boolean(document.querySelector("#app-meta-pinned")?.checked),
@@ -13445,6 +13435,111 @@ function renderAppsTable(apps) {
   syncBatchUI();
 }
 
+const appTopologyWrap = document.querySelector("#app-topology-wrap");
+const nodeHealthStrip = document.querySelector("#node-health-strip");
+
+function renderNodeHealthStrip(apps) {
+  if (!nodeHealthStrip) return;
+  const list = Array.isArray(apps) ? apps : [];
+  if (!list.length || isFleetMode() || view === "detail") {
+    nodeHealthStrip.hidden = true;
+    nodeHealthStrip.replaceChildren();
+    return;
+  }
+  const running = list.filter((a) => appBucket(a) === "running").length;
+  const updates = list.filter((a) => appHasUpdate(a)).length;
+  const attention = list.filter((a) => fleetRank(a) < 3).length;
+  let totalCpu = 0;
+  let totalMemBytes = 0;
+  let hasStats = false;
+  list.forEach((a) => {
+    const agg = appAggregateStats(a);
+    if (!agg) return;
+    hasStats = true;
+    totalCpu += Number(agg.cpu || 0);
+    totalMemBytes += Number(agg.memBytes || 0);
+  });
+  const targetKey = `agent:${selectedAgentID || ""}`;
+  const cpuSeries = statsRing ? statsRing.get(`node:${targetKey}:cpu`) : [];
+  const memSeries = statsRing ? statsRing.get(`node:${targetKey}:mem`) : [];
+  const cpuSpark = hasStats && window.DockerAppUX
+    ? window.DockerAppUX.renderSparklineSVG(cpuSeries.length ? cpuSeries : [totalCpu], { width: 64, height: 20, tone: totalCpu >= 80 ? "danger" : "primary", minPeak: 20 })
+    : "";
+  const memSpark = hasStats && window.DockerAppUX
+    ? window.DockerAppUX.renderSparklineSVG(memSeries.length ? memSeries : [totalMemBytes / (1024 * 1024)], { width: 64, height: 20, tone: "accent", minPeak: 128 })
+    : "";
+
+  nodeHealthStrip.innerHTML = `
+    <div class="health-tile" data-health-filter="running">
+      <div class="health-tile__copy">
+        <span class="health-tile__label">运行中应用</span>
+        <strong class="health-tile__value health-tile__value--success">${running}<small> / ${list.length}</small></strong>
+      </div>
+      <span class="health-tile__meta">${running === list.length ? "全部在线" : `${list.length - running} 个未运行`}</span>
+    </div>
+    <div class="health-tile" data-health-filter="${updates ? "updates" : "all"}">
+      <div class="health-tile__copy">
+        <span class="health-tile__label">待关注 / 可更新</span>
+        <strong class="health-tile__value ${attention ? "health-tile__value--warning" : ""}">${attention}</strong>
+      </div>
+      <span class="health-tile__meta">${updates ? `${updates} 个有新版本` : "版本与健康正常"}</span>
+    </div>
+    <div class="health-tile health-tile--metric">
+      <div class="health-tile__copy">
+        <span class="health-tile__label">容器聚合 CPU</span>
+        <strong class="health-tile__value">${hasStats ? `${totalCpu.toFixed(1)}%` : "—"}</strong>
+      </div>
+      <div class="health-tile__spark">${cpuSpark}</div>
+    </div>
+    <div class="health-tile health-tile--metric">
+      <div class="health-tile__copy">
+        <span class="health-tile__label">容器聚合内存</span>
+        <strong class="health-tile__value">${hasStats ? formatFileSize(totalMemBytes) : "—"}</strong>
+      </div>
+      <div class="health-tile__spark">${memSpark}</div>
+    </div>
+  `;
+  nodeHealthStrip.querySelectorAll("[data-health-filter]").forEach((tile) => {
+    tile.addEventListener("click", () => {
+      const f = tile.dataset.healthFilter || "all";
+      const filterSelect = document.querySelector("#app-filter");
+      if (filterSelect) {
+        filterSelect.value = f;
+        applyInventoryFilter();
+      }
+    });
+  });
+  nodeHealthStrip.hidden = false;
+}
+
+function renderAppsTopology(apps) {
+  if (!appTopologyWrap || !window.DockerAppUX) return;
+  const visibleApps = (apps || []).filter((app) => {
+    const card = listNode?.querySelector(`.app-card[data-id="${CSS.escape(app.id)}"]`);
+    return !card || !card.hidden;
+  });
+  window.DockerAppUX.renderTopologyView(appTopologyWrap, {
+    apps: visibleApps,
+    agentName: (id) => agentDisplayName(agentByID(id)) || id,
+    fleetMode: isFleetMode(),
+    formatRuleUrl: (domain) => publicURLFromRule({ domain, enabled: true }),
+    onOpenApp: (app, section) => {
+      if (!busy && app) showDetail(app.id, section || "overview");
+    },
+    onConfigureIngress: async (app, port) => {
+      if (busy || !app) return;
+      pendingIngressPortForApp = { appID: app.id, port };
+      await showDetail(app.id, "http");
+      const portSelect = document.querySelector('#detail-http select[name="port"]');
+      if (portSelect && port) {
+        portSelect.value = String(port);
+      }
+      const domainInput = document.querySelector('#detail-http input[name="domain"]');
+      domainInput?.focus();
+    },
+  });
+}
+
 function syncAppsViewMode(hasVisible = true) {
   if (viewModeSwitch) {
     viewModeSwitch.querySelectorAll("[data-view-mode]").forEach((btn) => {
@@ -13452,16 +13547,23 @@ function syncAppsViewMode(hasVisible = true) {
     });
   }
   const showTable = appViewMode === "table" && hasVisible && view !== "detail";
+  const showTopology = appViewMode === "topology" && hasVisible && view !== "detail";
   if (appTableWrap) appTableWrap.hidden = !showTable;
-  if (listNode) listNode.hidden = showTable;
+  if (appTopologyWrap) {
+    appTopologyWrap.hidden = !showTopology;
+    if (showTopology) renderAppsTopology(lastApps);
+  }
+  if (listNode) listNode.hidden = showTable || showTopology;
 }
 
 viewModeSwitch?.addEventListener("click", (event) => {
   const btn = event.target.closest("[data-view-mode]");
   if (!btn) return;
-  appViewMode = btn.dataset.viewMode === "table" ? "table" : "cards";
+  const next = btn.dataset.viewMode;
+  appViewMode = next === "table" ? "table" : (next === "topology" ? "topology" : "cards");
   try { localStorage.setItem(VIEW_MODE_KEY, appViewMode); } catch (_err) { /* ignore */ }
   if (appViewMode === "table") renderAppsTable(lastApps);
+  if (appViewMode === "topology") renderAppsTopology(lastApps);
   applyInventoryFilter();
 });
 appGroupFilter?.addEventListener("change", applyInventoryFilter);
@@ -14156,6 +14258,197 @@ primaryNav?.addEventListener("click", (event) => {
   const btn = event.target.closest("[data-primary-nav]");
   if (!btn || busy) return;
   setPrimarySection(btn.dataset.primaryNav);
+});
+
+// ── Global Cmd/Ctrl+K Command Palette ─────────────────────────────────────
+const commandPalette = window.DockerAppUX
+  ? window.DockerAppUX.createCommandPalette({
+    dialog: document.querySelector("#command-palette-dialog"),
+    input: document.querySelector("#cmdk-input"),
+    list: document.querySelector("#cmdk-list"),
+    emptyNode: document.querySelector("#cmdk-empty"),
+    getItems: (query) => {
+      const items = [];
+      // 1. Loaded Apps
+      (lastApps || []).forEach((app) => {
+        const displayName = app.meta?.display_name || app.name || app.id;
+        const nodeName = agentDisplayName(agentByID(app.agent_id)) || app.agent_id || "";
+        const iconKey = window.DockerAppCatalog ? window.DockerAppCatalog.resolveAppIconKey(app) : "container";
+        const iconHtml = window.DockerAppCatalog ? window.DockerAppCatalog.renderIconSVG(iconKey, "ui-icon") : "";
+        const stBadge = app.status || "";
+        const badgeClass = stBadge === "运行中" ? "ui-badge--success" : (stBadge === "异常" ? "ui-badge--danger" : "ui-badge--neutral");
+        items.push({
+          group: "应用",
+          title: displayName,
+          subtitle: [app.id, isFleetMode() ? nodeName : "", app.meta?.group ? `分组：${app.meta.group}` : ""].filter(Boolean).join(" · "),
+          keywords: [app.id, displayName, nodeName, ...(app.services || []), ...(app.ports || []).map((p) => `:${p}`)].join(" "),
+          iconHtml,
+          badge: appHasUpdate(app) ? "可更新" : stBadge,
+          badgeClass: appHasUpdate(app) ? "ui-badge--warning" : badgeClass,
+          priority: 40,
+          run: async () => {
+            await setPrimarySection("apps");
+            showDetail(app.id, "overview");
+          },
+        });
+        if (query) {
+          items.push({
+            group: "应用",
+            title: `${displayName} · 查看日志`,
+            subtitle: `打开 ${app.id} 实时日志诊断台`,
+            keywords: `logs 日志 ${app.id} ${displayName}`,
+            icon: "i-terminal",
+            priority: 25,
+            run: async () => {
+              await setPrimarySection("apps");
+              showDetail(app.id, "logs");
+            },
+          });
+        }
+      });
+
+      // 2. Quick Actions & Views
+      if (canDeployNow()) {
+        items.push({
+          group: "快捷操作",
+          title: "部署新应用",
+          subtitle: "打开精选模板库与分屏 Compose 编排工作台",
+          keywords: "deploy new create compose 部署 新建",
+          icon: "i-plus",
+          priority: 50,
+          run: () => deployToggle?.click(),
+        });
+      }
+      items.push(
+        {
+          group: "快捷操作",
+          title: "入口与端口拓扑视图",
+          subtitle: "查看 NRE 域名反代映射、未绑定端口与端口冲突",
+          keywords: "topology ingress domain port 拓扑 域名 端口 反代",
+          icon: "i-route",
+          priority: 38,
+          run: async () => {
+            await setPrimarySection("apps");
+            if (view === "detail") await leaveDetail();
+            appViewMode = "topology";
+            renderAppsTopology(lastApps);
+            applyInventoryFilter();
+          },
+        },
+        {
+          group: "快捷操作",
+          title: "刷新当前视图",
+          subtitle: "重新探测节点引擎与最新应用状态",
+          keywords: "refresh reload 刷新",
+          icon: "i-refresh",
+          priority: 30,
+          run: () => document.querySelector("#workspace-refresh")?.click(),
+        },
+        {
+          group: "工作区",
+          title: "应用总览",
+          subtitle: "管理节点上的 Compose 应用与状态",
+          keywords: "apps 应用",
+          icon: "i-container",
+          priority: 20,
+          run: () => setPrimarySection("apps"),
+        },
+        {
+          group: "工作区",
+          title: "节点与资源",
+          subtitle: "4 类磁盘清理、镜像/卷/网络与未纳管容器发现",
+          keywords: "resources disk images volumes networks unmanaged 资源 磁盘 镜像 未纳管",
+          icon: "i-server",
+          priority: 20,
+          run: () => setPrimarySection("resources"),
+        },
+        {
+          group: "工作区",
+          title: "自动化与备份",
+          subtitle: "S3 备份仓库池、快照恢复、定时备份与自动更新策略",
+          keywords: "backup automation s3 schedule snapshot 备份 自动化 定时",
+          icon: "i-database",
+          priority: 20,
+          run: () => setPrimarySection("automation"),
+        },
+        {
+          group: "工作区",
+          title: "活动与任务",
+          subtitle: "查看进行中后台任务与运维审计历史",
+          keywords: "activity tasks audit 活动 任务",
+          icon: "i-pulse",
+          priority: 20,
+          run: () => setPrimarySection("activity"),
+        },
+      );
+
+      // 3. Nodes
+      if (Array.isArray(agentsCache) && agentsCache.length > 1) {
+        items.push({
+          group: "切换节点",
+          title: "全部节点",
+          subtitle: `跨 ${agentsCache.length} 台节点总览所有应用与入口`,
+          keywords: "all nodes fleet 全部节点",
+          icon: "i-server",
+          badge: selectedAgentID === ALL_NODES_ID ? "当前" : "",
+          badgeClass: "ui-badge--primary",
+          priority: 15,
+          run: () => {
+            if (selectedAgentID !== ALL_NODES_ID) agentPicker.select(ALL_NODES_ID);
+          },
+        });
+      }
+      (agentsCache || []).forEach((agent) => {
+        const label = agentDisplayName(agent) || agent.id;
+        items.push({
+          group: "切换节点",
+          title: label,
+          subtitle: `节点 ID：${agent.id}`,
+          keywords: `node agent 节点 ${label} ${agent.id}`,
+          icon: "i-server",
+          badge: selectedAgentID === agent.id ? "当前" : "",
+          badgeClass: "ui-badge--primary",
+          priority: 14,
+          run: () => {
+            if (selectedAgentID !== agent.id) agentPicker.select(agent.id);
+          },
+        });
+      });
+
+      // 4. Curated Templates (quick install)
+      if (canDeployNow() && window.DockerAppCatalog?.TEMPLATES) {
+        window.DockerAppCatalog.TEMPLATES.forEach((tpl) => {
+          if (tpl.id === "blank") return;
+          items.push({
+            group: "精选模板",
+            title: `一键部署：${tpl.name}`,
+            subtitle: tpl.tagline || "",
+            keywords: `template install 模板 ${tpl.id} ${tpl.name} ${tpl.tagline} ${tpl.category}`,
+            iconHtml: window.DockerAppCatalog.renderIconSVG(tpl.icon || "container", "ui-icon"),
+            priority: query ? 28 : 5,
+            run: async () => {
+              await openCreate();
+              await applyCreateTemplate(tpl.id);
+            },
+          });
+        });
+      }
+      return items;
+    },
+    onSelect: (item) => {
+      if (item && typeof item.run === "function") void item.run();
+    },
+  })
+  : null;
+
+document.querySelector("#cmdk-trigger")?.addEventListener("click", () => commandPalette?.open());
+document.querySelector("#sidebar-cmdk")?.addEventListener("click", () => commandPalette?.open());
+document.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    if (commandPalette?.isOpen()) commandPalette.close();
+    else commandPalette?.open();
+  }
 });
 
 (async () => {

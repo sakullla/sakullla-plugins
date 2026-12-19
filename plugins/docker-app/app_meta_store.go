@@ -19,6 +19,9 @@ const (
 	MaxAppMetaTags             = 8
 	MaxAppMetaTagRunes         = 32
 	MaxAppMetaNoteRunes        = 200
+	MaxAppMetaIconRunes        = 32
+
+	defaultAppMetaCacheTTL = 15 * time.Second
 )
 
 var (
@@ -34,8 +37,25 @@ type AppMeta struct {
 	Group       string   `json:"group,omitempty"`
 	Tags        []string `json:"tags,omitempty"`
 	Note        string   `json:"note,omitempty"`
+	Icon        string   `json:"icon,omitempty"`
 	Pinned      bool     `json:"pinned,omitempty"`
 	UpdatedAt   string   `json:"updated_at,omitempty"`
+}
+
+func validAppMetaIcon(value string) bool {
+	if value == "" {
+		return true
+	}
+	if len(value) > MaxAppMetaIconRunes {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+			return false
+		}
+	}
+	return value[0] != '-' && value[len(value)-1] != '-'
 }
 
 func validPlainMetaText(value string, maxRunes int) bool {
@@ -59,6 +79,7 @@ func normalizeAppMeta(raw AppMeta) (AppMeta, error) {
 		DisplayName: strings.TrimSpace(raw.DisplayName),
 		Group:       strings.TrimSpace(raw.Group),
 		Note:        strings.TrimSpace(raw.Note),
+		Icon:        strings.ToLower(strings.TrimSpace(raw.Icon)),
 		Pinned:      raw.Pinned,
 		UpdatedAt:   strings.TrimSpace(raw.UpdatedAt),
 	}
@@ -72,6 +93,9 @@ func normalizeAppMeta(raw AppMeta) (AppMeta, error) {
 		return AppMeta{}, ErrAppMetaInvalid
 	}
 	if !validPlainMetaText(out.Note, MaxAppMetaNoteRunes) {
+		return AppMeta{}, ErrAppMetaInvalid
+	}
+	if !validAppMetaIcon(out.Icon) {
 		return AppMeta{}, ErrAppMetaInvalid
 	}
 	if out.UpdatedAt != "" {
@@ -149,17 +173,26 @@ type appMetaSnapshotStore interface {
 	StoreAppMeta(context.Context, appMetaStoreSnapshot) error
 }
 
-// persistedAppMetaStore serializes app-meta updates over the host state store.
+// persistedAppMetaStore serializes app-meta updates over the host state store
+// and keeps a bounded write-through read cache so high-frequency workspace
+// polling does not repeat host state RPCs on every request.
 type persistedAppMetaStore struct {
-	mu      sync.Mutex
-	backend appMetaSnapshotStore
+	mu       sync.Mutex
+	backend  appMetaSnapshotStore
+	cacheTTL time.Duration
+	cached   appMetaStoreSnapshot
+	cachedAt time.Time
+	hasCache bool
 }
 
 func newPersistedAppMetaStore(backend appMetaSnapshotStore) *persistedAppMetaStore {
 	if backend == nil {
 		return nil
 	}
-	return &persistedAppMetaStore{backend: backend}
+	return &persistedAppMetaStore{
+		backend:  backend,
+		cacheTTL: defaultAppMetaCacheTTL,
+	}
 }
 
 // List returns a deep copy of all stored app metadata keyed by app_id.
@@ -256,17 +289,28 @@ func (s *persistedAppMetaStore) loadSnapshot(ctx context.Context) (appMetaStoreS
 	if s.backend == nil {
 		return appMetaStoreSnapshot{}, ErrTypedHandlesUnavailable
 	}
+	if s.hasCache && s.cacheTTL > 0 && time.Since(s.cachedAt) < s.cacheTTL {
+		return cloneAppMetaStoreSnapshot(s.cached), nil
+	}
 	snapshot, found, err := s.backend.LoadAppMeta(ctx)
 	if err != nil {
 		return appMetaStoreSnapshot{}, err
 	}
 	if !found {
-		return emptyAppMetaStoreSnapshot(), nil
+		empty := emptyAppMetaStoreSnapshot()
+		s.cached = cloneAppMetaStoreSnapshot(empty)
+		s.cachedAt = time.Now()
+		s.hasCache = true
+		return empty, nil
 	}
 	if len(snapshot.Items) > MaxAppMetaEntries {
 		return appMetaStoreSnapshot{}, ErrTypedHandlesUnavailable
 	}
-	return cloneAppMetaStoreSnapshot(snapshot), nil
+	cloned := cloneAppMetaStoreSnapshot(snapshot)
+	s.cached = cloneAppMetaStoreSnapshot(cloned)
+	s.cachedAt = time.Now()
+	s.hasCache = true
+	return cloned, nil
 }
 
 func (s *persistedAppMetaStore) persist(ctx context.Context, snapshot appMetaStoreSnapshot) error {
@@ -276,7 +320,15 @@ func (s *persistedAppMetaStore) persist(ctx context.Context, snapshot appMetaSto
 	if len(snapshot.Items) > MaxAppMetaEntries {
 		return ErrBoundExceeded
 	}
-	return s.backend.StoreAppMeta(ctx, cloneAppMetaStoreSnapshot(snapshot))
+	cloned := cloneAppMetaStoreSnapshot(snapshot)
+	if err := s.backend.StoreAppMeta(ctx, cloned); err != nil {
+		s.hasCache = false
+		return err
+	}
+	s.cached = cloneAppMetaStoreSnapshot(cloned)
+	s.cachedAt = time.Now()
+	s.hasCache = true
+	return nil
 }
 
 func (runtime *hostCapabilityRuntime) LoadAppMeta(ctx context.Context) (appMetaStoreSnapshot, bool, error) {

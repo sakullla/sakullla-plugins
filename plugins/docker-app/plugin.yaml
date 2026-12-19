@@ -35,6 +35,8 @@ metadata:
 assets:
   - assets/ui/index.html
   - assets/ui/i18n-dict.js
+  - assets/ui/catalog-icons.js
+  - assets/ui/console-ux.js
   - assets/ui/editor.js
   - assets/ui/compose-form.js
   - assets/ui/views-resources.js
@@ -43,13 +45,8 @@ assets:
   - assets/ui/app.js
   - assets/ui/style.css
   - assets/ui/style-views.css
-  - assets/ui/companion.js
-  - assets/ui/companion-idle.webp
-  - assets/ui/companion-blink.webp
-  - assets/ui/companion-wink.webp
   - assets/ui/ui-kit.css
   - assets/ui/ui-kit.js
-  - assets/companion-art.json
 permissions:
   - name: http.rule
   - name: ui.dynamic

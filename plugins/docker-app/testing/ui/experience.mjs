@@ -7,38 +7,30 @@ function contrast(foreground,background) {
 }
 
 export async function runExperience({page,test,navigate,capture,eventually,origin}) {
-  await test("packaged companion loads without preview routes and keeps frames offline",async () => {
+  await test("global command palette, ingress topology view, and zero companion bloat",async () => {
     await page.send("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
     await navigate("?agent_id=node-a");
-    const before=await page.evaluate(`({frames:document.querySelector('#companion-assistant')?.dataset.expressionFrames || "0",webp:performance.getEntriesByType('resource').filter(entry=>entry.name.endsWith('.webp')).length,min:document.querySelector('#companion-assistant')?.dataset.minimized})`);
-    assert.equal(before.min,"true","companion starts collapsed");
-    assert.equal(before.webp,0,"first screen downloads no artwork");
-    await page.click("#companion-toggle");
-    await eventually(()=>page.evaluate(`document.querySelector('#companion-assistant')?.dataset.expressionFrames==='3'`),"packaged expression frames loaded");
-    const resources=await page.evaluate(`performance.getEntriesByType('resource').map(entry=>new URL(entry.name).pathname)`);
-    for (const name of ["companion.js","companion-idle.webp","companion-blink.webp","companion-wink.webp"]) assert.ok(resources.includes('/'+name),`packaged asset ${name} loaded`);
-    assert.ok(!resources.some(path=>path.startsWith('/__preview/')),"companion needs no development server routes");
-    await page.send("Network.enable");
-    await page.send("Network.emulateNetworkConditions",{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
-    try {
-      await page.click("#companion-toggle");
-      await page.evaluate(`document.querySelector('.companion-portrait').decode()`);
-      assert.equal(await page.evaluate(`document.querySelector('#companion-assistant').dataset.expression`),"wink");
-      await eventually(()=>page.evaluate(`document.querySelector('#companion-assistant').dataset.expression==='idle'`),"offline return to idle");
-      await page.evaluate(`document.querySelector('.companion-portrait').decode()`);
-    } finally {
-      await page.send("Network.emulateNetworkConditions",{offline:false,latency:0,downloadThroughput:-1,uploadThroughput:-1});
-    }
-    await capture("packaged-companion",1440);
+    assert.equal(await page.evaluate(`Boolean(document.querySelector('#companion-assistant'))`),false,"companion UI removed");
+    assert.equal(await page.evaluate(`performance.getEntriesByType('resource').filter(entry=>entry.name.endsWith('.webp')).length`),0,"no companion webp requests");
+    await page.click("#cmdk-trigger");
+    await eventually(()=>page.evaluate(`Boolean(document.querySelector('#command-palette-dialog')?.open)`),"command palette opens");
+    assert.ok(await page.evaluate(`document.querySelectorAll('#cmdk-list .cmdk-item').length > 0`),"command palette populates items");
+    await page.key("Escape");
+    await eventually(()=>page.evaluate(`!document.querySelector('#command-palette-dialog')?.open`),"command palette closes on Escape");
+    await page.click('#view-mode-switch [data-view-mode="topology"]');
+    await eventually(()=>page.evaluate(`Boolean(document.querySelector('#app-topology-wrap .topology-view') && !document.querySelector('#app-topology-wrap').hidden)`),"ingress topology renders");
+    await capture("ingress-topology",1440);
+    await page.click('#view-mode-switch [data-view-mode="cards"]');
+    await eventually(()=>page.evaluate(`!document.querySelector('#app-list').hidden`),"cards view restored");
   });
 
-  await test("mobile header keeps node names on one line and the companion docks outside it",async () => {
+  await test("mobile header keeps node names on one line and bottom nav docks cleanly",async () => {
     await navigate("?agent_id=node-a");
     await page.evaluate(`(() => {const label=document.querySelector('.agent-search-select__label');label.textContent='debian-jnp12（预览）';})()`);
     for (const width of [320,375,430]) {
       await page.send("Emulation.setDeviceMetricsOverride",{width,height:900,deviceScaleFactor:1,mobile:false});
-      const bounds=await page.evaluate(`(() => {const box=s=>document.querySelector(s).getBoundingClientRect(), header=box('.page-head'), art=box('#companion-toggle'), copy=box('.page-head-copy'), node=box('.page-head-agent'), label=box('.agent-search-select__label');return {within:art.left>=0&&art.right<=innerWidth&&art.bottom<=innerHeight,apart:node.top>=copy.bottom&&art.top>=header.bottom,line:label.height,lineHeight:parseFloat(getComputedStyle(document.querySelector('.agent-search-select__label')).lineHeight),height:header.height,overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth};})()`);
-      assert.ok(bounds.within&&bounds.apart,`illustration stays clear at ${width}: ${JSON.stringify(bounds)}`);
+      const bounds=await page.evaluate(`(() => {const box=s=>document.querySelector(s).getBoundingClientRect(), header=box('.page-head'), nav=box('.console-sidebar'), copy=box('.page-head-copy'), node=box('.page-head-agent'), label=box('.agent-search-select__label');return {navBottom:nav.bottom<=innerHeight+1&&nav.top>header.bottom,apart:node.top>=copy.bottom,line:label.height,lineHeight:parseFloat(getComputedStyle(document.querySelector('.agent-search-select__label')).lineHeight),height:header.height,overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth};})()`);
+      assert.ok(bounds.navBottom&&bounds.apart,`mobile header & bottom nav stay clean at ${width}: ${JSON.stringify(bounds)}`);
       assert.ok(bounds.line<=bounds.lineHeight+1,`node name remains one line at ${width}`);
       assert.ok(bounds.height<260,`header remains compact at ${width}`);
       assert.equal(bounds.overflow,false);

@@ -24,14 +24,14 @@ import (
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 )
 
-func TestAppUIShipsCompanionAssets(t *testing.T) {
+func TestAppUIShipsModularConsoleAssets(t *testing.T) {
 	t.Parallel()
 	manifest, err := os.ReadFile("plugin.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	controller := newUIController(t)
-	for _, name := range []string{"companion.js", "companion-idle.webp", "companion-blink.webp", "companion-wink.webp"} {
+	for _, name := range []string{"catalog-icons.js", "console-ux.js", "editor.js", "compose-form.js", "views-resources.js", "views-automation.js", "views-activity.js"} {
 		t.Run(name, func(t *testing.T) {
 			if !strings.Contains(string(manifest), "- assets/ui/"+name) {
 				t.Fatalf("asset omitted from package: %s", name)
@@ -48,18 +48,45 @@ func TestAppUIShipsCompanionAssets(t *testing.T) {
 			if len(want) >= 1<<20 {
 				t.Fatalf("asset exceeds plugin response budget: %d", len(want))
 			}
-			if strings.HasSuffix(name, ".webp") && response.Header().Get("Content-Type") != "image/webp" {
-				t.Fatalf("unexpected media type %q", response.Header().Get("Content-Type"))
-			}
 		})
+	}
+	for _, removed := range []string{"companion.js", "companion-idle.webp", "companion-blink.webp", "companion-wink.webp"} {
+		if strings.Contains(string(manifest), removed) {
+			t.Fatalf("deprecated companion asset still listed in plugin.yaml: %s", removed)
+		}
 	}
 	page := httptest.NewRecorder()
 	controller.ServeHTTP(page, uiRequest(http.MethodGet, "/", ""))
-	if !strings.Contains(page.Body.String(), `src="companion.js"`) {
-		t.Fatal("page does not load packaged companion")
+	for _, script := range []string{`src="catalog-icons.js"`, `src="console-ux.js"`} {
+		if !strings.Contains(page.Body.String(), script) {
+			t.Fatalf("page does not load %s", script)
+		}
+	}
+	if strings.Contains(page.Body.String(), "companion") {
+		t.Fatal("page still references removed companion assistant")
 	}
 	if page.Header().Get("Content-Security-Policy") != appUIContentSecurityPolicy {
-		t.Fatal("companion local image policy not applied")
+		t.Fatal("plugin UI CSP not applied")
+	}
+}
+
+func TestImageReleaseURL(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"nginx:1.27-alpine":                   "https://hub.docker.com/_/nginx/tags",
+		"library/postgres:16":                 "https://hub.docker.com/_/postgres/tags",
+		"jellyfin/jellyfin:latest":            "https://hub.docker.com/r/jellyfin/jellyfin/tags",
+		"ghcr.io/immich-app/immich-server:v1": "https://github.com/immich-app/immich-server/releases",
+		"lscr.io/linuxserver/qbittorrent":     "https://github.com/linuxserver/docker-qbittorrent/releases",
+		"quay.io/prometheus/node-exporter:v1": "https://quay.io/repository/prometheus/node-exporter?tab=tags",
+		"localhost:5000/internal/app:1":       "",
+		"10.0.0.1:5000/private/app:latest":    "",
+		"":                                    "",
+	}
+	for image, want := range cases {
+		if got := imageReleaseURL(image); got != want {
+			t.Errorf("imageReleaseURL(%q) = %q, want %q", image, got, want)
+		}
 	}
 }
 
@@ -4996,8 +5023,8 @@ func TestAppUIListDetailFilesLogsAndConfirm(t *testing.T) {
 		t.Fatal("syncListPanel is missing")
 	}
 	syncFn := js[syncStart:syncEnd]
-	if !strings.Contains(syncFn, "listPanel.hidden = false") || !strings.Contains(syncFn, `workspaceNode.dataset.view = inDetail ? "detail" : "list"`) {
-		t.Fatal("master inventory must stay beside the detail on wide screens and switch panes only on narrow layouts")
+	if !strings.Contains(syncFn, "listPanel.hidden = inDetail") || !strings.Contains(syncFn, "syncDetailAppSwitcher()") || !strings.Contains(syncFn, `workspaceNode.dataset.view = inDetail ? "detail" : "list"`) {
+		t.Fatal("detail view must enter full-width immersive mode with quick app switcher")
 	}
 	if !strings.Contains(fetchFn, "logsView.textContent = payload.logs") {
 		t.Fatal("logs section does not display log text")
@@ -6311,10 +6338,6 @@ func TestAppUIPageUsesSharedKitHostThemeAndDeployDrawer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	companionBytes, err := appUIAssets.ReadFile("assets/ui/companion.js")
-	if err != nil {
-		t.Fatal(err)
-	}
 	manifest, err := os.ReadFile("plugin.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -6322,7 +6345,6 @@ func TestAppUIPageUsesSharedKitHostThemeAndDeployDrawer(t *testing.T) {
 	page := string(htmlBytes)
 	js := string(scriptBytes)
 	css := string(cssBytes)
-	companion := string(companionBytes)
 
 	for _, want := range []string{
 		`data-theme-mode="host"`,
@@ -6331,6 +6353,7 @@ func TestAppUIPageUsesSharedKitHostThemeAndDeployDrawer(t *testing.T) {
 		`class="page-head ui-page-head app-commandbar"`,
 		`class="ui-dialog ui-dialog--drawer"`,
 		`id="app-create"`,
+		`id="command-palette-dialog"`,
 		`id="detail-domain"`,
 		`class="ui-tabs detail-nav"`,
 		`role="tablist"`,
@@ -6340,7 +6363,6 @@ func TestAppUIPageUsesSharedKitHostThemeAndDeployDrawer(t *testing.T) {
 		`class="ui-card panel"`,
 		`class="ui-input"`,
 		`class="ui-select"`,
-		`data-minimized="true"`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("page missing shared-kit hook %q", want)
@@ -6349,7 +6371,7 @@ func TestAppUIPageUsesSharedKitHostThemeAndDeployDrawer(t *testing.T) {
 	for _, want := range []string{
 		`openDialog(createPanel, idInput)`,
 		`createPanel.close()`,
-		`companion-expand`,
+		`createCommandPalette`,
 		`className = "ui-card app-card"`,
 		`ui-btn ui-btn--danger-soft`,
 	} {
@@ -6366,16 +6388,6 @@ func TestAppUIPageUsesSharedKitHostThemeAndDeployDrawer(t *testing.T) {
 	for _, want := range []string{"var(--ui-primary)", "var(--ui-text)", "var(--ui-surface)", "var(--ui-border", "@media (max-width: 420px)"} {
 		if !strings.Contains(css, want) {
 			t.Fatalf("style.css missing ui-kit token/rule %q", want)
-		}
-	}
-	for _, want := range []string{
-		`document.addEventListener("companion-expand"`,
-		`if(companion.dataset.minimized!=="true")load();`,
-		`companion.dataset.renderer="idle"`,
-		`if(loaded)return;`,
-	} {
-		if !strings.Contains(companion, want) {
-			t.Fatalf("companion.js is not lazy about artwork: %q", want)
 		}
 	}
 	if !strings.Contains(page, `id="deploy-toggle"`) || !strings.Contains(page, `id="app-search"`) || !strings.Contains(page, `id="app-filter"`) {

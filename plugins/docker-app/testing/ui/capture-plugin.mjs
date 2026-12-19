@@ -50,6 +50,15 @@ export const scenes = [
     },
   },
   {
+    name: "topology",
+    title: "入口与端口反代拓扑",
+    run: async (ui) => {
+      await openWorkspace(ui);
+      await ui.click('#view-mode-switch [data-view-mode="topology"]');
+      await ui.waitFor("#app-topology-wrap .topology-view");
+    },
+  },
+  {
     name: "fleet",
     title: "全部节点总览",
     run: async (ui) => {

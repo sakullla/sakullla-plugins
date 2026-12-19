@@ -30,7 +30,7 @@ import (
 //go:embed assets/ui/*
 var appUIAssets embed.FS
 
-const appUIContentSecurityPolicy = pluginsdk.PluginUIContentSecurityPolicy + "; img-src 'self' blob:"
+const appUIContentSecurityPolicy = pluginsdk.PluginUIContentSecurityPolicy
 
 const (
 	appActorHeader                      = pluginsdk.HeaderPluginActor
@@ -279,6 +279,7 @@ type appMetaWriteRequest struct {
 	Group       string   `json:"group,omitempty"`
 	Tags        []string `json:"tags,omitempty"`
 	Note        string   `json:"note,omitempty"`
+	Icon        string   `json:"icon,omitempty"`
 	Pinned      bool     `json:"pinned,omitempty"`
 }
 
@@ -610,7 +611,7 @@ func (controller *Controller) serveAppCollection(writer http.ResponseWriter, req
 		if listErr != nil {
 			response.Error = publicAppActionError(listErr, "http-rule-list")
 		}
-		writeAppJSON(writer, http.StatusOK, response)
+		writeAppJSONConditional(writer, request, http.StatusOK, response)
 	case http.MethodPost:
 		if _, err := controller.uiIdentity(request); err != nil {
 			writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
@@ -2543,7 +2544,7 @@ func (controller *Controller) serveAppRuntimeStatus(writer http.ResponseWriter, 
 			ServiceImages:   services,
 		})
 	}
-	writeAppJSON(writer, http.StatusOK, appAPIResponse{Runtime: items})
+	writeAppJSONConditional(writer, request, http.StatusOK, appAPIResponse{Runtime: items})
 }
 
 func (controller *Controller) filteredApps(agentID string) []App {
@@ -2585,22 +2586,42 @@ func (controller *Controller) buildAppViews(ctx context.Context, filtered []App,
 			metaByApp = loaded
 		}
 	}
+	uniqueAgents := make([]string, 0, 4)
+	seenAgents := make(map[string]struct{}, 4)
+	for _, app := range filtered {
+		if app.AgentID == "" {
+			continue
+		}
+		if _, exists := seenAgents[app.AgentID]; exists {
+			continue
+		}
+		seenAgents[app.AgentID] = struct{}{}
+		uniqueAgents = append(uniqueAgents, app.AgentID)
+	}
+	if len(uniqueAgents) == 1 {
+		agentID := uniqueAgents[0]
+		listed, err := controller.listHostHTTPRules(ctx, agentID)
+		rulesByAgent[agentID] = listed
+		ruleErrorsByAgent[agentID] = err
+		if err != nil {
+			listErr = err
+		}
+	} else if len(uniqueAgents) > 1 {
+		fanned := fanOutByAgent(ctx, uniqueAgents, defaultFleetMaxConcurrency, defaultFleetPerNodeTimeout, func(nodeCtx context.Context, agentID string) ([]HostHTTPRule, error) {
+			return controller.listHostHTTPRules(nodeCtx, agentID)
+		})
+		for _, agentID := range uniqueAgents {
+			res := fanned[agentID]
+			rulesByAgent[agentID] = res.Value
+			ruleErrorsByAgent[agentID] = res.Err
+			if res.Err != nil && listErr == nil {
+				listErr = res.Err
+			}
+		}
+	}
 	for _, app := range filtered {
 		controller.emitRuntimeAnomalies(ctx, app, runtimeProbes[app.ID])
-		listed := []HostHTTPRule(nil)
-		if app.AgentID != "" {
-			cached, ok := rulesByAgent[app.AgentID]
-			if !ok {
-				var err error
-				cached, err = controller.listHostHTTPRules(ctx, app.AgentID)
-				rulesByAgent[app.AgentID] = cached
-				ruleErrorsByAgent[app.AgentID] = err
-				if err != nil && listErr == nil {
-					listErr = err
-				}
-			}
-			listed = cached
-		}
+		listed := rulesByAgent[app.AgentID]
 		view := controller.appViewForWithRuntime(ctx, app, listed, refreshTags, refreshDigests, runtimeProbes[app.ID])
 		if err := ruleErrorsByAgent[app.AgentID]; err != nil {
 			view.RulesError = publicAppActionError(err, "http-rule-list")
@@ -5045,6 +5066,32 @@ func writeAppJSON(writer http.ResponseWriter, status int, payload appAPIResponse
 	_ = pluginsdk.WritePluginUIJSON(writer, status, payload)
 }
 
+func writeAppJSONConditional(writer http.ResponseWriter, request *http.Request, status int, payload appAPIResponse) {
+	if status != http.StatusOK || request == nil || (request.Method != http.MethodGet && request.Method != http.MethodHead) {
+		writeAppJSON(writer, status, payload)
+		return
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		writeAppJSON(writer, status, payload)
+		return
+	}
+	sum := sha256.Sum256(raw)
+	etag := `W/"` + hex.EncodeToString(sum[:12]) + `"`
+	writer.Header().Set("ETag", etag)
+	if match := strings.TrimSpace(request.Header.Get("If-None-Match")); match != "" && (match == etag || match == strings.TrimPrefix(etag, "W/")) {
+		writer.Header().Set("Cache-Control", "no-cache")
+		writer.WriteHeader(http.StatusNotModified)
+		return
+	}
+	writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+	writer.Header().Set("Cache-Control", "no-store")
+	writer.WriteHeader(status)
+	if request.Method != http.MethodHead {
+		_, _ = writer.Write(raw)
+	}
+}
+
 func appStatus(err error) int {
 	switch {
 	case errors.Is(err, errImageCandidateUnavailable), errors.Is(err, ErrReconcilePending):
@@ -5708,6 +5755,7 @@ func (controller *Controller) serveAppMeta(writer http.ResponseWriter, request *
 			Group:       body.Group,
 			Tags:        body.Tags,
 			Note:        body.Note,
+			Icon:        body.Icon,
 			Pinned:      body.Pinned,
 		})
 		if saveErr != nil {

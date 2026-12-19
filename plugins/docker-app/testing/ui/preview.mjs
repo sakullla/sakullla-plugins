@@ -91,9 +91,9 @@ function loadFleet(count = 240) {
   }
 }
 
-const previewControls = `<details id="local-preview-tools" style="position:fixed;left:12px;bottom:12px;z-index:100;background:var(--color-bg-surface);color:var(--color-text-secondary);border:1px solid var(--color-border-default);border-radius:12px;padding:7px 10px;font:12px system-ui;white-space:nowrap;width:max-content;max-width:calc(100vw - 24px);box-shadow:0 4px 20px #23133712"><summary style="cursor:pointer;min-height:28px;line-height:28px">预览工具</summary><div style="display:flex;align-items:center;gap:8px;padding-top:8px">
+const previewControls = `<details id="local-preview-tools" style="position:fixed;left:12px;bottom:12px;z-index:100;background:var(--ui-surface);color:var(--ui-text-secondary);border:1px solid var(--ui-border-subtle);border-radius:12px;padding:7px 10px;font:12px system-ui;white-space:nowrap;width:max-content;max-width:calc(100vw - 24px);box-shadow:var(--ui-shadow-md)"><summary style="cursor:pointer;min-height:28px;line-height:28px">预览工具</summary><div style="display:flex;align-items:center;gap:8px;padding-top:8px">
   <span style="white-space:nowrap">模拟预览</span><select aria-label="预览主题" id="preview-theme" style="font:inherit;min-height:28px;padding:4px;width:76px;flex:0 0 76px"><option value="light">浅色</option><option value="dark">夜空</option></select><button type="button" id="preview-fleet" style="font:inherit;min-height:28px;padding:4px 8px;width:auto;white-space:nowrap">240 个应用</button><button type="button" id="preview-reset" style="font:inherit;min-height:28px;padding:4px 8px;width:auto;white-space:nowrap">重置</button>
-</div></details><style>@media(max-width:520px){body:has(#local-preview-tools[open]) #companion-assistant{visibility:hidden}}</style><script>
+</div></details><script>
 const themePicker = document.querySelector('#preview-theme');
 themePicker.value = localStorage.getItem('theme') === 'sakura-night' ? 'dark' : 'light';
 themePicker.addEventListener('change', () => {localStorage.setItem('theme', themePicker.value === 'dark' ? 'sakura-night' : 'business'); document.documentElement.dataset.theme = themePicker.value;});
@@ -167,13 +167,7 @@ const server = createServer(async (request, response) => {
     let content = await readFile(new URL(name, assets));
     if (name === "index.html") {
       content = content.toString("utf8");
-      const renderer=url.searchParams.get("companion");
-      if (["live2d", "portrait"].includes(renderer)) {
-        content=content.replace("</head>", '<meta name="nre-companion-preview" content="custom"></head>');
-        const type=renderer === "portrait" ? 'type="module"' : 'defer';
-        content=content.replace("</body>", `<script src="/__preview/${renderer}-runner.js" ${type}></script></body>`);
-      }
-      content=content.replace("</body>",previewControls+"</body>");
+      content = content.replace("</body>", previewControls + "</body>");
     }
     response.writeHead(200,{"Content-Type":assetContentType(name),"Cache-Control":"no-store"}); response.end(content);
   } catch (error) {json({error:String(error.message)},500);}
