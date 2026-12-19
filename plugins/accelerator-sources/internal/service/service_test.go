@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -253,5 +255,144 @@ func TestServiceSingleSlashNewEcosystemsAndSourcesAndProbeAPI(t *testing.T) {
 	handler.ServeHTTP(cachedRec, httptest.NewRequest(http.MethodGet, "/api/probe?target=docker,github,pypi", nil))
 	if cachedRec.Code != http.StatusOK || !strings.Contains(cachedRec.Body.String(), `"cached":true`) || upstreamHits.Load() != afterFirstProbe {
 		t.Fatalf("second probe did not use cache: status=%d body=%s calls=%d", cachedRec.Code, cachedRec.Body.String(), upstreamHits.Load()-afterFirstProbe)
+	}
+}
+
+func TestServiceProbeCancellationDoesNotPoisonSharedCache(t *testing.T) {
+	var githubHits atomic.Int32
+	var pypiHits atomic.Int32
+	githubStarted := make(chan struct{}, 1)
+	releaseGithub := make(chan struct{})
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/":
+			githubHits.Add(1)
+			select {
+			case githubStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-releaseGithub:
+				writer.WriteHeader(http.StatusOK)
+			case <-request.Context().Done():
+				return
+			}
+		case "/simple/":
+			pypiHits.Add(1)
+			writer.WriteHeader(http.StatusOK)
+		default:
+			writer.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer server.Close()
+	endpoint, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := upstream.New(upstream.Options{Resolver: loopbackResolver{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := NewHandler(Options{
+		Upstream: manager,
+		Registry: registry.Options{Sources: []registry.Source{{Name: "docker.io", Endpoint: endpoint, AllowHTTP: true, AllowPrivate: true}}},
+		SourceProxy: sourceproxy.Options{
+			Targets: map[string]*url.URL{
+				"github.com": endpoint,
+				"pypi.org":   endpoint,
+			},
+			AllowHTTP:    true,
+			AllowPrivate: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	defer func() { _ = handler.Close() }()
+
+	// Caller A initiates the probe and cancels while upstream is in flight.
+	ctxA, cancelA := context.WithCancel(context.Background())
+	reqA := httptest.NewRequest(http.MethodGet, "/api/probe?target=github", nil).WithContext(ctxA)
+	reqA.RemoteAddr = "203.0.113.10:1234"
+	recA := httptest.NewRecorder()
+	doneA := make(chan struct{})
+	go func() {
+		defer close(doneA)
+		handler.ServeHTTP(recA, reqA)
+	}()
+
+	select {
+	case <-githubStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("probe did not reach upstream")
+	}
+
+	// Caller B joins the active singleflight before Caller A cancels.
+	reqB := httptest.NewRequest(http.MethodGet, "/api/probe?target=github", nil)
+	reqB.RemoteAddr = "203.0.113.11:1234"
+	recB := httptest.NewRecorder()
+	var wgB sync.WaitGroup
+	wgB.Add(1)
+	go func() {
+		defer wgB.Done()
+		handler.ServeHTTP(recB, reqB)
+	}()
+
+	// Give Caller B a brief moment to attach to the in-flight probe, then abort Caller A.
+	time.Sleep(25 * time.Millisecond)
+	cancelA()
+
+	select {
+	case <-doneA:
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled caller A did not return promptly")
+	}
+
+	// Release upstream; the detached singleflight probe must succeed for Caller B and populate cache.
+	close(releaseGithub)
+	wgB.Wait()
+
+	var respB ProbeResponse
+	if err := json.Unmarshal(recB.Body.Bytes(), &respB); err != nil {
+		t.Fatalf("decode caller B response: %v body=%s", err, recB.Body.String())
+	}
+	if recB.Code != http.StatusOK || len(respB.Results) != 1 || !respB.Results[0].OK || respB.Results[0].StatusCode != http.StatusOK {
+		t.Fatalf("concurrent waiter B got poisoned result: status=%d resp=%+v", recB.Code, respB)
+	}
+
+	// Subsequent Caller C must observe the cached healthy probe, not a canceled error.
+	reqC := httptest.NewRequest(http.MethodGet, "/api/probe?target=github", nil)
+	reqC.RemoteAddr = "203.0.113.12:1234"
+	recC := httptest.NewRecorder()
+	handler.ServeHTTP(recC, reqC)
+	var respC ProbeResponse
+	if err := json.Unmarshal(recC.Body.Bytes(), &respC); err != nil {
+		t.Fatalf("decode caller C response: %v body=%s", err, recC.Body.String())
+	}
+	if !respC.Cached || len(respC.Results) != 1 || !respC.Results[0].OK || githubHits.Load() != 1 {
+		t.Fatalf("subsequent caller C did not hit healthy cache: resp=%+v githubHits=%d", respC, githubHits.Load())
+	}
+
+	// An already-canceled request on an uncached target must not spawn upstream traffic or poison cache.
+	preCanceledCtx, preCancel := context.WithCancel(context.Background())
+	preCancel()
+	reqPreCanceled := httptest.NewRequest(http.MethodGet, "/api/probe?target=pypi", nil).WithContext(preCanceledCtx)
+	reqPreCanceled.RemoteAddr = "203.0.113.13:1234"
+	recPreCanceled := httptest.NewRecorder()
+	handler.ServeHTTP(recPreCanceled, reqPreCanceled)
+	if pypiHits.Load() != 0 {
+		t.Fatalf("already-canceled probe hit upstream: pypiHits=%d", pypiHits.Load())
+	}
+	reqLive := httptest.NewRequest(http.MethodGet, "/api/probe?target=pypi", nil)
+	reqLive.RemoteAddr = "203.0.113.14:1234"
+	recLive := httptest.NewRecorder()
+	handler.ServeHTTP(recLive, reqLive)
+	var respLive ProbeResponse
+	if err := json.Unmarshal(recLive.Body.Bytes(), &respLive); err != nil {
+		t.Fatalf("decode live pypi response: %v body=%s", err, recLive.Body.String())
+	}
+	if respLive.Cached || len(respLive.Results) != 1 || !respLive.Results[0].OK || pypiHits.Load() != 1 {
+		t.Fatalf("live pypi probe after pre-canceled request failed: resp=%+v pypiHits=%d", respLive, pypiHits.Load())
 	}
 }

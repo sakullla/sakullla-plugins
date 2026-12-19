@@ -967,6 +967,11 @@ func TestOfflineStructuredErrorCodesAndHeaders(t *testing.T) {
 			writer.WriteHeader(http.StatusNotFound)
 		case "/v2/library/private/manifests/latest":
 			writer.WriteHeader(http.StatusForbidden)
+		case "/v2/library/unauth-empty/manifests/latest":
+			writer.WriteHeader(http.StatusUnauthorized)
+		case "/v2/library/unauth-basic/manifests/latest":
+			writer.Header().Set("WWW-Authenticate", `Basic realm="private"`)
+			writer.WriteHeader(http.StatusUnauthorized)
 		case "/v2/library/ratelimited/manifests/latest":
 			writer.WriteHeader(http.StatusTooManyRequests)
 		case "/v2/library/armonly/manifests/latest":
@@ -993,6 +998,8 @@ func TestOfflineStructuredErrorCodesAndHeaders(t *testing.T) {
 	}{
 		{"404 not found", "/api/offline?image=missing:latest", http.StatusNotFound, "IMAGE_NOT_FOUND"},
 		{"403 auth required", "/api/offline?image=private:latest", http.StatusForbidden, "AUTH_REQUIRED"},
+		{"401 empty challenge auth required", "/api/offline?image=unauth-empty:latest", http.StatusUnauthorized, "AUTH_REQUIRED"},
+		{"401 basic challenge auth required", "/api/offline?image=unauth-basic:latest", http.StatusUnauthorized, "AUTH_REQUIRED"},
 		{"429 rate limited", "/api/offline?image=ratelimited:latest", http.StatusTooManyRequests, "UPSTREAM_RATE_LIMITED"},
 		{"400 single-arch platform mismatch", "/api/offline?image=armonly:latest&platform=linux/amd64", http.StatusBadRequest, "PLATFORM_UNSUPPORTED"},
 		{"400 strict multi-arch platform mismatch", "/api/offline?image=armindex:latest&platform=linux/amd64&strict_platform=true", http.StatusBadRequest, "PLATFORM_UNSUPPORTED"},

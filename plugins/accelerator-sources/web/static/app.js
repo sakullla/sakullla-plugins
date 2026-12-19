@@ -957,6 +957,7 @@ const hostMap = {
 const imagePattern = /^(?:[a-z0-9]+(?:[.-][a-z0-9]+)*(?::\d+)?\/)?[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[a-f0-9]{64})?$/;
 const npmPkgPattern = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:@[^\s]+)?$/i;
 const pyPkgPattern = /^[a-z0-9][a-z0-9._-]*(?:\[[a-z0-9,._-]+\])?(?:[=<>!~]=?[^\s]+)?$/i;
+const cargoPkgPattern = /^[a-z0-9][a-z0-9_-]*(?:@[^\s]+)?$/i;
 
 const convertInput = $("#convert-input");
 const convertSnippet = $("#convert-snippet");
@@ -1065,6 +1066,13 @@ const extractCommandTarget = (raw) => {
       return { goCommand: { action: goCmd[1].toLowerCase(), mod: tokens[0] } };
     }
   }
+  const cargoCmd = value.match(/^cargo\s+(add|install)\s+(.+)$/i);
+  if (cargoCmd) {
+    const tokens = cargoCmd[2].trim().split(/\s+/).filter((token) => !token.startsWith("-"));
+    if (tokens.length && tokens.every((token) => cargoPkgPattern.test(token))) {
+      return { cargoCommand: { action: cargoCmd[1].toLowerCase(), pkgs: tokens.join(" ") } };
+    }
+  }
   return { value };
 };
 
@@ -1112,6 +1120,17 @@ const analyzeSource = (raw) => {
       action,
       url: `${origin}/goproxy`,
       notes: [pick("已带入当前 GOPROXY 加速环境变量。", "Includes GOPROXY pointing to this domain.")],
+    };
+  }
+  if (command.cargoCommand) {
+    const { action, pkgs } = command.cargoCommand;
+    return {
+      kind: "cargo",
+      label: pick("Cargo Crate", "Cargo Crate"),
+      pkg: pkgs,
+      action,
+      url: `${origin}/cargo/`,
+      notes: [pick("先配置 Cargo sparse 镜像源，再执行 cargo 命令即可走当前域名加速。", "Configure the Cargo sparse mirror first, then run the cargo command through this domain.")],
     };
   }
 
@@ -1175,7 +1194,15 @@ const analyzeSource = (raw) => {
   }
 
   const looksLikeImage = imagePattern.test(target.toLowerCase());
-  if (registryHosts.includes(unmappedName) || (!hadScheme && !unmappedName.includes(".") && !unmappedName.includes(":") && !hostMap[unmappedName] && looksLikeImage)) {
+  const bareName = slash < 0 ? unmappedName.split(/[@:]/)[0] : unmappedName;
+  const isUnqualifiedDockerHub = !hadScheme
+    && bareName !== "localhost"
+    && !hostMap[bareName]
+    && looksLikeImage
+    && (slash < 0
+      ? !bareName.includes(".")
+      : (!unmappedName.includes(".") && !unmappedName.includes(":")));
+  if (registryHosts.includes(unmappedName) || isUnqualifiedDockerHub) {
     if (!looksLikeImage || (registryHosts.includes(unmappedName) && !path)) {
       return { kind: "invalid", message: pick("镜像引用格式不正确，例如 nginx:latest 或 ghcr.io/owner/app:1.0。", "Invalid image reference format, e.g. nginx:latest or ghcr.io/owner/app:1.0.") };
     }
@@ -1309,7 +1336,7 @@ const outputFor = (result, format) => {
     return `GOPROXY=${origin}/goproxy,direct go ${result.action || "get"} ${result.mod}`;
   }
   if (result.kind === "cargo") {
-    if (format === "add") return `cargo add ${result.pkg}`;
+    if (format === "add") return `cargo ${result.action || "add"} ${result.pkg}`;
     return examples["cargo-config"];
   }
   if (result.kind === "hf-repo") {

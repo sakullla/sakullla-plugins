@@ -154,6 +154,9 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 // Close releases generation-owned DNS/cache state and idle upstream
 // connections after the host has drained active sessions.
 func (handler *Handler) Close() error {
+	if handler.probe != nil {
+		handler.probe.close()
+	}
 	return handler.upstream.Close()
 }
 

@@ -90,6 +90,8 @@ type ipRateWindow struct {
 
 type probeController struct {
 	upstream    *upstream.Manager
+	closeCtx    context.Context
+	closeCancel context.CancelFunc
 	targets     map[string]probeTarget
 	defaultIDs  []string
 	semaphore   chan struct{}
@@ -100,8 +102,11 @@ type probeController struct {
 }
 
 func newProbeController(manager *upstream.Manager, registries []registry.Source, source *sourceproxy.Handler, sourceAllowHTTP, sourceAllowPrivate bool) *probeController {
+	closeCtx, closeCancel := context.WithCancel(context.Background())
 	ctrl := &probeController{
 		upstream:    manager,
+		closeCtx:    closeCtx,
+		closeCancel: closeCancel,
 		targets:     make(map[string]probeTarget),
 		semaphore:   make(chan struct{}, probeMaxConcurrency),
 		cache:       make(map[string]cachedProbe),
@@ -390,6 +395,12 @@ func (ctrl *probeController) allowRateLocked(ip string, now time.Time) bool {
 	return true
 }
 
+func (ctrl *probeController) close() {
+	if ctrl.closeCancel != nil {
+		ctrl.closeCancel()
+	}
+}
+
 func (ctrl *probeController) probeOne(ctx context.Context, target probeTarget) ProbeResult {
 	ctrl.mu.Lock()
 	now := ctrl.upstream.Now()
@@ -397,36 +408,42 @@ func (ctrl *probeController) probeOne(ctx context.Context, target probeTarget) P
 		ctrl.mu.Unlock()
 		return entry.result
 	}
-	if flight, ok := ctrl.flights[target.id]; ok {
-		ctrl.mu.Unlock()
-		select {
-		case <-ctx.Done():
+	flight, ok := ctrl.flights[target.id]
+	if !ok {
+		if ctx.Err() != nil {
+			ctrl.mu.Unlock()
 			return ProbeResult{ID: target.id, Label: target.label, OK: false, Error: "canceled"}
-		case <-flight.done:
-			return flight.result
 		}
+		flight = &probeFlight{done: make(chan struct{})}
+		ctrl.flights[target.id] = flight
+		go func(flight *probeFlight, target probeTarget) {
+			result, cacheable := ctrl.executeProbe(ctrl.closeCtx, target)
+			ctrl.mu.Lock()
+			if cacheable {
+				ctrl.cache[target.id] = cachedProbe{result: result, expiresAt: ctrl.upstream.Now().Add(probeCacheTTL)}
+			}
+			flight.result = result
+			delete(ctrl.flights, target.id)
+			close(flight.done)
+			ctrl.mu.Unlock()
+		}(flight, target)
 	}
-	flight := &probeFlight{done: make(chan struct{})}
-	ctrl.flights[target.id] = flight
 	ctrl.mu.Unlock()
 
-	result := ctrl.executeProbe(ctx, target)
-
-	ctrl.mu.Lock()
-	ctrl.cache[target.id] = cachedProbe{result: result, expiresAt: ctrl.upstream.Now().Add(probeCacheTTL)}
-	flight.result = result
-	delete(ctrl.flights, target.id)
-	close(flight.done)
-	ctrl.mu.Unlock()
-	return result
+	select {
+	case <-ctx.Done():
+		return ProbeResult{ID: target.id, Label: target.label, OK: false, Error: "canceled"}
+	case <-flight.done:
+		return flight.result
+	}
 }
 
-func (ctrl *probeController) executeProbe(ctx context.Context, target probeTarget) ProbeResult {
+func (ctrl *probeController) executeProbe(ctx context.Context, target probeTarget) (ProbeResult, bool) {
 	select {
 	case ctrl.semaphore <- struct{}{}:
 		defer func() { <-ctrl.semaphore }()
 	case <-ctx.Done():
-		return ProbeResult{ID: target.id, Label: target.label, OK: false, Error: "canceled"}
+		return ProbeResult{ID: target.id, Label: target.label, OK: false, Error: "canceled"}, false
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, probeRequestTimeout)
 	defer cancel()
@@ -434,7 +451,7 @@ func (ctrl *probeController) executeProbe(ctx context.Context, target probeTarge
 	started := time.Now()
 	request, err := http.NewRequestWithContext(probeCtx, target.method, target.targetURL.String(), nil)
 	if err != nil {
-		return ProbeResult{ID: target.id, Label: target.label, OK: false, LatencyMS: time.Since(started).Milliseconds(), Error: "probe failed"}
+		return ProbeResult{ID: target.id, Label: target.label, OK: false, LatencyMS: time.Since(started).Milliseconds(), Error: "probe failed"}, false
 	}
 	request.Header.Set("User-Agent", "accelerator-sources-probe/1")
 	response, err := ctrl.upstream.Do(request, target.policy)
@@ -443,11 +460,14 @@ func (ctrl *probeController) executeProbe(ctx context.Context, target probeTarge
 		latency = 1
 	}
 	if err != nil {
+		if ctx.Err() == context.Canceled || errors.Is(err, context.Canceled) || errors.Is(err, upstream.ErrClosed) {
+			return ProbeResult{ID: target.id, Label: target.label, OK: false, LatencyMS: latency, Error: "canceled"}, false
+		}
 		msg := "upstream unreachable"
 		if errors.Is(err, context.DeadlineExceeded) || probeCtx.Err() == context.DeadlineExceeded {
 			msg = "timeout"
 		}
-		return ProbeResult{ID: target.id, Label: target.label, OK: false, LatencyMS: latency, Error: msg}
+		return ProbeResult{ID: target.id, Label: target.label, OK: false, LatencyMS: latency, Error: msg}, true
 	}
 	_, _ = io.CopyN(io.Discard, response.Body, 4096)
 	_ = response.Body.Close()
@@ -466,7 +486,7 @@ func (ctrl *probeController) executeProbe(ctx context.Context, target probeTarge
 	if !ok {
 		result.Error = fmt.Sprintf("http %d", response.StatusCode)
 	}
-	return result
+	return result, true
 }
 
 func clientIP(request *http.Request) string {

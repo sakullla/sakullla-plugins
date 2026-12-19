@@ -847,9 +847,17 @@ func (handler *Handler) fetchBlob(ctx context.Context, ref imageRef, digest stri
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		drainAndClose(response.Body)
+		if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+			return nil, 0, &offlineError{Status: response.StatusCode, Code: "AUTH_REQUIRED", Message: "registry authentication is required"}
+		}
 		return nil, 0, errors.New("blob request failed")
 	}
 	return response.Body, response.ContentLength, nil
+}
+
+func isBearerChallenge(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	return len(trimmed) >= 7 && strings.EqualFold(trimmed[:7], "Bearer ")
 }
 
 func (handler *Handler) fetch(ctx context.Context, ref imageRef, requestPath, accept string) (*http.Response, error) {
@@ -860,6 +868,9 @@ func (handler *Handler) fetch(ctx context.Context, ref imageRef, requestPath, ac
 		return response, err
 	}
 	challenge := response.Header.Get("WWW-Authenticate")
+	if !isBearerChallenge(challenge) {
+		return response, nil
+	}
 	drainAndClose(response.Body)
 	token, err := handler.fetchToken(ctx, ref, challenge)
 	if err != nil {
@@ -870,8 +881,11 @@ func (handler *Handler) fetch(ctx context.Context, ref imageRef, requestPath, ac
 		return response, err
 	}
 	nextChallenge := response.Header.Get("WWW-Authenticate")
-	drainAndClose(response.Body)
 	handler.upstream.Tokens().CompareAndDelete(token.key, func(current upstream.TokenEntry) bool { return current.Version == token.entry.Version })
+	if nextChallenge != "" && !isBearerChallenge(nextChallenge) {
+		return response, nil
+	}
+	drainAndClose(response.Body)
 	if nextChallenge != "" {
 		challenge = nextChallenge
 	}
