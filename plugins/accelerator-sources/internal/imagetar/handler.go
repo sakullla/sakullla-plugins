@@ -54,6 +54,7 @@ var (
 type Source struct {
 	Endpoint     *url.URL
 	TokenHosts   []string
+	BlobHosts    []string
 	AllowHTTP    bool
 	AllowPrivate bool
 }
@@ -73,6 +74,8 @@ type Handler struct {
 type downloadPlan struct {
 	Images           []string
 	Platform         string
+	ExplicitPlatform bool
+	StrictPlatform   bool
 	CompressedLayers bool
 	Expires          time.Time
 }
@@ -83,13 +86,27 @@ type tokenLease struct {
 }
 
 type requestPayload struct {
-	Images   []string `json:"images"`
-	Image    string   `json:"image"`
-	Platform string   `json:"platform"`
+	Images           []string `json:"images"`
+	Image            string   `json:"image"`
+	Platform         string   `json:"platform"`
+	ExplicitPlatform bool     `json:"-"`
+	StrictPlatform   bool     `json:"strict_platform,omitempty"`
 	// CompressedLayers keeps the upstream layer bytes verbatim inside the
 	// docker archive. It is optional and defaults to enabled; a nil value
 	// means the caller did not state a preference.
 	CompressedLayers *bool `json:"compressed_layers,omitempty"`
+}
+
+type offlineError struct {
+	Status             int      `json:"-"`
+	Code               string   `json:"code"`
+	Message            string   `json:"error"`
+	Image              string   `json:"image,omitempty"`
+	AvailablePlatforms []string `json:"available_platforms,omitempty"`
+}
+
+func (err *offlineError) Error() string {
+	return err.Message
 }
 
 func (payload requestPayload) keepCompressedLayers() bool {
@@ -123,7 +140,10 @@ type manifestDocument struct {
 }
 
 type imageConfig struct {
-	RootFS struct {
+	OS           string `json:"os"`
+	Architecture string `json:"architecture"`
+	Variant      string `json:"variant"`
+	RootFS       struct {
 		Type    string   `json:"type"`
 		DiffIDs []string `json:"diff_ids"`
 	} `json:"rootfs"`
@@ -161,11 +181,16 @@ func NewHandler(options Options) (*Handler, error) {
 
 func defaultSources() map[string]Source {
 	return map[string]Source{
-		"docker.io":       {Endpoint: &url.URL{Scheme: "https", Host: "registry-1.docker.io"}, TokenHosts: []string{"auth.docker.io"}},
-		"ghcr.io":         {Endpoint: &url.URL{Scheme: "https", Host: "ghcr.io"}},
-		"gcr.io":          {Endpoint: &url.URL{Scheme: "https", Host: "gcr.io"}},
-		"quay.io":         {Endpoint: &url.URL{Scheme: "https", Host: "quay.io"}},
-		"registry.k8s.io": {Endpoint: &url.URL{Scheme: "https", Host: "registry.k8s.io"}},
+		"docker.io":           {Endpoint: &url.URL{Scheme: "https", Host: "registry-1.docker.io"}, TokenHosts: []string{"auth.docker.io"}, BlobHosts: []string{"docker.io", "docker.com", "cloudflarestorage.com"}},
+		"ghcr.io":             {Endpoint: &url.URL{Scheme: "https", Host: "ghcr.io"}, TokenHosts: []string{"ghcr.io"}, BlobHosts: []string{"ghcr.io", "githubusercontent.com"}},
+		"gcr.io":              {Endpoint: &url.URL{Scheme: "https", Host: "gcr.io"}, BlobHosts: []string{"gcr.io", "googleapis.com", "pkg.dev"}},
+		"quay.io":             {Endpoint: &url.URL{Scheme: "https", Host: "quay.io"}, BlobHosts: []string{"quay.io", "amazonaws.com"}},
+		"registry.k8s.io":     {Endpoint: &url.URL{Scheme: "https", Host: "registry.k8s.io"}, BlobHosts: []string{"k8s.io", "pkg.dev", "googleapis.com", "amazonaws.com"}},
+		"mcr.microsoft.com":   {Endpoint: &url.URL{Scheme: "https", Host: "mcr.microsoft.com"}, BlobHosts: []string{"mcr.microsoft.com", "azureedge.net", "azurefd.net"}},
+		"nvcr.io":             {Endpoint: &url.URL{Scheme: "https", Host: "nvcr.io"}, TokenHosts: []string{"nvcr.io", "authn.nvidia.com"}, BlobHosts: []string{"nvcr.io", "cloudfront.net", "amazonaws.com"}},
+		"lscr.io":             {Endpoint: &url.URL{Scheme: "https", Host: "lscr.io"}, TokenHosts: []string{"lscr.io", "ghcr.io"}, BlobHosts: []string{"lscr.io", "ghcr.io", "githubusercontent.com"}},
+		"public.ecr.aws":      {Endpoint: &url.URL{Scheme: "https", Host: "public.ecr.aws"}, TokenHosts: []string{"public.ecr.aws"}, BlobHosts: []string{"public.ecr.aws", "amazonaws.com", "cloudfront.net"}},
+		"registry.gitlab.com": {Endpoint: &url.URL{Scheme: "https", Host: "registry.gitlab.com"}, TokenHosts: []string{"gitlab.com", "registry.gitlab.com"}, BlobHosts: []string{"registry.gitlab.com", "gitlab-static.net", "googleapis.com", "amazonaws.com"}},
 	}
 }
 
@@ -214,7 +239,7 @@ func (handler *Handler) prepare(writer http.ResponseWriter, request *http.Reques
 		writeError(writer, http.StatusServiceUnavailable, "too many prepared downloads")
 		return
 	}
-	handler.plans[token] = downloadPlan{Images: append([]string(nil), payload.Images...), Platform: payload.Platform, CompressedLayers: payload.keepCompressedLayers(), Expires: handler.upstream.Now().Add(planTTL)}
+	handler.plans[token] = downloadPlan{Images: append([]string(nil), payload.Images...), Platform: payload.Platform, ExplicitPlatform: payload.ExplicitPlatform, StrictPlatform: payload.StrictPlatform, CompressedLayers: payload.keepCompressedLayers(), Expires: handler.upstream.Now().Add(planTTL)}
 	handler.plansMu.Unlock()
 	// Keep the prepared URL same-origin. The public authority can be rewritten
 	// by any number of reverse proxies between prepare and download.
@@ -245,7 +270,7 @@ func (handler *Handler) downloadPrepared(writer http.ResponseWriter, request *ht
 		writeError(writer, http.StatusNotFound, "download token not found")
 		return
 	}
-	handler.stream(writer, request, requestPayload{Images: plan.Images, Platform: plan.Platform, CompressedLayers: &plan.CompressedLayers})
+	handler.stream(writer, request, requestPayload{Images: plan.Images, Platform: plan.Platform, ExplicitPlatform: plan.ExplicitPlatform, StrictPlatform: plan.StrictPlatform, CompressedLayers: &plan.CompressedLayers})
 }
 
 func (handler *Handler) expirePlansLocked() {
@@ -263,6 +288,13 @@ func parsePayload(request *http.Request) (requestPayload, error) {
 	case http.MethodGet, http.MethodHead:
 		payload.Images = request.URL.Query()["image"]
 		payload.Platform = request.URL.Query().Get("platform")
+		if raw := request.URL.Query().Get("strict_platform"); raw != "" {
+			value, err := strconv.ParseBool(raw)
+			if err != nil {
+				return payload, errors.New("strict_platform must be a boolean")
+			}
+			payload.StrictPlatform = value
+		}
 		if raw := request.URL.Query().Get("compressed_layers"); raw != "" {
 			value, err := strconv.ParseBool(raw)
 			if err != nil {
@@ -285,7 +317,9 @@ func parsePayload(request *http.Request) (requestPayload, error) {
 	if len(payload.Images) == 0 || len(payload.Images) > maxImages {
 		return payload, fmt.Errorf("offline request requires 1-%d images", maxImages)
 	}
-	if payload.Platform == "" {
+	if strings.TrimSpace(payload.Platform) != "" {
+		payload.ExplicitPlatform = true
+	} else {
 		payload.Platform = defaultPlatform
 	}
 	if _, err := parsePlatform(payload.Platform); err != nil {
@@ -297,9 +331,9 @@ func parsePayload(request *http.Request) (requestPayload, error) {
 func (handler *Handler) stream(writer http.ResponseWriter, request *http.Request, payload requestPayload) {
 	resolved := make([]resolvedImage, 0, len(payload.Images))
 	for _, value := range payload.Images {
-		image, err := handler.resolveImage(request.Context(), value, payload.Platform)
+		image, err := handler.resolveImage(request.Context(), value, payload.Platform, payload.ExplicitPlatform, payload.StrictPlatform)
 		if err != nil {
-			writeError(writer, http.StatusBadGateway, "unable to resolve image manifest")
+			writeOfflineError(writer, value, err)
 			return
 		}
 		resolved = append(resolved, image)
@@ -320,7 +354,7 @@ func (handler *Handler) stream(writer http.ResponseWriter, request *http.Request
 	}
 }
 
-func (handler *Handler) resolveImage(ctx context.Context, value, platformValue string) (resolvedImage, error) {
+func (handler *Handler) resolveImage(ctx context.Context, value, platformValue string, explicitPlatform bool, strictPlatform bool) (resolvedImage, error) {
 	ref, err := handler.parseImageRef(value)
 	if err != nil {
 		return resolvedImage{}, err
@@ -333,12 +367,14 @@ func (handler *Handler) resolveImage(ctx context.Context, value, platformValue s
 	if err := json.Unmarshal(body, &document); err != nil || document.SchemaVersion != 2 {
 		return resolvedImage{}, errors.New("invalid image manifest")
 	}
+	wasIndex := false
 	switch {
 	case supportedIndexManifestType(document.MediaType):
+		wasIndex = true
 		if len(document.Manifests) == 0 || document.Config != (descriptor{}) || len(document.Layers) != 0 {
 			return resolvedImage{}, errors.New("invalid image index document")
 		}
-		selected, err := selectPlatform(document.Manifests, platformValue)
+		selected, err := selectPlatform(document.Manifests, platformValue, strictPlatform)
 		if err != nil {
 			return resolvedImage{}, err
 		}
@@ -378,6 +414,19 @@ func (handler *Handler) resolveImage(ctx context.Context, value, platformValue s
 	var config imageConfig
 	if err := json.Unmarshal(configBody, &config); err != nil || config.RootFS.Type != "layers" || len(config.RootFS.DiffIDs) != len(document.Layers) {
 		return resolvedImage{}, errors.New("config rootfs does not match manifest layers")
+	}
+	if !wasIndex && explicitPlatform && config.OS != "" && config.Architecture != "" {
+		want, parseErr := parsePlatform(platformValue)
+		if parseErr == nil && !platformMatches(platform{OS: strings.ToLower(config.OS), Architecture: strings.ToLower(config.Architecture), Variant: strings.ToLower(config.Variant)}, want) {
+			actual := formatPlatform(platform{OS: strings.ToLower(config.OS), Architecture: strings.ToLower(config.Architecture), Variant: strings.ToLower(config.Variant)})
+			return resolvedImage{}, &offlineError{
+				Status:             http.StatusBadRequest,
+				Code:               "PLATFORM_UNSUPPORTED",
+				Message:            fmt.Sprintf("image only supports %s, not %s", actual, platformValue),
+				Image:              value,
+				AvailablePlatforms: []string{actual},
+			}
+		}
 	}
 	for _, diffID := range config.RootFS.DiffIDs {
 		if !digestPattern.MatchString(strings.ToLower(diffID)) {
@@ -513,11 +562,11 @@ func (handler *Handler) spoolLayer(ctx context.Context, ref imageRef, layer desc
 		return nil, 0, "", streaming.ErrLengthMismatch
 	}
 	compressed := &digestReader{reader: body, hasher: sha256.New()}
-	// stored receives the bytes that will be copied into the archive; verify
-	// receives the decompressed tar so the diff ID and tar structure stay
-	// verified in both storage modes.
-	var stored, verify *os.File
-	stored, err = os.CreateTemp("", "accelerator-layer-*.tar")
+	// Use a single temporary file per layer to avoid doubling /tmp disk
+	// usage. When keepCompressed is true, spool the compressed blob first,
+	// verify its digest, then stream-decompress from the same file to verify
+	// tar structure and uncompressed diff_id in memory.
+	stored, err := os.CreateTemp("", "accelerator-layer-*.tar")
 	if err != nil {
 		return nil, 0, "", err
 	}
@@ -525,67 +574,102 @@ func (handler *Handler) spoolLayer(ctx context.Context, ref imageRef, layer desc
 		stored.Close()
 		os.Remove(stored.Name())
 	}
-	payloadSource := io.Reader(compressed)
-	verify = stored
 	if keepCompressed {
-		payloadSource = io.TeeReader(compressed, stored)
-		verify, err = os.CreateTemp("", "accelerator-layer-*.tar")
-		if err != nil {
+		written, copyErr := io.CopyBuffer(stored, io.LimitReader(compressed, maxLayerBytes+1), make([]byte, 64*1024))
+		if copyErr != nil || written > maxLayerBytes {
+			storedCleanup()
+			return nil, 0, "", errors.New("unable to spool image layer")
+		}
+		if compressed.read != layer.Size || "sha256:"+hex.EncodeToString(compressed.hasher.Sum(nil)) != strings.ToLower(layer.Digest) {
+			storedCleanup()
+			return nil, 0, "", streaming.ErrDigestMismatch
+		}
+		if _, err := stored.Seek(0, io.SeekStart); err != nil {
 			storedCleanup()
 			return nil, 0, "", err
 		}
-	}
-	verifyCleanup := func() {
-		if keepCompressed {
-			verify.Close()
-			os.Remove(verify.Name())
+		reader, closeReader, err := layerReader(stored, layer.MediaType)
+		if err != nil {
+			_ = closeReader()
+			storedCleanup()
+			return nil, 0, "", err
 		}
+		uncompressedHash := sha256.New()
+		counting := &countingReader{reader: io.LimitReader(reader, maxLayerBytes+1)}
+		tee := io.TeeReader(counting, uncompressedHash)
+		if err := validateLayerTar(tee); err != nil {
+			_ = closeReader()
+			storedCleanup()
+			return nil, 0, "", err
+		}
+		// Drain trailing tar zero blocks so the uncompressed diff_id covers
+		// the full decompressed stream.
+		if _, err := io.Copy(io.Discard, tee); err != nil {
+			_ = closeReader()
+			storedCleanup()
+			return nil, 0, "", errors.New("unable to unpack image layer")
+		}
+		if counting.read > maxLayerBytes {
+			_ = closeReader()
+			storedCleanup()
+			return nil, 0, "", errors.New("unable to unpack image layer")
+		}
+		if err := closeReader(); err != nil {
+			storedCleanup()
+			return nil, 0, "", err
+		}
+		if _, err := stored.Seek(0, io.SeekStart); err != nil {
+			storedCleanup()
+			return nil, 0, "", err
+		}
+		return stored, compressed.read, "sha256:" + hex.EncodeToString(uncompressedHash.Sum(nil)), nil
 	}
-	reader, closeReader, err := layerReader(payloadSource, layer.MediaType)
+
+	reader, closeReader, err := layerReader(compressed, layer.MediaType)
 	if err != nil {
 		_ = closeReader()
-		verifyCleanup()
 		storedCleanup()
 		return nil, 0, "", err
 	}
 	uncompressedHash := sha256.New()
-	written, err := io.CopyBuffer(io.MultiWriter(verify, uncompressedHash), io.LimitReader(reader, maxLayerBytes+1), make([]byte, 64*1024))
+	written, err := io.CopyBuffer(io.MultiWriter(stored, uncompressedHash), io.LimitReader(reader, maxLayerBytes+1), make([]byte, 64*1024))
 	if err != nil || written > maxLayerBytes {
 		_ = closeReader()
-		verifyCleanup()
 		storedCleanup()
 		return nil, 0, "", errors.New("unable to unpack image layer")
 	}
 	if err := closeReader(); err != nil {
-		verifyCleanup()
 		storedCleanup()
 		return nil, 0, "", err
 	}
 	if compressed.read != layer.Size || "sha256:"+hex.EncodeToString(compressed.hasher.Sum(nil)) != strings.ToLower(layer.Digest) {
-		verifyCleanup()
 		storedCleanup()
 		return nil, 0, "", streaming.ErrDigestMismatch
-	}
-	if _, err := verify.Seek(0, io.SeekStart); err != nil {
-		verifyCleanup()
-		storedCleanup()
-		return nil, 0, "", err
-	}
-	if err := validateLayerTar(verify); err != nil {
-		verifyCleanup()
-		storedCleanup()
-		return nil, 0, "", err
-	}
-	storedSize := written
-	if keepCompressed {
-		storedSize = compressed.read
-		verifyCleanup()
 	}
 	if _, err := stored.Seek(0, io.SeekStart); err != nil {
 		storedCleanup()
 		return nil, 0, "", err
 	}
-	return stored, storedSize, "sha256:" + hex.EncodeToString(uncompressedHash.Sum(nil)), nil
+	if err := validateLayerTar(stored); err != nil {
+		storedCleanup()
+		return nil, 0, "", err
+	}
+	if _, err := stored.Seek(0, io.SeekStart); err != nil {
+		storedCleanup()
+		return nil, 0, "", err
+	}
+	return stored, written, "sha256:" + hex.EncodeToString(uncompressedHash.Sum(nil)), nil
+}
+
+type countingReader struct {
+	reader io.Reader
+	read   int64
+}
+
+func (reader *countingReader) Read(buffer []byte) (int, error) {
+	count, err := reader.reader.Read(buffer)
+	reader.read += int64(count)
+	return count, err
 }
 
 type digestReader struct {
@@ -662,7 +746,7 @@ func (handler *Handler) parseImageRef(value string) (imageRef, error) {
 	}
 	source, found := handler.sources[registry]
 	if !found || len(parts) == 0 {
-		return imageRef{}, errors.New("unsupported registry")
+		return imageRef{}, &offlineError{Status: http.StatusBadGateway, Code: "REGISTRY_UNSUPPORTED", Message: "unsupported registry", Image: value}
 	}
 	reference := "latest"
 	last := parts[len(parts)-1]
@@ -706,6 +790,14 @@ func (handler *Handler) fetchManifest(ctx context.Context, ref imageRef, referen
 		}
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
 			drainAndClose(response.Body)
+			switch response.StatusCode {
+			case http.StatusNotFound:
+				return upstream.Loaded[upstream.ManifestEntry]{}, upstream.PermanentCacheError(&offlineError{Status: http.StatusNotFound, Code: "IMAGE_NOT_FOUND", Message: "image or tag not found"})
+			case http.StatusUnauthorized, http.StatusForbidden:
+				return upstream.Loaded[upstream.ManifestEntry]{}, upstream.PermanentCacheError(&offlineError{Status: response.StatusCode, Code: "AUTH_REQUIRED", Message: "registry authentication is required"})
+			case http.StatusTooManyRequests:
+				return upstream.Loaded[upstream.ManifestEntry]{}, &offlineError{Status: http.StatusTooManyRequests, Code: "UPSTREAM_RATE_LIMITED", Message: "upstream registry rate limited the request"}
+			}
 			if response.StatusCode >= 500 {
 				return upstream.Loaded[upstream.ManifestEntry]{}, errors.New("manifest upstream temporarily unavailable")
 			}
@@ -822,11 +914,22 @@ func (handler *Handler) allowedRegistryRedirect(ref imageRef, target *url.URL) b
 	if target == nil || target.User != nil || target.Fragment != "" || (target.Scheme != "https" && !(ref.Source.AllowHTTP && target.Scheme == "http")) {
 		return false
 	}
-	if ref.Source.AllowPrivate && strings.EqualFold(target.Host, ref.Source.Endpoint.Host) {
+	if strings.EqualFold(target.Host, ref.Source.Endpoint.Host) {
 		return true
 	}
 	host := strings.ToLower(target.Hostname())
-	for _, suffix := range []string{"docker.io", "docker.com", "cloudflarestorage.com", "amazonaws.com", "googleapis.com", "pkg.dev", "quay.io", "githubusercontent.com", "k8s.io"} {
+	for _, allowed := range ref.Source.BlobHosts {
+		allowed = strings.ToLower(strings.TrimSpace(allowed))
+		if allowed != "" && (host == allowed || strings.HasSuffix(host, "."+allowed)) {
+			return true
+		}
+	}
+	for _, suffix := range []string{
+		"docker.io", "docker.com", "cloudflarestorage.com", "amazonaws.com",
+		"googleapis.com", "pkg.dev", "quay.io", "githubusercontent.com", "k8s.io",
+		"mcr.microsoft.com", "azureedge.net", "azurefd.net", "nvcr.io",
+		"cloudfront.net", "ghcr.io", "lscr.io", "gitlab-static.net", "gitlab.com", "fastly.net",
+	} {
 		if host == suffix || strings.HasSuffix(host, "."+suffix) {
 			return true
 		}
@@ -865,6 +968,12 @@ func (handler *Handler) fetchToken(ctx context.Context, ref imageRef, challenge 
 		}
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
 			drainAndClose(response.Body)
+			if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+				return upstream.Loaded[upstream.TokenEntry]{}, &offlineError{Status: response.StatusCode, Code: "AUTH_REQUIRED", Message: "registry authentication is required"}
+			}
+			if response.StatusCode == http.StatusTooManyRequests {
+				return upstream.Loaded[upstream.TokenEntry]{}, &offlineError{Status: http.StatusTooManyRequests, Code: "UPSTREAM_RATE_LIMITED", Message: "upstream registry rate limited the request"}
+			}
 			return upstream.Loaded[upstream.TokenEntry]{}, errors.New("token request failed")
 		}
 		defer response.Body.Close()
@@ -972,18 +1081,34 @@ func splitComma(value string) []string {
 	return append(result, value[start:])
 }
 
-func selectPlatform(descriptors []descriptor, value string) (descriptor, error) {
+func selectPlatform(descriptors []descriptor, value string, strict bool) (descriptor, error) {
 	want, err := parsePlatform(value)
 	if err != nil {
 		return descriptor{}, err
 	}
 	for index := range descriptors {
 		candidate := descriptors[index]
-		if candidate.Platform.OS == want.OS && candidate.Platform.Architecture == want.Architecture && (want.Variant == "" || candidate.Platform.Variant == want.Variant) {
+		if platformMatches(candidate.Platform, want) {
 			if err := validIndexDescriptor(candidate); err != nil {
 				return descriptor{}, err
 			}
 			return candidate, nil
+		}
+	}
+	if strict {
+		available := make([]string, 0, len(descriptors))
+		for _, candidate := range descriptors {
+			if err := validIndexDescriptor(candidate); err == nil && candidate.Platform.OS != "" && candidate.Platform.OS != "unknown" && candidate.Platform.Architecture != "" && candidate.Platform.Architecture != "unknown" {
+				available = append(available, formatPlatform(candidate.Platform))
+			}
+		}
+		if len(available) > 0 {
+			return descriptor{}, &offlineError{
+				Status:             http.StatusBadRequest,
+				Code:               "PLATFORM_UNSUPPORTED",
+				Message:            fmt.Sprintf("requested platform %s is not available", value),
+				AvailablePlatforms: available,
+			}
 		}
 	}
 	// The exact platform is not listed. Mirror indices are ordered by
@@ -996,6 +1121,19 @@ func selectPlatform(descriptors []descriptor, value string) (descriptor, error) 
 		}
 	}
 	return descriptor{}, errors.New("no usable platform in image index")
+}
+
+func platformMatches(candidate platform, want platform) bool {
+	return strings.EqualFold(candidate.OS, want.OS) &&
+		strings.EqualFold(candidate.Architecture, want.Architecture) &&
+		(want.Variant == "" || strings.EqualFold(candidate.Variant, want.Variant))
+}
+
+func formatPlatform(value platform) string {
+	if value.Variant != "" {
+		return value.OS + "/" + value.Architecture + "/" + value.Variant
+	}
+	return value.OS + "/" + value.Architecture
 }
 
 func validIndexDescriptor(value descriptor) error {
@@ -1122,6 +1260,35 @@ func drainAndClose(body io.ReadCloser) {
 	}
 	_, _ = io.CopyN(io.Discard, body, (64<<10)+1)
 	_ = body.Close()
+}
+
+func writeOfflineError(writer http.ResponseWriter, image string, err error) {
+	var typed *offlineError
+	if errors.As(err, &typed) {
+		payload := *typed
+		if payload.Image == "" {
+			payload.Image = image
+		}
+		status := payload.Status
+		if status == 0 {
+			status = http.StatusBadGateway
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		if payload.Code != "" {
+			writer.Header().Set("X-Accelerator-Error-Code", payload.Code)
+		}
+		writer.WriteHeader(status)
+		_ = json.NewEncoder(writer).Encode(payload)
+		return
+	}
+	writer.Header().Set("Content-Type", "application/json")
+	writer.Header().Set("X-Accelerator-Error-Code", "UPSTREAM_ERROR")
+	writer.WriteHeader(http.StatusBadGateway)
+	_ = json.NewEncoder(writer).Encode(offlineError{
+		Code:    "UPSTREAM_ERROR",
+		Message: "unable to resolve image manifest",
+		Image:   image,
+	})
 }
 
 func writeError(writer http.ResponseWriter, status int, message string) {

@@ -1003,3 +1003,117 @@ func (resolver *sequenceResolver) LookupIPAddr(context.Context, string) ([]net.I
 	}
 	return resolver.answers[index], nil
 }
+
+func TestDefaultSourcesIncludeExpandedPublicRegistries(t *testing.T) {
+	handler, err := NewHandler(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"docker.io", "ghcr.io", "gcr.io", "quay.io", "registry.k8s.io", "mcr.microsoft.com", "nvcr.io", "lscr.io", "public.ecr.aws", "registry.gitlab.com"} {
+		resolved, err := handler.resolve("/v2/" + host + "/org/app/manifests/v1")
+		if err != nil || resolved.source.Name != host {
+			t.Fatalf("default registry %q failed to resolve: err=%v resolved=%+v", host, err, resolved)
+		}
+	}
+}
+
+func TestRegistryAuthPassthroughBypassesCacheAndStripsOnRedirect(t *testing.T) {
+	manifest := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":10},"layers":[]}`)
+	digest := registryDigest(manifest)
+	var blobRedirectAuth string
+	cdnServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		blobRedirectAuth = request.Header.Get("Authorization")
+		writer.Header().Set("Docker-Content-Digest", "sha256:"+hashHex([]byte("blob-data")))
+		_, _ = io.WriteString(writer, "blob-data")
+	}))
+	defer cdnServer.Close()
+
+	var manifestCalls atomic.Int32
+	var tokenAuthHeader string
+	var registryServer *httptest.Server
+	registryServer = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/token":
+			tokenAuthHeader = request.Header.Get("Authorization")
+			if tokenAuthHeader == "Basic dXNlcjpwYXNz" {
+				_, _ = io.WriteString(writer, `{"token":"private-jwt"}`)
+				return
+			}
+			writer.WriteHeader(http.StatusUnauthorized)
+		case "/v2/library/private/manifests/latest":
+			if request.Header.Get("Authorization") != "Bearer private-jwt" {
+				writer.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm=%q,service="priv",scope="repository:library/private:pull"`, registryServer.URL+"/token"))
+				writer.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			manifestCalls.Add(1)
+			writer.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			writer.Header().Set("Docker-Content-Digest", digest)
+			_, _ = writer.Write(manifest)
+		case "/v2/library/private/blobs/sha256:" + hashHex([]byte("blob-data")):
+			writer.Header().Set("Location", cdnServer.URL+"/blob")
+			writer.WriteHeader(http.StatusFound)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer registryServer.Close()
+
+	endpoint, _ := url.Parse(registryServer.URL)
+	manager, err := upstreamclient.New(upstreamclient.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+
+	// Default disabled: client Authorization must not reach token service.
+	disabledHandler, err := NewHandler(Options{
+		Upstream: manager,
+		Sources:  []Source{{Name: "docker.io", Endpoint: endpoint, AllowHTTP: true, AllowPrivate: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabledReq := httptest.NewRequest(http.MethodGet, "/v2/private/manifests/latest", nil)
+	disabledReq.Header.Set("Authorization", "Basic dXNlcjpwYXNz")
+	disabledRec := httptest.NewRecorder()
+	disabledHandler.ServeHTTP(disabledRec, disabledReq)
+	if disabledRec.Code == http.StatusOK || tokenAuthHeader != "" {
+		t.Fatalf("disabled auth passthrough leaked credentials: status=%d tokenAuth=%q", disabledRec.Code, tokenAuthHeader)
+	}
+
+	// Enabled: authenticates without hitting or populating cache.
+	enabledHandler, err := NewHandler(Options{
+		Upstream:             manager,
+		Sources:              []Source{{Name: "docker.io", Endpoint: endpoint, AllowHTTP: true, AllowPrivate: true}},
+		AllowAuthPassthrough: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hitsBefore := manager.Snapshot().CacheHits
+	for range 2 {
+		authReq := httptest.NewRequest(http.MethodGet, "/v2/private/manifests/latest", nil)
+		authReq.Header.Set("Authorization", "Basic dXNlcjpwYXNz")
+		authRec := httptest.NewRecorder()
+		enabledHandler.ServeHTTP(authRec, authReq)
+		if authRec.Code != http.StatusOK || !bytes.Equal(authRec.Body.Bytes(), manifest) {
+			t.Fatalf("enabled auth passthrough failed: status=%d body=%s", authRec.Code, authRec.Body.String())
+		}
+	}
+	if manifestCalls.Load() != 2 || manager.Snapshot().CacheHits != hitsBefore {
+		t.Fatalf("authenticated registry requests used shared cache: calls=%d hitsBefore=%d hitsAfter=%d", manifestCalls.Load(), hitsBefore, manager.Snapshot().CacheHits)
+	}
+
+	// Cross-authority blob redirect must strip Authorization.
+	blobReq := httptest.NewRequest(http.MethodGet, "/v2/private/blobs/sha256:"+hashHex([]byte("blob-data")), nil)
+	blobReq.Header.Set("Authorization", "Bearer private-jwt")
+	blobRec := httptest.NewRecorder()
+	enabledHandler.ServeHTTP(blobRec, blobReq)
+	if blobRec.Code != http.StatusOK || blobRec.Body.String() != "blob-data" {
+		t.Fatalf("blob redirect failed: status=%d body=%q", blobRec.Code, blobRec.Body.String())
+	}
+	if blobRedirectAuth != "" {
+		t.Fatalf("Authorization leaked to cross-authority CDN: %q", blobRedirectAuth)
+	}
+}

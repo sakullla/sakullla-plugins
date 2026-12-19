@@ -3,9 +3,20 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "sources_mode": {
+      "type": "string",
+      "enum": ["merge", "replace"],
+      "default": "merge",
+      "description": "Whether custom registry sources merge with built-in public registries (merge) or replace them entirely (replace)."
+    },
+    "allow_auth_passthrough": {
+      "type": "boolean",
+      "default": false,
+      "description": "Disabled by default. When explicitly enabled, forwards client Authorization headers to matched whitelisted upstreams while bypassing shared caches and stripping credentials on cross-authority redirects."
+    },
     "sources": {
       "type": "array",
-      "maxItems": 16,
+      "maxItems": 32,
       "uniqueItems": true,
       "items": {
         "type": "object",
@@ -22,7 +33,40 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512,
-            "pattern": "^https://[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*)?$"
+            "pattern": "^https://[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::443)?(?:/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*)?$"
+          },
+          "aliases": {
+            "type": "array",
+            "maxItems": 8,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253,
+              "pattern": "^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$"
+            }
+          },
+          "token_hosts": {
+            "type": "array",
+            "maxItems": 8,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253,
+              "pattern": "^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$"
+            }
+          },
+          "blob_hosts": {
+            "type": "array",
+            "maxItems": 8,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253,
+              "pattern": "^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$"
+            }
           }
         }
       }

@@ -5,6 +5,8 @@
     "/raw.githubusercontent.com/owner/repository/main/file",
     "/github.com/owner/repository/blob/main/file",
     "/github.com/owner/repository.git/info/refs?service=git-upload-pack",
+    "/github.com/owner/repository.git/info/lfs/objects/batch",
+    "/https:/github.com/owner/repository/releases/download/v1/file.tar.gz",
     "/api.github.com/repos/owner/repository/releases",
     "/gist.github.com/owner/id",
     "/gist.githubusercontent.com/owner/id/raw/file",
@@ -14,8 +16,28 @@
     "/github.githubassets.com/assets/file.js"
   ],
   "hugging_face": [
+    "/huggingface.co/api/models/organization/model",
     "/huggingface.co/organization/model/resolve/main/config.json",
-    "/huggingface.co/organization/model/resolve/main/model.safetensors"
+    "/huggingface.co/organization/model/resolve/main/model.safetensors",
+    "/huggingface.co/organization/model.git/git-upload-pack",
+    "/huggingface.co/organization/model.git/info/lfs/objects/batch"
+  ],
+  "npm": [
+    "/npm/express",
+    "/npm/@scope%2fpkg",
+    "/registry.npmjs.org/express/-/express-4.21.2.tgz"
+  ],
+  "pypi": [
+    "/pypi/simple/requests/",
+    "/files.pythonhosted.org/packages/requests-2.32.3.whl"
+  ],
+  "goproxy": [
+    "/goproxy/golang.org/x/text/@v/list",
+    "/sum.golang.org/lookup/golang.org/x/text@v0.14.0"
+  ],
+  "cargo": [
+    "/cargo/config.json",
+    "/static.crates.io/crates/serde/serde-1.0.0.crate"
   ],
   "git_post_redirects": {
     "replay": [307, 308],
@@ -24,6 +46,11 @@
   },
   "script_content_encoding": ["identity", "reject-gzip", "reject-br"],
   "script_representation": ["GET-transform", "HEAD-transform", "suppress-range", "reject-206", "clear-range-metadata"],
+  "auth_passthrough": {
+    "default": false,
+    "bypass_shared_cache": true,
+    "strip_on_cross_authority_redirect": true
+  },
   "stream_failure": "abort downstream transport after a late copy or length error",
   "rejected": [
     "/example.com/file",

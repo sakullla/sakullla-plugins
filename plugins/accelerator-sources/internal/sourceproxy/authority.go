@@ -6,43 +6,84 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
 var ErrUntrustedAuthority = errors.New("trusted external authority is unavailable")
 
-// ExternalAuthority accepts only the redundant forwarding values supplied by
-// the provider transport contract. Ordinary Host and request URL values may
-// identify the private plugin endpoint and are deliberately ignored.
+// ExternalAuthority accepts trusted forwarding headers supplied by the host or
+// reverse proxy (Forwarded and/or X-Forwarded-Proto + X-Forwarded-Host). When
+// both forms are present they must agree to prevent header-smuggling conflicts.
+// Ordinary Host and request URL values are deliberately ignored.
 func ExternalAuthority(request *http.Request) (*url.URL, error) {
 	if request == nil {
 		return nil, ErrUntrustedAuthority
 	}
-	proto := singleHeader(request.Header.Values("X-Forwarded-Proto"))
-	host := singleHeader(request.Header.Values("X-Forwarded-Host"))
-	forwardedProto, forwardedHost, err := parseForwarded(request.Header.Values("Forwarded"))
-	if err != nil || proto == "" || host == "" || !strings.EqualFold(proto, forwardedProto) || !strings.EqualFold(host, forwardedHost) {
+	xfProtoVals := request.Header.Values("X-Forwarded-Proto")
+	xfHostVals := request.Header.Values("X-Forwarded-Host")
+	fwdVals := request.Header.Values("Forwarded")
+
+	var proto, host string
+	hasXF := len(xfProtoVals) > 0 || len(xfHostVals) > 0
+	hasFwd := len(fwdVals) > 0
+	if !hasXF && !hasFwd {
 		return nil, ErrUntrustedAuthority
+	}
+	if hasXF {
+		proto = singleHeader(xfProtoVals)
+		host = singleHeader(xfHostVals)
+		if proto == "" || host == "" {
+			return nil, ErrUntrustedAuthority
+		}
+	}
+	if hasFwd {
+		forwardedProto, forwardedHost, err := parseForwarded(fwdVals)
+		if err != nil {
+			return nil, ErrUntrustedAuthority
+		}
+		if hasXF {
+			if !strings.EqualFold(proto, forwardedProto) || !strings.EqualFold(host, forwardedHost) {
+				return nil, ErrUntrustedAuthority
+			}
+		} else {
+			proto = forwardedProto
+			host = forwardedHost
+		}
 	}
 	proto = strings.ToLower(proto)
 	if proto != "http" && proto != "https" {
+		return nil, ErrUntrustedAuthority
+	}
+	if strings.ContainsAny(host, "\\/@?#\r\n\t ") {
 		return nil, ErrUntrustedAuthority
 	}
 	parsed, err := url.Parse(proto + "://" + host)
 	if err != nil || parsed.User != nil || parsed.Hostname() == "" || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return nil, ErrUntrustedAuthority
 	}
-	if strings.ContainsAny(host, "\\/@?#\r\n\t ") || net.ParseIP(parsed.Hostname()) != nil {
-		return nil, ErrUntrustedAuthority
-	}
-	if !validHostname(parsed.Hostname()) {
+	hostname := parsed.Hostname()
+	if net.ParseIP(hostname) == nil && !validHostname(hostname) {
 		return nil, ErrUntrustedAuthority
 	}
 	port := parsed.Port()
-	if port != "" && !((proto == "https" && port == "443") || (proto == "http" && port == "80")) {
-		return nil, ErrUntrustedAuthority
+	if port != "" {
+		portNum, convErr := strconv.Atoi(port)
+		if convErr != nil || portNum < 1 || portNum > 65535 {
+			return nil, ErrUntrustedAuthority
+		}
+		if (proto == "https" && port == "443") || (proto == "http" && port == "80") {
+			if strings.Contains(hostname, ":") {
+				parsed.Host = "[" + strings.ToLower(hostname) + "]"
+			} else {
+				parsed.Host = strings.ToLower(hostname)
+			}
+		} else {
+			parsed.Host = strings.ToLower(parsed.Host)
+		}
+	} else {
+		parsed.Host = strings.ToLower(parsed.Host)
 	}
-	parsed.Host = strings.ToLower(parsed.Host)
 	return parsed, nil
 }
 

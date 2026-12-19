@@ -2,16 +2,26 @@
 package catalog
 
 import (
+	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
-	"github.com/sakullla/sakullla-plugins/plugins/accelerator-sources/internal/streaming"
 	"github.com/sakullla/sakullla-plugins/plugins/accelerator-sources/internal/upstream"
+)
+
+const (
+	maxCatalogBodyBytes = 4 << 20
+	catalogCacheTTL     = 60 * time.Second
+	catalogCacheSWR     = 30 * time.Second
+	catalogCacheSIE     = 2 * time.Minute
 )
 
 var imagePartPattern = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
@@ -75,27 +85,105 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 	target.RawQuery = query.Encode()
-	upstreamRequest, err := http.NewRequestWithContext(request.Context(), request.Method, target.String(), nil)
-	if err != nil {
-		writeError(writer, http.StatusBadGateway, "catalog request failed")
+
+	cacheKey := strings.Join([]string{
+		"catalog",
+		target.String(),
+		strconv.FormatBool(handler.allowHTTP),
+		strconv.FormatBool(handler.allowPrivate),
+	}, "\x00")
+
+	if request.Method == http.MethodHead {
+		if entry, ok := handler.upstream.Metadata().Peek(cacheKey); ok {
+			writeCatalogEntry(writer, request.Method, entry)
+			return
+		}
+		entry, _, err := handler.fetchCatalog(request.Context(), http.MethodHead, target.String())
+		if err != nil {
+			writeError(writer, http.StatusBadGateway, "catalog upstream failed")
+			return
+		}
+		writeCatalogEntry(writer, request.Method, entry)
 		return
 	}
-	upstreamRequest.Header.Set("Accept", "application/json")
-	response, err := handler.upstream.Do(upstreamRequest, upstream.Policy{AllowHTTP: handler.allowHTTP, AllowPrivate: handler.allowPrivate})
+
+	entry, err := handler.upstream.Metadata().GetOrLoad(request.Context(), cacheKey, func(ctx context.Context) (upstream.Loaded[upstream.MetadataEntry], error) {
+		loaded, cacheable, loadErr := handler.fetchCatalog(ctx, http.MethodGet, target.String())
+		if loadErr != nil {
+			return upstream.Loaded[upstream.MetadataEntry]{}, loadErr
+		}
+		ttl, swr, sie := catalogCacheTTL, catalogCacheSWR, catalogCacheSIE
+		if !cacheable {
+			ttl, swr, sie = 0, 0, 0
+		}
+		return upstream.Loaded[upstream.MetadataEntry]{
+			Value:                loaded,
+			Size:                 int64(len(loaded.Body)),
+			TTL:                  ttl,
+			StaleWhileRevalidate: swr,
+			StaleIfError:         sie,
+		}, nil
+	})
 	if err != nil {
 		writeError(writer, http.StatusBadGateway, "catalog upstream failed")
 		return
 	}
-	defer response.Body.Close()
-	writer.Header().Set("Content-Type", "application/json")
-	if response.ContentLength >= 0 {
-		writer.Header().Set("Content-Length", strconv.FormatInt(response.ContentLength, 10))
+	writeCatalogEntry(writer, request.Method, entry)
+}
+
+func (handler *Handler) fetchCatalog(ctx context.Context, method, rawURL string) (upstream.MetadataEntry, bool, error) {
+	upstreamRequest, err := http.NewRequestWithContext(ctx, method, rawURL, nil)
+	if err != nil {
+		return upstream.MetadataEntry{}, false, err
 	}
-	writer.WriteHeader(response.StatusCode)
-	if request.Method != http.MethodHead {
-		if _, err := streaming.Copy(writer, response.Body, streaming.CopyOptions{ExpectedLength: response.ContentLength, Flush: streaming.FlushFunc(writer)}); err != nil {
-			panic(http.ErrAbortHandler)
+	upstreamRequest.Header.Set("Accept", "application/json")
+	if method == http.MethodGet {
+		upstreamRequest.Header.Set("Accept-Encoding", "gzip")
+	}
+	response, err := handler.upstream.Do(upstreamRequest, upstream.Policy{AllowHTTP: handler.allowHTTP, AllowPrivate: handler.allowPrivate})
+	if err != nil {
+		return upstream.MetadataEntry{}, false, err
+	}
+	defer response.Body.Close()
+
+	if method == http.MethodHead {
+		header := make(http.Header)
+		if response.ContentLength >= 0 {
+			header.Set("Content-Length", strconv.FormatInt(response.ContentLength, 10))
 		}
+		return upstream.MetadataEntry{Status: response.StatusCode, Header: header}, false, nil
+	}
+
+	reader := io.Reader(response.Body)
+	if strings.EqualFold(strings.TrimSpace(response.Header.Get("Content-Encoding")), "gzip") {
+		gz, gzErr := gzip.NewReader(response.Body)
+		if gzErr != nil {
+			return upstream.MetadataEntry{}, false, gzErr
+		}
+		defer gz.Close()
+		reader = gz
+	}
+	body, err := io.ReadAll(io.LimitReader(reader, maxCatalogBodyBytes+1))
+	if err != nil || len(body) > maxCatalogBodyBytes {
+		return upstream.MetadataEntry{}, false, errors.New("catalog body read failed")
+	}
+	if response.ContentLength >= 0 && !strings.EqualFold(strings.TrimSpace(response.Header.Get("Content-Encoding")), "gzip") && int64(len(body)) != response.ContentLength {
+		return upstream.MetadataEntry{}, false, errors.New("catalog body length mismatch")
+	}
+	cacheable := response.StatusCode == http.StatusOK && response.Header.Get("WWW-Authenticate") == ""
+	return upstream.MetadataEntry{Status: response.StatusCode, Body: body}, cacheable, nil
+}
+
+func writeCatalogEntry(writer http.ResponseWriter, method string, entry upstream.MetadataEntry) {
+	writer.Header().Set("Content-Type", "application/json")
+	if len(entry.Body) > 0 {
+		writer.Header().Set("Content-Length", strconv.Itoa(len(entry.Body)))
+	} else if entry.Header != nil && entry.Header.Get("Content-Length") != "" {
+		writer.Header().Set("Content-Length", entry.Header.Get("Content-Length"))
+	}
+	writer.WriteHeader(entry.Status)
+	if method != http.MethodHead && len(entry.Body) > 0 {
+		_, _ = writer.Write(entry.Body)
 	}
 }
 

@@ -1,15 +1,9 @@
 package acceleratorsources
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -19,17 +13,15 @@ import (
 	"github.com/sakullla/sakullla-plugins/plugins/accelerator-sources/internal/imagetar"
 	"github.com/sakullla/sakullla-plugins/plugins/accelerator-sources/internal/registry"
 	"github.com/sakullla/sakullla-plugins/plugins/accelerator-sources/internal/service"
+	"github.com/sakullla/sakullla-plugins/plugins/accelerator-sources/internal/sourceproxy"
 	"github.com/sakullla/sakullla-plugins/plugins/accelerator-sources/internal/upstream"
 )
 
 const (
 	PluginID       = "accelerator-sources"
-	PluginVersion  = "0.1.24"
+	PluginVersion  = "0.2.0"
 	ProviderID     = "default"
-	MaxConfigBytes = 4096
-	maxSources     = 32
-	maxSourceName  = 253
-	maxEndpointLen = 512
+	MaxConfigBytes = 16384
 )
 
 type GenerationService interface {
@@ -67,10 +59,11 @@ type Controller struct {
 	*rpcplugin.Adapter
 	mu sync.RWMutex
 
-	config      ControllerConfig
-	services    *rpcplugin.GenerationSlot[*generationService]
-	lastMetrics upstream.Metrics
-	sources     []registry.Source
+	config               ControllerConfig
+	services             *rpcplugin.GenerationSlot[*generationService]
+	lastMetrics          upstream.Metrics
+	sources              []registry.Source
+	allowAuthPassthrough bool
 }
 
 func NewController(config ControllerConfig) (*Controller, error) {
@@ -102,10 +95,12 @@ func NewController(config ControllerConfig) (*Controller, error) {
 }
 
 func (controller *Controller) newConfiguredService() (GenerationService, error) {
-	sources := controller.snapshotSources()
+	sources, allowAuth := controller.snapshotConfig()
 	return service.NewHandler(service.Options{
-		Registry: registry.Options{Sources: sources},
-		ImageTar: imagetar.Options{Sources: imageTarSources(sources)},
+		Registry:             registry.Options{Sources: sources, AllowAuthPassthrough: allowAuth},
+		SourceProxy:          sourceproxy.Options{AllowAuthPassthrough: allowAuth},
+		ImageTar:             imagetar.Options{Sources: imageTarSources(sources)},
+		AllowAuthPassthrough: allowAuth,
 	})
 }
 
@@ -136,7 +131,7 @@ func (controller *Controller) Status() Status {
 }
 
 func (controller *Controller) prepare(ctx context.Context, generation *rpcplugin.Generation, wire []byte) error {
-	sources, err := loadSources(wire)
+	cfg, err := loadConfig(wire)
 	if err != nil {
 		return err
 	}
@@ -144,7 +139,8 @@ func (controller *Controller) prepare(ctx context.Context, generation *rpcplugin
 		return err
 	}
 	controller.mu.Lock()
-	controller.sources = sources
+	controller.sources = cfg.Sources
+	controller.allowAuthPassthrough = cfg.AllowAuthPassthrough
 	controller.mu.Unlock()
 	instance, err := controller.config.NewService()
 	if err != nil {
@@ -171,102 +167,30 @@ func (controller *Controller) stop(context.Context, *rpcplugin.Generation) error
 	return nil
 }
 
-type sourceDocument struct {
-	Name     string `json:"name"`
-	Endpoint string `json:"endpoint"`
+func loadConfig(wire []byte) (registry.DocumentConfig, error) {
+	if len(wire) > MaxConfigBytes {
+		return registry.DocumentConfig{}, errors.New("plugin configuration exceeds the canonical bound")
+	}
+	return registry.ConfigFromDocument(wire)
 }
 
 func loadSources(wire []byte) ([]registry.Source, error) {
-	if len(wire) == 0 {
-		wire = []byte("{}")
+	cfg, err := loadConfig(wire)
+	if err != nil {
+		return nil, err
 	}
-	if len(wire) > MaxConfigBytes {
-		return nil, errors.New("plugin configuration exceeds the canonical bound")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(wire))
-	decoder.DisallowUnknownFields()
-	var document struct {
-		Sources *[]sourceDocument `json:"sources"`
-	}
-	if err := decoder.Decode(&document); err != nil {
-		return nil, fmt.Errorf("accelerator-sources configuration is invalid: %w", err)
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return nil, errors.New("accelerator-sources configuration must contain one object")
-	}
-	if document.Sources == nil || len(*document.Sources) == 0 {
-		return registry.DefaultSources(), nil
-	}
-	if len(*document.Sources) > maxSources {
-		return nil, errors.New("sources exceeds the canonical bound")
-	}
-	known := knownSources()
-	sources := make([]registry.Source, 0, len(*document.Sources))
-	seen := make(map[string]int, len(*document.Sources))
-	for index, item := range *document.Sources {
-		source, err := parseSourceDocument(index, item, known)
-		if err != nil {
-			return nil, err
-		}
-		for _, key := range append([]string{source.Name}, source.Aliases...) {
-			key = strings.ToLower(key)
-			if previous, exists := seen[key]; exists {
-				return nil, fmt.Errorf("sources[%d] duplicates sources[%d] name %q", index, previous, key)
-			}
-			seen[key] = index
-		}
-		sources = append(sources, source)
-	}
-	return sources, nil
-}
-
-func parseSourceDocument(index int, item sourceDocument, known map[string]registry.Source) (registry.Source, error) {
-	name := strings.TrimSpace(item.Name)
-	if name == "" || len(name) > maxSourceName || strings.ContainsAny(name, "/\\\t\r\n ") {
-		return registry.Source{}, fmt.Errorf("sources[%d].name is invalid", index)
-	}
-	endpointRaw := strings.TrimSpace(item.Endpoint)
-	if endpointRaw == "" || len(endpointRaw) > maxEndpointLen {
-		return registry.Source{}, fmt.Errorf("sources[%d].endpoint is invalid", index)
-	}
-	endpoint, err := url.Parse(endpointRaw)
-	if err != nil || endpoint.Hostname() == "" {
-		return registry.Source{}, fmt.Errorf("sources[%d].endpoint is invalid", index)
-	}
-	if endpoint.Scheme != "https" || (endpoint.Port() != "" && endpoint.Port() != "443") {
-		return registry.Source{}, fmt.Errorf("sources[%d].endpoint must be an https URL", index)
-	}
-	if endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
-		return registry.Source{}, fmt.Errorf("sources[%d].endpoint contains unsupported components", index)
-	}
-	host := strings.TrimSuffix(strings.ToLower(endpoint.Hostname()), ".")
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return registry.Source{}, fmt.Errorf("sources[%d].endpoint must not target a private network", index)
-	}
-	if address := net.ParseIP(host); address != nil && !upstream.IsPublicIP(address) {
-		return registry.Source{}, fmt.Errorf("sources[%d].endpoint must not target a private network", index)
-	}
-	source := registry.Source{Name: name, Endpoint: endpoint}
-	if matched, ok := known[strings.ToLower(name)]; ok {
-		source.Aliases = append([]string(nil), matched.Aliases...)
-		source.TokenHosts = append([]string(nil), matched.TokenHosts...)
-	}
-	return source, nil
-}
-
-func knownSources() map[string]registry.Source {
-	known := make(map[string]registry.Source)
-	for _, source := range registry.DefaultSources() {
-		known[strings.ToLower(source.Name)] = source
-	}
-	return known
+	return cfg.Sources, nil
 }
 
 func (controller *Controller) snapshotSources() []registry.Source {
+	sources, _ := controller.snapshotConfig()
+	return sources
+}
+
+func (controller *Controller) snapshotConfig() ([]registry.Source, bool) {
 	controller.mu.RLock()
 	defer controller.mu.RUnlock()
-	return cloneRegistrySources(controller.sources)
+	return cloneRegistrySources(controller.sources), controller.allowAuthPassthrough
 }
 
 func cloneRegistrySources(sources []registry.Source) []registry.Source {
@@ -282,6 +206,7 @@ func cloneRegistrySources(sources []registry.Source) []registry.Source {
 		}
 		cloned[index].Aliases = append([]string(nil), source.Aliases...)
 		cloned[index].TokenHosts = append([]string(nil), source.TokenHosts...)
+		cloned[index].BlobHosts = append([]string(nil), source.BlobHosts...)
 	}
 	return cloned
 }
@@ -292,6 +217,7 @@ func imageTarSources(sources []registry.Source) map[string]imagetar.Source {
 		item := imagetar.Source{
 			Endpoint:     source.Endpoint,
 			TokenHosts:   append([]string(nil), source.TokenHosts...),
+			BlobHosts:    append([]string(nil), source.BlobHosts...),
 			AllowHTTP:    source.AllowHTTP,
 			AllowPrivate: source.AllowPrivate,
 		}

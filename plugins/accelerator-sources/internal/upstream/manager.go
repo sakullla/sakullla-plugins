@@ -40,6 +40,8 @@ type Options struct {
 	TokenBytes            int64
 	ManifestEntries       int
 	ManifestBytes         int64
+	MetadataEntries       int
+	MetadataBytes         int64
 }
 
 type TokenEntry struct {
@@ -53,6 +55,12 @@ type ManifestEntry struct {
 	Header http.Header
 	Body   []byte
 	Digest string
+}
+
+type MetadataEntry struct {
+	Status int
+	Header http.Header
+	Body   []byte
 }
 
 type counters struct {
@@ -81,6 +89,7 @@ type Manager struct {
 	dns              *DNSCache
 	tokens           *Cache[TokenEntry]
 	manifests        *Cache[ManifestEntry]
+	metadata         *Cache[MetadataEntry]
 	metrics          counters
 	baseDial         func(context.Context, string, string) (net.Conn, error)
 	refreshes        *refreshGroup
@@ -136,6 +145,9 @@ func New(options Options) (*Manager, error) {
 		func() { manager.metrics.cacheHits.Add(1) }, func() { manager.metrics.cacheMisses.Add(1) }, func() { manager.metrics.cacheEvictions.Add(1) },
 	)
 	manager.manifests = NewCache[ManifestEntry](options.Clock, defaultInt(options.ManifestEntries, 256), defaultInt64(options.ManifestBytes, 32<<20)).withRefreshGroup(manager.refreshes).WithMetrics(
+		func() { manager.metrics.cacheHits.Add(1) }, func() { manager.metrics.cacheMisses.Add(1) }, func() { manager.metrics.cacheEvictions.Add(1) },
+	)
+	manager.metadata = NewCache[MetadataEntry](options.Clock, defaultInt(options.MetadataEntries, 256), defaultInt64(options.MetadataBytes, 16<<20)).withRefreshGroup(manager.refreshes).WithMetrics(
 		func() { manager.metrics.cacheHits.Add(1) }, func() { manager.metrics.cacheMisses.Add(1) }, func() { manager.metrics.cacheEvictions.Add(1) },
 	)
 	transport.DialContext = manager.dialContext
@@ -315,6 +327,7 @@ func (manager *Manager) AddTransferredBytes(value int64) {
 
 func (manager *Manager) Tokens() *Cache[TokenEntry]       { return manager.tokens }
 func (manager *Manager) Manifests() *Cache[ManifestEntry] { return manager.manifests }
+func (manager *Manager) Metadata() *Cache[MetadataEntry]  { return manager.metadata }
 func (manager *Manager) Client() *http.Client             { return manager.client }
 func (manager *Manager) Now() time.Time                   { return manager.clock.Now() }
 func (manager *Manager) NewTokenEntry(value string, expiresAt time.Time) TokenEntry {
@@ -335,6 +348,7 @@ func (manager *Manager) Close() error {
 		manager.dns.Close()
 		manager.tokens.Close()
 		manager.manifests.Close()
+		manager.metadata.Close()
 		manager.refreshes.close()
 		manager.transport.CloseIdleConnections()
 		manager.privateTransport.CloseIdleConnections()

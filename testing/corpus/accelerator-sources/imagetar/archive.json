@@ -2,7 +2,7 @@
   "format": "docker-archive",
   "required_entries": ["manifest.json", "<config-sha256>.json", "<layer-sha256>/layer.tar"],
   "request": {
-    "fields": ["images", "image", "platform", "compressed_layers"],
+    "fields": ["images", "image", "platform", "strict_platform", "compressed_layers"],
     "unknown_fields": "rejected",
     "default_platform": "linux/amd64",
     "missing_platform_fallback": "first valid index descriptor",
@@ -14,7 +14,8 @@
   "max_batch_images": 16,
   "integrity": ["descriptor-size", "compressed-sha256", "manifest-media-type", "config-rootfs-diff-ids", "uncompressed-layer-sha256", "stored-layer-sha256"],
   "layer_compression": ["gzip", "zstd", "identity"],
-  "storage": "bounded per-layer temporary spool; the complete archive is never persisted",
+  "storage": "single bounded per-layer temporary spool; decompressed diff_id verified in stream without second temp file",
+  "error_codes": ["IMAGE_NOT_FOUND", "AUTH_REQUIRED", "UPSTREAM_RATE_LIMITED", "PLATFORM_UNSUPPORTED", "REGISTRY_UNSUPPORTED", "UPSTREAM_ERROR"],
   "index_descriptor": ["supported-media-type", "digest", "exact-size"],
   "post_commit_failure": "abort downstream transport without tar terminator",
   "shared_layer": "validate every config diff_id before writing one layer entry",

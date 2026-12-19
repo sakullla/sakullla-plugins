@@ -8,42 +8,53 @@
   "mirror_sections": ["search", "tags", "offline"],
   "mirror_states": ["loading", "empty", "error", "ready"],
   "page_states": ["ui-loading", "ui-empty", "ui-error-state", "ui-skeleton"],
-  "apis": ["/api/search", "/api/tags", "/api/offline/prepare", "/api/offline"],
+  "apis": ["/api/sources", "/api/probe", "/api/search", "/api/tags", "/api/offline/prepare", "/api/offline"],
   "converter": {
     "input": "#convert-input",
+    "batch_input": "#batch-input",
     "output": "#convert-result",
     "copy": "#convert-copy",
+    "batch_copy": "#batch-copy",
     "idle": "#convert-idle",
     "clipboard": "#convert-paste",
     "clear": "#convert-clear",
     "scheme_normalization": "strip any leading scheme, then prefix window.location.origin",
-    "supported_hosts": ["github.com", "api.github.com", "codeload.github.com", "raw.githubusercontent.com", "gist.github.com", "gist.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "github.githubassets.com", "huggingface.co"],
-    "image_registries": ["docker.io", "ghcr.io", "gcr.io", "quay.io", "registry.k8s.io"],
+    "supported_hosts": ["github.com", "api.github.com", "codeload.github.com", "raw.githubusercontent.com", "gist.github.com", "gist.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "github.githubassets.com", "huggingface.co", "registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "proxy.golang.org", "sum.golang.org", "index.crates.io", "static.crates.io"],
+    "image_registries": ["docker.io", "ghcr.io", "gcr.io", "quay.io", "registry.k8s.io", "mcr.microsoft.com", "nvcr.io", "lscr.io", "public.ecr.aws", "registry.gitlab.com"],
     "formats": {
       "file": ["link", "curl", "wget"],
       "repo": ["clone", "link"],
-      "image": ["pull", "ref"]
+      "hf-repo": ["hf", "clone", "link"],
+      "image": ["pull", "ref", "retag"],
+      "npm": ["install", "registry"],
+      "pypi": ["install", "global"],
+      "go": ["cmd", "env"],
+      "cargo": ["config", "add"]
     }
   },
   "endpoint": {
     "host": "#current-host",
     "copy": "#copy-host",
+    "probe": "#probe-btn",
     "value": "window.location.origin"
   },
   "capability_cards": [
     { "id": "cap-docker", "examples": ["docker-pull", "docker-mirror", "docker-ghcr"], "os_switch": ["linux", "windows", "macos"] },
-    { "id": "cap-github", "examples": ["file-sample", "script-sample", "clone-sample"] },
+    { "id": "cap-github", "examples": ["file-sample", "script-sample", "clone-sample", "git-insteadof"] },
     { "id": "cap-hf", "examples": ["hf-download", "hf-endpoint", "hf-clone"] },
-    { "id": "cap-npm", "examples": ["npm-registry"] }
+    { "id": "cap-npm", "examples": ["npm-registry", "npm-once", "npm-reset"] },
+    { "id": "cap-pypi", "examples": ["pypi-global", "pypi-once", "pypi-reset"] },
+    { "id": "cap-goproxy", "examples": ["go-proxy", "go-reset"] },
+    { "id": "cap-cargo", "examples": ["cargo-config"] }
   ],
   "command_blocks": {
-    "copy": [".snippet-copy", "#convert-copy", "[data-copy]"],
+    "copy": [".snippet-copy", "#convert-copy", "#batch-copy", "[data-copy]"],
     "selection": ".snippet *::selection",
     "surface": "var(--ui-sunken)"
   },
   "offline_fields": ["images", "platform", "compressed_layers"],
   "offline_list": "#pack-list",
-  "offline_preflight": "HEAD the prepared download_url (not consumed by HEAD); on failure HEAD /api/offline?image= per image",
+  "offline_preflight": "HEAD the prepared download_url (not consumed by HEAD); on failure HEAD /api/offline?image= per image with X-Accelerator-Error-Code",
   "theme": {
     "bootstrap": "/ui-kit.js",
     "mode": "standalone",

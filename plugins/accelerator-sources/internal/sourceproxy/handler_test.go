@@ -644,3 +644,254 @@ func TestNpmScriptSuffixPathIsNotRewritten(t *testing.T) {
 		t.Fatalf("npm .sh response was treated as a transformed script: ETag=%q", etag)
 	}
 }
+
+func TestHuggingFaceEndpointGitUploadPackAndLFSBatch(t *testing.T) {
+	var seen []string
+	handler, _ := fixtureHandler(t, func(writer http.ResponseWriter, request *http.Request) {
+		body, _ := io.ReadAll(request.Body)
+		seen = append(seen, request.Method+" "+request.URL.Path+" "+string(body))
+		writer.Header().Set("Content-Type", "application/vnd.git-lfs+json")
+		_, _ = io.WriteString(writer, `{"transfer":"basic","objects":[]}`)
+	})
+
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/huggingface.co/api/models/org/model", ""},
+		{http.MethodPost, "/huggingface.co/org/model.git/git-upload-pack", "want-pack"},
+		{http.MethodPost, "/huggingface.co/org/model.git/info/lfs/objects/batch", `{"operation":"download"}`},
+		{http.MethodPost, "/github.com/acme/repo.git/info/lfs/objects/batch", `{"operation":"download"}`},
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s failed: status=%d body=%q", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+	if len(seen) != 4 {
+		t.Fatalf("expected 4 upstream requests, got %v", seen)
+	}
+}
+
+func TestSingleSlashHTTPSPrefixAndScopedNpmPercent2F(t *testing.T) {
+	var gotRawPaths []string
+	handler, _ := fixtureHandler(t, func(writer http.ResponseWriter, request *http.Request) {
+		gotRawPaths = append(gotRawPaths, request.URL.EscapedPath())
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(writer, `{"name":"@scope/pkg","versions":{"1.0.0":{"dist":{"tarball":"https://registry.npmjs.org/@scope/pkg/-/pkg-1.0.0.tgz"}}}}`)
+	})
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/https:/github.com/acme/tool/releases/download/v1/app.tgz", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("single-slash /https:/ failed: status=%d body=%q", rec.Code, rec.Body.String())
+	}
+
+	npmReq := httptest.NewRequest(http.MethodGet, "/npm/@scope%2fpkg", nil)
+	npmReq.Header.Set("X-Forwarded-Proto", "https")
+	npmReq.Header.Set("X-Forwarded-Host", "mirror.example.com:8443")
+	npmRec := httptest.NewRecorder()
+	handler.ServeHTTP(npmRec, npmReq)
+	if npmRec.Code != http.StatusOK {
+		t.Fatalf("scoped npm %%2f failed: status=%d body=%q", npmRec.Code, npmRec.Body.String())
+	}
+	if !strings.Contains(npmRec.Body.String(), `"https://mirror.example.com:8443/npm/@scope/pkg/-/pkg-1.0.0.tgz"`) {
+		t.Fatalf("npm dist.tarball was not rewritten: %q", npmRec.Body.String())
+	}
+	if len(gotRawPaths) != 2 || gotRawPaths[1] != "/@scope%2fpkg" {
+		t.Fatalf("scoped npm %%2f was decoded instead of preserved: %v", gotRawPaths)
+	}
+}
+
+func TestExternalAuthorityRelaxedHeadersAndScriptRewrites(t *testing.T) {
+	handler, _ := fixtureHandler(t, func(writer http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(writer, "curl https://hf.co/a/b https://www.github.com/a/b https://registry.npmjs.org/x https://pypi.org/simple/p/\n")
+	})
+
+	for _, tc := range []struct {
+		name     string
+		proto    string
+		host     string
+		wantPref string
+	}{
+		{"xf_only_custom_port", "https", "mirror.example.com:8443", "https://mirror.example.com:8443/"},
+		{"xf_only_ip_port", "http", "192.168.10.5:8080", "http://192.168.10.5:8080/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/raw.githubusercontent.com/acme/tool/main/install.sh", nil)
+			req.Header.Set("X-Forwarded-Proto", tc.proto)
+			req.Header.Set("X-Forwarded-Host", tc.host)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%q", rec.Code, rec.Body.String())
+			}
+			body := rec.Body.String()
+			for _, sub := range []string{tc.wantPref + "hf.co/a/b", tc.wantPref + "www.github.com/a/b", tc.wantPref + "registry.npmjs.org/x", tc.wantPref + "pypi.org/simple/p/"} {
+				if !strings.Contains(body, sub) {
+					t.Fatalf("missing rewritten URL %q in %q", sub, body)
+				}
+			}
+		})
+	}
+}
+
+func TestPyPIGoProxyAndCargoEcosystemsAndRewrites(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		upstreamCalls.Add(1)
+		switch request.URL.Path {
+		case "/simple/requests/":
+			writer.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(writer, `<a href="https://files.pythonhosted.org/packages/requests-2.32.3.whl">requests</a>`)
+		case "/config.json":
+			writer.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(writer, `{"dl":"https://static.crates.io/crates","api":"https://crates.io"}`)
+		default:
+			_, _ = io.WriteString(writer, "ok:"+request.URL.Path)
+		}
+	}))
+	defer server.Close()
+	endpoint, _ := url.Parse(server.URL)
+	manager, err := upstream.New(upstream.Options{Resolver: fixtureResolver{address: net.ParseIP("127.0.0.1")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	targets := map[string]*url.URL{
+		"pypi.org":               endpoint,
+		"files.pythonhosted.org": endpoint,
+		"proxy.golang.org":       endpoint,
+		"sum.golang.org":         endpoint,
+		"index.crates.io":        endpoint,
+		"static.crates.io":       endpoint,
+	}
+	handler, err := NewHandler(Options{Upstream: manager, Targets: targets, AllowHTTP: true, AllowPrivate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pypiReq := httptest.NewRequest(http.MethodGet, "/pypi/simple/requests/", nil)
+	pypiReq.Header.Set("X-Forwarded-Proto", "https")
+	pypiReq.Header.Set("X-Forwarded-Host", "mirror.example.com")
+	pypiRec := httptest.NewRecorder()
+	handler.ServeHTTP(pypiRec, pypiReq)
+	if pypiRec.Code != http.StatusOK || !strings.Contains(pypiRec.Body.String(), "https://mirror.example.com/files.pythonhosted.org/packages/requests-2.32.3.whl") {
+		t.Fatalf("PyPI simple rewrite failed: status=%d body=%q", pypiRec.Code, pypiRec.Body.String())
+	}
+	// Second PyPI simple request should hit metadata cache.
+	pypiRec2 := httptest.NewRecorder()
+	handler.ServeHTTP(pypiRec2, pypiReq.Clone(t.Context()))
+	if pypiRec2.Code != http.StatusOK || upstreamCalls.Load() != 1 {
+		t.Fatalf("PyPI simple index was not cached: calls=%d", upstreamCalls.Load())
+	}
+
+	cargoReq := httptest.NewRequest(http.MethodGet, "/cargo/config.json", nil)
+	cargoReq.Header.Set("X-Forwarded-Proto", "https")
+	cargoReq.Header.Set("X-Forwarded-Host", "mirror.example.com")
+	cargoRec := httptest.NewRecorder()
+	handler.ServeHTTP(cargoRec, cargoReq)
+	if cargoRec.Code != http.StatusOK || !strings.Contains(cargoRec.Body.String(), `"dl":"https://mirror.example.com/static.crates.io/crates"`) {
+		t.Fatalf("Cargo config.json rewrite failed: status=%d body=%q", cargoRec.Code, cargoRec.Body.String())
+	}
+
+	for _, path := range []string{"/goproxy/github.com/pkg/errors/@v/list", "/sum.golang.org/lookup/github.com/pkg/errors@v0.9.1", "/files.pythonhosted.org/packages/a.whl", "/static.crates.io/crates/serde/serde-1.0.0.crate"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Body.String(), "ok:") {
+			t.Fatalf("ecosystem path %s failed: status=%d body=%q", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestSourceProxyAuthPassthroughBypassCacheAndCrossAuthorityStrip(t *testing.T) {
+	var redirectTargetAuth string
+	secondServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		redirectTargetAuth = request.Header.Get("Authorization")
+		_, _ = io.WriteString(writer, "redirected-object")
+	}))
+	defer secondServer.Close()
+
+	var upstreamAuths []string
+	firstServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		auth := request.Header.Get("Authorization")
+		upstreamAuths = append(upstreamAuths, auth)
+		if request.URL.Path == "/redirect" {
+			writer.Header().Set("Location", secondServer.URL+"/object")
+			writer.WriteHeader(http.StatusFound)
+			return
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		if auth != "" {
+			_, _ = io.WriteString(writer, `{"secret":true}`)
+			return
+		}
+		_, _ = io.WriteString(writer, `{"public":true}`)
+	}))
+	defer firstServer.Close()
+
+	firstURL, _ := url.Parse(firstServer.URL)
+	secondURL, _ := url.Parse(secondServer.URL)
+	manager, err := upstream.New(upstream.Options{Resolver: fixtureResolver{address: net.ParseIP("127.0.0.1")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	targets := map[string]*url.URL{
+		"registry.npmjs.org":            firstURL,
+		"github.com":                    firstURL,
+		"objects.githubusercontent.com": secondURL,
+	}
+
+	// Default: allow_auth_passthrough is false -> Authorization stripped.
+	disabledHandler, err := NewHandler(Options{Upstream: manager, Targets: targets, AllowHTTP: true, AllowPrivate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/npm/private-pkg", nil)
+	req.Header.Set("Authorization", "Bearer secret-token")
+	rec := httptest.NewRecorder()
+	disabledHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != `{"public":true}` {
+		t.Fatalf("disabled auth passthrough leaked auth: status=%d body=%q", rec.Code, rec.Body.String())
+	}
+
+	// Enabled: forwards auth, bypasses cache (0 cache hits), and strips on cross-authority redirect.
+	enabledHandler, err := NewHandler(Options{Upstream: manager, Targets: targets, AllowHTTP: true, AllowPrivate: true, AllowAuthPassthrough: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeHits := manager.Snapshot().CacheHits
+	for range 2 {
+		authReq := httptest.NewRequest(http.MethodGet, "/npm/private-pkg", nil)
+		authReq.Header.Set("Authorization", "Bearer secret-token")
+		authRec := httptest.NewRecorder()
+		enabledHandler.ServeHTTP(authRec, authReq)
+		if authRec.Code != http.StatusOK || authRec.Body.String() != `{"secret":true}` {
+			t.Fatalf("enabled auth passthrough failed: status=%d body=%q", authRec.Code, authRec.Body.String())
+		}
+	}
+	if manager.Snapshot().CacheHits != beforeHits {
+		t.Fatalf("authenticated requests hit shared cache: before=%d after=%d", beforeHits, manager.Snapshot().CacheHits)
+	}
+	// Anonymous caller must still see public response (no cross-caller cache pollution).
+	anonRec := httptest.NewRecorder()
+	enabledHandler.ServeHTTP(anonRec, httptest.NewRequest(http.MethodGet, "/npm/private-pkg", nil))
+	if anonRec.Code != http.StatusOK || anonRec.Body.String() != `{"public":true}` {
+		t.Fatalf("anonymous caller received private response: status=%d body=%q", anonRec.Code, anonRec.Body.String())
+	}
+
+	// Cross-authority redirect must strip Authorization.
+	redirReq := httptest.NewRequest(http.MethodGet, "/github.com/redirect", nil)
+	redirReq.Header.Set("Authorization", "Bearer ghp_secret")
+	redirRec := httptest.NewRecorder()
+	enabledHandler.ServeHTTP(redirRec, redirReq)
+	if redirRec.Code != http.StatusOK || redirRec.Body.String() != "redirected-object" {
+		t.Fatalf("redirect failed: status=%d body=%q", redirRec.Code, redirRec.Body.String())
+	}
+	if redirectTargetAuth != "" {
+		t.Fatalf("Authorization leaked across authority redirect: %q", redirectTargetAuth)
+	}
+}

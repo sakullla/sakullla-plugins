@@ -34,5 +34,35 @@
     "request_path": "/v2/registry.k8s.io/example/app/manifests/latest",
     "registry": "registry.k8s.io",
     "upstream_path": "/v2/example/app/manifests/latest"
+  },
+  {
+    "name": "microsoft container registry",
+    "request_path": "/v2/mcr.microsoft.com/dotnet/runtime/manifests/8.0",
+    "registry": "mcr.microsoft.com",
+    "upstream_path": "/v2/dotnet/runtime/manifests/8.0"
+  },
+  {
+    "name": "nvidia container registry",
+    "request_path": "/v2/nvcr.io/nvidia/cuda/manifests/latest",
+    "registry": "nvcr.io",
+    "upstream_path": "/v2/nvidia/cuda/manifests/latest"
+  },
+  {
+    "name": "linuxserver container registry",
+    "request_path": "/v2/lscr.io/linuxserver/nginx/manifests/latest",
+    "registry": "lscr.io",
+    "upstream_path": "/v2/linuxserver/nginx/manifests/latest"
+  },
+  {
+    "name": "aws public ecr",
+    "request_path": "/v2/public.ecr.aws/docker/library/alpine/manifests/latest",
+    "registry": "public.ecr.aws",
+    "upstream_path": "/v2/docker/library/alpine/manifests/latest"
+  },
+  {
+    "name": "gitlab container registry",
+    "request_path": "/v2/registry.gitlab.com/example/app/manifests/latest",
+    "registry": "registry.gitlab.com",
+    "upstream_path": "/v2/example/app/manifests/latest"
   }
 ]

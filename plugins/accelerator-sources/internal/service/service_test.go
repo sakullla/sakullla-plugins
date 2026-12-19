@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -151,5 +153,105 @@ func TestConnectionPoolExternalManagerSurvivesConstructionFailure(t *testing.T) 
 	request := httptest.NewRequest(http.MethodGet, "https://example.com/file", nil)
 	if _, prepareErr := manager.PrepareRequest(request, upstream.Policy{}); errors.Is(prepareErr, upstream.ErrClosed) {
 		t.Fatal("service closed an externally owned manager after construction failure")
+	}
+}
+
+func TestServiceSingleSlashNewEcosystemsAndSourcesAndProbeAPI(t *testing.T) {
+	var upstreamHits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		upstreamHits.Add(1)
+		switch request.URL.Path {
+		case "/v2/":
+			writer.WriteHeader(http.StatusUnauthorized)
+		default:
+			writer.Header().Set("Content-Type", "text/plain")
+			_, _ = io.WriteString(writer, "ok:"+request.URL.Path)
+		}
+	}))
+	defer server.Close()
+	endpoint, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := upstream.New(upstream.Options{Resolver: loopbackResolver{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := NewHandler(Options{
+		Upstream: manager,
+		Registry: registry.Options{Sources: []registry.Source{{Name: "docker.io", Endpoint: endpoint, AllowHTTP: true, AllowPrivate: true}}},
+		SourceProxy: sourceproxy.Options{
+			Targets: map[string]*url.URL{
+				"github.com":             endpoint,
+				"huggingface.co":         endpoint,
+				"registry.npmjs.org":     endpoint,
+				"pypi.org":               endpoint,
+				"files.pythonhosted.org": endpoint,
+				"proxy.golang.org":       endpoint,
+				"sum.golang.org":         endpoint,
+				"index.crates.io":        endpoint,
+				"static.crates.io":       endpoint,
+			},
+			AllowHTTP:    true,
+			AllowPrivate: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("new service: %v", err)
+	}
+	defer func() { _ = handler.Close() }()
+
+	// Single-slash /https:/ and new ecosystems route cleanly.
+	for _, route := range []string{
+		"/https:/github.com/acme/repo/releases/download/v1/file",
+		"/pypi/simple/requests/",
+		"/goproxy/golang.org/x/text/@v/list",
+		"/cargo/se/rd/serde",
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, route, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("route %s failed: status=%d body=%q", route, rec.Code, rec.Body.String())
+		}
+	}
+
+	// /api/sources exposes active registries and ecosystems.
+	sourcesRec := httptest.NewRecorder()
+	handler.ServeHTTP(sourcesRec, httptest.NewRequest(http.MethodGet, "/api/sources", nil))
+	if sourcesRec.Code != http.StatusOK {
+		t.Fatalf("/api/sources failed: status=%d", sourcesRec.Code)
+	}
+	if !strings.Contains(sourcesRec.Body.String(), `"pypi"`) || !strings.Contains(sourcesRec.Body.String(), `"goproxy"`) || !strings.Contains(sourcesRec.Body.String(), `"cargo"`) {
+		t.Fatalf("/api/sources missing ecosystems: %s", sourcesRec.Body.String())
+	}
+
+	// /api/probe rejects non-whitelisted / SSRF targets without hitting upstream.
+	beforeReject := upstreamHits.Load()
+	for _, bad := range []string{"/api/probe?target=http://127.0.0.1", "/api/probe?target=example.com"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, bad, nil))
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "UNSUPPORTED_PROBE_TARGET") {
+			t.Fatalf("bad probe %s was not rejected: status=%d body=%s", bad, rec.Code, rec.Body.String())
+		}
+	}
+	if upstreamHits.Load() != beforeReject {
+		t.Fatalf("rejected probe hit upstream: before=%d after=%d", beforeReject, upstreamHits.Load())
+	}
+
+	// /api/probe succeeds for whitelisted targets and caches results for 15s.
+	beforeProbe := upstreamHits.Load()
+	probeRec := httptest.NewRecorder()
+	handler.ServeHTTP(probeRec, httptest.NewRequest(http.MethodGet, "/api/probe?target=docker,github,pypi", nil))
+	if probeRec.Code != http.StatusOK || !strings.Contains(probeRec.Body.String(), `"ok":true`) {
+		t.Fatalf("probe failed: status=%d body=%s", probeRec.Code, probeRec.Body.String())
+	}
+	afterFirstProbe := upstreamHits.Load()
+	if afterFirstProbe != beforeProbe+3 {
+		t.Fatalf("expected 3 upstream probe calls, got %d", afterFirstProbe-beforeProbe)
+	}
+	cachedRec := httptest.NewRecorder()
+	handler.ServeHTTP(cachedRec, httptest.NewRequest(http.MethodGet, "/api/probe?target=docker,github,pypi", nil))
+	if cachedRec.Code != http.StatusOK || !strings.Contains(cachedRec.Body.String(), `"cached":true`) || upstreamHits.Load() != afterFirstProbe {
+		t.Fatalf("second probe did not use cache: status=%d body=%s calls=%d", cachedRec.Code, cachedRec.Body.String(), upstreamHits.Load()-afterFirstProbe)
 	}
 }

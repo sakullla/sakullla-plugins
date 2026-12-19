@@ -22,6 +22,46 @@ const repositories = [
   { repo_name: "alpine", short_description: "A minimal Docker image based on Alpine Linux with a complete package index and only 5 MB in size!", star_count: 11380, pull_count: 9_300_000_000, is_official: true },
 ];
 
+const mockSources = {
+  allow_auth_passthrough: false,
+  registries: [
+    { id: "docker.io", name: "docker.io" },
+    { id: "ghcr.io", name: "ghcr.io" },
+    { id: "gcr.io", name: "gcr.io" },
+    { id: "quay.io", name: "quay.io" },
+    { id: "registry.k8s.io", name: "registry.k8s.io" },
+    { id: "mcr.microsoft.com", name: "mcr.microsoft.com" },
+    { id: "nvcr.io", name: "nvcr.io" },
+    { id: "lscr.io", name: "lscr.io" },
+    { id: "public.ecr.aws", name: "public.ecr.aws" },
+    { id: "registry.gitlab.com", name: "registry.gitlab.com" },
+  ],
+  ecosystems: [
+    { id: "docker", label: "Docker", kind: "registry", hosts: ["docker.io", "ghcr.io", "gcr.io", "quay.io", "registry.k8s.io", "mcr.microsoft.com", "nvcr.io", "lscr.io", "public.ecr.aws", "registry.gitlab.com"] },
+    { id: "github", label: "GitHub", kind: "proxy", prefixes: ["/github/", "/github.com/"], hosts: ["github.com", "api.github.com", "codeload.github.com", "raw.githubusercontent.com", "gist.github.com", "gist.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "github.githubassets.com"] },
+    { id: "huggingface", label: "Hugging Face", kind: "proxy", prefixes: ["/huggingface/", "/huggingface.co/"], hosts: ["huggingface.co"] },
+    { id: "npm", label: "npm", kind: "proxy", prefixes: ["/npm/", "/registry.npmjs.org/"], hosts: ["registry.npmjs.org"] },
+    { id: "pypi", label: "PyPI", kind: "proxy", prefixes: ["/pypi/", "/pypi.org/", "/files.pythonhosted.org/"], hosts: ["pypi.org", "files.pythonhosted.org"] },
+    { id: "goproxy", label: "Go Proxy", kind: "proxy", prefixes: ["/goproxy/", "/proxy.golang.org/", "/sum.golang.org/"], hosts: ["proxy.golang.org", "sum.golang.org"] },
+    { id: "cargo", label: "Cargo", kind: "proxy", prefixes: ["/cargo/", "/index.crates.io/", "/static.crates.io/"], hosts: ["index.crates.io", "static.crates.io"] },
+  ],
+  probe_targets: ["docker", "github", "huggingface", "npm", "pypi", "goproxy", "cargo"],
+};
+
+const mockProbe = {
+  checked_at: "2026-10-17T00:00:00Z",
+  cached: false,
+  results: [
+    { id: "docker", label: "Docker", ok: true, status_code: 401, latency_ms: 82 },
+    { id: "github", label: "GitHub", ok: true, status_code: 200, latency_ms: 118 },
+    { id: "huggingface", label: "Hugging Face", ok: true, status_code: 200, latency_ms: 215 },
+    { id: "npm", label: "npm", ok: true, status_code: 200, latency_ms: 96 },
+    { id: "pypi", label: "PyPI", ok: true, status_code: 200, latency_ms: 145 },
+    { id: "goproxy", label: "Go Proxy", ok: true, status_code: 200, latency_ms: 340 },
+    { id: "cargo", label: "Cargo", ok: true, status_code: 200, latency_ms: 162 },
+  ],
+};
+
 const tagNames = ["latest", "stable", "mainline", "alpine", "alpine-slim", "1.27", "1.27.3", "1.27.3-alpine", "1.27-alpine", "1.26", "1.26.2", "1.26-alpine", "stable-alpine", "mainline-alpine", "bookworm", "perl", "otel", "1.25", "1.25.5", "1.24"];
 const images = [{ architecture: "amd64", os: "linux" }, { architecture: "arm64", os: "linux", variant: "v8" }, { architecture: "arm", os: "linux", variant: "v7" }];
 
@@ -41,11 +81,18 @@ async function startMockServer({ root, port = 0, latency = 0, csp }) {
     const url = new URL(request.url, "http://mock.local");
     const path = url.pathname;
     requests.push({ method: request.method, path, query: Object.fromEntries(url.searchParams) });
-    const json = (status, body) => {
-      response.writeHead(status, { "Content-Type": "application/json" });
-      response.end(JSON.stringify(body));
+    const json = (status, body, extraHeaders = {}) => {
+      response.writeHead(status, { "Content-Type": "application/json", ...extraHeaders });
+      response.end(request.method === "HEAD" ? undefined : JSON.stringify(body));
     };
     try {
+      if (path === "/api/sources") {
+        return json(200, mockSources);
+      }
+      if (path === "/api/probe") {
+        if (latency) await delay(latency);
+        return json(200, mockProbe);
+      }
       if (path.startsWith("/api/")) {
         if (latency) await delay(latency);
         const query = url.searchParams.get("q") || url.searchParams.get("image") || "";
@@ -89,7 +136,7 @@ async function startMockServer({ root, port = 0, latency = 0, csp }) {
         const token = path.slice("/api/offline/".length);
         const list = path === "/api/offline" ? url.searchParams.getAll("image") : plans.get(token);
         if (!list) return json(404, { error: "download token not found" });
-        if (broken(list)) return json(502, { error: "unable to resolve image manifest" });
+        if (broken(list)) return json(404, { code: "IMAGE_NOT_FOUND", error: "image or tag not found" }, { "X-Accelerator-Error-Code": "IMAGE_NOT_FOUND" });
         if (request.method === "GET" && token) plans.delete(token);
         response.writeHead(200, { "Content-Type": "application/x-tar", "Content-Disposition": 'attachment; filename="images.tar"' });
         return response.end(request.method === "HEAD" ? undefined : Buffer.alloc(1024));
@@ -138,6 +185,14 @@ export const id = "accelerator-sources";
 export const scenes = [
   { name: "usage", title: "用法首页", run: async () => {} },
   {
+    name: "usage-probe",
+    title: "用法 · 上游连通性测速",
+    run: async (ui) => {
+      await ui.click("#probe-btn");
+      await ui.waitFor("#probe-results .accel-probe-chip");
+    },
+  },
+  {
     name: "convert-github",
     title: "链接转换 · GitHub 发行包",
     run: async (ui) => { await ui.fill("#convert-input", "https://github.com/cli/cli/releases/download/v2.62.0/gh_2.62.0_linux_amd64.tar.gz"); },
@@ -156,6 +211,15 @@ export const scenes = [
     name: "convert-unsupported",
     title: "链接转换 · 不支持的域名",
     run: async (ui) => { await ui.fill("#convert-input", "https://example.com/files/archive.zip"); },
+  },
+  {
+    name: "convert-batch",
+    title: "链接转换 · 批量模式",
+    run: async (ui) => {
+      await ui.click("#mode-batch");
+      await ui.click("#batch-sample");
+      await ui.waitFor("#batch-snippet:not([hidden])");
+    },
   },
   { name: "mirrors", title: "镜像工作台", run: async (ui) => { await ui.view("mirrors"); } },
   {

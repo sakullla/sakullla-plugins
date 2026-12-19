@@ -26,30 +26,44 @@ func TestConfigSchemaDeclaresClosedLoadableObject(t *testing.T) {
 		t.Fatalf("accelerator-sources config schema must be a closed object: %#v", schema)
 	}
 	properties, _ := schema["properties"].(map[string]any)
-	if properties == nil {
-		return
+	if properties == nil || len(properties) != 3 {
+		t.Fatalf("accelerator-sources config schema must declare sources, sources_mode, and allow_auth_passthrough: %#v", properties)
 	}
-	if len(properties) != 1 {
-		t.Fatalf("accelerator-sources config schema must only declare sources: %#v", properties)
+	mode, _ := properties["sources_mode"].(map[string]any)
+	if mode == nil || mode["type"] != "string" || mode["default"] != "merge" {
+		t.Fatalf("sources_mode schema invalid: %#v", mode)
+	}
+	authPass, _ := properties["allow_auth_passthrough"].(map[string]any)
+	if authPass == nil || authPass["type"] != "boolean" || authPass["default"] != false {
+		t.Fatalf("allow_auth_passthrough must default to false: %#v", authPass)
 	}
 	sources, _ := properties["sources"].(map[string]any)
-	if sources == nil || sources["type"] != "array" {
-		t.Fatalf("sources must be an array: %#v", properties)
+	if sources == nil || sources["type"] != "array" || sources["maxItems"] != float64(32) {
+		t.Fatalf("sources must be an array with maxItems 32: %#v", sources)
 	}
 	items, _ := sources["items"].(map[string]any)
 	if items["type"] != "object" || items["additionalProperties"] != false {
 		t.Fatalf("source items must be a closed object: %#v", items)
 	}
 	itemProps, _ := items["properties"].(map[string]any)
-	if itemProps["name"] == nil || itemProps["endpoint"] == nil || len(itemProps) != 2 {
-		t.Fatalf("source items must only declare name and endpoint: %#v", itemProps)
+	for _, key := range []string{"name", "endpoint", "aliases", "token_hosts", "blob_hosts"} {
+		if itemProps[key] == nil {
+			t.Fatalf("source items missing %q: %#v", key, itemProps)
+		}
+	}
+	if len(itemProps) != 5 {
+		t.Fatalf("source items must declare exactly 5 properties: %#v", itemProps)
+	}
+	endpointSchema, _ := itemProps["endpoint"].(map[string]any)
+	if pattern, _ := endpointSchema["pattern"].(string); !strings.Contains(pattern, "(?::443)?") {
+		t.Fatalf("endpoint schema must only permit optional :443 port: %q", pattern)
 	}
 }
 
 func TestLoadSourcesUsesDefaultSourcesWhenOmittedOrEmpty(t *testing.T) {
 	want := registry.DefaultSources()
-	if len(want) != 5 {
-		t.Fatalf("DefaultSources() = %d, want 5", len(want))
+	if len(want) != 10 {
+		t.Fatalf("DefaultSources() = %d, want 10", len(want))
 	}
 	tests := []struct {
 		name string
@@ -62,36 +76,65 @@ func TestLoadSourcesUsesDefaultSourcesWhenOmittedOrEmpty(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := loadSources(test.wire)
+			cfg, err := loadConfig(test.wire)
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertSourcesMatch(t, got, want)
+			if cfg.AllowAuthPassthrough {
+				t.Fatal("allow_auth_passthrough must default to false")
+			}
+			assertSourcesMatch(t, cfg.Sources, want)
 		})
 	}
 }
 
-func TestLoadSourcesReplacesEntireListForValidHTTPSDocument(t *testing.T) {
-	got, err := loadSources([]byte(`{"sources":[{"name":"ghcr.io","endpoint":"https://ghcr.example"},{"name":"mirror.example","endpoint":"https://mirror.example"}]}`))
+func TestLoadSourcesMergesByDefaultAndSupportsReplaceMode(t *testing.T) {
+	merged, err := loadSources([]byte(`{"sources":[{"name":"ghcr.io","endpoint":"https://ghcr.example"},{"name":"mirror.example","endpoint":"https://mirror.example","aliases":["m.example"],"token_hosts":["auth.mirror.example"],"blob_hosts":["cdn.mirror.example"]}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 {
-		t.Fatalf("loaded %d sources, want a wholesale replacement of 2", len(got))
+	if len(merged) != len(registry.DefaultSources())+1 {
+		t.Fatalf("merge mode loaded %d sources, want %d", len(merged), len(registry.DefaultSources())+1)
 	}
-	if got[0].Name != "ghcr.io" || got[0].Endpoint.String() != "https://ghcr.example" || len(got[0].Aliases) != 0 || len(got[0].TokenHosts) != 0 {
-		t.Fatalf("known name override = %+v", got[0])
+	var foundGHCR, foundMirror bool
+	for _, item := range merged {
+		if item.Name == "ghcr.io" {
+			foundGHCR = true
+			if item.Endpoint.String() != "https://ghcr.example" {
+				t.Fatalf("merged ghcr.io endpoint = %q", item.Endpoint.String())
+			}
+		}
+		if item.Name == "mirror.example" {
+			foundMirror = true
+			assertStringSlice(t, item.Aliases, []string{"m.example"})
+			assertStringSlice(t, item.TokenHosts, []string{"auth.mirror.example"})
+			assertStringSlice(t, item.BlobHosts, []string{"cdn.mirror.example"})
+		}
 	}
-	if got[1].Name != "mirror.example" || got[1].Endpoint.String() != "https://mirror.example" || len(got[1].Aliases) != 0 || len(got[1].TokenHosts) != 0 {
-		t.Fatalf("custom source = %+v", got[1])
+	if !foundGHCR || !foundMirror {
+		t.Fatalf("merge result missing expected entries: ghcr=%t mirror=%t", foundGHCR, foundMirror)
 	}
-	if got[0].AllowHTTP || got[0].AllowPrivate || got[1].AllowHTTP || got[1].AllowPrivate {
+
+	replaced, err := loadSources([]byte(`{"sources_mode":"replace","sources":[{"name":"ghcr.io","endpoint":"https://ghcr.example"},{"name":"mirror.example","endpoint":"https://mirror.example"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(replaced) != 2 {
+		t.Fatalf("replace mode loaded %d sources, want 2", len(replaced))
+	}
+	if replaced[0].Name != "ghcr.io" || replaced[0].Endpoint.String() != "https://ghcr.example" {
+		t.Fatalf("known name override = %+v", replaced[0])
+	}
+	if replaced[1].Name != "mirror.example" || replaced[1].Endpoint.String() != "https://mirror.example" || len(replaced[1].Aliases) != 0 || len(replaced[1].TokenHosts) != 0 {
+		t.Fatalf("custom source = %+v", replaced[1])
+	}
+	if replaced[0].AllowHTTP || replaced[0].AllowPrivate || replaced[1].AllowHTTP || replaced[1].AllowPrivate {
 		t.Fatal("user sources must not enable http or private escape")
 	}
 }
 
 func TestLoadSourcesMapsKnownPublicRegistryMetadata(t *testing.T) {
-	got, err := loadSources([]byte(`{"sources":[{"name":"docker.io","endpoint":"https://docker.example"}]}`))
+	got, err := loadSources([]byte(`{"sources_mode":"replace","sources":[{"name":"docker.io","endpoint":"https://docker.example"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,6 +147,7 @@ func TestLoadSourcesMapsKnownPublicRegistryMetadata(t *testing.T) {
 	}
 	assertStringSlice(t, got[0].Aliases, want.Aliases)
 	assertStringSlice(t, got[0].TokenHosts, want.TokenHosts)
+	assertStringSlice(t, got[0].BlobHosts, want.BlobHosts)
 }
 
 func TestLoadSourcesRejectsInvalidDocuments(t *testing.T) {
@@ -113,10 +157,13 @@ func TestLoadSourcesRejectsInvalidDocuments(t *testing.T) {
 		want string
 	}{
 		{name: "unknown field", wire: []byte(`{"legacy":true}`), want: "unknown field"},
-		{name: "unknown source field", wire: []byte(`{"sources":[{"name":"ghcr.io","endpoint":"https://ghcr.io","token_hosts":[]}]}`), want: "unknown field"},
+		{name: "unknown source field", wire: []byte(`{"sources":[{"name":"ghcr.io","endpoint":"https://ghcr.io","extra":[]}]}`), want: "unknown field"},
+		{name: "invalid sources_mode", wire: []byte(`{"sources_mode":"append"}`), want: "sources_mode must be merge or replace"},
 		{name: "http endpoint", wire: []byte(`{"sources":[{"name":"ghcr.io","endpoint":"http://ghcr.io"}]}`), want: "sources[0].endpoint must be an https URL"},
+		{name: "non-443 port", wire: []byte(`{"sources":[{"name":"ghcr.io","endpoint":"https://ghcr.io:8443"}]}`), want: "sources[0].endpoint must be an https URL"},
 		{name: "private ip", wire: []byte(`{"sources":[{"name":"ghcr.io","endpoint":"https://10.0.0.1"}]}`), want: "sources[0].endpoint must not target a private network"},
 		{name: "localhost", wire: []byte(`{"sources":[{"name":"ghcr.io","endpoint":"https://localhost"}]}`), want: "sources[0].endpoint must not target a private network"},
+		{name: "private blob host", wire: []byte(`{"sources":[{"name":"mirror.example","endpoint":"https://mirror.example","blob_hosts":["localhost"]}]}`), want: "sources[0].blob_hosts contains invalid host"},
 		{name: "missing name", wire: []byte(`{"sources":[{"endpoint":"https://ghcr.io"}]}`), want: "sources[0].name is invalid"},
 		{name: "query string", wire: []byte(`{"sources":[{"name":"mirror.example","endpoint":"https://mirror.example?q=1"}]}`), want: "sources[0].endpoint contains unsupported components"},
 		{name: "mixed valid and http", wire: []byte(`{"sources":[{"name":"ghcr.io","endpoint":"https://ghcr.io"},{"name":"bad.example","endpoint":"http://bad.example"}]}`), want: "sources[1].endpoint must be an https URL"},
@@ -151,16 +198,19 @@ func TestPrepareOmitsSourcesUsesDefaultList(t *testing.T) {
 	assertRegistryUnsupported(t, controller, "/v2/unknown.registry.example/library/alpine/manifests/latest")
 }
 
-func TestPrepareHTTPSOverrideReplacesSourceList(t *testing.T) {
+func TestPrepareHTTPSOverrideReplaceAndAuthPassthrough(t *testing.T) {
 	controller := newTestController(t, nil)
-	config := []byte(`{"sources":[{"name":"mirror.example","endpoint":"https://mirror.example"}]}`)
+	config := []byte(`{"sources_mode":"replace","allow_auth_passthrough":true,"sources":[{"name":"mirror.example","endpoint":"https://mirror.example"}]}`)
 	if result := handshakeAndPrepare(t, controller, "override-sources", config); result.Error != nil {
 		t.Fatalf("prepare: %+v", result.Error)
 	}
 	if result := controller.Activate(t.Context(), pluginsdk.LifecycleRequest{Generation: "override-sources"}); result.Error != nil {
 		t.Fatalf("activate: %+v", result.Error)
 	}
-	got := controller.snapshotSources()
+	got, allowAuth := controller.snapshotConfig()
+	if !allowAuth {
+		t.Fatal("allow_auth_passthrough was not enabled")
+	}
 	if len(got) != 1 || got[0].Name != "mirror.example" || got[0].Endpoint.String() != "https://mirror.example" {
 		t.Fatalf("override sources = %+v", got)
 	}
@@ -249,6 +299,7 @@ func assertSourcesMatch(t *testing.T, got []registry.Source, want []registry.Sou
 		}
 		assertStringSlice(t, got[index].Aliases, want[index].Aliases)
 		assertStringSlice(t, got[index].TokenHosts, want[index].TokenHosts)
+		assertStringSlice(t, got[index].BlobHosts, want[index].BlobHosts)
 		if got[index].AllowHTTP != want[index].AllowHTTP || got[index].AllowPrivate != want[index].AllowPrivate {
 			t.Fatalf("sources[%d] escape flags = http:%t private:%t", index, got[index].AllowHTTP, got[index].AllowPrivate)
 		}

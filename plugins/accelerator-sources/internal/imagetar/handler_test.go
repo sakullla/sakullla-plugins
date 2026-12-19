@@ -941,3 +941,98 @@ func makeLayerFixture(t *testing.T, content []byte) ([]byte, []byte) {
 	}
 	return raw.Bytes(), compressed.Bytes()
 }
+
+func TestOfflineStructuredErrorCodesAndHeaders(t *testing.T) {
+	layerTar, layer := makeLayerFixture(t, []byte("single-arch-layer"))
+	armConfig := []byte(fmt.Sprintf(`{"os":"linux","architecture":"arm64","rootfs":{"type":"layers","diff_ids":[%q]}}`, digest(layerTar)))
+	armManifest := manifestDocument{
+		SchemaVersion: 2,
+		MediaType:     "application/vnd.oci.image.manifest.v1+json",
+		Config:        descriptor{MediaType: "application/vnd.oci.image.config.v1+json", Digest: digest(armConfig), Size: int64(len(armConfig))},
+		Layers:        []descriptor{{MediaType: "application/vnd.oci.image.layer.v1.tar+gzip", Digest: digest(layer), Size: int64(len(layer))}},
+	}
+	armManifestBody, _ := json.Marshal(armManifest)
+	indexDoc := manifestDocument{
+		SchemaVersion: 2,
+		MediaType:     "application/vnd.oci.image.index.v1+json",
+		Manifests: []descriptor{
+			{MediaType: armManifest.MediaType, Digest: digest(armManifestBody), Size: int64(len(armManifestBody)), Platform: platform{OS: "linux", Architecture: "arm64"}},
+		},
+	}
+	indexBody, _ := json.Marshal(indexDoc)
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/v2/library/missing/manifests/latest":
+			writer.WriteHeader(http.StatusNotFound)
+		case "/v2/library/private/manifests/latest":
+			writer.WriteHeader(http.StatusForbidden)
+		case "/v2/library/ratelimited/manifests/latest":
+			writer.WriteHeader(http.StatusTooManyRequests)
+		case "/v2/library/armonly/manifests/latest":
+			writer.Header().Set("Content-Type", armManifest.MediaType)
+			_, _ = writer.Write(armManifestBody)
+		case "/v2/library/armindex/manifests/latest":
+			writer.Header().Set("Content-Type", indexDoc.MediaType)
+			_, _ = writer.Write(indexBody)
+		case "/v2/library/armonly/blobs/" + armManifest.Config.Digest:
+			_, _ = writer.Write(armConfig)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	handler, manager := newOfflineFixture(t, server.URL)
+	defer manager.Close()
+
+	cases := []struct {
+		name       string
+		route      string
+		wantStatus int
+		wantCode   string
+	}{
+		{"404 not found", "/api/offline?image=missing:latest", http.StatusNotFound, "IMAGE_NOT_FOUND"},
+		{"403 auth required", "/api/offline?image=private:latest", http.StatusForbidden, "AUTH_REQUIRED"},
+		{"429 rate limited", "/api/offline?image=ratelimited:latest", http.StatusTooManyRequests, "UPSTREAM_RATE_LIMITED"},
+		{"400 single-arch platform mismatch", "/api/offline?image=armonly:latest&platform=linux/amd64", http.StatusBadRequest, "PLATFORM_UNSUPPORTED"},
+		{"400 strict multi-arch platform mismatch", "/api/offline?image=armindex:latest&platform=linux/amd64&strict_platform=true", http.StatusBadRequest, "PLATFORM_UNSUPPORTED"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.route, nil))
+			if rec.Code != tc.wantStatus || rec.Header().Get("X-Accelerator-Error-Code") != tc.wantCode {
+				t.Fatalf("GET %s: status=%d code=%q body=%s", tc.route, rec.Code, rec.Header().Get("X-Accelerator-Error-Code"), rec.Body.String())
+			}
+			var payload offlineError
+			if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil || payload.Code != tc.wantCode {
+				t.Fatalf("GET %s invalid structured body: err=%v body=%s", tc.route, err, rec.Body.String())
+			}
+			headRec := httptest.NewRecorder()
+			handler.ServeHTTP(headRec, httptest.NewRequest(http.MethodHead, tc.route, nil))
+			if headRec.Code != tc.wantStatus || headRec.Header().Get("X-Accelerator-Error-Code") != tc.wantCode {
+				t.Fatalf("HEAD %s: status=%d code=%q", tc.route, headRec.Code, headRec.Header().Get("X-Accelerator-Error-Code"))
+			}
+		})
+	}
+}
+
+func TestOfflineCustomSourceBlobHostsRedirectAllowed(t *testing.T) {
+	handler := &Handler{}
+	endpoint, _ := url.Parse("https://mirror.example")
+	ref := imageRef{
+		Registry: "mirror.example",
+		Source: Source{
+			Endpoint:  endpoint,
+			BlobHosts: []string{"cdn.mirror.example"},
+		},
+	}
+	allowedURL, _ := url.Parse("https://edge.cdn.mirror.example/blobs/abc")
+	if !handler.allowedRegistryRedirect(ref, allowedURL) {
+		t.Fatal("configured blob_hosts subdomain was rejected")
+	}
+	blockedURL, _ := url.Parse("https://evil.example/blobs/abc")
+	if handler.allowedRegistryRedirect(ref, blockedURL) {
+		t.Fatal("untrusted redirect target was allowed")
+	}
+}

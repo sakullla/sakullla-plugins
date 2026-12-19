@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"io"
 	"net"
@@ -8,6 +10,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,8 +57,63 @@ func TestSearchTruncatedChunkedUpstreamAbortsClientRead(t *testing.T) {
 	}
 	_, readErr := io.ReadAll(response.Body)
 	_ = response.Body.Close()
-	if readErr == nil {
+	if readErr == nil && response.StatusCode == http.StatusOK {
 		t.Fatal("truncated chunked upstream completed as a successful downstream response")
+	}
+}
+
+func TestSearchCachesGzipAndDeduplicatesConcurrentRequests(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	gate := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if upstreamCalls.Add(1) == 1 {
+			<-gate
+		}
+		if !strings.Contains(request.Header.Get("Accept-Encoding"), "gzip") {
+			t.Errorf("catalog did not advertise gzip: %q", request.Header.Get("Accept-Encoding"))
+		}
+		var buf bytes.Buffer
+		gz := gzip.NewWriter(&buf)
+		_, _ = io.WriteString(gz, `{"count":1,"results":[{"repo_name":"nginx"}]}`)
+		_ = gz.Close()
+		writer.Header().Set("Content-Type", "application/json")
+		writer.Header().Set("Content-Encoding", "gzip")
+		_, _ = writer.Write(buf.Bytes())
+	}))
+	defer server.Close()
+	endpoint, _ := url.Parse(server.URL)
+	manager, err := upstream.New(upstream.Options{Resolver: catalogResolver{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	handler, err := NewHandler(Options{Upstream: manager, Endpoint: endpoint, AllowHTTP: true, AllowPrivate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/search?q=nginx", nil))
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"repo_name":"nginx"`) {
+				t.Errorf("concurrent search failed: status=%d body=%q", rec.Code, rec.Body.String())
+			}
+		}()
+	}
+	close(gate)
+	wg.Wait()
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/search?q=nginx", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"repo_name":"nginx"`) {
+		t.Fatalf("warm search failed: status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	if upstreamCalls.Load() != 1 {
+		t.Fatalf("expected singleflight + cache to issue 1 upstream call, got %d", upstreamCalls.Load())
 	}
 }
 

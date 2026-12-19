@@ -170,9 +170,28 @@ func assertPageCapabilityMarkup(t *testing.T, page string) {
 		`id="cap-docker">Docker</h3>`,
 		`id="cap-github">GitHub</h3>`,
 		`id="cap-hf">Hugging Face</h3>`,
+		`id="cap-npm">npm</h3>`,
+		`id="cap-pypi">PyPI</h3>`,
+		`id="cap-goproxy">Go Proxy</h3>`,
+		`id="cap-cargo">Rust Cargo</h3>`,
+		`id="probe-btn"`,
+		`id="probe-results"`,
+		`id="mode-single"`,
+		`id="mode-batch"`,
+		`id="batch-input"`,
+		`id="batch-copy"`,
+		`data-arch="arm/v7"`,
+		`id="platform-custom"`,
+		`id="pack-summary"`,
+		`id="sr-status"`,
 	} {
 		if !strings.Contains(page, fragment) {
 			t.Fatalf("visitor page missing capability markup %q", fragment)
+		}
+	}
+	for _, listID := range []string{`id="results" class="result-list" aria-live`, `id="tag-results" class="tag-board" aria-live`, `id="pack-list" aria-live`} {
+		if strings.Contains(page, listID) {
+			t.Fatalf("list container should not carry aria-live: %q", listID)
 		}
 	}
 	// Docker pull / mirror source and GitHub download / script / clone are the
@@ -223,9 +242,12 @@ func assertScriptSafeguards(t *testing.T, script string) {
 		"#convert-input",
 		"#convert-copy",
 		"normalizeSourceUrl",
+		"/api/sources",
+		"/api/probe",
 		"/api/search?q=",
 		"/api/tags?image=",
 		"/api/offline/prepare",
+		"/huggingface.co",
 		"compressed_layers",
 		`event.key === "Enter"`,
 	} {

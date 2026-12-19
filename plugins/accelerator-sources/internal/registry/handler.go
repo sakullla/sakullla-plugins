@@ -38,14 +38,15 @@ var (
 )
 
 // Source is a Registry mapping. Production overlays come from
-// SourcesFromDocument, which copies TokenHosts and Aliases for known public
-// names. AllowHTTP and AllowPrivate exist only so deterministic local
-// fixtures can exercise the exact production handler.
+// SourcesFromDocument, which copies TokenHosts, BlobHosts, and Aliases for
+// known public names. AllowHTTP and AllowPrivate exist only so deterministic
+// local fixtures can exercise the exact production handler.
 type Source struct {
 	Name         string
 	Aliases      []string
 	Endpoint     *url.URL
 	TokenHosts   []string
+	BlobHosts    []string
 	AllowHTTP    bool
 	AllowPrivate bool
 }
@@ -53,11 +54,20 @@ type Source struct {
 // Options supplies infrastructure owned by the plugin binary. An empty
 // Sources value installs DefaultSources, or the list decoded from Document.
 type Options struct {
-	Client   *http.Client
-	Resolver Resolver
-	Sources  []Source
-	Document []byte
-	Upstream *upstreamclient.Manager
+	Client               *http.Client
+	Resolver             Resolver
+	Sources              []Source
+	Document             []byte
+	Upstream             *upstreamclient.Manager
+	AllowAuthPassthrough bool
+}
+
+// DocumentConfig captures the parsed configuration document shared by the
+// controller, service, and registry handler.
+type DocumentConfig struct {
+	Sources              []Source
+	SourcesMode          string
+	AllowAuthPassthrough bool
 }
 
 // Resolver is the bounded DNS capability used both for preflight policy and
@@ -67,77 +77,151 @@ type Resolver interface {
 }
 
 type Handler struct {
-	upstream *upstreamclient.Manager
-	sources  map[string]*Source
-	docker   *Source
+	upstream             *upstreamclient.Manager
+	sources              map[string]*Source
+	docker               *Source
+	allowAuthPassthrough bool
 }
 
 // DefaultSources returns the supported public registries and no arbitrary
 // forwarding escape hatch.
 func DefaultSources() []Source {
 	return []Source{
-		mustSource("docker.io", "https://registry-1.docker.io", []string{"registry-1.docker.io", "index.docker.io"}, []string{"auth.docker.io"}),
-		mustSource("ghcr.io", "https://ghcr.io", nil, nil),
-		mustSource("gcr.io", "https://gcr.io", nil, nil),
-		mustSource("quay.io", "https://quay.io", nil, nil),
-		mustSource("registry.k8s.io", "https://registry.k8s.io", nil, nil),
+		mustSource("docker.io", "https://registry-1.docker.io", []string{"registry-1.docker.io", "index.docker.io"}, []string{"auth.docker.io"}, []string{"docker.io", "docker.com", "cloudflarestorage.com"}),
+		mustSource("ghcr.io", "https://ghcr.io", nil, []string{"ghcr.io"}, []string{"ghcr.io", "githubusercontent.com"}),
+		mustSource("gcr.io", "https://gcr.io", nil, nil, []string{"gcr.io", "googleapis.com", "pkg.dev"}),
+		mustSource("quay.io", "https://quay.io", nil, nil, []string{"quay.io", "amazonaws.com"}),
+		mustSource("registry.k8s.io", "https://registry.k8s.io", nil, nil, []string{"k8s.io", "pkg.dev", "googleapis.com", "amazonaws.com"}),
+		mustSource("mcr.microsoft.com", "https://mcr.microsoft.com", nil, nil, []string{"mcr.microsoft.com", "azureedge.net", "azurefd.net"}),
+		mustSource("nvcr.io", "https://nvcr.io", nil, []string{"nvcr.io", "authn.nvidia.com"}, []string{"nvcr.io", "cloudfront.net", "amazonaws.com"}),
+		mustSource("lscr.io", "https://lscr.io", nil, []string{"lscr.io", "ghcr.io"}, []string{"lscr.io", "ghcr.io", "githubusercontent.com"}),
+		mustSource("public.ecr.aws", "https://public.ecr.aws", nil, []string{"public.ecr.aws"}, []string{"public.ecr.aws", "amazonaws.com", "cloudfront.net"}),
+		mustSource("registry.gitlab.com", "https://registry.gitlab.com", nil, []string{"gitlab.com", "registry.gitlab.com"}, []string{"registry.gitlab.com", "gitlab-static.net", "googleapis.com", "amazonaws.com"}),
 	}
 }
 
-func mustSource(name string, rawURL string, aliases []string, tokenHosts []string) Source {
+func mustSource(name string, rawURL string, aliases []string, tokenHosts []string, blobHosts []string) Source {
 	endpoint, err := url.Parse(rawURL)
 	if err != nil {
 		panic(err)
 	}
-	return Source{Name: name, Aliases: aliases, Endpoint: endpoint, TokenHosts: tokenHosts}
+	return Source{Name: name, Aliases: aliases, Endpoint: endpoint, TokenHosts: tokenHosts, BlobHosts: blobHosts}
 }
 
 type sourceDocumentEntry struct {
-	Name     string `json:"name"`
-	Endpoint string `json:"endpoint"`
+	Name       string   `json:"name"`
+	Endpoint   string   `json:"endpoint"`
+	Aliases    []string `json:"aliases,omitempty"`
+	TokenHosts []string `json:"token_hosts,omitempty"`
+	BlobHosts  []string `json:"blob_hosts,omitempty"`
 }
+
+const (
+	maxConfigSources    = 32
+	maxConfigHostList   = 8
+	maxConfigHostLength = 253
+	maxConfigURLLength  = 512
+)
 
 // SourcesFromDocument decodes a user overlay. Omitted or empty sources return
 // DefaultSources. Unknown fields or a non-https endpoint reject the entire
 // document so no partial list can be installed.
 func SourcesFromDocument(wire []byte) ([]Source, error) {
+	cfg, err := ConfigFromDocument(wire)
+	if err != nil {
+		return nil, err
+	}
+	return cfg.Sources, nil
+}
+
+// ConfigFromDocument decodes and validates the complete accelerator-sources
+// configuration document.
+func ConfigFromDocument(wire []byte) (DocumentConfig, error) {
 	if len(wire) == 0 {
 		wire = []byte("{}")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(wire))
 	decoder.DisallowUnknownFields()
 	var document struct {
-		Sources []sourceDocumentEntry `json:"sources"`
+		Sources              *[]sourceDocumentEntry `json:"sources"`
+		SourcesMode          string                 `json:"sources_mode"`
+		AllowAuthPassthrough bool                   `json:"allow_auth_passthrough"`
 	}
 	if err := decoder.Decode(&document); err != nil {
-		return nil, fmt.Errorf("accelerator-sources configuration: %w", err)
+		return DocumentConfig{}, fmt.Errorf("accelerator-sources configuration is invalid: %w", err)
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return nil, errors.New("accelerator-sources configuration must contain one object")
+		return DocumentConfig{}, errors.New("accelerator-sources configuration must contain one object")
 	}
-	if len(document.Sources) == 0 {
-		return DefaultSources(), nil
+	mode := strings.ToLower(strings.TrimSpace(document.SourcesMode))
+	if mode == "" {
+		mode = "merge"
+	}
+	if mode != "merge" && mode != "replace" {
+		return DocumentConfig{}, errors.New("sources_mode must be merge or replace")
+	}
+	cfg := DocumentConfig{
+		SourcesMode:          mode,
+		AllowAuthPassthrough: document.AllowAuthPassthrough,
+	}
+	if document.Sources == nil || len(*document.Sources) == 0 {
+		cfg.Sources = DefaultSources()
+		return cfg, nil
+	}
+	if len(*document.Sources) > maxConfigSources {
+		return DocumentConfig{}, errors.New("sources exceeds the canonical bound")
 	}
 	defaults := defaultSourcesByName()
-	sources := make([]Source, 0, len(document.Sources))
-	seen := make(map[string]struct{}, len(document.Sources))
-	for index, entry := range document.Sources {
-		source, err := sourceFromDocumentEntry(entry, defaults)
+	parsed := make([]Source, 0, len(*document.Sources))
+	for index, entry := range *document.Sources {
+		source, err := sourceFromDocumentEntry(index, entry, defaults)
 		if err != nil {
-			return nil, fmt.Errorf("sources[%d]: %w", index, err)
+			return DocumentConfig{}, err
 		}
+		parsed = append(parsed, source)
+	}
+	var finalSources []Source
+	if mode == "replace" {
+		finalSources = parsed
+	} else {
+		finalSources = mergeWithDefaults(DefaultSources(), parsed)
+	}
+	if len(finalSources) > maxConfigSources {
+		return DocumentConfig{}, errors.New("sources exceeds the canonical bound")
+	}
+	seen := make(map[string]int, len(finalSources))
+	for index, source := range finalSources {
 		keys := append([]string{source.Name}, source.Aliases...)
 		for _, key := range keys {
 			key = strings.ToLower(key)
-			if _, exists := seen[key]; exists {
-				return nil, fmt.Errorf("sources[%d]: duplicate registry alias %q", index, key)
+			if previous, exists := seen[key]; exists {
+				return DocumentConfig{}, fmt.Errorf("sources[%d] duplicates sources[%d] name %q", index, previous, key)
 			}
-			seen[key] = struct{}{}
+			seen[key] = index
 		}
-		sources = append(sources, source)
 	}
-	return sources, nil
+	cfg.Sources = finalSources
+	return cfg, nil
+}
+
+func mergeWithDefaults(defaults []Source, overlays []Source) []Source {
+	merged := make([]Source, len(defaults))
+	copy(merged, defaults)
+	byName := make(map[string]int, len(merged))
+	for index, item := range merged {
+		byName[strings.ToLower(item.Name)] = index
+	}
+	for _, overlay := range overlays {
+		key := strings.ToLower(overlay.Name)
+		if index, exists := byName[key]; exists {
+			merged[index] = overlay
+		} else {
+			byName[key] = len(merged)
+			merged = append(merged, overlay)
+		}
+	}
+	return merged
 }
 
 func defaultSourcesByName() map[string]Source {
@@ -149,19 +233,57 @@ func defaultSourcesByName() map[string]Source {
 	return index
 }
 
-func sourceFromDocumentEntry(entry sourceDocumentEntry, defaults map[string]Source) (Source, error) {
+func sourceFromDocumentEntry(index int, entry sourceDocumentEntry, defaults map[string]Source) (Source, error) {
 	name := strings.ToLower(strings.TrimSpace(entry.Name))
-	if name == "" {
-		return Source{}, errors.New("name is required")
+	if !isValidPublicHost(name) {
+		return Source{}, fmt.Errorf("sources[%d].name is invalid", index)
 	}
-	endpoint, err := url.Parse(entry.Endpoint)
+	endpointRaw := strings.TrimSpace(entry.Endpoint)
+	if endpointRaw == "" || len(endpointRaw) > maxConfigURLLength {
+		return Source{}, fmt.Errorf("sources[%d].endpoint is invalid", index)
+	}
+	endpoint, err := url.Parse(endpointRaw)
+	if err != nil || endpoint.Hostname() == "" {
+		return Source{}, fmt.Errorf("sources[%d].endpoint is invalid", index)
+	}
+	if endpoint.Scheme != "https" || (endpoint.Port() != "" && endpoint.Port() != "443") {
+		return Source{}, fmt.Errorf("sources[%d].endpoint must be an https URL", index)
+	}
+	if endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+		return Source{}, fmt.Errorf("sources[%d].endpoint contains unsupported components", index)
+	}
+	if !isPublicHostOrIP(endpoint.Hostname()) {
+		return Source{}, fmt.Errorf("sources[%d].endpoint must not target a private network", index)
+	}
+	aliases, err := parseHostList(entry.Aliases, fmt.Sprintf("sources[%d].aliases", index))
 	if err != nil {
-		return Source{}, errors.New("registry source requires https")
+		return Source{}, err
 	}
-	source := Source{Name: name, Endpoint: endpoint}
+	tokenHosts, err := parseHostList(entry.TokenHosts, fmt.Sprintf("sources[%d].token_hosts", index))
+	if err != nil {
+		return Source{}, err
+	}
+	blobHosts, err := parseHostList(entry.BlobHosts, fmt.Sprintf("sources[%d].blob_hosts", index))
+	if err != nil {
+		return Source{}, err
+	}
+	source := Source{
+		Name:       name,
+		Endpoint:   endpoint,
+		Aliases:    aliases,
+		TokenHosts: tokenHosts,
+		BlobHosts:  blobHosts,
+	}
 	if known, found := defaults[name]; found {
-		source.Aliases = append([]string(nil), known.Aliases...)
-		source.TokenHosts = append([]string(nil), known.TokenHosts...)
+		if len(source.Aliases) == 0 {
+			source.Aliases = append([]string(nil), known.Aliases...)
+		}
+		if len(source.TokenHosts) == 0 {
+			source.TokenHosts = append([]string(nil), known.TokenHosts...)
+		}
+		if len(source.BlobHosts) == 0 {
+			source.BlobHosts = append([]string(nil), known.BlobHosts...)
+		}
 	}
 	if err := validateSource(&source); err != nil {
 		return Source{}, err
@@ -169,13 +291,68 @@ func sourceFromDocumentEntry(entry sourceDocumentEntry, defaults map[string]Sour
 	return source, nil
 }
 
+func parseHostList(values []string, field string) ([]string, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	if len(values) > maxConfigHostList {
+		return nil, fmt.Errorf("%s exceeds the canonical bound", field)
+	}
+	result := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, raw := range values {
+		host := strings.ToLower(strings.TrimSpace(raw))
+		if !isValidPublicHost(host) || !isPublicHostOrIP(host) {
+			return nil, fmt.Errorf("%s contains invalid host %q", field, raw)
+		}
+		if _, dup := seen[host]; dup {
+			continue
+		}
+		seen[host] = struct{}{}
+		result = append(result, host)
+	}
+	return result, nil
+}
+
+func isValidPublicHost(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if host == "" || len(host) > maxConfigHostLength || strings.ContainsAny(host, "/\\\t\r\n ") {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, ch := range label {
+			if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isPublicHostOrIP(hostname string) bool {
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return false
+	}
+	if address := net.ParseIP(host); address != nil && !upstreamclient.IsPublicIP(address) {
+		return false
+	}
+	return true
+}
+
 func NewHandler(options Options) (*Handler, error) {
 	if len(options.Sources) == 0 {
-		sources, err := SourcesFromDocument(options.Document)
+		cfg, err := ConfigFromDocument(options.Document)
 		if err != nil {
 			return nil, err
 		}
-		options.Sources = sources
+		options.Sources = cfg.Sources
+		if !options.AllowAuthPassthrough {
+			options.AllowAuthPassthrough = cfg.AllowAuthPassthrough
+		}
 	}
 	manager := options.Upstream
 	if manager == nil {
@@ -191,7 +368,7 @@ func NewHandler(options Options) (*Handler, error) {
 			return nil, err
 		}
 	}
-	handler := &Handler{upstream: manager, sources: make(map[string]*Source)}
+	handler := &Handler{upstream: manager, sources: make(map[string]*Source), allowAuthPassthrough: options.AllowAuthPassthrough}
 	for index := range options.Sources {
 		source := &options.Sources[index]
 		if err := validateSource(source); err != nil {
@@ -248,11 +425,15 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	upstreamURL := *resolved.source.Endpoint
 	upstreamURL.Path = joinURLPath(resolved.source.Endpoint.Path, resolved.upstreamPath)
 	upstreamURL.RawQuery = request.URL.RawQuery
-	if resolved.kind == resourceManifest && request.Method == http.MethodGet {
+	clientAuth := ""
+	if handler.allowAuthPassthrough {
+		clientAuth = strings.TrimSpace(request.Header.Get("Authorization"))
+	}
+	if resolved.kind == resourceManifest && request.Method == http.MethodGet && clientAuth == "" {
 		handler.serveCachedManifest(writer, request, resolved, &upstreamURL)
 		return
 	}
-	response, err := handler.fetch(request.Context(), request, resolved, &upstreamURL)
+	response, err := handler.fetch(request.Context(), request, resolved, &upstreamURL, clientAuth)
 	if err != nil {
 		writeMappedError(writer, err)
 		return
@@ -364,8 +545,8 @@ func joinURLPath(base string, suffix string) string {
 	return strings.TrimSuffix(base, "/") + suffix
 }
 
-func (handler *Handler) fetch(ctx context.Context, incoming *http.Request, resolved resolvedRequest, target *url.URL) (*http.Response, error) {
-	request, err := handler.upstreamRequest(ctx, incoming, target, "")
+func (handler *Handler) fetch(ctx context.Context, incoming *http.Request, resolved resolvedRequest, target *url.URL, clientAuth string) (*http.Response, error) {
+	request, err := handler.upstreamRequest(ctx, incoming, target, clientAuth)
 	if err != nil {
 		return nil, err
 	}
@@ -377,7 +558,23 @@ func (handler *Handler) fetch(ctx context.Context, incoming *http.Request, resol
 		return response, nil
 	}
 	challenge := response.Header.Get("WWW-Authenticate")
+	if challenge == "" {
+		return response, nil
+	}
 	drainAndClose(response.Body)
+	if clientAuth != "" {
+		// Authenticated token exchange must never read or populate the shared
+		// anonymous token cache so credentials cannot bleed across callers.
+		tokenValue, err := handler.fetchTokenWithClientAuth(ctx, resolved, challenge, clientAuth)
+		if err != nil {
+			return nil, err
+		}
+		request, err = handler.upstreamRequest(ctx, incoming, target, "Bearer "+tokenValue)
+		if err != nil {
+			return nil, err
+		}
+		return handler.doFollowing(ctx, resolved.source, request)
+	}
 	token, tokenKey, err := handler.fetchToken(ctx, resolved, challenge)
 	if err != nil {
 		return nil, err
@@ -518,6 +715,62 @@ func splitChallenge(value string) []string {
 		}
 	}
 	return append(result, value[start:])
+}
+
+func (handler *Handler) fetchTokenWithClientAuth(ctx context.Context, resolved resolvedRequest, rawChallenge string, clientAuth string) (string, error) {
+	challenge, err := parseBearerChallenge(rawChallenge)
+	if err != nil {
+		return "", err
+	}
+	realm, err := url.Parse(challenge.realm)
+	if err != nil || realm.Hostname() == "" {
+		return "", errUpstreamAuth
+	}
+	if err := handler.validateOutbound(ctx, resolved.source, realm, true); err != nil {
+		return "", err
+	}
+	query := realm.Query()
+	if challenge.service != "" {
+		query.Set("service", challenge.service)
+	}
+	expectedScope := "repository:" + resolved.repository + ":pull"
+	if challenge.scope != "" && challenge.scope != expectedScope {
+		return "", errUpstreamAuth
+	}
+	query.Set("scope", expectedScope)
+	realm.RawQuery = query.Encode()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, realm.String(), nil)
+	if err != nil {
+		return "", err
+	}
+	request.Header.Set("Authorization", clientAuth)
+	response, err := handler.upstream.Do(request, upstreamclient.Policy{AllowHTTP: resolved.source.AllowHTTP, AllowPrivate: resolved.source.AllowPrivate})
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		drainAndClose(response.Body)
+		return "", errUpstreamAuth
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxTokenBytes+1))
+	if err != nil || len(body) > maxTokenBytes {
+		return "", errUpstreamAuth
+	}
+	var payload struct {
+		Token       string `json:"token"`
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return "", errUpstreamAuth
+	}
+	if payload.Token == "" {
+		payload.Token = payload.AccessToken
+	}
+	if payload.Token == "" {
+		return "", errUpstreamAuth
+	}
+	return payload.Token, nil
 }
 
 func (handler *Handler) fetchToken(ctx context.Context, resolved resolvedRequest, rawChallenge string) (upstreamclient.TokenEntry, string, error) {
@@ -730,7 +983,7 @@ func (handler *Handler) serveCachedManifest(writer http.ResponseWriter, request 
 				refreshRequest.Header.Set("If-Modified-Since", modified)
 			}
 		}
-		response, err := handler.fetch(ctx, refreshRequest, resolved, target)
+		response, err := handler.fetch(ctx, refreshRequest, resolved, target, "")
 		if err != nil {
 			return upstreamclient.Loaded[upstreamclient.ManifestEntry]{}, err
 		}
@@ -762,6 +1015,9 @@ func (handler *Handler) serveCachedManifest(writer http.ResponseWriter, request 
 		if err != nil {
 			return upstreamclient.Loaded[upstreamclient.ManifestEntry]{}, upstreamclient.PermanentCacheError(err)
 		}
+		if response.Header.Get("WWW-Authenticate") != "" || isUncacheableResponse(response.Header.Get("Cache-Control")) {
+			return upstreamclient.Loaded[upstreamclient.ManifestEntry]{Value: manifest, Size: int64(len(manifest.Body) + headerSize(manifest.Header)), TTL: 0}, nil
+		}
 		return upstreamclient.Loaded[upstreamclient.ManifestEntry]{Value: manifest, Size: int64(len(manifest.Body) + headerSize(manifest.Header)), TTL: ttl, StaleWhileRevalidate: swr, StaleIfError: sie}, nil
 	})
 	if err != nil {
@@ -774,6 +1030,20 @@ func (handler *Handler) serveCachedManifest(writer http.ResponseWriter, request 
 		return
 	}
 	serveManifestEntryConditional(writer, request, entry)
+}
+
+func isUncacheableResponse(cacheControl string) bool {
+	if cacheControl == "" {
+		return false
+	}
+	lower := strings.ToLower(cacheControl)
+	for _, token := range strings.Split(lower, ",") {
+		directive := strings.TrimSpace(token)
+		if directive == "private" || strings.HasPrefix(directive, "private=") || directive == "no-store" {
+			return true
+		}
+	}
+	return false
 }
 
 func manifestCacheWindows(reference string) (time.Duration, time.Duration, time.Duration) {

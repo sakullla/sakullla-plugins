@@ -15,34 +15,44 @@ import (
 )
 
 type Options struct {
-	Upstream    *upstream.Manager
-	Registry    registry.Options
-	SourceProxy sourceproxy.Options
-	Catalog     catalog.Options
-	ImageTar    imagetar.Options
-	Config      []byte
+	Upstream             *upstream.Manager
+	Registry             registry.Options
+	SourceProxy          sourceproxy.Options
+	Catalog              catalog.Options
+	ImageTar             imagetar.Options
+	Config               []byte
+	AllowAuthPassthrough bool
 }
 
 type Handler struct {
-	mux      *http.ServeMux
-	source   *sourceproxy.Handler
-	upstream *upstream.Manager
+	mux         *http.ServeMux
+	source      *sourceproxy.Handler
+	upstream    *upstream.Manager
+	sourcesInfo SourcesResponse
+	probe       *probeController
 }
 
 // NewHandler builds the HTTP service. Omitted or empty sources keep
-// DefaultSources. A valid Config overlay replaces the entire source list
-// used to pull images; an invalid document is rejected wholesale.
+// DefaultSources. A valid Config overlay merges with or replaces the source
+// list according to sources_mode; an invalid document is rejected wholesale.
 func NewHandler(options Options) (*Handler, error) {
 	if len(options.Registry.Document) == 0 {
 		options.Registry.Document = options.Config
 	}
+	allowAuth := options.AllowAuthPassthrough || options.Registry.AllowAuthPassthrough || options.SourceProxy.AllowAuthPassthrough
 	if len(options.Registry.Sources) == 0 {
-		sources, err := registry.SourcesFromDocument(options.Registry.Document)
+		cfg, err := registry.ConfigFromDocument(options.Registry.Document)
 		if err != nil {
 			return nil, err
 		}
-		options.Registry.Sources = sources
+		options.Registry.Sources = cfg.Sources
+		if cfg.AllowAuthPassthrough {
+			allowAuth = true
+		}
 	}
+	options.Registry.AllowAuthPassthrough = allowAuth
+	options.SourceProxy.AllowAuthPassthrough = allowAuth
+
 	if len(options.ImageTar.Sources) == 0 {
 		options.ImageTar.Sources = imageTarSources(options.Registry.Sources)
 	}
@@ -96,22 +106,45 @@ func NewHandler(options Options) (*Handler, error) {
 		return nil, err
 	}
 	webHandler := webui.NewHandler()
-	mux := http.NewServeMux()
-	mux.Handle("/v2", registryHandler)
-	mux.Handle("/v2/", registryHandler)
-	mux.Handle("/api/search", catalogHandler)
-	mux.Handle("/api/tags", catalogHandler)
-	mux.Handle("/api/offline", imageHandler)
-	mux.Handle("/api/offline/", imageHandler)
-	for _, prefix := range []string{"/github/", "/github-api/", "/github-raw/", "/github-gist/", "/huggingface/", "/npm/", "/proxy/", "/github.com/", "/api.github.com/", "/codeload.github.com/", "/raw.githubusercontent.com/", "/gist.github.com/", "/gist.githubusercontent.com/", "/objects.githubusercontent.com/", "/release-assets.githubusercontent.com/", "/github.githubassets.com/", "/huggingface.co/", "/registry.npmjs.org/"} {
-		mux.Handle(prefix, sourceHandler)
+	probeCtrl := newProbeController(manager, options.Registry.Sources, sourceHandler, options.SourceProxy.AllowHTTP, options.SourceProxy.AllowPrivate)
+	sourcesInfo := buildSourcesResponse(options.Registry.Sources, sourceHandler, allowAuth, probeCtrl.defaultIDs)
+
+	handler := &Handler{
+		mux:         http.NewServeMux(),
+		source:      sourceHandler,
+		upstream:    manager,
+		sourcesInfo: sourcesInfo,
+		probe:       probeCtrl,
 	}
-	mux.Handle("/", webHandler)
-	return &Handler{mux: mux, source: sourceHandler, upstream: manager}, nil
+	handler.mux.Handle("/v2", registryHandler)
+	handler.mux.Handle("/v2/", registryHandler)
+	handler.mux.HandleFunc("/api/sources", handler.serveSources)
+	handler.mux.HandleFunc("/api/probe", handler.serveProbe)
+	handler.mux.Handle("/api/search", catalogHandler)
+	handler.mux.Handle("/api/tags", catalogHandler)
+	handler.mux.Handle("/api/offline", imageHandler)
+	handler.mux.Handle("/api/offline/", imageHandler)
+	for _, prefix := range []string{
+		"/github/", "/github-api/", "/github-raw/", "/github-gist/",
+		"/huggingface/", "/npm/", "/pypi/", "/goproxy/", "/cargo/", "/proxy/",
+		"/github.com/", "/www.github.com/", "/api.github.com/", "/codeload.github.com/",
+		"/raw.githubusercontent.com/", "/gist.github.com/", "/gist.githubusercontent.com/",
+		"/objects.githubusercontent.com/", "/release-assets.githubusercontent.com/", "/github.githubassets.com/",
+		"/huggingface.co/", "/hf.co/", "/www.huggingface.co/",
+		"/registry.npmjs.org/",
+		"/pypi.org/", "/files.pythonhosted.org/",
+		"/proxy.golang.org/", "/sum.golang.org/",
+		"/index.crates.io/", "/static.crates.io/",
+	} {
+		handler.mux.Handle(prefix, sourceHandler)
+	}
+	handler.mux.Handle("/", webHandler)
+	return handler, nil
 }
 
 func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	if strings.HasPrefix(request.URL.EscapedPath(), "/https://") {
+	escaped := request.URL.EscapedPath()
+	if strings.HasPrefix(escaped, "/https://") || strings.HasPrefix(escaped, "/https:/") {
 		handler.source.ServeHTTP(writer, request)
 		return
 	}
@@ -135,6 +168,7 @@ func imageTarSources(sources []registry.Source) map[string]imagetar.Source {
 		item := imagetar.Source{
 			Endpoint:     source.Endpoint,
 			TokenHosts:   append([]string(nil), source.TokenHosts...),
+			BlobHosts:    append([]string(nil), source.BlobHosts...),
 			AllowHTTP:    source.AllowHTTP,
 			AllowPrivate: source.AllowPrivate,
 		}
