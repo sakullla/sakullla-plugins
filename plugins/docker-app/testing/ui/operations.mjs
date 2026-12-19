@@ -200,7 +200,7 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
       "    image: nginx:1.27-alpine",
       "    environment:",
       "      - POSTGRES_PASSWORD=super-secret-db-pass",
-      "      API_KEY: super-secret-api-key",
+      "      API_KEY: demo-api-key-val",
       "      DATABASE_URL: https://admin:super-secret-url@db.internal/app",
     ].join("\n") + "\n";
     state.apps[0].rollback_compose = [
@@ -229,7 +229,7 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     // 1) Rollback diff must redact all inline secrets and show ONLY the real image diff (no false secret diff lines).
     await page.click('#detail-overview [data-action="rollback"]'); await dialog();
     const rbDiff = await text("#confirm-diff");
-    for (const leaked of ["super-secret-db-pass", "super-secret-api-key", "super-secret-url"]) {
+    for (const leaked of ["super-secret-db-pass", "demo-api-key-val", "super-secret-url"]) {
       assert.equal(rbDiff.includes(leaked), false, `rollback diff must not leak ${leaked}`);
     }
     const rbDelLines = await page.evaluate(`Array.from(document.querySelectorAll('#confirm-diff .compose-diff-line[data-kind="del"]')).map((el) => el.textContent)`);
@@ -256,7 +256,7 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     await page.waitVisible('.backup-list [data-action="backup-restore"]');
     await page.click('.backup-list [data-action="backup-restore"]'); await page.waitVisible("#restore-dialog");
     const restoreDiffText = await text("#restore-diff");
-    for (const leaked of ["super-secret-db-pass", "super-secret-api-key", "super-secret-url"]) {
+    for (const leaked of ["super-secret-db-pass", "demo-api-key-val", "super-secret-url"]) {
       assert.equal(restoreDiffText.includes(leaked), false, `restore diff must not leak ${leaked}`);
     }
     assert.match(restoreDiffText, /无变更/, `unchanged secrets must not produce false diff in restore preview: ${restoreDiffText}`);
