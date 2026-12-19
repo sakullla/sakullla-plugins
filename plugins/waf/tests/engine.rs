@@ -2504,7 +2504,36 @@ fn large_header_value_up_to_4kib_and_64kib_body_late_regex_hits_are_detected() {
 }
 
 #[test]
-fn canonical_config_and_streamlined_overlay_reject_all_legacy_aliases() {
+fn stored_config_preserves_legacy_protection_settings() {
+    use sakullla_waf::TruncatedBodyAction;
+    let old = decode_config(br#"{"mode":"deny","truncated_body_action":"allow_silent"}"#).unwrap();
+    assert_eq!(old.mode(), WafMode::Deny);
+    assert_eq!(
+        old.truncated_body_action(),
+        TruncatedBodyAction::AllowSilent
+    );
+    for raw in [
+        br#"{"mode":"off","default_mode":"deny","body_truncated_action":"deny","truncated_body_action":"observe_skip"}"#.as_slice(),
+        br#"{"default_mode":"deny","mode":"off","truncated_body_action":"observe_skip","body_truncated_action":"deny"}"#.as_slice(),
+    ] {
+        let mixed = decode_config(raw).unwrap();
+        assert_eq!(mixed.mode(), WafMode::Deny);
+        assert_eq!(mixed.truncated_body_action(), TruncatedBodyAction::Deny);
+    }
+    for raw in [
+        br#"{"mode":"deny","mode":"observe"}"#.as_slice(),
+        br#"{"truncated_body_action":"deny","truncated_body_action":"allow_silent"}"#.as_slice(),
+    ] {
+        assert_eq!(
+            decode_config(raw).err(),
+            Some(ConfigDecodeError::DuplicateField)
+        );
+    }
+    assert!(decode_config(br#"{"default_mode":"deny","mode":"block"}"#).is_err());
+}
+
+#[test]
+fn canonical_config_and_streamlined_overlay_reject_unsupported_aliases() {
     // 1. Checked-in config.default.json decodes cleanly with canonical fields.
     let default_json = include_bytes!("../config.default.json");
     let default_cfg = decode_config(default_json).expect("config.default.json must decode");
@@ -2532,15 +2561,7 @@ fn canonical_config_and_streamlined_overlay_reject_all_legacy_aliases() {
     assert_eq!(ev_inh.action, PolicyAction::Deny);
     assert_eq!(ev_inh.score(), 6);
 
-    // 3. Top-level legacy aliases are rejected cleanly.
-    assert_eq!(
-        decode_config(br#"{"mode":"deny"}"#).err(),
-        Some(ConfigDecodeError::UnknownField)
-    );
-    assert_eq!(
-        decode_config(br#"{"default_mode":"deny","truncated_body_action":"deny"}"#).err(),
-        Some(ConfigDecodeError::UnknownField)
-    );
+    // 3. Group override modes remain strict.
     assert_eq!(
         decode_config(br#"{"rule_group_overrides":{"sqli":{"mode":"inherit"}}}"#).err(),
         Some(ConfigDecodeError::InvalidValue)

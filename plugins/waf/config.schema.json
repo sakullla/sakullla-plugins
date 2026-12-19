@@ -3,6 +3,12 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "mode": {
+      "type": "string",
+      "enum": ["deny", "observe", "off"],
+      "hostInjected": true,
+      "description": "兼容旧版实例。若同时有 default_mode，以 default_mode 为准。"
+    },
     "default_mode": {
       "type": "string",
       "enum": ["deny", "observe", "off"],
@@ -38,6 +44,12 @@
       "default": "observe_skip",
       "hostInjected": true,
       "description": "由专用管理页写入，不作为通用配置表单。"
+    },
+    "truncated_body_action": {
+      "type": "string",
+      "enum": ["allow_silent", "observe_skip", "deny"],
+      "hostInjected": true,
+      "description": "兼容旧版实例。若同时有 body_truncated_action，以 body_truncated_action 为准。"
     },
     "rule_group_overrides": {
       "type": "object",

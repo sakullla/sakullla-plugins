@@ -62,7 +62,8 @@ fn decode_config_into_staging(
         offset: 0,
     };
 
-    let mut seen_default_mode = false;
+    let mut legacy_mode = None;
+    let mut legacy_trunc_action = None;
     let mut seen_profile = false;
     let mut seen_threshold = false;
     let mut seen_body_max = false;
@@ -84,11 +85,16 @@ fn decode_config_into_staging(
             let key_len = parser.string_ascii_into(&mut key)?;
             parser.expect(b':')?;
             match sub(&key, key_len) {
-                b"default_mode" => {
-                    if seen_default_mode {
+                b"mode" => {
+                    if legacy_mode.is_some() {
                         return Err(ConfigDecodeError::DuplicateField);
                     }
-                    seen_default_mode = true;
+                    legacy_mode = Some(parser.parse_mode()?);
+                }
+                b"default_mode" => {
+                    if default_mode_val.is_some() {
+                        return Err(ConfigDecodeError::DuplicateField);
+                    }
                     default_mode_val = Some(parser.parse_mode()?);
                 }
                 b"profile" => {
@@ -119,6 +125,12 @@ fn decode_config_into_staging(
                         return Err(ConfigDecodeError::Prepare(ConfigError::InvalidBodyLimit));
                     }
                     out.body_inspect_max_bytes = val;
+                }
+                b"truncated_body_action" => {
+                    if legacy_trunc_action.is_some() {
+                        return Err(ConfigDecodeError::DuplicateField);
+                    }
+                    legacy_trunc_action = Some(parser.parse_truncated_action()?);
                 }
                 b"body_truncated_action" => {
                     if seen_trunc_action {
@@ -197,7 +209,11 @@ fn decode_config_into_staging(
         return Err(ConfigDecodeError::InvalidJson);
     }
 
-    out.mode = default_mode_val.unwrap_or(WafMode::Observe);
+    // Agents can receive the saved v0.3 JSON directly, before any RPC save.
+    out.mode = default_mode_val.or(legacy_mode).unwrap_or(WafMode::Observe);
+    if !seen_trunc_action && let Some(action) = legacy_trunc_action {
+        out.body_truncated_action = action;
+    }
 
     // Post-parse validation: verify all exclusion rule_id and custom rule skip_rule_id references
     // exist in managed or custom rules.

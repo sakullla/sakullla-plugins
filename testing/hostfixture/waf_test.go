@@ -50,6 +50,10 @@ func TestWAFArtifactInitEvaluateConfigAndBodyWindowBoundaries(t *testing.T) {
 
 func TestWAFDefaultObserveOverlayAndExpandedManagedRules(t *testing.T) {
 	artifact := buildWAFArtifact(t)
+	// A v0.3.2 instance reaches the policy guest before the first management save.
+	if status, action := runWAFArtifact(t, artifact, []byte(`{"mode":"deny"}`), "/etc/passwd", nil, true); status != pluginsdk.PolicyStatusOK || action != pluginsdk.PolicyActionDeny {
+		t.Fatalf("stored v0.3.2 deny mode = status %d action %d", status, action)
+	}
 	if status, action := runWAFArtifact(t, artifact, []byte(`{}`), "/etc/passwd", nil, true); status != pluginsdk.PolicyStatusOK || action != pluginsdk.PolicyActionObserve {
 		t.Fatalf("default observe /etc/passwd = status %d action %d", status, action)
 	}

@@ -20,7 +20,7 @@ var managedRulesSource string
 
 const (
 	PluginID      = "waf"
-	PluginVersion = "0.4.1"
+	PluginVersion = "0.4.2"
 
 	MaxRules             = 1024
 	MaxConditions        = 2048
@@ -866,7 +866,7 @@ type BanListResult struct {
 	Truncated bool        `json:"truncated,omitempty"`
 }
 
-// ParseConfiguration decodes and validates a canonical WAF JSON configuration.
+// ParseConfiguration accepts saved v0.3 settings but only returns canonical fields.
 func ParseConfiguration(raw []byte) (Configuration, error) {
 	config := Configuration{}
 	trimmed := bytes.TrimSpace(raw)
@@ -876,11 +876,34 @@ func ParseConfiguration(raw []byte) (Configuration, error) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(trimmed))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&config); err != nil {
+	// v0.3.2 serialized default_mode as mode. Keep aliases out of Configuration
+	// so saving from the management page never writes them back.
+	stored := struct {
+		*Configuration
+		Mode                *string `json:"mode"`
+		TruncatedBodyAction *string `json:"truncated_body_action"`
+	}{Configuration: &config}
+	if err := decoder.Decode(&stored); err != nil {
 		return Configuration{}, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
 	}
 	if decoder.More() {
 		return Configuration{}, fmt.Errorf("%w: trailing tokens", ErrInvalidConfig)
+	}
+	if stored.Mode != nil {
+		if !validConfigMode(*stored.Mode) {
+			return Configuration{}, ErrInvalidMode
+		}
+		if config.DefaultMode == "" {
+			config.DefaultMode = *stored.Mode
+		}
+	}
+	if stored.TruncatedBodyAction != nil {
+		if !validTruncatedBodyAction(*stored.TruncatedBodyAction) {
+			return Configuration{}, fmt.Errorf("%w: invalid truncated_body_action", ErrInvalidConfig)
+		}
+		if config.BodyTruncatedAction == "" {
+			config.BodyTruncatedAction = *stored.TruncatedBodyAction
+		}
 	}
 	config.DefaultMode = config.EffectiveDefaultMode()
 	if err := config.Validate(); err != nil {

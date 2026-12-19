@@ -193,6 +193,13 @@ func TestConfigSchemaValidatesCanonicalConfigs(t *testing.T) {
 	}
 
 	validSamples := map[string][]byte{
+		"upgrade_032": []byte(`{
+			"mode":"deny", "profile":"relaxed", "anomaly_threshold":8,
+			"body_inspect_max_bytes":4096, "body_truncated_action":"allow_silent",
+			"exclusions":[{"id":"example","rule_group":"sqli","path_prefix":"/example"}],
+			"adaptive_ban":{"enabled":false}
+		}`),
+		"legacy_body_action": []byte(`{"mode":"off","truncated_body_action":"deny"}`),
 		"minimal": []byte(`{
 			"default_mode": "observe",
 			"profile": "balanced",
@@ -283,10 +290,31 @@ func TestConfigSchemaValidatesCanonicalConfigs(t *testing.T) {
 			if _, hasLegacyMode := wireTop["mode"]; hasLegacyMode {
 				t.Fatalf("wire JSON for %s unexpectedly emitted top-level mode: %s", name, wireBytes)
 			}
+			if _, legacy := wireTop["truncated_body_action"]; legacy {
+				t.Fatalf("wire JSON emitted legacy body action: %s", wireBytes)
+			}
+			if name == "upgrade_032" && (cfg.DefaultMode != ModeDeny || len(cfg.Exclusions) != 1 || cfg.BodyTruncatedAction != TruncatedBodyAllowSilent) {
+				t.Fatalf("upgrade changed protection settings: %s", wireBytes)
+			}
+			if name == "legacy_body_action" && (cfg.DefaultMode != ModeOff || cfg.BodyTruncatedAction != TruncatedBodyDeny) {
+				t.Fatalf("lost legacy settings: %s", wireBytes)
+			}
 			if _, err := ParseConfiguration(wireBytes); err != nil {
 				t.Fatalf("wire round-trip failed for %s: %v (%s)", name, err, wireBytes)
 			}
 		})
+	}
+}
+
+func TestStoredConfigPrefersCanonicalSettings(t *testing.T) {
+	for _, raw := range []string{
+		`{"default_mode":"deny","mode":"off","truncated_body_action":"observe_skip","body_truncated_action":"deny"}`,
+		`{"mode":"off","default_mode":"deny","body_truncated_action":"deny","truncated_body_action":"observe_skip"}`,
+	} {
+		cfg, err := ParseConfiguration([]byte(raw))
+		if err != nil || cfg.DefaultMode != ModeDeny || cfg.BodyTruncatedAction != TruncatedBodyDeny {
+			t.Fatalf("canonical settings lost: %+v, %v", cfg, err)
+		}
 	}
 }
 
@@ -296,8 +324,8 @@ func TestConfigValidationRejectsInvalidFieldsLegacyAliasesAndRegex(t *testing.T)
 		name string
 		raw  string
 	}{
-		{"legacy_top_level_mode", `{"mode":"deny"}`},
-		{"legacy_truncated_body_action", `{"default_mode":"deny","truncated_body_action":"allow_silent"}`},
+		{"invalid_legacy_mode", `{"default_mode":"deny","mode":"block"}`},
+		{"invalid_legacy_truncated_body_action", `{"truncated_body_action":"ignore"}`},
 		{"legacy_flat_custom_rule", `{"default_mode":"deny","custom_rules":[{"id":"r1","target":"path","needle":"/admin"}]}`},
 		{"legacy_custom_rule_note", `{"default_mode":"deny","custom_rules":[{"id":"r1","note":"x","conditions":[{"field":"path","operator":"contains","value":"/a"}]}]}`},
 		{"legacy_logic_and", `{"default_mode":"deny","custom_rules":[{"id":"r1","logic":"and","conditions":[{"field":"path","operator":"contains","value":"/a"}]}]}`},
