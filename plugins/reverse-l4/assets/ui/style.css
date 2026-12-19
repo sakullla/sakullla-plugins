@@ -1,20 +1,71 @@
 /* reverse-l4 管理页样式：只消费共享 kit 的组件与 --ui-* token。
-   kit 负责主题、按钮、输入、卡片、对话框和空/错误态；本文件只保留
-   映射卡片、三步向导、节点/中继选择器和路径图的页面布局。 */
+   kit 负责主题、按钮、输入、表格、卡片、对话框和空/错误态；本文件只保留
+   KPI 摘要、筛选栏、卡片/表格视图、向导、节点/中继选择器和路径图布局。 */
 
 .map-help {
-  margin-bottom: var(--ui-space-6);
+  margin-bottom: var(--ui-space-5);
 }
 
 .map-message {
   margin: 0 0 var(--ui-space-4);
 }
 
+.map-unavailable__actions {
+  margin-top: var(--ui-space-3);
+}
+
 .map-workspace {
   min-width: 0;
 }
 
-/* ---------- 页内工具栏 ---------- */
+/* ---------- KPI 摘要条 ---------- */
+
+.map-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--ui-space-3);
+  margin-bottom: var(--ui-space-5);
+}
+
+.map-kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: var(--ui-space-3) var(--ui-space-4);
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-xl);
+  background: var(--ui-surface);
+  box-shadow: var(--ui-shadow-xs);
+}
+
+.map-kpi-card__label {
+  color: var(--ui-text-secondary);
+  font-size: var(--ui-text-xs);
+  font-weight: 600;
+}
+
+.map-kpi-card__value {
+  color: var(--ui-text);
+  font-size: var(--ui-text-2xl);
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.map-kpi-card__value--success {
+  color: var(--ui-success-text, var(--ui-success));
+}
+
+.map-kpi-card__sub {
+  color: var(--ui-text-tertiary);
+  font-size: var(--ui-text-xs);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 页内工具栏与筛选栏 ---------- */
 
 .map-toolbar {
   display: flex;
@@ -33,14 +84,77 @@
   margin: 0;
 }
 
+.map-toolbar__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
+}
+
 .map-toolbar .ui-badge {
   margin: 0;
 }
 
-.engine-status {
-  margin: 0 0 var(--ui-space-4);
+.map-view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-sunken);
+}
+
+.map-view-switch .ui-btn[aria-pressed="true"] {
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  box-shadow: var(--ui-shadow-xs);
+}
+
+.map-status-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--ui-space-2);
+  margin-bottom: var(--ui-space-3);
+}
+
+.engine-status,
+.map-freshness {
+  margin: 0;
   color: var(--ui-text-tertiary);
   font-size: var(--ui-text-xs);
+}
+
+.map-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
+  margin-bottom: var(--ui-space-4);
+}
+
+.map-filter-search {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.map-filter-search .ui-input {
+  width: 100%;
+}
+
+.map-filter-selects {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
+  flex: 0 1 auto;
+}
+
+.map-filter-selects .ui-select {
+  width: auto;
+  min-width: 7.5rem;
 }
 
 /* ---------- 帮助里的三步流量图 ---------- */
@@ -139,14 +253,35 @@
 }
 
 .wizard-step {
-  display: flex;
-  align-items: center;
-  gap: var(--ui-space-2);
   min-width: 0;
-  padding: var(--ui-space-2) var(--ui-space-3);
   border: 1px solid var(--ui-border-subtle);
   border-radius: var(--ui-radius-lg);
   background: var(--ui-sunken);
+  overflow: hidden;
+  transition: border-color var(--ui-duration) var(--ui-ease), background var(--ui-duration) var(--ui-ease);
+}
+
+.wizard-step__btn {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  width: 100%;
+  min-width: 0;
+  padding: var(--ui-space-2) var(--ui-space-3);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wizard-step__btn:hover:not(:disabled) {
+  background: var(--ui-hover);
+}
+
+.wizard-step__btn:focus-visible {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: -2px;
 }
 
 .wizard-step[data-state="current"] {
@@ -228,7 +363,8 @@
   line-height: 1.55;
 }
 
-.relay-field {
+.relay-field,
+.extra-backends-field {
   gap: var(--ui-space-2);
 }
 
@@ -240,7 +376,8 @@
   gap: var(--ui-space-2);
 }
 
-.relay-hops {
+.relay-hops,
+.extra-backends {
   display: grid;
   gap: var(--ui-space-2);
 }
@@ -250,6 +387,17 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: var(--ui-space-2);
   align-items: center;
+  padding: var(--ui-space-1) 0;
+}
+
+.relay-hop--duplicate .agent-search-select__trigger {
+  border-color: var(--ui-danger);
+}
+
+.relay-hop-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .relay-hop-index {
@@ -264,6 +412,79 @@
 
 .map-relay-remove {
   justify-self: start;
+}
+
+.extra-backend-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(5.5rem, 0.7fr) auto;
+  gap: var(--ui-space-2);
+  align-items: center;
+}
+
+.lb-strategy-row {
+  display: grid;
+  gap: 6px;
+  margin-top: var(--ui-space-2);
+  max-width: 18rem;
+}
+
+/* ---------- 高级配置折叠区 ---------- */
+
+.advanced-section {
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-surface);
+}
+
+.advanced-section__summary {
+  padding: var(--ui-space-3) var(--ui-space-4);
+  font-size: var(--ui-text-sm);
+  font-weight: 600;
+  color: var(--ui-text);
+  cursor: pointer;
+}
+
+.advanced-section__body {
+  display: grid;
+  gap: var(--ui-space-4);
+  padding: 0 var(--ui-space-4) var(--ui-space-4);
+  border-top: 1px solid var(--ui-border-subtle);
+}
+
+.advanced-group {
+  display: grid;
+  gap: var(--ui-space-2);
+  padding-top: var(--ui-space-3);
+}
+
+.advanced-group__title {
+  margin: 0;
+  color: var(--ui-text);
+  font-size: var(--ui-text-xs);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.advanced-checks {
+  display: grid;
+  gap: var(--ui-space-2);
+}
+
+.advanced-check {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  color: var(--ui-text-secondary);
+  font-size: var(--ui-text-sm);
+  cursor: pointer;
+}
+
+.advanced-check input[type="checkbox"] {
+  width: 1rem;
+  height: 1rem;
+  accent-color: var(--ui-primary);
+  flex-shrink: 0;
 }
 
 /* ---------- 节点 / 中继选择器 ---------- */
@@ -293,6 +514,15 @@
 
 .agent-search-select__trigger:hover:not(:disabled) {
   border-color: var(--ui-border-strong);
+}
+
+.agent-search-select__trigger[aria-invalid="true"] {
+  border-color: var(--ui-danger);
+}
+
+.agent-search-select__trigger[aria-invalid="true"]:focus-visible {
+  border-color: var(--ui-danger);
+  box-shadow: var(--ui-focus-ring-danger, var(--ui-focus-ring));
 }
 
 .agent-search-select__trigger:focus-visible,
@@ -340,12 +570,12 @@
 .agent-search-select__status--pending { background: var(--ui-warning); }
 
 .agent-search-select__dropdown {
-  position: absolute;
-  top: calc(100% + 4px);
+  position: fixed;
+  top: 0;
   left: 0;
-  z-index: 30;
-  width: min(22rem, 100%);
-  max-height: min(22rem, 70vh);
+  z-index: 60;
+  width: min(24rem, calc(100vw - 2rem));
+  max-height: min(22rem, 60vh);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -435,7 +665,7 @@
 
 .agent-search-select__list {
   flex: 1 1 auto;
-  max-height: 15rem;
+  max-height: 14rem;
   overflow-y: auto;
   padding: var(--ui-space-1);
   scrollbar-width: thin;
@@ -478,8 +708,14 @@
   text-align: left;
 }
 
-.agent-search-select__option:hover {
+.agent-search-select__option:hover,
+.agent-search-select__option[data-active="true"] {
   background: var(--ui-hover);
+}
+
+.agent-search-select__option[data-active="true"] {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: -2px;
 }
 
 .agent-search-select__option[aria-selected="true"] {
@@ -508,7 +744,7 @@
   text-align: center;
 }
 
-/* ---------- 映射卡片 ---------- */
+/* ---------- 映射卡片与遥测 ---------- */
 
 .map-list {
   display: grid;
@@ -524,6 +760,10 @@
   background: var(--ui-sunken);
 }
 
+.map-card[aria-busy="true"] {
+  opacity: 0.78;
+}
+
 .map-card-head {
   display: flex;
   flex-wrap: wrap;
@@ -534,6 +774,7 @@
 
 .map-card__identity {
   min-width: 0;
+  flex: 1 1 16rem;
 }
 
 .map-card__title {
@@ -541,6 +782,13 @@
   font-size: var(--ui-text-lg);
   font-weight: 650;
   color: var(--ui-text);
+  overflow-wrap: anywhere;
+}
+
+.map-card__note {
+  margin: 4px 0 0;
+  color: var(--ui-text-secondary);
+  font-size: var(--ui-text-xs);
   overflow-wrap: anywhere;
 }
 
@@ -567,11 +815,49 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--ui-space-2);
+  gap: var(--ui-space-1);
+}
+
+.map-telemetry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2) var(--ui-space-4);
+  margin-top: var(--ui-space-3);
+  padding: var(--ui-space-2) var(--ui-space-3);
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-sunken);
+  font-size: var(--ui-text-xs);
+  color: var(--ui-text-secondary);
+}
+
+.map-telemetry__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.map-telemetry__item strong {
+  color: var(--ui-text);
+  font-weight: 600;
+}
+
+.map-telemetry__health--ok {
+  color: var(--ui-success-text, var(--ui-success));
+}
+
+.map-telemetry__health--bad {
+  color: var(--ui-danger-text, var(--ui-danger));
+}
+
+.map-telemetry__health--muted {
+  color: var(--ui-text-tertiary);
 }
 
 .map-route-heading {
-  margin: var(--ui-space-4) 0 var(--ui-space-2);
+  margin: var(--ui-space-3) 0 var(--ui-space-2);
   color: var(--ui-text-secondary);
   font-size: var(--ui-text-xs);
   font-weight: 600;
@@ -594,6 +880,13 @@
   background: var(--ui-sunken);
 }
 
+.map-route-stage__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-2);
+}
+
 .map-route-stage strong {
   margin-top: 2px;
   font-size: var(--ui-text-sm);
@@ -609,6 +902,12 @@
   overflow-wrap: anywhere;
 }
 
+.map-copy-inline {
+  padding: 2px 6px;
+  min-height: 1.5rem;
+  font-size: 0.6875rem;
+}
+
 .map-route-label {
   color: var(--ui-primary);
   font-size: var(--ui-text-xs);
@@ -621,7 +920,8 @@
   font-weight: 700;
 }
 
-.map-route-relays {
+.map-route-relays,
+.map-route-backends {
   display: grid;
   gap: 4px;
   margin: var(--ui-space-2) 0 0;
@@ -629,7 +929,8 @@
   border-top: 1px solid var(--ui-border-subtle);
 }
 
-.map-route-relays li {
+.map-route-relays li,
+.map-route-backends li {
   padding-left: 2px;
   color: var(--ui-text-secondary);
   font-size: var(--ui-text-xs);
@@ -661,10 +962,70 @@
   cursor: pointer;
 }
 
+.map-technical__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
+  margin-top: 4px;
+}
+
 .map-technical p {
-  margin: 4px 0 0;
+  margin: 0;
   color: var(--ui-text-tertiary);
   overflow-wrap: anywhere;
+}
+
+/* ---------- 紧凑表格视图 ---------- */
+
+.map-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.map-table td {
+  vertical-align: top;
+}
+
+.map-table__name {
+  display: grid;
+  gap: 4px;
+  min-width: 9rem;
+}
+
+.map-table__title {
+  font-weight: 600;
+  color: var(--ui-text);
+}
+
+.map-table__sub {
+  color: var(--ui-text-secondary);
+  font-size: var(--ui-text-xs);
+}
+
+.map-table__entry,
+.map-table__backend,
+.map-table__metrics {
+  display: grid;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.map-table__entry-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.map-table__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 10rem;
+}
+
+.map-filter-empty {
+  margin-top: var(--ui-space-3);
 }
 
 /* ---------- 操作提示 ---------- */
@@ -684,6 +1045,10 @@
 /* ---------- 响应式 ---------- */
 
 @media (max-width: 900px) {
+  .map-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .route-guide,
   .map-route {
     grid-template-columns: minmax(0, 1fr);
@@ -704,13 +1069,22 @@
     height: fit-content;
     max-height: calc(100dvh - var(--ui-space-3));
   }
+
+  .map-filter-selects {
+    width: 100%;
+  }
+
+  .map-filter-selects .ui-select {
+    flex: 1 1 8rem;
+  }
 }
+
 @media (max-width: 640px) {
   .wizard-steps {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .wizard-step {
+  .wizard-step__btn {
     padding: var(--ui-space-2);
   }
 
@@ -725,8 +1099,11 @@
   .map-actions {
     width: 100%;
   }
-}
 
+  .extra-backend-row {
+    grid-template-columns: minmax(0, 1fr) minmax(4.5rem, 0.6fr) auto;
+  }
+}
 
 @media (max-width: 480px) {
   #wizard-steps .wizard-step__index {
@@ -736,6 +1113,8 @@
   /* 触屏上页面自定义控件也要达到 44×44，kit 的通用规则只覆盖 .ui-btn/.ui-input 等。 */
   .map-help > summary,
   .map-technical summary,
+  .advanced-section__summary,
+  .wizard-step__btn,
   .agent-search-select__trigger,
   .agent-search-select__search-input,
   .agent-search-select__chip {
@@ -776,6 +1155,10 @@
   }
 
   .relay-hop {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .extra-backend-row {
     grid-template-columns: minmax(0, 1fr);
   }
 }

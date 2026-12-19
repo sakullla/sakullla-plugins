@@ -21,6 +21,9 @@
       </div>
       <div class="ui-page-actions">
         <button id="create-toggle" class="ui-btn" type="button" data-i18n="create_mapping">新建映射</button>
+        <button id="refresh-btn" class="ui-btn ui-btn--secondary" type="button" data-i18n="refresh_now">立即刷新</button>
+        <button id="poll-toggle" class="ui-btn ui-btn--ghost" type="button" aria-pressed="true" data-i18n="auto_poll_on">自动刷新：开</button>
+        <span id="readonly-badge" class="ui-badge ui-badge--warning" hidden data-i18n="readonly_badge">只读模式</span>
       </div>
     </header>
 
@@ -58,6 +61,9 @@
       <span class="ui-error-state__icon" aria-hidden="true">!</span>
       <h2 class="ui-error-state__title" data-i18n="unavailable_title">暂时无法管理反向穿透映射</h2>
       <p class="ui-error-state__desc" id="map-unavailable-desc" data-i18n="unavailable_desc">页面已打开，但还不能读取映射列表。刷新页面，或确认宿主反向通道已就绪。</p>
+      <div class="map-unavailable__actions">
+        <button id="retry-load" class="ui-btn ui-btn--secondary" type="button" data-i18n="retry_load">重试加载</button>
+      </div>
     </section>
     <section id="map-denied" class="ui-denied map-message" role="alert" hidden>
       <h2 class="ui-empty__title" data-i18n="denied_title">无权管理反向穿透映射</h2>
@@ -65,15 +71,106 @@
     </section>
 
     <section id="map-workspace" class="map-workspace" aria-labelledby="map-list-title" hidden>
+      <div id="map-kpi" class="map-kpi-grid" aria-label="映射运行摘要" data-i18n-aria-label="kpi_region_aria">
+        <div class="map-kpi-card">
+          <span class="map-kpi-card__label" data-i18n="kpi_total_label">总映射</span>
+          <strong class="map-kpi-card__value" id="kpi-total">0</strong>
+          <small class="map-kpi-card__sub" id="kpi-total-sub">—</small>
+        </div>
+        <div class="map-kpi-card">
+          <span class="map-kpi-card__label" data-i18n="kpi_online_label">在线通道</span>
+          <strong class="map-kpi-card__value map-kpi-card__value--success" id="kpi-online">0</strong>
+          <small class="map-kpi-card__sub" id="kpi-online-sub">—</small>
+        </div>
+        <div class="map-kpi-card">
+          <span class="map-kpi-card__label" data-i18n="kpi_conns_label">活跃连接</span>
+          <strong class="map-kpi-card__value" id="kpi-conns">—</strong>
+          <small class="map-kpi-card__sub" id="kpi-conns-sub">—</small>
+        </div>
+        <div class="map-kpi-card">
+          <span class="map-kpi-card__label" data-i18n="kpi_traffic_label">累计流量</span>
+          <strong class="map-kpi-card__value" id="kpi-traffic">—</strong>
+          <small class="map-kpi-card__sub" id="kpi-traffic-sub">—</small>
+        </div>
+      </div>
+
       <div class="map-toolbar">
         <div class="map-toolbar__copy">
           <h2 id="map-list-title" class="ui-section-title" data-i18n="mappings_heading">映射</h2>
           <p class="ui-section-desc" data-i18n="mappings_desc">每条映射把入口端口经反向通道接到出口侧的内网服务。</p>
         </div>
-        <p id="map-count" class="ui-badge ui-badge--plain" hidden></p>
+        <div class="map-toolbar__meta">
+          <p id="map-count" class="ui-badge ui-badge--plain" hidden></p>
+          <div class="map-view-switch" role="group" aria-label="视图切换" data-i18n-aria-label="view_switch_aria">
+            <button id="view-card" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" aria-pressed="true" data-i18n="view_card">卡片视图</button>
+            <button id="view-table" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" aria-pressed="false" data-i18n="view_table">表格视图</button>
+          </div>
+        </div>
       </div>
-      <p class="engine-status" data-i18n="engine_status">通道状态由宿主反向通道实时投影。</p>
+
+      <div class="map-status-line">
+        <p class="engine-status" data-i18n="engine_status">通道状态由宿主反向通道实时投影。</p>
+        <p id="map-freshness" class="map-freshness" aria-live="off"></p>
+      </div>
+
+      <div id="map-controls" class="map-filter-bar" hidden>
+        <div class="map-filter-search">
+          <input id="map-search" class="ui-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索名称、入口、出口、节点或标签…" data-i18n-placeholder="search_ph" aria-label="搜索映射" data-i18n-aria-label="search_aria">
+        </div>
+        <div class="map-filter-selects">
+          <select id="filter-protocol" class="ui-select" aria-label="按协议筛选" data-i18n-aria-label="filter_protocol_aria">
+            <option value="" data-i18n="filter_all_proto">全部协议</option>
+            <option value="tcp">TCP</option>
+            <option value="udp">UDP</option>
+          </select>
+          <select id="filter-enabled" class="ui-select" aria-label="按启停筛选" data-i18n-aria-label="filter_enabled_aria">
+            <option value="" data-i18n="filter_all_enabled">全部状态</option>
+            <option value="enabled" data-i18n="filter_enabled">仅已启用</option>
+            <option value="disabled" data-i18n="filter_disabled">仅已停用</option>
+          </select>
+          <select id="filter-channel" class="ui-select" aria-label="按通道状态筛选" data-i18n-aria-label="filter_channel_aria">
+            <option value="" data-i18n="filter_all_channel">全部通道</option>
+            <option value="online" data-i18n="filter_online">在线</option>
+            <option value="offline" data-i18n="filter_offline">离线</option>
+            <option value="unknown" data-i18n="filter_unknown">未知</option>
+          </select>
+          <select id="filter-sort" class="ui-select" aria-label="排序方式" data-i18n-aria-label="filter_sort_aria">
+            <option value="default" data-i18n="sort_default">默认排序</option>
+            <option value="name" data-i18n="sort_name">按名称</option>
+            <option value="port" data-i18n="sort_port">按监听端口</option>
+            <option value="conns" data-i18n="sort_conns">按活跃连接</option>
+            <option value="traffic" data-i18n="sort_traffic">按累计流量</option>
+          </select>
+        </div>
+      </div>
+
       <div id="map-list" class="map-list"></div>
+
+      <div id="map-table-wrap" class="ui-table-wrap map-table-wrap" hidden>
+        <table id="map-table" class="ui-table map-table">
+          <thead>
+            <tr>
+              <th data-i18n="col_name">名称 / 特性</th>
+              <th data-i18n="col_entry">公网入口</th>
+              <th data-i18n="col_route">路由路径</th>
+              <th data-i18n="col_backend">出口内网服务</th>
+              <th data-i18n="col_metrics">连接 / 流量 / RTT</th>
+              <th data-i18n="col_status">状态</th>
+              <th data-i18n="col_actions">操作</th>
+            </tr>
+          </thead>
+          <tbody id="map-table-body"></tbody>
+        </table>
+      </div>
+
+      <div id="map-filter-empty" class="ui-empty map-filter-empty" hidden>
+        <h2 class="ui-empty__title" data-i18n="filter_empty_title">没有符合条件的映射</h2>
+        <p class="ui-empty__desc" data-i18n="filter_empty_desc">尝试调整搜索关键词或清除当前筛选条件。</p>
+        <div class="ui-empty__actions">
+          <button id="filter-reset" class="ui-btn ui-btn--secondary" type="button" data-i18n="clear_filters">清除筛选</button>
+        </div>
+      </div>
+
       <div id="map-empty" class="ui-empty" hidden>
         <span class="ui-empty__icon" aria-hidden="true">
           <svg viewBox="0 0 20 20" width="22" height="22" fill="none" focusable="false" aria-hidden="true">
@@ -104,16 +201,22 @@
       <div class="ui-dialog__body">
         <ol id="wizard-steps" class="wizard-steps" aria-label="新建映射步骤" data-i18n-aria-label="wizard_steps_aria">
           <li class="wizard-step" data-step="1" aria-current="step">
-            <span class="wizard-step__index" aria-hidden="true">1</span>
-            <span class="wizard-step__copy"><strong data-i18n="step_1_title">公网入口</strong><small data-i18n="step_1_short">客户端连接的入口端口</small></span>
+            <button type="button" class="wizard-step__btn" data-step-jump="1">
+              <span class="wizard-step__index" aria-hidden="true">1</span>
+              <span class="wizard-step__copy"><strong data-i18n="step_1_title">公网入口</strong><small data-i18n="step_1_short">客户端连接的入口端口</small></span>
+            </button>
           </li>
           <li class="wizard-step" data-step="2">
-            <span class="wizard-step__index" aria-hidden="true">2</span>
-            <span class="wizard-step__copy"><strong data-i18n="step_2_title">反向通道</strong><small data-i18n="step_2_short">出口主动建链，可选中继</small></span>
+            <button type="button" class="wizard-step__btn" data-step-jump="2">
+              <span class="wizard-step__index" aria-hidden="true">2</span>
+              <span class="wizard-step__copy"><strong data-i18n="step_2_title">反向通道</strong><small data-i18n="step_2_short">出口主动建链，可选中继</small></span>
+            </button>
           </li>
           <li class="wizard-step" data-step="3">
-            <span class="wizard-step__index" aria-hidden="true">3</span>
-            <span class="wizard-step__copy"><strong data-i18n="step_3_title">出口内网服务</strong><small data-i18n="step_3_short">由出口访问的内网地址</small></span>
+            <button type="button" class="wizard-step__btn" data-step-jump="3">
+              <span class="wizard-step__index" aria-hidden="true">3</span>
+              <span class="wizard-step__copy"><strong data-i18n="step_3_title">出口内网服务</strong><small data-i18n="step_3_short">由出口访问的内网地址</small></span>
+            </button>
           </li>
         </ol>
         <p id="mapping-id-display" class="mapping-id" hidden></p>
@@ -172,6 +275,8 @@
                 <button id="relay-add" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" data-i18n="add_hop">添加一跳</button>
               </div>
               <div id="relay-hops" class="relay-hops" role="group" aria-labelledby="relay-label"></div>
+              <p id="relay-empty-hint" class="ui-help-text" hidden data-i18n="relay_none_available">当前没有可用的中继监听器，出口节点将直连入口节点。</p>
+              <p id="relay-dup-warning" class="ui-error-text" role="alert" hidden></p>
               <p class="ui-help-text" data-i18n="relay_help">从上到下就是实际转发顺序：入口 → 第 1 跳 → 第 2 跳 → … → 出口。不添加则出口直连入口。</p>
             </div>
           </div>
@@ -191,8 +296,102 @@
               <label class="ui-label" for="map-backend-port" data-i18n="backend_port">内网服务端口</label>
               <input class="ui-input" id="map-backend-port" name="backend_port" type="number" required min="1" max="65535" inputmode="numeric" placeholder="9443">
             </div>
+            <div class="ui-field ui-field--full extra-backends-field">
+              <div class="relay-head">
+                <span class="ui-label" id="extra-backends-label" data-i18n="extra_backends">多后端容灾（可选）</span>
+                <button id="backend-add" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" data-i18n="add_backend">添加备用后端</button>
+              </div>
+              <div id="extra-backends" class="extra-backends" role="group" aria-labelledby="extra-backends-label"></div>
+              <div id="lb-strategy-field" class="lb-strategy-row" hidden>
+                <label class="ui-label" for="map-lb-strategy" data-i18n="lb_strategy">多后端调度策略</label>
+                <select class="ui-select" id="map-lb-strategy" name="load_balancing">
+                  <option value="failover" data-i18n="lb_failover">故障切换（主备优先）</option>
+                  <option value="round_robin" data-i18n="lb_round_robin">轮询均衡</option>
+                </select>
+              </div>
+            </div>
             <p class="ui-help-text ui-field--full" data-i18n="backend_help">出口与入口节点不能相同。回程沿同一条链路原路返回。</p>
           </div>
+
+          <details id="advanced-config" class="advanced-section">
+            <summary class="advanced-section__summary" data-i18n="advanced_summary">高级配置（可选）：PROXY Protocol / IP ACL / SNI / 连接限额 / 备注标签</summary>
+            <div class="advanced-section__body">
+              <div class="advanced-group">
+                <h3 class="advanced-group__title" data-i18n="adv_pp_title">PROXY Protocol</h3>
+                <div class="advanced-checks">
+                  <label class="advanced-check">
+                    <input type="checkbox" id="map-pp-decode" name="pp_decode">
+                    <span data-i18n="adv_pp_decode">入口解码 PROXY Protocol（识别上游反代真实源 IP）</span>
+                  </label>
+                  <label class="advanced-check">
+                    <input type="checkbox" id="map-pp-send" name="pp_send">
+                    <span data-i18n="adv_pp_send">向内网桥接发送 PROXY Protocol 头</span>
+                  </label>
+                </div>
+                <div class="ui-field">
+                  <label class="ui-label" for="map-pp-peers"><span data-i18n="adv_pp_peers">可信代理来源 CIDR</span> <span class="ui-label__optional" data-i18n="optional">可选</span></label>
+                  <input class="ui-input" id="map-pp-peers" name="pp_trusted_peers" autocomplete="off" spellcheck="false" placeholder="10.0.0.0/8 192.168.1.1" data-i18n-placeholder="adv_pp_peers_ph">
+                </div>
+              </div>
+
+              <div class="advanced-group">
+                <h3 class="advanced-group__title" data-i18n="adv_acl_title">入口来源 IP 访问控制（IP ACL）</h3>
+                <div class="ui-form-grid">
+                  <div class="ui-field">
+                    <label class="ui-label" for="map-acl-allow" data-i18n="adv_acl_allow">允许 CIDR 白名单</label>
+                    <textarea class="ui-textarea" id="map-acl-allow" name="acl_allow" rows="2" spellcheck="false" placeholder="203.0.113.0/24" data-i18n-placeholder="adv_acl_allow_ph"></textarea>
+                  </div>
+                  <div class="ui-field">
+                    <label class="ui-label" for="map-acl-deny" data-i18n="adv_acl_deny">拒绝 CIDR 黑名单</label>
+                    <textarea class="ui-textarea" id="map-acl-deny" name="acl_deny" rows="2" spellcheck="false" placeholder="198.51.100.5/32" data-i18n-placeholder="adv_acl_deny_ph"></textarea>
+                  </div>
+                </div>
+                <p class="ui-help-text" data-i18n="adv_acl_hint">拒绝规则优先；若配置了允许白名单，仅放行命中白名单的来源 IP。多个条目请用空格或换行分开。</p>
+              </div>
+
+              <div class="advanced-group" id="adv-sni-group">
+                <h3 class="advanced-group__title" data-i18n="adv_sni_title">TLS SNI 透传与访问日志</h3>
+                <div class="ui-form-grid">
+                  <div class="ui-field ui-field--full">
+                    <label class="ui-label" for="map-sni-hosts"><span data-i18n="adv_sni_hosts">SNI 域名（仅 TCP）</span> <span class="ui-label__optional" data-i18n="optional">可选</span></label>
+                    <input class="ui-input" id="map-sni-hosts" name="sni_hosts" autocomplete="off" spellcheck="false" placeholder="app.example.com *.svc.example.com" data-i18n-placeholder="adv_sni_hosts_ph">
+                  </div>
+                </div>
+                <div class="advanced-checks">
+                  <label class="advanced-check">
+                    <input type="checkbox" id="map-sni-default" name="sni_default">
+                    <span data-i18n="adv_sni_default">作为未匹配 SNI 的默认兜底规则（仅 TCP）</span>
+                  </label>
+                  <label class="advanced-check">
+                    <input type="checkbox" id="map-access-log" name="access_log_enabled">
+                    <span data-i18n="adv_access_log">启用入口 L4 访问日志</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="advanced-group">
+                <h3 class="advanced-group__title" data-i18n="adv_limits_title">连接限额与元数据</h3>
+                <div class="ui-form-grid">
+                  <div class="ui-field">
+                    <label class="ui-label" for="map-max-conns" data-i18n="adv_max_conns">最大并发连接数</label>
+                    <input class="ui-input" id="map-max-conns" name="max_connections" type="number" min="0" max="1000000" inputmode="numeric" placeholder="0" data-i18n-placeholder="adv_zero_unlimited">
+                  </div>
+                  <div class="ui-field">
+                    <label class="ui-label" for="map-idle-timeout" data-i18n="adv_idle_timeout">空闲超时（秒）</label>
+                    <input class="ui-input" id="map-idle-timeout" name="idle_timeout_seconds" type="number" min="0" max="86400" inputmode="numeric" placeholder="0" data-i18n-placeholder="adv_zero_default">
+                  </div>
+                  <div class="ui-field">
+                    <label class="ui-label" for="map-tags"><span data-i18n="adv_tags">标签</span> <span class="ui-label__optional" data-i18n="optional">可选</span></label>
+                    <input class="ui-input" id="map-tags" name="tags" autocomplete="off" spellcheck="false" placeholder="prod web" data-i18n-placeholder="adv_tags_ph">
+                  </div>
+                  <div class="ui-field">
+                    <label class="ui-label" for="map-note"><span data-i18n="adv_note">备注</span> <span class="ui-label__optional" data-i18n="optional">可选</span></label>
+                    <input class="ui-input" id="map-note" name="note" maxlength="512" autocomplete="off" placeholder="用途说明" data-i18n-placeholder="adv_note_ph">
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
         </section>
 
         <p id="wizard-error" class="ui-error-text map-dialog-error" role="alert" hidden></p>

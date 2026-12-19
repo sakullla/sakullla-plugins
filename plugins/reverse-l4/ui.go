@@ -26,23 +26,38 @@ const (
 )
 
 // mappingView is the management-page projection of one mapping: the
-// user-facing specification, the enabled state, and the reverse-channel
-// connectivity. Host ownership references (rule, session, bridge endpoint)
-// stay internal to the plugin.
+// user-facing specification, the enabled state, the reverse-channel
+// connectivity, and optional live telemetry/health. Host ownership references
+// (rule, session, bridge endpoint) stay internal to the plugin.
 type mappingView struct {
-	ID           string `json:"id"`
-	Name         string `json:"name,omitempty"`
-	EntryAgentID string `json:"entry_agent_id"`
-	ExitAgentID  string `json:"exit_agent_id"`
-	Protocol     string `json:"protocol"`
-	ListenHost   string `json:"listen_host"`
-	ListenPort   int    `json:"listen_port"`
-	BackendHost  string `json:"backend_host"`
-	BackendPort  int    `json:"backend_port"`
-	RelayChain   []int  `json:"relay_chain,omitempty"`
-	Enabled      bool   `json:"enabled"`
-	ChannelState string `json:"channel_state"`
-	LastError    string `json:"last_error,omitempty"`
+	ID               string                                 `json:"id"`
+	Name             string                                 `json:"name,omitempty"`
+	EntryAgentID     string                                 `json:"entry_agent_id"`
+	ExitAgentID      string                                 `json:"exit_agent_id"`
+	Protocol         string                                 `json:"protocol"`
+	ListenHost       string                                 `json:"listen_host"`
+	ListenPort       int                                    `json:"listen_port"`
+	BackendHost      string                                 `json:"backend_host"`
+	BackendPort      int                                    `json:"backend_port"`
+	Backends         []BackendTarget                        `json:"backends,omitempty"`
+	LoadBalancing    string                                 `json:"load_balancing,omitempty"`
+	RelayChain       []int                                  `json:"relay_chain,omitempty"`
+	ProxyProtocol    *ProxyProtocolConfig                   `json:"proxy_protocol,omitempty"`
+	IPACL            *IPACLConfig                           `json:"ip_acl,omitempty"`
+	SNIHosts         []string                               `json:"sni_hosts,omitempty"`
+	SNIDefault       bool                                   `json:"sni_default,omitempty"`
+	AccessLogEnabled bool                                   `json:"access_log_enabled,omitempty"`
+	Limits           *LimitsConfig                          `json:"limits,omitempty"`
+	Note             string                                 `json:"note,omitempty"`
+	Tags             []string                               `json:"tags,omitempty"`
+	CreatedAt        string                                 `json:"created_at,omitempty"`
+	UpdatedAt        string                                 `json:"updated_at,omitempty"`
+	Enabled          bool                                   `json:"enabled"`
+	ChannelState     string                                 `json:"channel_state"`
+	LastError        string                                 `json:"last_error,omitempty"`
+	Telemetry        *pluginsdk.ChannelReverseTelemetry     `json:"telemetry,omitempty"`
+	BackendHealth    *pluginsdk.ChannelReverseBackendHealth `json:"backend_health,omitempty"`
+	Capabilities     *pluginsdk.ChannelReverseCapabilities  `json:"capabilities,omitempty"`
 }
 
 type mappingPageAccess struct {
@@ -52,32 +67,48 @@ type mappingPageAccess struct {
 
 // mappingWriteRequest is the request body of every management-page mutation.
 type mappingWriteRequest struct {
-	ID           string `json:"id"`
-	Name         string `json:"name,omitempty"`
-	EntryAgentID string `json:"entry_agent_id"`
-	ExitAgentID  string `json:"exit_agent_id"`
-	Protocol     string `json:"protocol"`
-	ListenHost   string `json:"listen_host,omitempty"`
-	ListenPort   int    `json:"listen_port"`
-	BackendHost  string `json:"backend_host"`
-	BackendPort  int    `json:"backend_port"`
-	RelayChain   []int  `json:"relay_chain,omitempty"`
-	Confirm      string `json:"confirm,omitempty"`
+	ID               string               `json:"id"`
+	Name             string               `json:"name,omitempty"`
+	EntryAgentID     string               `json:"entry_agent_id"`
+	ExitAgentID      string               `json:"exit_agent_id"`
+	Protocol         string               `json:"protocol"`
+	ListenHost       string               `json:"listen_host,omitempty"`
+	ListenPort       int                  `json:"listen_port"`
+	BackendHost      string               `json:"backend_host"`
+	BackendPort      int                  `json:"backend_port"`
+	Backends         []BackendTarget      `json:"backends,omitempty"`
+	LoadBalancing    string               `json:"load_balancing,omitempty"`
+	RelayChain       []int                `json:"relay_chain,omitempty"`
+	ProxyProtocol    *ProxyProtocolConfig `json:"proxy_protocol,omitempty"`
+	IPACL            *IPACLConfig         `json:"ip_acl,omitempty"`
+	SNIHosts         []string             `json:"sni_hosts,omitempty"`
+	SNIDefault       bool                 `json:"sni_default,omitempty"`
+	AccessLogEnabled bool                 `json:"access_log_enabled,omitempty"`
+	Limits           *LimitsConfig        `json:"limits,omitempty"`
+	Note             string               `json:"note,omitempty"`
+	Tags             []string             `json:"tags,omitempty"`
+	Confirm          string               `json:"confirm,omitempty"`
 }
 
 type mappingAPIResponse struct {
 	Mappings []mappingView     `json:"mappings"`
 	Mapping  *mappingView      `json:"mapping,omitempty"`
+	Probe    *ProbeResult      `json:"probe,omitempty"`
 	Access   mappingPageAccess `json:"access,omitempty"`
 	Error    string            `json:"error,omitempty"`
 }
 
-// mappingPageIdentity is the actor / resource-group / operation-key identity
-// the panel injects into management-page RPC calls.
+// mappingPageIdentity is the actor / resource-group / operation-key / permission
+// identity the panel injects into management-page RPC calls.
 type mappingPageIdentity struct {
 	Actor         string
 	ResourceGroup string
 	OperationKey  string
+	CanWrite      bool
+}
+
+func (identity mappingPageIdentity) access() mappingPageAccess {
+	return mappingPageAccess{CanRead: true, CanWrite: identity.CanWrite}
 }
 
 // ServeHTTP is the plugin-owned management page mounted by the host ui.route
@@ -100,13 +131,18 @@ func (controller *Controller) ServeHTTP(writer http.ResponseWriter, request *htt
 		controller.serveMappingItem(writer, request, service, id, action)
 		return
 	}
-	http.Error(writer, "四层反向穿透管理页未找到", http.StatusNotFound)
+	if strings.HasPrefix(request.URL.Path, "/api/") {
+		writeMappingJSON(writer, http.StatusNotFound, mappingAPIResponse{Error: "not found"})
+		return
+	}
+	http.Error(writer, "not found", http.StatusNotFound)
 }
 
 func (controller *Controller) serveMappingCollection(writer http.ResponseWriter, request *http.Request, service *Service) {
 	switch request.Method {
 	case http.MethodGet, http.MethodHead:
-		if _, err := controller.uiIdentity(request, "mapping-list"); err != nil {
+		identity, err := controller.uiIdentity(request, "mapping-list")
+		if err != nil {
 			writeMappingJSON(writer, http.StatusForbidden, mappingAPIResponse{Error: ErrUnauthorized.Error()})
 			return
 		}
@@ -115,10 +151,10 @@ func (controller *Controller) serveMappingCollection(writer http.ResponseWriter,
 			writeMappingJSON(writer, mappingHTTPStatus(err), mappingAPIResponse{Error: publicMappingError(err)})
 			return
 		}
-		writeMappingJSON(writer, http.StatusOK, mappingAPIResponse{Mappings: mappingViews(statuses), Access: mappingPageAccess{CanRead: true, CanWrite: true}})
+		writeMappingJSON(writer, http.StatusOK, mappingAPIResponse{Mappings: mappingViews(statuses), Access: identity.access()})
 	case http.MethodPost:
 		identity, err := controller.uiIdentity(request, "mapping-create")
-		if err != nil {
+		if err != nil || !identity.CanWrite {
 			writeMappingJSON(writer, http.StatusForbidden, mappingAPIResponse{Error: ErrUnauthorized.Error()})
 			return
 		}
@@ -131,7 +167,7 @@ func (controller *Controller) serveMappingCollection(writer http.ResponseWriter,
 			writeMappingJSON(writer, mappingHTTPStatus(err), mappingAPIResponse{Error: publicMappingError(err)})
 			return
 		}
-		controller.writeMappingList(writer, request, service)
+		controller.writeMappingList(writer, request, service, identity)
 	default:
 		writer.Header().Set("Allow", "GET, HEAD, POST")
 		writeMappingJSON(writer, http.StatusMethodNotAllowed, mappingAPIResponse{Error: "method not allowed"})
@@ -145,7 +181,8 @@ func (controller *Controller) serveMappingItem(writer http.ResponseWriter, reque
 			writeMappingJSON(writer, http.StatusMethodNotAllowed, mappingAPIResponse{Error: "method not allowed"})
 			return
 		}
-		if _, err := controller.uiIdentity(request, "mapping-get"); err != nil {
+		identity, err := controller.uiIdentity(request, "mapping-get")
+		if err != nil {
 			writeMappingJSON(writer, http.StatusForbidden, mappingAPIResponse{Error: ErrUnauthorized.Error()})
 			return
 		}
@@ -155,7 +192,7 @@ func (controller *Controller) serveMappingItem(writer http.ResponseWriter, reque
 			return
 		}
 		view := newMappingView(status)
-		writeMappingJSON(writer, http.StatusOK, mappingAPIResponse{Mapping: &view, Access: mappingPageAccess{CanRead: true, CanWrite: true}})
+		writeMappingJSON(writer, http.StatusOK, mappingAPIResponse{Mapping: &view, Access: identity.access()})
 		return
 	}
 	if request.Method != http.MethodPost {
@@ -166,6 +203,23 @@ func (controller *Controller) serveMappingItem(writer http.ResponseWriter, reque
 	operation := "mapping-" + action
 	identity, err := controller.uiIdentity(request, operation)
 	if err != nil {
+		writeMappingJSON(writer, http.StatusForbidden, mappingAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	if action == "probe" {
+		if _, err := decodeMappingWrite(request); err != nil {
+			writeMappingJSON(writer, http.StatusBadRequest, mappingAPIResponse{Error: ErrInvalidMapping.Error()})
+			return
+		}
+		result, err := service.Probe(request.Context(), id)
+		if err != nil {
+			writeMappingJSON(writer, mappingHTTPStatus(err), mappingAPIResponse{Error: publicMappingError(err)})
+			return
+		}
+		writeMappingJSON(writer, http.StatusOK, mappingAPIResponse{Probe: &result, Access: identity.access()})
+		return
+	}
+	if !identity.CanWrite {
 		writeMappingJSON(writer, http.StatusForbidden, mappingAPIResponse{Error: ErrUnauthorized.Error()})
 		return
 	}
@@ -190,29 +244,29 @@ func (controller *Controller) serveMappingItem(writer http.ResponseWriter, reque
 		}
 		err = service.Delete(withMutationOperationKey(request.Context(), identity.OperationKey), id)
 	default:
-		http.Error(writer, "四层反向穿透管理页未找到", http.StatusNotFound)
+		writeMappingJSON(writer, http.StatusNotFound, mappingAPIResponse{Error: "not found"})
 		return
 	}
 	if err != nil {
 		writeMappingJSON(writer, mappingHTTPStatus(err), mappingAPIResponse{Error: publicMappingError(err)})
 		return
 	}
-	controller.writeMappingList(writer, request, service)
+	controller.writeMappingList(writer, request, service, identity)
 }
 
 // writeMappingList answers a mutation with the refreshed catalog projection
 // so the page renders current enabled and channel states after every action.
-func (controller *Controller) writeMappingList(writer http.ResponseWriter, request *http.Request, service *Service) {
+func (controller *Controller) writeMappingList(writer http.ResponseWriter, request *http.Request, service *Service, identity mappingPageIdentity) {
 	statuses, err := service.Statuses(request.Context())
 	if err != nil {
 		writeMappingJSON(writer, mappingHTTPStatus(err), mappingAPIResponse{Error: publicMappingError(err)})
 		return
 	}
-	writeMappingJSON(writer, http.StatusOK, mappingAPIResponse{Mappings: mappingViews(statuses), Access: mappingPageAccess{CanRead: true, CanWrite: true}})
+	writeMappingJSON(writer, http.StatusOK, mappingAPIResponse{Mappings: mappingViews(statuses), Access: identity.access()})
 }
 
-// uiIdentity validates the actor / resource-group / operation-key header
-// identity the panel injects into management-page RPC calls. The operation key
+// uiIdentity validates the actor / resource-group / operation-key / write-permission
+// headers the panel injects into management-page RPC calls. The operation key
 // is minted locally when the caller did not supply one.
 func (controller *Controller) uiIdentity(request *http.Request, action string) (mappingPageIdentity, error) {
 	actor, ok := pluginsdk.PluginUIActor(request)
@@ -227,7 +281,17 @@ func (controller *Controller) uiIdentity(request *http.Request, action string) (
 	if key == "" {
 		key = newUIOperationKey(action)
 	}
-	identity := mappingPageIdentity{Actor: actor, ResourceGroup: group, OperationKey: key}
+	canWrite, present := pluginsdk.PluginCanWrite(request)
+	if !present {
+		// Backward compatibility with legacy hosts that do not project X-NRE-Can-Write.
+		canWrite = true
+	}
+	identity := mappingPageIdentity{
+		Actor:         actor,
+		ResourceGroup: group,
+		OperationKey:  key,
+		CanWrite:      canWrite,
+	}
 	if err := validAgentID(identity.Actor); err != nil {
 		return mappingPageIdentity{}, ErrUnauthorized
 	}
@@ -241,35 +305,62 @@ func (controller *Controller) uiIdentity(request *http.Request, action string) (
 }
 
 func (body mappingWriteRequest) mapping() Mapping {
-	return Mapping{
-		ID:           strings.TrimSpace(body.ID),
-		Name:         strings.TrimSpace(body.Name),
-		EntryAgentID: strings.TrimSpace(body.EntryAgentID),
-		ExitAgentID:  strings.TrimSpace(body.ExitAgentID),
-		Protocol:     strings.ToLower(strings.TrimSpace(body.Protocol)),
-		ListenHost:   strings.TrimSpace(body.ListenHost),
-		ListenPort:   body.ListenPort,
-		BackendHost:  strings.TrimSpace(body.BackendHost),
-		BackendPort:  body.BackendPort,
-		RelayChain:   body.RelayChain,
+	mapping := Mapping{
+		ID:               strings.TrimSpace(body.ID),
+		Name:             strings.TrimSpace(body.Name),
+		EntryAgentID:     strings.TrimSpace(body.EntryAgentID),
+		ExitAgentID:      strings.TrimSpace(body.ExitAgentID),
+		Protocol:         strings.ToLower(strings.TrimSpace(body.Protocol)),
+		ListenHost:       strings.TrimSpace(body.ListenHost),
+		ListenPort:       body.ListenPort,
+		BackendHost:      strings.TrimSpace(body.BackendHost),
+		BackendPort:      body.BackendPort,
+		Backends:         append([]BackendTarget(nil), body.Backends...),
+		LoadBalancing:    strings.ToLower(strings.TrimSpace(body.LoadBalancing)),
+		RelayChain:       append([]int(nil), body.RelayChain...),
+		ProxyProtocol:    body.ProxyProtocol.clone(),
+		IPACL:            body.IPACL.clone(),
+		SNIHosts:         append([]string(nil), body.SNIHosts...),
+		SNIDefault:       body.SNIDefault,
+		AccessLogEnabled: body.AccessLogEnabled,
+		Limits:           body.Limits.clone(),
+		Note:             strings.TrimSpace(body.Note),
+		Tags:             append([]string(nil), body.Tags...),
 	}
+	mapping.normalize()
+	return mapping
 }
 
 func newMappingView(status MappingStatus) mappingView {
 	return mappingView{
-		ID:           status.ID,
-		Name:         status.Name,
-		EntryAgentID: status.EntryAgentID,
-		ExitAgentID:  status.ExitAgentID,
-		Protocol:     status.Protocol,
-		ListenHost:   status.effectiveListenHost(),
-		ListenPort:   status.ListenPort,
-		BackendHost:  status.BackendHost,
-		BackendPort:  status.BackendPort,
-		RelayChain:   append([]int(nil), status.RelayChain...),
-		Enabled:      status.Enabled,
-		ChannelState: status.ChannelState,
-		LastError:    status.LastError,
+		ID:               status.ID,
+		Name:             status.Name,
+		EntryAgentID:     status.EntryAgentID,
+		ExitAgentID:      status.ExitAgentID,
+		Protocol:         status.Protocol,
+		ListenHost:       status.effectiveListenHost(),
+		ListenPort:       status.ListenPort,
+		BackendHost:      status.BackendHost,
+		BackendPort:      status.BackendPort,
+		Backends:         status.effectiveBackends(),
+		LoadBalancing:    status.LoadBalancing,
+		RelayChain:       append([]int(nil), status.RelayChain...),
+		ProxyProtocol:    status.ProxyProtocol.clone(),
+		IPACL:            status.IPACL.clone(),
+		SNIHosts:         append([]string(nil), status.SNIHosts...),
+		SNIDefault:       status.SNIDefault,
+		AccessLogEnabled: status.AccessLogEnabled,
+		Limits:           status.Limits.clone(),
+		Note:             status.Note,
+		Tags:             append([]string(nil), status.Tags...),
+		CreatedAt:        status.CreatedAt,
+		UpdatedAt:        status.UpdatedAt,
+		Enabled:          status.Enabled,
+		ChannelState:     status.ChannelState,
+		LastError:        status.LastError,
+		Telemetry:        status.Telemetry,
+		BackendHealth:    status.BackendHealth,
+		Capabilities:     status.Capabilities,
 	}
 }
 
@@ -295,7 +386,7 @@ func parseMappingAPIPath(path string) (id, action string, ok bool) {
 		return decoded, "get", true
 	}
 	switch action {
-	case "update", "enable", "disable", "delete":
+	case "update", "enable", "disable", "delete", "probe":
 		return decoded, action, true
 	default:
 		return "", "", false
@@ -303,10 +394,23 @@ func parseMappingAPIPath(path string) (id, action string, ok bool) {
 }
 
 func decodeMappingWrite(request *http.Request) (mappingWriteRequest, error) {
+	if request == nil || request.Body == nil {
+		return mappingWriteRequest{}, nil
+	}
 	decoder := json.NewDecoder(http.MaxBytesReader(nil, request.Body, MaxConfigBytes))
 	decoder.DisallowUnknownFields()
 	var body mappingWriteRequest
-	if err := decoder.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+	if err := decoder.Decode(&body); err != nil {
+		if errors.Is(err, io.EOF) {
+			return mappingWriteRequest{}, nil
+		}
+		return mappingWriteRequest{}, err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return mappingWriteRequest{}, errors.New("trailing JSON data is not allowed")
+		}
 		return mappingWriteRequest{}, err
 	}
 	return body, nil
@@ -348,7 +452,7 @@ func mappingHTTPStatus(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, ErrMappingNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, ErrMappingExists):
+	case errors.Is(err, ErrMappingExists), errors.Is(err, ErrListenConflict):
 		return http.StatusConflict
 	case errors.Is(err, ErrStateUnavailable), errors.Is(err, ErrHostRuntimeUnavailable):
 		return http.StatusServiceUnavailable
@@ -363,6 +467,7 @@ func publicMappingError(err error) string {
 		errors.Is(err, ErrInvalidMapping),
 		errors.Is(err, ErrMappingExists),
 		errors.Is(err, ErrMappingNotFound),
+		errors.Is(err, ErrListenConflict),
 		errors.Is(err, ErrBoundExceeded),
 		errors.Is(err, ErrDeleteUnconfirmed),
 		errors.Is(err, ErrStateUnavailable),

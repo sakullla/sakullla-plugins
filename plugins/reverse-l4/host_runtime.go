@@ -70,11 +70,14 @@ func (runtime *hostRuntime) available() bool {
 
 // channelSession is the wire result of a channel.reverse action.
 type channelSession struct {
-	SessionRef string `json:"session_ref"`
-	State      string `json:"state"`
-	BridgeHost string `json:"bridge_host,omitempty"`
-	BridgePort int    `json:"bridge_port,omitempty"`
-	LastError  string `json:"last_error,omitempty"`
+	SessionRef    string                                 `json:"session_ref"`
+	State         string                                 `json:"state"`
+	BridgeHost    string                                 `json:"bridge_host,omitempty"`
+	BridgePort    int                                    `json:"bridge_port,omitempty"`
+	LastError     string                                 `json:"last_error,omitempty"`
+	Telemetry     *pluginsdk.ChannelReverseTelemetry     `json:"telemetry,omitempty"`
+	BackendHealth *pluginsdk.ChannelReverseBackendHealth `json:"backend_health,omitempty"`
+	Capabilities  *pluginsdk.ChannelReverseCapabilities  `json:"capabilities,omitempty"`
 }
 
 // l4RuleResult is the wire result of an l4.rule mutation. It mirrors the host
@@ -99,15 +102,58 @@ func (runtime *hostRuntime) ensureChannel(ctx context.Context, operationID strin
 }
 
 // channelStatus is a live read-only lookup. It never sends an operation id,
-// so the host cannot pin the result to a cached mutation outcome.
+// so the host cannot pin the result to a cached mutation outcome. It requests
+// sanitized telemetry and falls back cleanly if an older host rejects the
+// include_telemetry negotiation field.
 func (runtime *hostRuntime) channelStatus(ctx context.Context, sessionRef string) (channelSession, error) {
-	request := pluginsdk.ChannelReverseRequest{Action: pluginsdk.ChannelReverseActionStatus, SessionRef: sessionRef}
+	request := pluginsdk.ChannelReverseRequest{
+		Action:           pluginsdk.ChannelReverseActionStatus,
+		SessionRef:       sessionRef,
+		IncludeTelemetry: true,
+	}
+	var result channelSession
+	err := runtime.call(ctx, "", pluginsdk.HostRuntimeChannelReverse, request, &result)
+	if err != nil && isLegacyUnknownFieldError(err) {
+		request.IncludeTelemetry = false
+		result = channelSession{}
+		err = runtime.call(ctx, "", pluginsdk.HostRuntimeChannelReverse, request, &result)
+	}
+	if err != nil {
+		return channelSession{}, err
+	}
+	return result, nil
+}
+
+// probeChannel executes an active read-only exit-side backend reachability
+// check. It carries no operation id so each probe runs fresh against live state.
+func (runtime *hostRuntime) probeChannel(ctx context.Context, request pluginsdk.ChannelReverseRequest) (channelSession, error) {
+	request.Action = pluginsdk.ChannelReverseActionProbe
+	request.IncludeTelemetry = true
 	var result channelSession
 	err := runtime.call(ctx, "", pluginsdk.HostRuntimeChannelReverse, request, &result)
 	if err != nil {
 		return channelSession{}, err
 	}
 	return result, nil
+}
+
+func isLegacyUnknownFieldError(err error) bool {
+	if !errors.Is(err, ErrHostRejectedRequest) {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "unknown field") || strings.Contains(lower, "include_telemetry")
+}
+
+func isUnsupportedProbeError(err error) bool {
+	if !errors.Is(err, ErrHostRejectedRequest) {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "unsupported") ||
+		strings.Contains(lower, "not supported") ||
+		strings.Contains(lower, "unknown action") ||
+		strings.Contains(lower, "unknown field")
 }
 
 func (runtime *hostRuntime) teardownChannel(ctx context.Context, operationID, sessionRef string) error {
@@ -258,9 +304,38 @@ func mutationOperationKey(ctx context.Context, action string, mapping Mapping, r
 		fields = append(fields, fmt.Sprintf("relay-%d", hop))
 	}
 	// Preserve operation ids for legacy/default mappings while distinguishing
-	// retries that change the listener at the same uncommitted revision.
+	// retries that change the listener or advanced fields at the same uncommitted revision.
 	if host := mapping.effectiveListenHost(); host != "0.0.0.0" {
 		fields = append(fields, "listen-host", host)
+	}
+	if len(mapping.Backends) > 1 {
+		fields = append(fields, "backends")
+		for _, target := range mapping.Backends {
+			fields = append(fields, fmt.Sprintf("%s:%d", target.Host, target.Port))
+		}
+	}
+	if mapping.LoadBalancing != "" && mapping.LoadBalancing != LoadBalancingFailover {
+		fields = append(fields, "lb", mapping.LoadBalancing)
+	}
+	if mapping.ProxyProtocol != nil && !mapping.ProxyProtocol.isEmpty() {
+		fields = append(fields, "pp", fmt.Sprintf("%t:%t", mapping.ProxyProtocol.Decode, mapping.ProxyProtocol.Send))
+		fields = append(fields, mapping.ProxyProtocol.TrustedPeers...)
+	}
+	if mapping.IPACL != nil && !mapping.IPACL.isEmpty() {
+		fields = append(fields, "acl-allow")
+		fields = append(fields, mapping.IPACL.AllowCIDRs...)
+		fields = append(fields, "acl-deny")
+		fields = append(fields, mapping.IPACL.DenyCIDRs...)
+	}
+	if mapping.hasSNI() {
+		fields = append(fields, "sni", fmt.Sprintf("default-%t", mapping.SNIDefault))
+		fields = append(fields, mapping.SNIHosts...)
+	}
+	if mapping.AccessLogEnabled {
+		fields = append(fields, "access-log-true")
+	}
+	if mapping.Limits != nil && !mapping.Limits.isEmpty() {
+		fields = append(fields, fmt.Sprintf("limits-%d-%d", mapping.Limits.MaxConnections, mapping.Limits.IdleTimeoutSeconds))
 	}
 	fields = append(fields,
 		fmt.Sprintf("enabled-%t", mapping.Enabled), mapping.RuleRef, mapping.SessionRef,

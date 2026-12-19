@@ -18,6 +18,14 @@ import (
 // entries to unknown instead of blocking the catalog.
 const statusCollectionTimeout = 5 * time.Second
 
+// probeOperationTimeout bounds one on-demand backend health probe.
+const probeOperationTimeout = 5 * time.Second
+
+// maxConcurrentHostLookups bounds parallel host RPC fan-out in Statuses and
+// recoverAll so large catalogs (up to MaxMappings) never spawn unbounded
+// concurrent host calls.
+const maxConcurrentHostLookups = 8
+
 // recoveryScanInterval is the background retry period after the immediate
 // activate scan. It is kept short relative to ordinary admin wait time and
 // is package-internal; the external status SLA remains five seconds.
@@ -57,7 +65,11 @@ func (service *Service) runtimeAvailable() bool {
 	return service != nil && service.runtime.available()
 }
 
-// List returns the durable catalog sorted by mapping id.
+func nowRFC3339() string {
+	return time.Now().UTC().Format(time.RFC3339Nano)
+}
+
+// List returns the durable catalog sorted stably by creation time / name / id.
 func (service *Service) List(ctx context.Context) ([]Mapping, error) {
 	if service == nil {
 		return nil, ErrStateUnavailable
@@ -73,9 +85,10 @@ func (service *Service) List(ctx context.Context) ([]Mapping, error) {
 	return mappings, nil
 }
 
-// Status projects one mapping with its current reverse-channel connectivity.
-// A disabled mapping is offline by construction; an enabled mapping without a
-// session reference reports unknown until its first ensure succeeds.
+// Status projects one mapping with its current reverse-channel connectivity
+// and optional live telemetry. A disabled mapping is offline by construction;
+// an enabled mapping without a session reference reports unknown until its
+// first ensure succeeds.
 func (service *Service) Status(ctx context.Context, id string) (MappingStatus, error) {
 	if service == nil {
 		return MappingStatus{}, ErrStateUnavailable
@@ -93,9 +106,120 @@ func (service *Service) Status(ctx context.Context, id string) (MappingStatus, e
 	return service.channelStatusFor(ctx, mapping)
 }
 
+// Probe triggers an active read-only exit-side backend reachability check for
+// one mapping. When the host or exit agent does not support active probing, it
+// returns a degraded ProbeResult with Supported=false rather than failing the
+// catalog.
+func (service *Service) Probe(ctx context.Context, id string) (ProbeResult, error) {
+	if service == nil {
+		return ProbeResult{}, ErrStateUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	service.mu.Lock()
+	snapshot, err := service.state.Load(ctx)
+	service.mu.Unlock()
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	mapping, ok := snapshot.mapping(id)
+	if !ok {
+		return ProbeResult{}, ErrMappingNotFound
+	}
+	if !mapping.Enabled {
+		return ProbeResult{
+			MappingID:    mapping.ID,
+			ChannelState: ChannelOffline,
+			Reachable:    false,
+			Supported:    true,
+			Error:        "mapping is disabled",
+		}, nil
+	}
+	if mapping.SessionRef == "" {
+		return ProbeResult{
+			MappingID:    mapping.ID,
+			ChannelState: ChannelUnknown,
+			Reachable:    false,
+			Supported:    true,
+			Error:        "reverse channel is not established",
+		}, nil
+	}
+	if !service.runtimeAvailable() {
+		return ProbeResult{}, ErrHostRuntimeUnavailable
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, probeOperationTimeout)
+	defer cancel()
+
+	backends := mapping.effectiveBackends()
+	req := pluginsdk.ChannelReverseRequest{
+		Action:      pluginsdk.ChannelReverseActionProbe,
+		SessionRef:  mapping.SessionRef,
+		Protocol:    mapping.Protocol,
+		BackendHost: mapping.BackendHost,
+		BackendPort: mapping.BackendPort,
+	}
+	if len(backends) > 1 {
+		req.Backends = toSDKChannelBackends(backends)
+	}
+
+	session, err := service.runtime.probeChannel(probeCtx, req)
+	if err != nil {
+		if isUnsupportedProbeError(err) {
+			return ProbeResult{
+				MappingID:    mapping.ID,
+				ChannelState: ChannelUnknown,
+				Reachable:    false,
+				Supported:    false,
+				Error:        "node does not support active backend probe",
+			}, nil
+		}
+		if errors.Is(err, ErrHostRejectedRequest) {
+			return ProbeResult{
+				MappingID:    mapping.ID,
+				ChannelState: ChannelOffline,
+				Reachable:    false,
+				Supported:    true,
+				Error:        safeHostText(err.Error()),
+			}, nil
+		}
+		return ProbeResult{}, err
+	}
+
+	result := ProbeResult{
+		MappingID:    mapping.ID,
+		ChannelState: channelStateNormalize(session.State),
+		Telemetry:    session.Telemetry,
+		Capabilities: session.Capabilities,
+		Supported:    true,
+	}
+	if session.BackendHealth != nil {
+		result.Reachable = session.BackendHealth.Reachable
+		result.LatencyMS = session.BackendHealth.LatencyMS
+		result.Error = safeHostText(session.BackendHealth.Error)
+		result.CheckedAt = session.BackendHealth.CheckedAt
+		result.ActiveBackend = session.BackendHealth.ActiveBackend
+		if session.BackendHealth.Supported != nil {
+			result.Supported = *session.BackendHealth.Supported
+		}
+	} else {
+		result.Supported = false
+		if session.LastError != "" {
+			result.Error = safeHostText(session.LastError)
+		} else {
+			result.Error = "node does not support active backend probe"
+		}
+	}
+	if result.Error == "" && session.LastError != "" && !result.Reachable {
+		result.Error = safeHostText(session.LastError)
+	}
+	return result, nil
+}
+
 // Statuses projects the whole catalog with per-mapping reverse-channel
-// connectivity for the management page. Enabled mappings are looked up
-// concurrently under one five-second budget; a failing, canceled, or
+// connectivity for the management page. Enabled mappings are looked up with
+// bounded concurrency under one five-second budget; a failing, canceled, or
 // timed-out lookup degrades only that mapping to unknown.
 func (service *Service) Statuses(ctx context.Context) ([]MappingStatus, error) {
 	if service == nil {
@@ -110,14 +234,17 @@ func (service *Service) Statuses(ctx context.Context) ([]MappingStatus, error) {
 	if err != nil {
 		return nil, err
 	}
-	statuses := make([]MappingStatus, len(snapshot.Mappings))
-	filled := make([]bool, len(snapshot.Mappings))
+	mappings := snapshot.clone().Mappings
+	sortMappings(mappings)
+
+	statuses := make([]MappingStatus, len(mappings))
+	filled := make([]bool, len(mappings))
 	type lookupJob struct {
 		index   int
 		mapping Mapping
 	}
-	jobs := make([]lookupJob, 0, len(snapshot.Mappings))
-	for index, mapping := range snapshot.Mappings {
+	jobs := make([]lookupJob, 0, len(mappings))
+	for index, mapping := range mappings {
 		if mapping.Enabled && mapping.SessionRef != "" && service.runtimeAvailable() {
 			jobs = append(jobs, lookupJob{index: index, mapping: mapping})
 			continue
@@ -136,12 +263,27 @@ func (service *Service) Statuses(ctx context.Context) ([]MappingStatus, error) {
 		index  int
 		status MappingStatus
 	}
-	results := make(chan lookupResult, len(jobs))
+	jobCh := make(chan lookupJob, len(jobs))
 	for _, job := range jobs {
-		go func(job lookupJob) {
-			status, _ := service.lookupChannelStatus(lookupCtx, job.mapping)
-			results <- lookupResult{index: job.index, status: status}
-		}(job)
+		jobCh <- job
+	}
+	close(jobCh)
+
+	results := make(chan lookupResult, len(jobs))
+	workerCount := len(jobs)
+	if workerCount > maxConcurrentHostLookups {
+		workerCount = maxConcurrentHostLookups
+	}
+	for i := 0; i < workerCount; i++ {
+		go func() {
+			for job := range jobCh {
+				if lookupCtx.Err() != nil {
+					return
+				}
+				status, _ := service.lookupChannelStatus(lookupCtx, job.mapping)
+				results <- lookupResult{index: job.index, status: status}
+			}
+		}()
 	}
 
 	remaining := len(jobs)
@@ -213,6 +355,9 @@ func (service *Service) lookupChannelStatus(ctx context.Context, mapping Mapping
 		}
 		status.ChannelState = channelStateNormalize(session.State)
 		status.LastError = safeHostText(session.LastError)
+		status.Telemetry = session.Telemetry
+		status.BackendHealth = session.BackendHealth
+		status.Capabilities = session.Capabilities
 		return status, nil
 	}
 }
@@ -233,18 +378,23 @@ func statusLookupLastError(err error) string {
 }
 
 // Create provisions a new mapping: establish the reverse channel first, then
-// point a host L4 rule at the returned entry-side bridge endpoint. A failed
-// rule step leaves nothing persisted, and the retry replays the durable
-// channel outcome before re-running only the rule step.
+// point a host L4 rule at the returned entry-side bridge endpoint. On transient
+// rule failure, the durable channel outcome stays replayable for retries; on
+// permanent host rejection (such as a port conflict), an unreferenced orphan
+// channel session is deterministically torn down.
 func (service *Service) Create(ctx context.Context, mapping Mapping) (Mapping, error) {
 	if service == nil {
 		return Mapping{}, ErrStateUnavailable
 	}
+	mapping.normalize()
 	mapping.RuleRef, mapping.SessionRef, mapping.BridgeHost, mapping.BridgePort = "", "", "", 0
 	mapping.Enabled = true
 	mapping.Revision = 0
 	mapping.RecoveryGeneration = 0
 	mapping.ListenHost = mapping.effectiveListenHost()
+	now := nowRFC3339()
+	mapping.CreatedAt = now
+	mapping.UpdatedAt = now
 	assignID := mapping.ID == ""
 	if !assignID {
 		if err := mapping.Validate(); err != nil {
@@ -272,18 +422,19 @@ func (service *Service) Create(ctx context.Context, mapping Mapping) (Mapping, e
 	if len(snapshot.Mappings) >= MaxMappings {
 		return Mapping{}, fmt.Errorf("%w: mappings maximum is %d", ErrBoundExceeded, MaxMappings)
 	}
+	if err := checkListenConflict(mapping, snapshot.Mappings); err != nil {
+		return Mapping{}, err
+	}
 	revision := snapshot.Revision + 1
 	session, err := service.ensureChannelFor(ctx, mapping, "", revision)
 	if err != nil {
 		return Mapping{}, err
 	}
-	rule, err := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", mapping, revision), ruleRequest(mapping, session))
+	rule, err := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", mapping, revision), ruleRequestFor(mapping, nil, session))
 	if err != nil {
-		// No compensating teardown: the durable ensure outcome is keyed to
-		// this revision, so a retry re-attaches the same host session and
-		// only the rule step runs again. Host sessions are owner-managed and
-		// re-created on demand; orphan host rules are the visible resource
-		// this path must never leave behind.
+		if errors.Is(err, ErrHostRejectedRequest) && !sessionReferencedBySnapshot(snapshot, session.SessionRef, "") {
+			service.cleanupOrphanChannel(ctx, mapping, session.SessionRef, revision)
+		}
 		return Mapping{}, err
 	}
 	created := mapping
@@ -292,6 +443,31 @@ func (service *Service) Create(ctx context.Context, mapping Mapping) (Mapping, e
 	created.RuleRef = rule.RuleRef
 	created.Revision = revision
 	return created, service.commit(ctx, snapshot, created, nil)
+}
+
+func sessionReferencedBySnapshot(snapshot mappingStateSnapshot, sessionRef, excludeID string) bool {
+	if sessionRef == "" {
+		return false
+	}
+	for _, existing := range snapshot.Mappings {
+		if existing.ID == excludeID {
+			continue
+		}
+		if existing.SessionRef == sessionRef {
+			return true
+		}
+	}
+	return false
+}
+
+func (service *Service) cleanupOrphanChannel(ctx context.Context, mapping Mapping, sessionRef string, revision uint64) {
+	if sessionRef == "" || !service.runtimeAvailable() {
+		return
+	}
+	cleanupCtx, cancel := recoveryWorkContext(ctx)
+	defer cancel()
+	opKey := mutationOperationKey(ctx, "channel.rollback", mapping, revision)
+	_ = service.runtime.teardownChannel(cleanupCtx, opKey, sessionRef)
 }
 
 // Update applies a new specification to an existing mapping. The client
@@ -312,20 +488,32 @@ func (service *Service) Update(ctx context.Context, spec Mapping) (Mapping, erro
 		return Mapping{}, ErrMappingNotFound
 	}
 	updated := spec
+	updated.normalize()
 	updated.ListenHost = updated.effectiveListenHost()
 	updated.Enabled = existing.Enabled
 	updated.RuleRef, updated.SessionRef = existing.RuleRef, existing.SessionRef
 	updated.BridgeHost, updated.BridgePort = existing.BridgeHost, existing.BridgePort
 	updated.Revision = existing.Revision
 	updated.RecoveryGeneration = existing.RecoveryGeneration
+	updated.CreatedAt = existing.CreatedAt
+	updated.UpdatedAt = existing.UpdatedAt
 	if err := updated.Validate(); err != nil {
 		return Mapping{}, err
 	}
 	if updated.sameUserSpec(existing) {
 		return existing.Clone(), nil
 	}
+	if err := checkListenConflict(updated, snapshot.Mappings); err != nil {
+		return Mapping{}, err
+	}
 	revision := existing.Revision + 1
 	updated.Revision = revision
+	updated.UpdatedAt = nowRFC3339()
+
+	// Metadata-only changes (note / tags) do not require re-syncing host effects.
+	if updated.sameHostSpec(existing) {
+		return updated, service.commit(ctx, snapshot, updated, nil)
+	}
 
 	entryMoved := updated.EntryAgentID != existing.EntryAgentID
 	ownersMoved := entryMoved || updated.ExitAgentID != existing.ExitAgentID
@@ -366,25 +554,28 @@ func (service *Service) Update(ctx context.Context, spec Mapping) (Mapping, erro
 				return Mapping{}, err
 			}
 		}
-		rule, err := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequest(updated, session))
+		rule, err := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequestFor(updated, nil, session))
 		if err != nil {
+			if errors.Is(err, ErrHostRejectedRequest) && ownersMoved && !sessionReferencedBySnapshot(snapshot, session.SessionRef, existing.ID) {
+				service.cleanupOrphanChannel(ctx, updated, session.SessionRef, revision)
+			}
 			return Mapping{}, err
 		}
 		updated.RuleRef = rule.RuleRef
 	case existing.RuleRef == "":
-		rule, err := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequest(updated, session))
+		rule, err := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequestFor(updated, nil, session))
 		if err != nil {
 			return Mapping{}, err
 		}
 		updated.RuleRef = rule.RuleRef
 	default:
-		request := ruleRequest(updated, session)
+		request := ruleRequestFor(updated, &existing, session)
 		request.RuleRef = existing.RuleRef
 		enabled := true
 		request.Enabled = &enabled
 		if _, err := service.runtime.updateRule(ctx, mutationOperationKey(ctx, "rule.update", updated, revision), request); err != nil {
 			if errors.Is(err, ErrHostRejectedRequest) {
-				rule, createErr := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequest(updated, session))
+				rule, createErr := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequestFor(updated, nil, session))
 				if createErr != nil {
 					return Mapping{}, createErr
 				}
@@ -420,6 +611,7 @@ func (service *Service) SetEnabled(ctx context.Context, id string, enabled bool)
 	revision := existing.Revision + 1
 	updated := existing
 	updated.Revision = revision
+	updated.UpdatedAt = nowRFC3339()
 
 	if !enabled {
 		if existing.SessionRef != "" {
@@ -444,21 +636,21 @@ func (service *Service) SetEnabled(ctx context.Context, id string, enabled bool)
 	updated.SessionRef = session.SessionRef
 	updated.BridgeHost, updated.BridgePort = session.BridgeHost, session.BridgePort
 	if existing.RuleRef == "" {
-		rule, err := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequest(updated, session))
+		rule, err := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequestFor(updated, nil, session))
 		if err != nil {
 			return Mapping{}, err
 		}
 		updated.RuleRef = rule.RuleRef
 	} else {
-		request := ruleRequest(updated, session)
+		request := ruleRequestFor(updated, nil, session)
 		request.RuleRef = existing.RuleRef
-		enabled := true
-		request.Enabled = &enabled
+		enabledFlag := true
+		request.Enabled = &enabledFlag
 		if _, err := service.runtime.updateRule(ctx, mutationOperationKey(ctx, "rule.update", updated, revision), request); err != nil {
 			if !errors.Is(err, ErrHostRejectedRequest) {
 				return Mapping{}, err
 			}
-			rule, createErr := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequest(updated, session))
+			rule, createErr := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequestFor(updated, nil, session))
 			if createErr != nil {
 				return Mapping{}, createErr
 			}
@@ -568,17 +760,39 @@ func (service *Service) recoverAll(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	enabledIDs := make([]string, 0, len(snapshot.Mappings))
 	for _, mapping := range snapshot.Mappings {
-		if ctx != nil {
-			if err := ctx.Err(); err != nil {
-				return
-			}
+		if mapping.Enabled {
+			enabledIDs = append(enabledIDs, mapping.ID)
 		}
-		if !mapping.Enabled {
-			continue
-		}
-		_ = service.recoverMapping(ctx, mapping.ID)
 	}
+	if len(enabledIDs) == 0 {
+		return
+	}
+	workerCount := len(enabledIDs)
+	if workerCount > maxConcurrentHostLookups {
+		workerCount = maxConcurrentHostLookups
+	}
+	idCh := make(chan string, len(enabledIDs))
+	for _, id := range enabledIDs {
+		idCh <- id
+	}
+	close(idCh)
+
+	var wg sync.WaitGroup
+	wg.Add(workerCount)
+	for i := 0; i < workerCount; i++ {
+		go func() {
+			defer wg.Done()
+			for id := range idCh {
+				if ctx != nil && ctx.Err() != nil {
+					return
+				}
+				_ = service.recoverMapping(ctx, id)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func (service *Service) recoverMapping(ctx context.Context, id string) error {
@@ -829,7 +1043,15 @@ func (service *Service) mappingNeedsRecovery(ctx context.Context, mapping Mappin
 	return false, nil
 }
 
-func (service *Service) ensureChannelRecovery(ctx context.Context, mapping Mapping) (channelSession, error) {
+func toSDKChannelBackends(targets []BackendTarget) []pluginsdk.ChannelReverseBackend {
+	out := make([]pluginsdk.ChannelReverseBackend, 0, len(targets))
+	for _, target := range targets {
+		out = append(out, pluginsdk.ChannelReverseBackend{Host: target.Host, Port: target.Port})
+	}
+	return out
+}
+
+func channelEnsureRequest(mapping Mapping, sessionRef string) pluginsdk.ChannelReverseRequest {
 	request := pluginsdk.ChannelReverseRequest{
 		Action:       pluginsdk.ChannelReverseActionEnsure,
 		EntryAgentID: mapping.EntryAgentID,
@@ -838,8 +1060,20 @@ func (service *Service) ensureChannelRecovery(ctx context.Context, mapping Mappi
 		BackendHost:  mapping.BackendHost,
 		BackendPort:  mapping.BackendPort,
 		RelayChain:   append([]int(nil), mapping.RelayChain...),
-		SessionRef:   mapping.SessionRef,
+		SessionRef:   sessionRef,
 	}
+	backends := mapping.effectiveBackends()
+	if len(backends) > 1 {
+		request.Backends = toSDKChannelBackends(backends)
+		request.LoadBalancingStrategy = mapping.effectiveLoadBalancing()
+	} else if mapping.LoadBalancing != "" && mapping.LoadBalancing != LoadBalancingFailover {
+		request.LoadBalancingStrategy = mapping.LoadBalancing
+	}
+	return request
+}
+
+func (service *Service) ensureChannelRecovery(ctx context.Context, mapping Mapping) (channelSession, error) {
+	request := channelEnsureRequest(mapping, mapping.SessionRef)
 	if err := request.Validate(); err != nil {
 		return channelSession{}, fmt.Errorf("%w: %v", ErrInvalidMapping, err)
 	}
@@ -863,14 +1097,14 @@ func (service *Service) alignRecoveredRule(ctx context.Context, mapping *Mapping
 		return recoveryOperationKey(action, mapping.ID, mapping.Revision, mapping.RecoveryGeneration)
 	}
 	if mapping.RuleRef == "" {
-		rule, err := service.runtime.createRule(ctx, operation("rule.create"), ruleRequest(*mapping, session))
+		rule, err := service.runtime.createRule(ctx, operation("rule.create"), ruleRequestFor(*mapping, nil, session))
 		if err != nil {
 			return err
 		}
 		mapping.RuleRef = rule.RuleRef
 		return nil
 	}
-	request := ruleRequest(*mapping, session)
+	request := ruleRequestFor(*mapping, nil, session)
 	request.RuleRef = mapping.RuleRef
 	enabled := true
 	request.Enabled = &enabled
@@ -878,7 +1112,7 @@ func (service *Service) alignRecoveredRule(ctx context.Context, mapping *Mapping
 		if !errors.Is(err, ErrHostRejectedRequest) {
 			return err
 		}
-		rule, createErr := service.runtime.createRule(ctx, operation("rule.create"), ruleRequest(*mapping, session))
+		rule, createErr := service.runtime.createRule(ctx, operation("rule.create"), ruleRequestFor(*mapping, nil, session))
 		if createErr != nil {
 			return createErr
 		}
@@ -888,16 +1122,7 @@ func (service *Service) alignRecoveredRule(ctx context.Context, mapping *Mapping
 }
 
 func (service *Service) ensureChannelFor(ctx context.Context, mapping Mapping, sessionRef string, revision uint64) (channelSession, error) {
-	request := pluginsdk.ChannelReverseRequest{
-		Action:       pluginsdk.ChannelReverseActionEnsure,
-		EntryAgentID: mapping.EntryAgentID,
-		ExitAgentID:  mapping.ExitAgentID,
-		Protocol:     mapping.Protocol,
-		BackendHost:  mapping.BackendHost,
-		BackendPort:  mapping.BackendPort,
-		RelayChain:   append([]int(nil), mapping.RelayChain...),
-		SessionRef:   sessionRef,
-	}
+	request := channelEnsureRequest(mapping, sessionRef)
 	if err := request.Validate(); err != nil {
 		return channelSession{}, fmt.Errorf("%w: %v", ErrInvalidMapping, err)
 	}
@@ -905,16 +1130,21 @@ func (service *Service) ensureChannelFor(ctx context.Context, mapping Mapping, s
 	return service.runtime.ensureChannel(ctx, operation, request)
 }
 
-// ruleRequest projects a mapping onto the entry-side host L4 rule: the rule
-// listens for visitor traffic and forwards to the channel bridge endpoint on
-// the entry agent loopback. The mapping tag makes the mapping ownership
-// recognizable in the host rule list alongside the injected plugin tag.
+// ruleRequest projects a mapping onto the entry-side host L4 rule.
 func ruleRequest(mapping Mapping, session channelSession) pluginsdk.L4RuleRequest {
+	return ruleRequestFor(mapping, nil, session)
+}
+
+// ruleRequestFor projects a mapping onto the entry-side host L4 rule. Optional
+// v0.17+ pointer fields stay nil when unused on both previous and current specs
+// so legacy hosts/agents never receive unnecessary extended fields, while
+// explicit clears emit zero-value pointers to clear prior host settings.
+func ruleRequestFor(mapping Mapping, previous *Mapping, session channelSession) pluginsdk.L4RuleRequest {
 	name := mapping.Name
 	if name == "" {
 		name = mapping.ID
 	}
-	return pluginsdk.L4RuleRequest{
+	req := pluginsdk.L4RuleRequest{
 		AgentID:    mapping.EntryAgentID,
 		Name:       "reverse-l4/" + name,
 		Protocol:   mapping.Protocol,
@@ -926,6 +1156,59 @@ func ruleRequest(mapping Mapping, session channelSession) pluginsdk.L4RuleReques
 		}},
 		Tags: []string{"reverse-l4", "mapping/" + mapping.ID},
 	}
+
+	if mapping.ProxyProtocol != nil && !mapping.ProxyProtocol.isEmpty() {
+		req.Tuning = &pluginsdk.L4RuleTuning{
+			ProxyProtocol: pluginsdk.L4RuleProxyProtocolTuning{
+				Decode:       mapping.ProxyProtocol.Decode,
+				Send:         mapping.ProxyProtocol.Send,
+				TrustedPeers: append([]string(nil), mapping.ProxyProtocol.TrustedPeers...),
+			},
+		}
+	} else if previous != nil && previous.ProxyProtocol != nil && !previous.ProxyProtocol.isEmpty() {
+		req.Tuning = &pluginsdk.L4RuleTuning{}
+	}
+
+	if mapping.IPACL != nil && !mapping.IPACL.isEmpty() {
+		req.IPACL = &pluginsdk.L4RuleIPACL{
+			AllowCIDRs: append([]string(nil), mapping.IPACL.AllowCIDRs...),
+			DenyCIDRs:  append([]string(nil), mapping.IPACL.DenyCIDRs...),
+		}
+	} else if previous != nil && previous.IPACL != nil && !previous.IPACL.isEmpty() {
+		req.IPACL = &pluginsdk.L4RuleIPACL{}
+	}
+
+	if mapping.hasSNI() {
+		hosts := append([]string(nil), mapping.SNIHosts...)
+		sniDefault := mapping.SNIDefault
+		req.SNIHosts = &hosts
+		req.SNIDefault = &sniDefault
+		req.ListenMode = "tls_sni"
+	} else if previous != nil && previous.hasSNI() {
+		empty := []string{}
+		f := false
+		req.SNIHosts = &empty
+		req.SNIDefault = &f
+	}
+
+	if mapping.AccessLogEnabled {
+		t := true
+		req.AccessLogEnabled = &t
+	} else if previous != nil && previous.AccessLogEnabled {
+		f := false
+		req.AccessLogEnabled = &f
+	}
+
+	if mapping.Limits != nil && !mapping.Limits.isEmpty() {
+		req.Limits = &pluginsdk.L4RuleLimits{
+			MaxConnections:     mapping.Limits.MaxConnections,
+			IdleTimeoutSeconds: mapping.Limits.IdleTimeoutSeconds,
+		}
+	} else if previous != nil && previous.Limits != nil && !previous.Limits.isEmpty() {
+		req.Limits = &pluginsdk.L4RuleLimits{}
+	}
+
+	return req
 }
 
 func ruleRefRequest(ruleRef, entryAgentID string) pluginsdk.L4RuleRequest {
@@ -987,7 +1270,7 @@ func (service *Service) commit(ctx context.Context, snapshot mappingStateSnapsho
 	return service.state.Save(ctx, next)
 }
 
-// channelStateNormalizes maps any host session state onto the two-value
+// channelStateNormalize maps any host session state onto the two-value
 // connectivity projection used by management surfaces.
 func channelStateNormalize(state string) string {
 	state = strings.TrimSpace(state)

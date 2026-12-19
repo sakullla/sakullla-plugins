@@ -36,6 +36,17 @@ type fakeHostRuntime struct {
 	failRuleCreateAttempts    int
 	failRuleUpdateAttempts    int
 	failChannelEnsureAttempts int
+	rejectRuleCreateMessage   string
+
+	telemetryBySession map[string]*pluginsdk.ChannelReverseTelemetry
+	healthBySession    map[string]*pluginsdk.ChannelReverseBackendHealth
+	capsBySession      map[string]*pluginsdk.ChannelReverseCapabilities
+	legacyHostNoProbe  bool
+	legacyHostNoTelem  bool
+
+	statusDelay         time.Duration
+	inFlightStatuses    int
+	maxInFlightStatuses int
 
 	blockStatusRefs map[string]struct{}
 	statusEntered   map[string]chan struct{}
@@ -58,6 +69,8 @@ type fakeHostCall struct {
 type fakeSession struct {
 	entry, exit, protocol, backendHost string
 	backendPort                        int
+	backends                           []pluginsdk.ChannelReverseBackend
+	loadBalancingStrategy              string
 	relayChain                         []int
 	bridgeHost                         string
 	bridgePort                         int
@@ -66,14 +79,22 @@ type fakeSession struct {
 }
 
 type fakeRule struct {
-	id         string
-	agentID    string
-	name       string
-	protocol   string
-	listenPort int
-	backends   []pluginsdk.L4RuleBackend
-	tags       []string
-	enabled    bool
+	id               string
+	agentID          string
+	name             string
+	protocol         string
+	listenHost       string
+	listenPort       int
+	listenMode       string
+	backends         []pluginsdk.L4RuleBackend
+	tuning           *pluginsdk.L4RuleTuning
+	ipACL            *pluginsdk.L4RuleIPACL
+	sniHosts         *[]string
+	sniDefault       *bool
+	accessLogEnabled *bool
+	limits           *pluginsdk.L4RuleLimits
+	tags             []string
+	enabled          bool
 }
 
 func newFakeHostRuntime(t *testing.T) *fakeHostRuntime {
@@ -103,7 +124,26 @@ func (host *fakeHostRuntime) Call(ctx context.Context, call pluginsdk.HostRuntim
 	sessionRef, isStatus := channelStatusSessionRef(call)
 	_, block := host.blockStatusRefs[sessionRef]
 	opBlock := host.operationBlocks[call.OperationID]
+	statusDelay := host.statusDelay
+	if isStatus && statusDelay > 0 {
+		host.inFlightStatuses++
+		if host.inFlightStatuses > host.maxInFlightStatuses {
+			host.maxInFlightStatuses = host.inFlightStatuses
+		}
+	}
 	host.mu.Unlock()
+	if isStatus && statusDelay > 0 {
+		defer func() {
+			host.mu.Lock()
+			host.inFlightStatuses--
+			host.mu.Unlock()
+		}()
+		select {
+		case <-time.After(statusDelay):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	if isStatus && block {
 		return host.waitBlockedStatus(ctx, sessionRef)
 	}
@@ -218,9 +258,14 @@ func (host *fakeHostRuntime) dispatchChannel(request pluginsdk.ChannelReverseReq
 		session.exitLost = false
 		session.entry, session.exit = request.EntryAgentID, request.ExitAgentID
 		session.protocol, session.backendHost, session.backendPort = request.Protocol, request.BackendHost, request.BackendPort
+		session.backends = append([]pluginsdk.ChannelReverseBackend(nil), request.Backends...)
+		session.loadBalancingStrategy = request.LoadBalancingStrategy
 		session.relayChain = append([]int(nil), request.RelayChain...)
 		return fmt.Sprintf(`{"session_ref":%q,"state":"online","bridge_host":%q,"bridge_port":%d}`, sessionRef, session.bridgeHost, session.bridgePort), nil
 	case pluginsdk.ChannelReverseActionStatus:
+		if host.legacyHostNoTelem && request.IncludeTelemetry {
+			return "", &pluginsdk.RuntimeError{Code: pluginsdk.ErrorInvalidArgument, Message: `unknown field "include_telemetry"`}
+		}
 		session, ok := host.sessions[request.SessionRef]
 		if !ok {
 			return fmt.Sprintf(`{"session_ref":%q,"state":"offline","last_error":"reverse channel is not established"}`, request.SessionRef), nil
@@ -238,7 +283,66 @@ func (host *fakeHostRuntime) dispatchChannel(request pluginsdk.ChannelReverseReq
 			}
 			return fmt.Sprintf(`{"session_ref":%q,"state":"offline","last_error":%q}`, request.SessionRef, lastError), nil
 		}
-		return fmt.Sprintf(`{"session_ref":%q,"state":"online","bridge_host":%q,"bridge_port":%d}`, request.SessionRef, session.bridgeHost, session.bridgePort), nil
+		resp := pluginsdk.ChannelReverseResponse{
+			SessionRef: request.SessionRef,
+			State:      pluginsdk.ChannelReverseStateOnline,
+			BridgeHost: session.bridgeHost,
+			BridgePort: session.bridgePort,
+		}
+		if request.IncludeTelemetry {
+			resp.Telemetry = host.telemetryBySession[request.SessionRef]
+			resp.BackendHealth = host.healthBySession[request.SessionRef]
+			resp.Capabilities = host.capsBySession[request.SessionRef]
+		}
+		encoded, err := json.Marshal(resp)
+		if err != nil {
+			return "", err
+		}
+		return string(encoded), nil
+	case pluginsdk.ChannelReverseActionProbe:
+		if host.legacyHostNoProbe {
+			return "", &pluginsdk.RuntimeError{Code: pluginsdk.ErrorInvalidArgument, Message: `channel.reverse action "probe" is unsupported`}
+		}
+		session, ok := host.sessions[request.SessionRef]
+		if !ok || session.entryLost || session.exitLost {
+			resp := pluginsdk.ChannelReverseResponse{
+				SessionRef: request.SessionRef,
+				State:      pluginsdk.ChannelReverseStateOffline,
+				LastError:  "reverse channel is not established",
+				BackendHealth: &pluginsdk.ChannelReverseBackendHealth{
+					Reachable: false,
+					Error:     "reverse channel is not established",
+				},
+			}
+			encoded, _ := json.Marshal(resp)
+			return string(encoded), nil
+		}
+		health := host.healthBySession[request.SessionRef]
+		if health == nil {
+			active := fmt.Sprintf("%s:%d", session.backendHost, session.backendPort)
+			supported := true
+			health = &pluginsdk.ChannelReverseBackendHealth{
+				Reachable:     true,
+				LatencyMS:     12,
+				CheckedAt:     time.Now().UTC().Format(time.RFC3339),
+				ActiveBackend: active,
+				Supported:     &supported,
+			}
+		}
+		resp := pluginsdk.ChannelReverseResponse{
+			SessionRef:    request.SessionRef,
+			State:         pluginsdk.ChannelReverseStateOnline,
+			BridgeHost:    session.bridgeHost,
+			BridgePort:    session.bridgePort,
+			Telemetry:     host.telemetryBySession[request.SessionRef],
+			BackendHealth: health,
+			Capabilities:  host.capsBySession[request.SessionRef],
+		}
+		encoded, err := json.Marshal(resp)
+		if err != nil {
+			return "", err
+		}
+		return string(encoded), nil
 	case pluginsdk.ChannelReverseActionTeardown:
 		delete(host.sessions, request.SessionRef)
 		return fmt.Sprintf(`{"session_ref":%q,"state":"offline"}`, request.SessionRef), nil
@@ -250,6 +354,9 @@ func (host *fakeHostRuntime) dispatchChannel(request pluginsdk.ChannelReverseReq
 func (host *fakeHostRuntime) dispatchRule(request pluginsdk.L4RuleRequest) (string, error) {
 	switch request.Action {
 	case pluginsdk.L4RuleActionCreate:
+		if host.rejectRuleCreateMessage != "" {
+			return "", &pluginsdk.RuntimeError{Code: pluginsdk.ErrorInvalidArgument, Message: host.rejectRuleCreateMessage}
+		}
 		if host.failRuleCreateAttempts > 0 {
 			host.failRuleCreateAttempts--
 			return "", &pluginsdk.RuntimeError{Code: pluginsdk.ErrorUnavailable, Message: "injected rule failure", Retryable: true}
@@ -257,9 +364,13 @@ func (host *fakeHostRuntime) dispatchRule(request pluginsdk.L4RuleRequest) (stri
 		host.nextRuleID++
 		rule := &fakeRule{
 			id: strconv.Itoa(host.nextRuleID), agentID: request.AgentID, name: request.Name,
-			protocol: request.Protocol, listenPort: request.ListenPort,
-			backends: append([]pluginsdk.L4RuleBackend(nil), request.Backends...),
-			tags:     append([]string(nil), request.Tags...), enabled: true,
+			protocol: request.Protocol, listenHost: request.ListenHost, listenPort: request.ListenPort,
+			listenMode: request.ListenMode,
+			backends:   append([]pluginsdk.L4RuleBackend(nil), request.Backends...),
+			tuning:     request.Tuning, ipACL: request.IPACL,
+			sniHosts: request.SNIHosts, sniDefault: request.SNIDefault,
+			accessLogEnabled: request.AccessLogEnabled, limits: request.Limits,
+			tags: append([]string(nil), request.Tags...), enabled: true,
 		}
 		if request.Enabled != nil {
 			rule.enabled = *request.Enabled
@@ -281,11 +392,35 @@ func (host *fakeHostRuntime) dispatchRule(request pluginsdk.L4RuleRequest) (stri
 		if request.Protocol != "" {
 			rule.protocol = request.Protocol
 		}
+		if request.ListenHost != "" {
+			rule.listenHost = request.ListenHost
+		}
 		if request.ListenPort > 0 {
 			rule.listenPort = request.ListenPort
 		}
+		if request.ListenMode != "" {
+			rule.listenMode = request.ListenMode
+		}
 		if request.Backends != nil {
 			rule.backends = append([]pluginsdk.L4RuleBackend(nil), request.Backends...)
+		}
+		if request.Tuning != nil {
+			rule.tuning = request.Tuning
+		}
+		if request.IPACL != nil {
+			rule.ipACL = request.IPACL
+		}
+		if request.SNIHosts != nil {
+			rule.sniHosts = request.SNIHosts
+		}
+		if request.SNIDefault != nil {
+			rule.sniDefault = request.SNIDefault
+		}
+		if request.AccessLogEnabled != nil {
+			rule.accessLogEnabled = request.AccessLogEnabled
+		}
+		if request.Limits != nil {
+			rule.limits = request.Limits
 		}
 		if request.Tags != nil {
 			rule.tags = append([]string(nil), request.Tags...)
@@ -318,9 +453,14 @@ func (host *fakeHostRuntime) rule(ruleRef string) *fakeRule {
 	host.mu.Lock()
 	defer host.mu.Unlock()
 	if rule, ok := host.rules[ruleRef]; ok {
-		return &fakeRule{id: rule.id, agentID: rule.agentID, name: rule.name, protocol: rule.protocol,
-			listenPort: rule.listenPort, backends: append([]pluginsdk.L4RuleBackend(nil), rule.backends...),
-			tags: append([]string(nil), rule.tags...), enabled: rule.enabled}
+		return &fakeRule{
+			id: rule.id, agentID: rule.agentID, name: rule.name, protocol: rule.protocol,
+			listenHost: rule.listenHost, listenPort: rule.listenPort, listenMode: rule.listenMode,
+			backends: append([]pluginsdk.L4RuleBackend(nil), rule.backends...),
+			tuning:   rule.tuning, ipACL: rule.ipACL, sniHosts: rule.sniHosts, sniDefault: rule.sniDefault,
+			accessLogEnabled: rule.accessLogEnabled, limits: rule.limits,
+			tags: append([]string(nil), rule.tags...), enabled: rule.enabled,
+		}
 	}
 	return nil
 }
@@ -329,10 +469,15 @@ func (host *fakeHostRuntime) session(sessionRef string) *fakeSession {
 	host.mu.Lock()
 	defer host.mu.Unlock()
 	if session, ok := host.sessions[sessionRef]; ok {
-		return &fakeSession{entry: session.entry, exit: session.exit, protocol: session.protocol,
+		return &fakeSession{
+			entry: session.entry, exit: session.exit, protocol: session.protocol,
 			backendHost: session.backendHost, backendPort: session.backendPort,
-			relayChain: append([]int(nil), session.relayChain...), bridgeHost: session.bridgeHost, bridgePort: session.bridgePort,
-			entryLost: session.entryLost, exitLost: session.exitLost}
+			backends:              append([]pluginsdk.ChannelReverseBackend(nil), session.backends...),
+			loadBalancingStrategy: session.loadBalancingStrategy,
+			relayChain:            append([]int(nil), session.relayChain...),
+			bridgeHost:            session.bridgeHost, bridgePort: session.bridgePort,
+			entryLost: session.entryLost, exitLost: session.exitLost,
+		}
 	}
 	return nil
 }

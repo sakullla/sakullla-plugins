@@ -1,4 +1,4 @@
-// Reverse L4 mapping list and create form with a fixed node catalog.
+// Reverse L4 mapping list, table view, and create/advanced wizard with a fixed node catalog.
 // The shared runner owns the browser, viewport, and gallery.
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
@@ -32,9 +32,43 @@ const saved = [
     listen_port: 8443,
     backend_host: "127.0.0.1",
     backend_port: 9443,
+    backends: [
+      { host: "127.0.0.1", port: 9443 },
+      { host: "10.0.0.12", port: 9443 },
+    ],
+    load_balancing: "failover",
     relay_chain: [7],
+    proxy_protocol: { decode: true, send: false, trusted_peers: ["10.0.0.0/8"] },
+    ip_acl: { allow_cidrs: ["203.0.113.0/24"], deny_cidrs: [] },
+    sni_hosts: ["web.example.com"],
+    sni_default: false,
+    access_log_enabled: true,
+    limits: { max_connections: 500, idle_timeout_seconds: 120 },
+    tags: ["prod", "https"],
+    note: "Primary HTTPS reverse tunnel",
+    created_at: "2026-10-17T07:00:00Z",
+    updated_at: "2026-10-17T08:00:00Z",
     enabled: true,
     channel_state: "online",
+    telemetry: {
+      active_connections: 14,
+      bytes_in: 12_582_912,
+      bytes_out: 48_234_496,
+      rtt_ms: 21,
+      last_active_at: "2026-10-17T08:05:00Z",
+    },
+    backend_health: {
+      reachable: true,
+      latency_ms: 6,
+      checked_at: "2026-10-17T08:04:50Z",
+      active_backend: "127.0.0.1:9443",
+      supported: true,
+    },
+    capabilities: {
+      telemetry: true,
+      probe: true,
+      multi_backend: true,
+    },
   },
   {
     id: "map-dns",
@@ -46,7 +80,10 @@ const saved = [
     listen_port: 5353,
     backend_host: "10.0.0.8",
     backend_port: 53,
+    backends: [{ host: "10.0.0.8", port: 53 }],
     relay_chain: [],
+    created_at: "2026-10-17T07:10:00Z",
+    updated_at: "2026-10-17T07:10:00Z",
     enabled: false,
     channel_state: "offline",
     // 宿主真实返回的英文诊断，用于确认卡片只显示中文原因。
@@ -89,6 +126,15 @@ export const scenes = [
     },
   },
   {
+    name: "table",
+    title: "映射表格视图",
+    run: async (ui) => {
+      await ui.waitFor("#view-table");
+      await ui.click("#view-table");
+      await ui.waitFor("#map-table tbody tr");
+    },
+  },
+  {
     name: "create",
     title: "新建映射向导",
     run: async (ui) => {
@@ -104,6 +150,20 @@ export const scenes = [
       await ui.click("#wizard-next");
       await ui.waitFor("#wizard-step-2");
       await ui.waitFor("#relay-add");
+    },
+  },
+  {
+    name: "advanced",
+    title: "高级配置向导",
+    run: async (ui) => {
+      await ui.waitFor("#map-list .map-card");
+      await ui.click("#map-list .map-card button");
+      await ui.waitFor("#mapping-dialog[open]");
+      await ui.waitFor('#wizard-steps [data-step-jump="3"]');
+      await ui.click('#wizard-steps [data-step-jump="3"]');
+      await ui.waitFor("#wizard-step-3:not([hidden])");
+      await ui.waitFor("#advanced-config[open]");
+      await ui.evaluate("document.querySelector('#advanced-config')?.scrollIntoView({ block: 'start' })");
     },
   },
   {
@@ -134,8 +194,28 @@ export async function startPreview({ root = moduleRoot } = {}) {
       if (url.pathname === "/panel-api/agents") return json(200, { agents });
       if (url.pathname === "/panel-api/relay-listeners") return json(200, { listeners });
       if (url.pathname === "/api/mappings" && request.method === "GET") {
-        const mappings = cookieValue(request, "l4_fixture") === "empty" ? [] : saved;
-        return json(200, { mappings, access: { can_read: true, can_write: true } });
+        const fixture = cookieValue(request, "l4_fixture");
+        const mappings = fixture === "empty" ? [] : saved;
+        const canWrite = fixture !== "readonly";
+        return json(200, { mappings, access: { can_read: true, can_write: canWrite } });
+      }
+      const probeMatch = url.pathname.match(/^\/api\/mappings\/([^/]+)\/probe$/);
+      if (probeMatch && request.method === "POST") {
+        const mappingID = decodeURIComponent(probeMatch[1]);
+        const item = saved.find((m) => m.id === mappingID);
+        if (!item) return json(404, { error: "mapping is unknown" });
+        return json(200, {
+          probe: {
+            mapping_id: mappingID,
+            channel_state: item.channel_state,
+            reachable: item.enabled,
+            latency_ms: item.enabled ? 8 : 0,
+            active_backend: `${item.backend_host}:${item.backend_port}`,
+            supported: true,
+            error: item.enabled ? "" : "mapping is disabled",
+          },
+          access: { can_read: true, can_write: true },
+        });
       }
       const relative = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname.slice(1));
       const file = normalize(join(staticRoot, relative));
