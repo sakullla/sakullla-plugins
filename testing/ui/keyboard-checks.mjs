@@ -62,13 +62,11 @@ const CASES = {
   },
   "doh": {
     scene: "endpoint",
-    tabTarget: "#copy-doh-url",
-    enterTarget: "#copy-doh-url",
-    enterKind: "copy",
-    escTarget: "#copy-doh-url",
-    escKind: "no-dialog",
-    dialog: null,
-    coverage: "复制主操作：Tab 到 #copy-doh-url，Enter 触发复制状态；Esc 无对话框且焦点保持",
+    tabTarget: "#qr-open-btn",
+    enterTarget: "#qr-open-btn",
+    enterKind: "dialog",
+    dialog: "#qr-dialog",
+    coverage: "二维码主流程：Tab 到 #qr-open-btn，Enter 打开二维码对话框；Esc 关闭并还焦",
   },
   "ip-policy": {
     scene: "data",
