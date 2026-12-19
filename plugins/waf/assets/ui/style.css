@@ -774,8 +774,10 @@
   width: 2.25rem;
 }
 
-.ui-table th.ui-table__num {
+.ui-table th.ui-table__num,
+.ui-table td.ui-table__num {
   text-align: right;
+  white-space: nowrap;
 }
 
 .waf-pagination {
