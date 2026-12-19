@@ -21,7 +21,7 @@ import {
 } from "./capture.mjs";
 
 const repo = fileURLToPath(new URL("../..", import.meta.url));
-const scenes = ["usage", "convert-github", "convert-repo", "convert-docker", "convert-unsupported", "mirrors", "mirrors-loading", "mirrors-browse", "mirrors-ready", "mirrors-error"];
+const scenes = ["usage", "usage-probe", "convert-github", "convert-repo", "convert-docker", "convert-unsupported", "convert-batch", "mirrors", "mirrors-loading", "mirrors-browse", "mirrors-ready", "mirrors-error"];
 
 const runCli = (args, cwd = repo) => spawnSync(process.execPath, ["testing/ui/capture.mjs", ...args], {
   cwd,

@@ -5,7 +5,7 @@
 
 - 主题：light；视口：1440×900；场景：各页主流程及必要子视图（如 mirrors、limits、login、routing、files）；空状态优先使用页面自带的空数据场景。
 - 夹具中隐藏的空数据容器（docker-app #app-empty、shadowsocks-server #app-empty、waf #event-empty）在测量时临时解除自身与祖先的 hidden，测量后立即恢复；元素列标注该测量方式。
-- 结果：53 个存在的组件中 53 个通过，0 个未消除。
+- 结果：58 个存在的组件中 58 个通过，0 个未消除。
 
 ## 检查口径
 
@@ -27,7 +27,7 @@
 | accelerator-sources | mirrors | 主按钮 | button.ui-btn | 是 | 是 | 已消除 |
 | accelerator-sources | usage | 输入 | input#convert-input.ui-input | 是 | 是 | 已消除（大尺寸变体（--ui-control-height-lg、--ui-text-base）） |
 | accelerator-sources | usage | 表格 | — | — | — | 不适用（页面主流程没有表格） |
-| accelerator-sources | usage | 徽章 | span.ui-badge.ui-badge--plain（隐藏） | 是 | 是 | 已消除 |
+| accelerator-sources | usage | 徽章 | span#batch-summary.ui-badge.ui-badge--info（隐藏） | 是 | 是 | 已消除 |
 | accelerator-sources | usage | 对话框 | — | — | — | 不适用（页面没有对话框） |
 | accelerator-sources | mirrors | 空状态 | div.ui-empty | 是 | 是 | 已消除 |
 | cloudflare-dns | mappings | 主按钮 | button#mapping-add.ui-btn | 是 | 是 | 已消除 |
@@ -43,11 +43,11 @@
 | docker-app | files | 对话框 | dialog#files-mkdir-dialog.ui-dialog.files-dialog | 是 | 是 | 已消除（布局类：files-dialog） |
 | docker-app | apps | 空状态 | div#app-empty.ui-empty.app-empty（测量时临时解除 hidden） | 是 | 是 | 已消除（布局类：app-empty） |
 | doh | endpoint | 主按钮 | button#copy-doh-url.ui-btn.ui-btn--lg.doh-copy | 是 | 是 | 已消除（布局类：doh-copy） |
-| doh | endpoint | 输入 | — | — | — | 不适用（页面主流程没有输入控件） |
-| doh | endpoint | 表格 | — | — | — | 不适用（页面主流程没有表格） |
-| doh | endpoint | 徽章 | span.ui-badge.ui-badge--info | 是 | 是 | 已消除 |
-| doh | endpoint | 对话框 | — | — | — | 不适用（页面没有对话框） |
-| doh | endpoint | 空状态 | — | — | — | 不适用（页面没有空状态） |
+| doh | endpoint | 输入 | input#diag-domain.ui-input | 是 | 是 | 已消除 |
+| doh | endpoint | 表格 | table#diag-table.ui-table.doh-table（隐藏） | 是 | 是 | 已消除（布局类：doh-table） |
+| doh | endpoint | 徽章 | span#endpoint-badge.ui-badge.ui-badge--info | 是 | 是 | 已消除 |
+| doh | endpoint | 对话框 | dialog#qr-dialog.ui-dialog.doh-qr-dialog | 是 | 是 | 已消除（布局类：doh-qr-dialog） |
+| doh | endpoint | 空状态 | div#diag-empty.ui-empty.doh-empty | 是 | 是 | 已消除（布局类：doh-empty） |
 | ip-policy | global | 主按钮 | button.ui-btn.ip-rule-submit | 是 | 是 | 已消除（布局类：ip-rule-submit） |
 | ip-policy | global | 输入 | input#rule-value.ui-input | 是 | 是 | 已消除 |
 | ip-policy | global | 表格 | table.ui-table.ip-rule-table | 是 | 是 | 已消除（布局类：ip-rule-table） |
@@ -61,8 +61,8 @@
 | rate-limit | overview | 对话框 | dialog#reset-dialog.ui-dialog | 是 | 是 | 已消除 |
 | rate-limit | diagnostics-empty | 空状态 | div#entries-empty.ui-empty.rl-table-gap | 是 | 是 | 已消除（布局类：rl-table-gap） |
 | reverse-l4 | mappings | 主按钮 | button#create-toggle.ui-btn | 是 | 是 | 已消除 |
-| reverse-l4 | mappings | 输入 | input#map-name.ui-input | 是 | 是 | 已消除 |
-| reverse-l4 | mappings | 表格 | — | — | — | 不适用（页面主流程没有表格） |
+| reverse-l4 | mappings | 输入 | input#map-search.ui-input | 是 | 是 | 已消除 |
+| reverse-l4 | mappings | 表格 | table#map-table.ui-table.map-table（隐藏） | 是 | 是 | 已消除（布局类：map-table） |
 | reverse-l4 | mappings | 徽章 | p#map-count.ui-badge.ui-badge--plain | 是 | 是 | 已消除 |
 | reverse-l4 | mappings | 对话框 | dialog#mapping-dialog.ui-dialog | 是 | 是 | 已消除 |
 | reverse-l4 | empty | 空状态 | div#map-empty.ui-empty | 是 | 是 | 已消除 |
@@ -88,11 +88,11 @@
 ## 跨页差异
 
 - 主按钮：10/10 页存在；类名与 token 检查全部通过；kit 变体：ui-btn--block、ui-btn--lg；页面布局类：doh-copy、ip-rule-submit、topbar__deploy。
-- 输入：9/10 页存在；类名与 token 检查全部通过；token 变体：大尺寸变体（--ui-control-height-lg、--ui-text-base）；不适用：doh。
-- 表格：7/10 页存在；类名与 token 检查全部通过；页面布局类：app-table、ip-rule-table、listing、routing-table、routing-table--rules；不适用：accelerator-sources、doh、reverse-l4。
+- 输入：10/10 页存在；类名与 token 检查全部通过；token 变体：大尺寸变体（--ui-control-height-lg、--ui-text-base）。
+- 表格：9/10 页存在；类名与 token 检查全部通过；页面布局类：app-table、doh-table、ip-rule-table、listing、map-table、routing-table、routing-table--rules；不适用：accelerator-sources。
 - 徽章：10/10 页存在；类名与 token 检查全部通过；kit 变体：ui-badge--info、ui-badge--plain、ui-badge--success、ui-badge--warning；页面布局类：app-card-status、tab-badge。
-- 对话框：8/10 页存在；类名与 token 检查全部通过；kit 变体：ui-dialog--drawer；页面布局类：files-dialog；不适用：accelerator-sources、doh。
-- 空状态：9/10 页存在；类名与 token 检查全部通过；页面布局类：app-empty、ip-province-empty、rl-table-gap；不适用：doh。
+- 对话框：9/10 页存在；类名与 token 检查全部通过；kit 变体：ui-dialog--drawer；页面布局类：doh-qr-dialog、files-dialog；不适用：accelerator-sources。
+- 空状态：10/10 页存在；类名与 token 检查全部通过；页面布局类：app-empty、doh-empty、ip-province-empty、rl-table-gap。
 
 ## 结论
 

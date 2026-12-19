@@ -44,7 +44,7 @@
 
 | 页面 | 场景 | 元素 | 操作 | 结果 |
 | --- | --- | --- | --- | --- |
-| accelerator-sources | usage | #convert-input | Tab | 通过：Tab ×5 → input#convert-input.ui-input（:focus-visible=真，box-shadow） |
+| accelerator-sources | usage | #convert-input | Tab | 通过：Tab ×8 → input#convert-input.ui-input（:focus-visible=真，box-shadow） |
 | accelerator-sources | usage | #convert-input | Enter | 通过：Enter 提交链接转换：结果区可见，复制提示「已复制」（data-state=copied） |
 | accelerator-sources | usage | #convert-input | Esc | 通过：页面无对话框；Esc 清空链接输入并隐藏转换结果，焦点仍在 input#convert-input.ui-input（:focus-visible=真，box-shadow） |
 | cloudflare-dns | mappings | #mapping-add | Tab | 通过：Tab ×2 → button#mapping-add.ui-btn（:focus-visible=真，outline 2px，box-shadow） |
@@ -53,7 +53,7 @@
 | docker-app | apps | #deploy-toggle | Tab | 通过：Tab ×6 → button#deploy-toggle.ui-btn.topbar__deploy（:focus-visible=真，outline 2px，box-shadow） |
 | docker-app | apps | #deploy-toggle | Enter | 通过：打开 #app-create，焦点进入对话框（input.ui-input（:focus-visible=真，box-shadow）） |
 | docker-app | apps | #deploy-toggle | Esc | 通过：关闭 #app-create，焦点回到 button#deploy-toggle.ui-btn.topbar__deploy（:focus-visible=真，outline 2px，box-shadow） |
-| doh | endpoint | #copy-doh-url | Tab | 通过：Tab ×2 → button#copy-doh-url.ui-btn.ui-btn--lg.doh-copy（:focus-visible=真，outline 2px，box-shadow） |
+| doh | endpoint | #copy-doh-url | Tab | 通过：Tab ×4 → button#copy-doh-url.ui-btn.ui-btn--lg.doh-copy（:focus-visible=真，outline 2px，box-shadow） |
 | doh | endpoint | #copy-doh-url | Enter | 通过：复制状态已显示（成功或失败提示均已触发） |
 | doh | endpoint | #copy-doh-url | Esc | 通过：页面无对话框；Esc 后未出现模态层，焦点仍在 button#copy-doh-url.ui-btn.ui-btn--lg.doh-copy（:focus-visible=真，outline 2px，box-shadow） |
 | ip-policy | data | #add-source | Tab | 通过：Tab ×1 → button#add-source.ui-btn.ui-btn--secondary（:focus-visible=真，outline 2px，box-shadow） |
