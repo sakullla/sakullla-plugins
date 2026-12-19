@@ -1,0 +1,243 @@
+schema_version: 2
+commit: "726fb095b438701dc6076ae900b45838a0792f68"
+sdk_abi: "nre:policy/v1,nre:rpc/v1"
+packages:
+  - id: "accelerator-sources"
+    version: "0.2.0"
+    description: "为零配置发布的自有域名提供 Docker、GitHub、Hugging Face、npm、PyPI、Go 与 Cargo 加速"
+    capabilities:
+      - "http.backend-provider"
+    compatibility:
+      host: "*"
+      agent: "*"
+    runtime: "rpc-service"
+    abi: "nre:rpc/v1"
+    host_scope: "agent"
+    artifacts:
+      - sha256: "3289e4042fbb3275df45f984931a9b7b6811a7786c405511385967dd5f5683f1"
+        size: 22661264
+        goos: "linux"
+        goarch: "amd64"
+    package_sha256: "1ca085f4b109ab7d2cdba38ebcebc81fe3ab3318003a5bf90b6a3fd3529569ef"
+    package_url: "https://github.com/sakullla/sakullla-plugins/releases/download/official-726fb095b438701dc6076ae900b45838a0792f68/accelerator-sources-0.2.0-909e3d86fcdf1d8677148cd608ec18db75d22875059919e59e5bbe8a7a109945.nrepkg"
+    blob_sha256: "909e3d86fcdf1d8677148cd608ec18db75d22875059919e59e5bbe8a7a109945"
+    blob_size: 11942860
+    blob_format: "tar+gzip-v1"
+    signer_identity: "sakullla-official-mldsa65-2026"
+  - id: "cloudflare-dns"
+    version: "0.2.2"
+    description: "多 DNS 凭证中心：按域名后缀绑定 DNS 服务商，支持 Cloudflare、阿里云、DNSPod、腾讯云、Route 53、DigitalOcean、Hetzner、Porkbun 与 Webhook"
+    capabilities:
+      - "dns.provider"
+      - "ui.route"
+      - "resource.group"
+    compatibility:
+      host: "*"
+      agent: "*"
+    runtime: "rpc-service"
+    abi: "nre:rpc/v1"
+    host_scope: "control-plane"
+    artifacts:
+      - sha256: "50c98ca9a579350e3c2b9b300aeed7faae22c851cf06bd6320e56bce0b97943f"
+        size: 22341621
+        goos: "linux"
+        goarch: "amd64"
+    package_sha256: "add57ba4e4db4a3fcf3e9826d2faa9012a51dc779cefaef24558ad158e6ecbd0"
+    package_url: "https://github.com/sakullla/sakullla-plugins/releases/download/official-726fb095b438701dc6076ae900b45838a0792f68/cloudflare-dns-0.2.2-55a9530fe92dd5610c294774ac69c8e17ea060234e18b8abc8e70279a2104291.nrepkg"
+    blob_sha256: "55a9530fe92dd5610c294774ac69c8e17ea060234e18b8abc8e70279a2104291"
+    blob_size: 11768525
+    blob_format: "tar+gzip-v1"
+    signer_identity: "sakullla-official-mldsa65-2026"
+  - id: "docker-app"
+    version: "0.5.5"
+    description: "通过 compose YAML 管理 Agent 上的应用启停、日志、工作区文件、备份恢复与删除"
+    capabilities:
+      - "ui.route"
+      - "resource.group"
+    compatibility:
+      host: "*"
+      agent: "*"
+    runtime: "rpc-service"
+    abi: "nre:rpc/v1"
+    host_scope: "control-plane"
+    artifacts:
+      - sha256: "df668a556d79536fbf5397c66587a3b327bdf262ad6c3b15003b94a82b91c0f3"
+        size: 30920505
+        goos: "linux"
+        goarch: "amd64"
+    package_sha256: "90b4683100d1b7a45b50aeace84b637fe1b2dd01063753bbfe1c7f3ca489b7c4"
+    package_url: "https://github.com/sakullla/sakullla-plugins/releases/download/official-726fb095b438701dc6076ae900b45838a0792f68/docker-app-0.5.5-23461bbcee63841cacaf00f5f119022fab1c418eb1090461b589fad2d566b08a.nrepkg"
+    blob_sha256: "23461bbcee63841cacaf00f5f119022fab1c418eb1090461b589fad2d566b08a"
+    blob_size: 16133072
+    blob_format: "tar+gzip-v1"
+    signer_identity: "sakullla-official-mldsa65-2026"
+  - id: "doh"
+    version: "0.3.0"
+    description: "为零配置发布的自有域名提供 DNS over HTTPS 解析"
+    capabilities:
+      - "http.backend-provider"
+    compatibility:
+      host: "*"
+      agent: "*"
+    runtime: "rpc-service"
+    abi: "nre:rpc/v1"
+    host_scope: "agent"
+    artifacts:
+      - sha256: "22a52fd68c01f6b4a1ec7e0ba71cd7f85fff7d8d3dde15048223cfee6547a4bf"
+        size: 24610861
+        goos: "linux"
+        goarch: "amd64"
+    package_sha256: "6b94f5a40b28581ec4ccac720a0e05215a08fca122c93aa22eebbb955efc5794"
+    package_url: "https://github.com/sakullla/sakullla-plugins/releases/download/official-726fb095b438701dc6076ae900b45838a0792f68/doh-0.3.0-9bacef1eb78b7a236899d0de1f8895d5f2516643df61757a6e39c9e0a890fad9.nrepkg"
+    blob_sha256: "9bacef1eb78b7a236899d0de1f8895d5f2516643df61757a6e39c9e0a890fad9"
+    blob_size: 12916594
+    blob_format: "tar+gzip-v1"
+    signer_identity: "sakullla-official-mldsa65-2026"
+  - id: "ip-policy"
+    version: "0.3.3"
+    description: "用可信来源、CIDR、GeoIP 国家与中国大陆省份数据保护 HTTP、TCP、UDP 和受管插件入口"
+    capabilities:
+      - "ui.route"
+      - "http.request"
+      - "l4.accept"
+    compatibility:
+      host: "*"
+      agent: "*"
+    runtime: "rpc-service"
+    abi: "nre:rpc/v1"
+    host_scope: "control-plane"
+    policy_kind: "ip"
+    artifacts:
+      - sha256: "028910469d7539c9b55103fba8e2553c9d706cd776847e8429d70d828418b295"
+        size: 21655431
+        goos: "linux"
+        goarch: "amd64"
+      - sha256: "6b3e9c18c85cbff3f74c7fcc6736998ca2af0caf151a93b68ccd75ef3d7e3eb5"
+        size: 55412
+    package_sha256: "c9559572e1c473070e00806a040c18da1afb43c42f3718b0765bd54f4c3f5965"
+    package_url: "https://github.com/sakullla/sakullla-plugins/releases/download/official-726fb095b438701dc6076ae900b45838a0792f68/ip-policy-0.3.3-50a7501da02e55df3824264a151d7bcc6c289cd1afb9b4cc7b962506c02d6f57.nrepkg"
+    blob_sha256: "50a7501da02e55df3824264a151d7bcc6c289cd1afb9b4cc7b962506c02d6f57"
+    blob_size: 11480703
+    blob_format: "tar+gzip-v1"
+    signer_identity: "sakullla-official-mldsa65-2026"
+  - id: "rate-limit"
+    version: "0.3.2"
+    description: "用专用管理页配置本节点 HTTP 来源、规则全局和新建四层连接的速率限制"
+    capabilities:
+      - "ui.route"
+      - "http.request"
+      - "l4.accept"
+    compatibility:
+      host: "*"
+      agent: "*"
+    runtime: "rpc-service"
+    abi: "nre:rpc/v1"
+    host_scope: "control-plane"
+    policy_kind: "rate"
+    artifacts:
+      - sha256: "f0cd2d5f4463fef89630ae874d2d33c8f62104b96da7aa4c630bd14d73a2aedb"
+        size: 21589964
+        goos: "linux"
+        goarch: "amd64"
+      - sha256: "c5a3282f52249ae0c30f516cf8e98b6c4527f5d074dba4e82a107e9c43055d16"
+        size: 30701
+    package_sha256: "5aea679c47564d00fd085e0ad9ce48a043c32680e435bb34a8fcaf6df723357a"
+    package_url: "https://github.com/sakullla/sakullla-plugins/releases/download/official-726fb095b438701dc6076ae900b45838a0792f68/rate-limit-0.3.2-1702ea878e23b9a6a5304ca13c99e11396319cd232cc6e4512b320f632f0ae5f.nrepkg"
+    blob_sha256: "1702ea878e23b9a6a5304ca13c99e11396319cd232cc6e4512b320f632f0ae5f"
+    blob_size: 11440791
+    blob_format: "tar+gzip-v1"
+    signer_identity: "sakullla-official-mldsa65-2026"
+  - id: "reverse-l4"
+    version: "0.4.1"
+    description: "把内网 TCP/UDP 服务经入口 L4 规则与出口反向通道发布到公网入口"
+    capabilities:
+      - "ui.route"
+      - "resource.group"
+    compatibility:
+      host: "*"
+      agent: "*"
+    runtime: "rpc-service"
+    abi: "nre:rpc/v1"
+    host_scope: "control-plane"
+    artifacts:
+      - sha256: "71046f75ad286d2701794fa8ab4a31ffd1ea7db6b4ad7c1aad8d5be4a22fb3e3"
+        size: 21852019
+        goos: "linux"
+        goarch: "amd64"
+    package_sha256: "a2f96ab7a82880a3f8463cc7e428c61ef8b991a63ceabca1bc33de765df6d4a0"
+    package_url: "https://github.com/sakullla/sakullla-plugins/releases/download/official-726fb095b438701dc6076ae900b45838a0792f68/reverse-l4-0.4.1-d10cea79fb833f0ea7d334a48f7fdced1affc6f27098f890484675a1498e1fa9.nrepkg"
+    blob_sha256: "d10cea79fb833f0ea7d334a48f7fdced1affc6f27098f890484675a1498e1fa9"
+    blob_size: 11548575
+    blob_format: "tar+gzip-v1"
+    signer_identity: "sakullla-official-mldsa65-2026"
+  - id: "shadowsocks-server"
+    version: "0.1.40"
+    description: "管理宿主受管 Shadowsocks 入口，并按 GeoSite、GeoIP 或 CIDR 数据集选择直连、拒绝和上游"
+    capabilities:
+      - "ui.route"
+      - "resource.group"
+    compatibility:
+      host: "*"
+      agent: "*"
+    runtime: "rpc-service"
+    abi: "nre:rpc/v1"
+    host_scope: "control-plane"
+    artifacts:
+      - sha256: "0d4afccc341f19de27d6af5790cea6391bd40f132fb46bf031fa87de224d2a69"
+        size: 23800127
+        goos: "linux"
+        goarch: "amd64"
+    package_sha256: "7f97892752a04ce4e5c0678221594f31ee4a58a5c6df4ba3a1c503da6699fa53"
+    package_url: "https://github.com/sakullla/sakullla-plugins/releases/download/official-726fb095b438701dc6076ae900b45838a0792f68/shadowsocks-server-0.1.40-0d9b1d7bf09ec43e783613478df47eae19274cffd47bd86b0e6d472ecf0d9da1.nrepkg"
+    blob_sha256: "0d9b1d7bf09ec43e783613478df47eae19274cffd47bd86b0e6d472ecf0d9da1"
+    blob_size: 12518414
+    blob_format: "tar+gzip-v1"
+    signer_identity: "sakullla-official-mldsa65-2026"
+  - id: "waf"
+    version: "0.4.1"
+    description: "用专用管理页查看 HTTP 入口防护、切换观察拦截，并检查托管规则与有界自定义规则"
+    capabilities:
+      - "ui.route"
+      - "http.request"
+    compatibility:
+      host: "*"
+      agent: "*"
+    runtime: "rpc-service"
+    abi: "nre:rpc/v1"
+    host_scope: "control-plane"
+    policy_kind: "waf"
+    artifacts:
+      - sha256: "a504641c3580092569742f2b1bcc9189bec7f8a5d62611f293f54b9d6d3a5939"
+        size: 22461170
+        goos: "linux"
+        goarch: "amd64"
+      - sha256: "28610c74d2eb40d1fa0897bea9f61e9e47cbfa7dfac6d528abc3c647878b7f1e"
+        size: 162285
+    package_sha256: "e7b7450e69074ebf65859fbc653cc3e68ee25e923652b2350377bdd16153aafe"
+    package_url: "https://github.com/sakullla/sakullla-plugins/releases/download/official-726fb095b438701dc6076ae900b45838a0792f68/waf-0.4.1-1131de164d3bf706c29ba401491222d42250c574891d4f442481184d876692a7.nrepkg"
+    blob_sha256: "1131de164d3bf706c29ba401491222d42250c574891d4f442481184d876692a7"
+    blob_size: 11934724
+    blob_format: "tar+gzip-v1"
+    signer_identity: "sakullla-official-mldsa65-2026"
+  - id: "webdav"
+    version: "0.1.17"
+    description: "在发布的自有域名上提供网页文件管理与 WebDAV 共享"
+    capabilities:
+      - "http.backend-provider"
+    compatibility:
+      host: "*"
+      agent: "*"
+    runtime: "rpc-service"
+    abi: "nre:rpc/v1"
+    host_scope: "agent"
+    artifacts:
+      - sha256: "89b2d77e302290f9c786370d1005f34c96ddb11d34d60ac550c0b278f0946167"
+        size: 20915729
+        goos: "linux"
+        goarch: "amd64"
+    package_sha256: "189090f1ff6a9b0b33af6158aa704953787fd4f80594463bbe30e120c5c8c3ae"
+    package_url: "https://github.com/sakullla/sakullla-plugins/releases/download/official-726fb095b438701dc6076ae900b45838a0792f68/webdav-0.1.17-6f2ba91a757822e0f7ada8cfc163199166914b51f5826d805deef90b9a447b53.nrepkg"
+    blob_sha256: "6f2ba91a757822e0f7ada8cfc163199166914b51f5826d805deef90b9a447b53"
+    blob_size: 11093520
+    blob_format: "tar+gzip-v1"
+    signer_identity: "sakullla-official-mldsa65-2026"
