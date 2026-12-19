@@ -628,7 +628,12 @@
 }
 
 .waf-insight-tabs {
-  flex-shrink: 0;
+  flex-shrink: 1;
+  max-width: 100%;
+}
+
+.waf-view .ui-card__head {
+  flex-wrap: wrap;
 }
 
 .waf-bar-list {
@@ -739,10 +744,14 @@
   min-width: 0;
 }
 
+.waf-view .ui-table {
+  min-width: 44rem;
+}
+
 .waf-cell-primary {
   font-weight: 600;
   color: var(--ui-text);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .waf-cell-secondary {
@@ -768,6 +777,8 @@
   font-weight: 700;
   color: var(--ui-text-secondary);
   margin-right: var(--ui-space-1);
+  white-space: nowrap;
+  flex: 0 0 auto;
 }
 
 .waf-col-check {
