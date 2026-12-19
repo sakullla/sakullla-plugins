@@ -1,18 +1,99 @@
-/* DoH endpoint page.
+/* DoH endpoint, diagnostics & setup guide page.
    Colours, spacing, radii and controls come from ui-kit.css (--ui-* tokens).
-   This file only owns the single-task layout and the copy/help presentation. */
+   Canonical kit controls (.ui-btn, .ui-input, .ui-table, .ui-badge, .ui-dialog,
+   .ui-empty) keep their kit token geometry and colours unmodified. */
+
+.doh-head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+}
+
+.doh-theme-toggle .icon-sun,
+.doh-theme-toggle .icon-moon {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.doh-theme-toggle .icon-sun {
+  display: none;
+}
+
+[data-theme-family="dark"] .doh-theme-toggle .icon-sun {
+  display: block;
+}
+
+[data-theme-family="dark"] .doh-theme-toggle .icon-moon {
+  display: none;
+}
+
+.doh-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 
 .doh-endpoint {
   margin-top: var(--ui-space-2);
 }
 
-.doh-endpoint .ui-card__head {
+.doh-endpoint .ui-card__head,
+.doh-diag .ui-card__head,
+.doh-guides .ui-card__head {
   flex-wrap: wrap;
   align-items: center;
 }
 
-.doh-endpoint .ui-card__head > div {
+.doh-endpoint .ui-card__head > div,
+.doh-diag .ui-card__head > div,
+.doh-guides .ui-card__head > div {
   min-width: 0;
+}
+
+.doh-http-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-3);
+  margin-bottom: var(--ui-space-4);
+  padding: var(--ui-space-3) var(--ui-space-4);
+  border: 1px solid var(--ui-warning, #f59e0b);
+  border-radius: var(--ui-radius-lg, 0.75rem);
+  background: var(--ui-warning-soft, rgba(245, 158, 11, 0.1));
+}
+
+.doh-http-banner[hidden] {
+  display: none;
+}
+
+.doh-http-banner__icon {
+  flex: 0 0 auto;
+  color: var(--ui-warning-text, #b45309);
+}
+
+.doh-http-banner__copy {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.doh-http-banner__title {
+  margin: 0;
+  color: var(--ui-warning-text, #b45309);
+  font-size: var(--ui-text-sm, 0.875rem);
+  font-weight: 650;
+}
+
+.doh-http-banner__text {
+  margin: var(--ui-space-1) 0 0;
+  color: var(--ui-text-secondary, #475569);
+  font-size: var(--ui-text-xs, 0.75rem);
+  line-height: 1.55;
 }
 
 .doh-endpoint__row {
@@ -24,13 +105,13 @@
 
 .doh-endpoint__value {
   display: flex;
-  flex: 1 1 24rem;
+  flex: 1 1 20rem;
   align-items: center;
   min-width: 0;
   min-height: var(--ui-control-height-lg, 2.75rem);
   margin: 0;
   padding: var(--ui-space-2) var(--ui-space-4);
-  border: 1px solid var(--ui-border-subtle, rgba(15, 23, 42, 0.06));
+  border: 1px solid var(--ui-border-subtle, rgba(15, 23, 42, 0.08));
   border-radius: var(--ui-radius-lg, 0.75rem);
   background: var(--ui-sunken, #f1f5f9);
   color: var(--ui-text, #0f172a);
@@ -49,9 +130,28 @@
   font: inherit;
 }
 
-.doh-copy {
+.doh-endpoint__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
+}
+
+.doh-copy,
+.doh-qr-btn {
   flex: 0 0 auto;
   white-space: nowrap;
+}
+
+.doh-copy .doh-icon-check {
+  display: none;
+}
+
+.doh-copy[data-copied="true"] .doh-icon-copy {
+  display: none;
+}
+
+.doh-copy[data-copied="true"] .doh-icon-check {
+  display: inline-block;
 }
 
 .doh-status {
@@ -83,6 +183,269 @@
   font: inherit;
 }
 
+/* Online DNS Diagnostics Workbench */
+.doh-diag,
+.doh-guides {
+  margin-top: var(--ui-space-6);
+}
+
+.doh-diag__badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
+}
+
+.doh-diag__form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: var(--ui-space-3);
+}
+
+.doh-diag__field {
+  min-width: 0;
+}
+
+.doh-diag__field--domain {
+  flex: 1 1 16rem;
+}
+
+.doh-diag__field--type {
+  flex: 0 0 7.5rem;
+}
+
+.doh-diag__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
+}
+
+.doh-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-1);
+  margin-top: var(--ui-space-3);
+}
+
+.doh-chips__label {
+  color: var(--ui-text-tertiary, #5b6b80);
+  font-size: var(--ui-text-xs, 0.75rem);
+  margin-right: var(--ui-space-1);
+}
+
+.doh-chip {
+  font-family: var(--ui-font-mono, ui-monospace, monospace);
+}
+
+.doh-selftest {
+  margin-top: var(--ui-space-4);
+  padding: var(--ui-space-3) var(--ui-space-4);
+  border: 1px solid var(--ui-border-subtle, rgba(15, 23, 42, 0.08));
+  border-radius: var(--ui-radius-lg, 0.75rem);
+  background: var(--ui-sunken, #f1f5f9);
+  font-size: var(--ui-text-sm, 0.875rem);
+  color: var(--ui-text, #0f172a);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-3);
+}
+
+.doh-selftest[hidden] {
+  display: none;
+}
+
+.doh-selftest__item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+}
+
+.doh-diag__error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-3);
+  margin-top: var(--ui-space-4);
+  padding: var(--ui-space-3) var(--ui-space-4);
+  border: 1px solid var(--ui-danger, #ef4444);
+  border-radius: var(--ui-radius-lg, 0.75rem);
+  background: var(--ui-danger-soft, rgba(239, 68, 68, 0.1));
+  color: var(--ui-danger-text, #b91c1c);
+  font-size: var(--ui-text-sm, 0.875rem);
+}
+
+.doh-diag__error[hidden] {
+  display: none;
+}
+
+.doh-diag__error p {
+  margin: 0;
+  flex: 1 1 14rem;
+}
+
+.doh-empty {
+  margin-top: var(--ui-space-4);
+}
+
+.doh-empty[hidden] {
+  display: none;
+}
+
+.doh-results {
+  margin-top: var(--ui-space-4);
+}
+
+.doh-results[hidden] {
+  display: none;
+}
+
+.doh-results__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
+  margin-bottom: var(--ui-space-3);
+  font-size: var(--ui-text-xs, 0.75rem);
+  color: var(--ui-text-secondary, #475569);
+}
+
+.doh-table td {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.doh-raw-json {
+  margin-top: var(--ui-space-4);
+}
+
+.doh-code-block {
+  margin: 0;
+  padding: var(--ui-space-3) var(--ui-space-4);
+  border: 1px solid var(--ui-border-subtle, rgba(15, 23, 42, 0.08));
+  border-radius: var(--ui-radius-md, 0.625rem);
+  background: var(--ui-sunken, #f1f5f9);
+  color: var(--ui-text, #0f172a);
+  font-family: var(--ui-font-mono, ui-monospace, monospace);
+  font-size: var(--ui-text-xs, 0.75rem);
+  line-height: 1.6;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* 5-Platform Setup Wizard */
+.doh-platform-tabs {
+  margin-bottom: var(--ui-space-4);
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.doh-guide-panel[hidden] {
+  display: none;
+}
+
+.doh-mobileconfig {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-4);
+  margin-bottom: var(--ui-space-5);
+  padding: var(--ui-space-4);
+  border: 1px solid var(--ui-border-subtle, rgba(15, 23, 42, 0.08));
+  border-radius: var(--ui-radius-lg, 0.75rem);
+  background: var(--ui-sunken, #f1f5f9);
+}
+
+.doh-mobileconfig__copy {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.doh-guide-heading {
+  margin: 0 0 var(--ui-space-1);
+  color: var(--ui-text, #0f172a);
+  font-size: var(--ui-text-base, 1rem);
+  font-weight: 650;
+}
+
+.doh-guide-text {
+  margin: 0;
+  color: var(--ui-text-secondary, #475569);
+  font-size: var(--ui-text-sm, 0.875rem);
+  line-height: 1.6;
+}
+
+.doh-mobileconfig__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: var(--ui-space-2);
+  flex: 0 1 24rem;
+  min-width: 0;
+}
+
+.doh-mobileconfig__controls .ui-input {
+  flex: 1 1 11rem;
+  min-width: 0;
+}
+
+.doh-callout {
+  margin-bottom: var(--ui-space-4);
+  padding: var(--ui-space-3) var(--ui-space-4);
+  border: 1px solid var(--ui-primary, #4f46e5);
+  border-radius: var(--ui-radius-lg, 0.75rem);
+  background: var(--ui-primary-soft, rgba(79, 70, 229, 0.1));
+}
+
+.doh-callout__title {
+  margin: 0;
+  color: var(--ui-primary, #4f46e5);
+  font-size: var(--ui-text-sm, 0.875rem);
+  font-weight: 650;
+}
+
+.doh-callout__body {
+  margin: var(--ui-space-1) 0 0;
+  color: var(--ui-text-secondary, #475569);
+  font-size: var(--ui-text-sm, 0.875rem);
+  line-height: 1.6;
+}
+
+.doh-snippet {
+  margin-top: var(--ui-space-2);
+  display: grid;
+  gap: var(--ui-space-2);
+  justify-items: start;
+}
+
+.doh-snippet .doh-code-block {
+  width: 100%;
+}
+
+.doh-cli-list {
+  display: grid;
+  gap: var(--ui-space-4);
+}
+
+.doh-cli-item {
+  display: grid;
+  gap: var(--ui-space-2);
+  min-width: 0;
+}
+
+.doh-cli-item__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-2);
+}
+
 [data-theme-family="dark"] {
   color-scheme: dark;
 }
@@ -95,16 +458,16 @@
   margin-top: var(--ui-space-6);
 }
 
-/* The shared kit only lifts buttons and fields to `--ui-touch` on small
-   screens and leaves the help disclosure at the 38px control height. Keep the
-   only other tappable row on this page at the 44px touch floor; the ui-kit
-   copy stays untouched so the canonical kit and its copies do not drift. */
 .doh-help > summary {
   min-height: var(--ui-touch);
 }
 
 .doh-help .ui-help__body > p {
-  margin: 0 0 var(--ui-space-4);
+  margin: 0 0 var(--ui-space-3);
+}
+
+.doh-help .ui-help__body > p:last-child {
+  margin-bottom: 0;
 }
 
 .doh-steps {
@@ -151,6 +514,46 @@
   overflow-wrap: anywhere;
 }
 
+/* QR Dialog */
+.doh-qr-dialog {
+  max-width: 26rem;
+}
+
+.doh-qr-dialog__body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--ui-space-3);
+}
+
+.doh-qr-box {
+  width: min(14rem, 100%);
+  aspect-ratio: 1;
+  padding: var(--ui-space-3);
+  border-radius: var(--ui-radius-lg, 0.75rem);
+  background: #ffffff;
+  border: 1px solid var(--ui-border-subtle, rgba(15, 23, 42, 0.08));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.doh-qr-box svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.doh-qr-url {
+  margin: 0;
+  max-width: 100%;
+  font-family: var(--ui-font-mono, ui-monospace, monospace);
+  font-size: var(--ui-text-xs, 0.75rem);
+  color: var(--ui-text-secondary, #475569);
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
 @media (min-width: 900px) {
   .doh-steps {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -159,13 +562,34 @@
 }
 
 @media (max-width: 720px) {
-  .doh-copy {
+  .doh-endpoint__actions {
     width: 100%;
+  }
+
+  .doh-copy {
+    flex: 1 1 auto;
+  }
+
+  .doh-diag__buttons {
+    width: 100%;
+  }
+
+  .doh-diag__buttons .ui-btn {
+    flex: 1 1 auto;
+  }
+
+  .doh-mobileconfig__controls {
+    width: 100%;
+    flex-basis: 100%;
   }
 }
 
 @media (max-width: 480px) {
   .doh-endpoint__value {
     flex-basis: 100%;
+  }
+
+  .doh-diag__field--type {
+    flex: 1 1 100%;
   }
 }

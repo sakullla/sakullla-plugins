@@ -3,13 +3,25 @@ package doh
 import (
 	"context"
 	"errors"
+	"io"
+	"sort"
+	"strconv"
 	"sync"
 	"time"
+)
+
+const (
+	initialBackoffNS uint64 = uint64(500 * time.Millisecond)
+	maxBackoffNS     uint64 = uint64(30 * time.Second)
 )
 
 func NewService(configuration Configuration, runtime RuntimeAdapters) (*Service, error) {
 	configuration = applyConfigurationDefaults(configuration)
 	if err := configuration.Validate(); err != nil {
+		return nil, err
+	}
+	rules, err := compileStaticRules(configuration.Hosts, configuration.Rewrites, configuration.BlockDomains, configuration.blockMode())
+	if err != nil {
 		return nil, err
 	}
 	runtime = runtime.withDefaults(configuration)
@@ -19,14 +31,17 @@ func NewService(configuration Configuration, runtime RuntimeAdapters) (*Service,
 	service := &Service{
 		configuration: cloneConfiguration(configuration),
 		runtime:       runtime,
+		rules:         rules,
 		semaphore:     make(chan struct{}, configuration.MaxConcurrency),
 		requestCtx:    requestCtx,
 		requestCancel: requestCancel,
 		requestZero:   requestZero,
 		closeDone:     make(chan struct{}),
+		health:        make(map[string]*upstreamHealth, len(configuration.Upstreams)),
 	}
 	for _, upstream := range configuration.orderedUpstreams() {
 		service.statuses = append(service.statuses, UpstreamStatus{ID: upstream.ID, Result: "unknown"})
+		service.health[upstream.ID] = &upstreamHealth{}
 	}
 	service.live.Store(true)
 	return service, nil
@@ -52,20 +67,68 @@ func (service *Service) serve(parent context.Context, request HTTPRequest) (HTTP
 	if err := parent.Err(); err != nil {
 		return HTTPResponse{}, err
 	}
-	requestCtx, releaseRequest, err := service.beginRequest(parent)
-	if err != nil {
-		return HTTPResponse{}, err
-	}
-	defer releaseRequest()
 	query, err := parseHTTPRequest(request)
 	if err != nil {
 		return HTTPResponse{}, err
 	}
-	outbound, ecsSource := applyOutboundECS(query, parseForwardedFor(request.Forwarded))
+	body, ttl, cacheHit, err := service.serveQuery(parent, query, request.Forwarded)
+	if err != nil {
+		return HTTPResponse{}, err
+	}
+	return HTTPResponse{
+		Status:       "200",
+		ContentType:  dnsMediaType,
+		Body:         body,
+		CacheHit:     cacheHit,
+		TTL:          ttl,
+		CacheControl: formatCacheControl(ttl),
+	}, nil
+}
+
+func (service *Service) ServeJSON(parent context.Context, rawQuery, forwarded string) (HTTPResponse, error) {
+	if err := parent.Err(); err != nil {
+		return HTTPResponse{}, err
+	}
+	query, err := parseDNSJSONQuery(rawQuery)
+	if err != nil {
+		return HTTPResponse{}, err
+	}
+	wire, ttl, cacheHit, err := service.serveQuery(parent, query, forwarded)
+	if err != nil {
+		return HTTPResponse{}, err
+	}
+	encoded, err := encodeDNSWireToJSON(wire)
+	if err != nil {
+		return HTTPResponse{}, ErrUpstreamFailed
+	}
+	return HTTPResponse{
+		Status:       "200",
+		ContentType:  dnsJSONMediaType + "; charset=utf-8",
+		Body:         encoded,
+		CacheHit:     cacheHit,
+		TTL:          ttl,
+		CacheControl: formatCacheControl(ttl),
+	}, nil
+}
+
+func formatCacheControl(ttl uint32) string {
+	return "max-age=" + strconv.FormatUint(uint64(ttl), 10)
+}
+
+func (service *Service) serveQuery(parent context.Context, query parsedQuery, forwarded string) ([]byte, uint32, bool, error) {
+	if err := parent.Err(); err != nil {
+		return nil, 0, false, err
+	}
+	requestCtx, releaseRequest, err := service.beginRequest(parent)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	defer releaseRequest()
+
 	select {
 	case service.semaphore <- struct{}{}:
 	default:
-		return HTTPResponse{}, ErrConcurrencyExhausted
+		return nil, 0, false, ErrConcurrencyExhausted
 	}
 	slot := newRequestSlot(func() { <-service.semaphore })
 	defer slot.returned()
@@ -73,35 +136,59 @@ func (service *Service) serve(parent context.Context, request HTTPRequest) (HTTP
 	ctx, cancel := context.WithTimeout(requestCtx, requestTimeout(service.configuration))
 	defer cancel()
 	if err := ctx.Err(); err != nil {
-		return HTTPResponse{}, err
+		return nil, 0, false, err
 	}
 	if err := service.ensureLive(ctx); err != nil {
-		return HTTPResponse{}, err
+		return nil, 0, false, err
 	}
+
+	// Evaluate static rules (block_domains, hosts, rewrites) before cache and upstreams.
+	if service.rules != nil {
+		if wire, ttl, matched := service.rules.Evaluate(query, service.configuration.MinTTLSeconds, service.configuration.MaxTTLSeconds); matched {
+			return wire, ttl, false, nil
+		}
+	}
+
+	outbound, ecsSource := applyOutboundECSWithConfig(
+		query,
+		parseForwardedFor(forwarded),
+		service.configuration.ecsEnabled(),
+		service.configuration.ecsIPv4Prefix(),
+		service.configuration.ecsIPv6Prefix(),
+	)
+
 	now, err := service.now(ctx, slot)
 	if err != nil {
-		return HTTPResponse{}, err
+		return nil, 0, false, err
 	}
 	if err := service.ensureLive(ctx); err != nil {
-		return HTTPResponse{}, err
+		return nil, 0, false, err
 	}
+
 	cacheKey := query.key + ":" + ecsSource
-	cacheResult, err, _ := boundedHostCall(ctx, slot, func() (cacheGetResult, error) {
+	cacheResult, cacheErr, _ := boundedHostCall(ctx, slot, func() (cacheGetResult, error) {
 		entry, hit, err := service.runtime.Cache.Get(ctx, cacheKey, now)
 		return cacheGetResult{entry: entry, hit: hit}, err
 	})
-	if err != nil {
-		return HTTPResponse{}, safeRuntimeError(err, ErrCacheUnavailable)
+	if cacheErr != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, false, err
+		}
+		if err := service.ensureLive(ctx); err != nil {
+			return nil, 0, false, err
+		}
+		// Cache read failure degrades gracefully to direct upstream resolution.
+		cacheResult = cacheGetResult{}
 	}
 	entry, hit := cacheResult.entry, cacheResult.hit
 	if err := service.ensureLive(ctx); err != nil {
-		return HTTPResponse{}, err
+		return nil, 0, false, err
 	}
 	if hit {
 		candidate := responseWithID(entry.Response, query.id)
 		metadata, _, validateErr := validateDNSResponse(query, candidate)
 		if validateErr != nil || !metadata.cacheable || metadata.ttl < service.configuration.MinTTLSeconds {
-			return HTTPResponse{}, ErrCacheUnavailable
+			return nil, 0, false, ErrCacheUnavailable
 		}
 		effectiveTTL := metadata.ttl
 		if effectiveTTL > service.configuration.MaxTTLSeconds {
@@ -110,77 +197,281 @@ func (service *Service) serve(parent context.Context, request HTTPRequest) (HTTP
 		maxLifetime := uint64(effectiveTTL) * uint64(time.Second)
 		maxExpiry := entry.StoredAt + maxLifetime
 		if maxLifetime == 0 || maxExpiry < entry.StoredAt || entry.StoredAt > now || entry.ExpiresAt <= now || entry.ExpiresAt <= entry.StoredAt || entry.ExpiresAt > maxExpiry {
-			return HTTPResponse{}, ErrCacheUnavailable
+			return nil, 0, false, ErrCacheUnavailable
 		}
-		candidate, err = clampDNSResponseTTLs(candidate, uint32((entry.ExpiresAt-now)/uint64(time.Second)))
+		remainingTTL := uint32((entry.ExpiresAt - now) / uint64(time.Second))
+		candidate, err = clampDNSResponseTTLs(candidate, remainingTTL)
 		if err != nil {
-			return HTTPResponse{}, ErrCacheUnavailable
+			return nil, 0, false, ErrCacheUnavailable
 		}
 		if err := service.ensureLive(ctx); err != nil {
-			return HTTPResponse{}, err
+			return nil, 0, false, err
 		}
-		return HTTPResponse{Status: "200", ContentType: dnsMediaType, Body: candidate, CacheHit: true}, nil
+		return candidate, remainingTTL, true, nil
 	}
 
-	for _, upstream := range service.configuration.upstreamsForName(questionName(query.question)) {
+	upstreams := service.configuration.upstreamsForName(questionName(query.question))
+	if len(upstreams) == 0 {
+		return nil, 0, false, ErrNoHealthyUpstream
+	}
+
+	metadata, normalized, err := service.resolveWithStrategy(ctx, slot, query, outbound, upstreams, now)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	if err := ctx.Err(); err != nil || !service.live.Load() {
+		if err != nil {
+			return nil, 0, false, err
+		}
+		return nil, 0, false, ErrRevoked
+	}
+
+	var responseTTL uint32
+	if metadata.cacheable && metadata.ttl > 0 && service.configuration.MaxTTLSeconds > 0 {
+		responseTTL = metadata.ttl
+		if responseTTL > service.configuration.MaxTTLSeconds {
+			responseTTL = service.configuration.MaxTTLSeconds
+		}
+	}
+
+	if metadata.cacheable && metadata.ttl >= service.configuration.MinTTLSeconds && service.configuration.MaxTTLSeconds > 0 {
+		ttl := responseTTL
+		cacheNow, clockErr := service.now(ctx, slot)
+		if clockErr != nil {
+			return nil, 0, false, ErrClockUnavailable
+		}
+		if err := service.ensureLive(ctx); err != nil {
+			return nil, 0, false, err
+		}
+		expires := cacheNow + uint64(ttl)*uint64(time.Second)
+		if expires < cacheNow {
+			return nil, 0, false, ErrClockUnavailable
+		}
+		_, putErr, _ := boundedHostCall(ctx, slot, func() (struct{}, error) {
+			return struct{}{}, service.runtime.Cache.Put(ctx, cacheKey, CacheEntry{
+				Response:  append([]byte(nil), normalized...),
+				StoredAt:  cacheNow,
+				ExpiresAt: expires,
+			})
+		})
+		if putErr != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, 0, false, err
+			}
+			if err := service.ensureLive(ctx); err != nil {
+				return nil, 0, false, err
+			}
+			// Cache write failure degrades gracefully without failing the DNS response.
+		}
+	}
+	return responseWithID(normalized, query.id), responseTTL, false, nil
+}
+
+type upstreamOutcome struct {
+	metadata   responseMetadata
+	normalized []byte
+	valid      bool
+	fallback   bool
+	err        error
+}
+
+func (service *Service) resolveWithStrategy(ctx context.Context, slot *requestSlot, query parsedQuery, outbound []byte, upstreams []Upstream, now uint64) (responseMetadata, []byte, error) {
+	mode := service.configuration.upstreamMode()
+	switch mode {
+	case UpstreamModeParallel:
+		if len(upstreams) > 1 {
+			return service.resolveParallel(ctx, slot, query, outbound, upstreams, now)
+		}
+		return service.resolveSequential(ctx, slot, query, outbound, upstreams, now)
+	case UpstreamModeFastest:
+		if len(upstreams) > 1 {
+			if service.shouldProbeFastest(upstreams, now) {
+				return service.resolveParallel(ctx, slot, query, outbound, upstreams, now)
+			}
+			ordered := service.orderUpstreams(upstreams, now, true)
+			return service.resolveSequential(ctx, slot, query, outbound, ordered, now)
+		}
+		return service.resolveSequential(ctx, slot, query, outbound, upstreams, now)
+	default: // failover
+		ordered := service.orderUpstreams(upstreams, now, false)
+		return service.resolveSequential(ctx, slot, query, outbound, ordered, now)
+	}
+}
+
+func (service *Service) shouldProbeFastest(upstreams []Upstream, now uint64) bool {
+	if service.fastestCounter.Add(1)%32 == 1 {
+		return true
+	}
+	service.statusMu.Lock()
+	defer service.statusMu.Unlock()
+	for _, u := range upstreams {
+		h := service.health[u.ID]
+		if h == nil || (!h.measured && now >= h.backoffUntilNS) {
+			return true
+		}
+	}
+	return false
+}
+
+func (service *Service) orderUpstreams(upstreams []Upstream, now uint64, byLatency bool) []Upstream {
+	if len(upstreams) <= 1 {
+		return upstreams
+	}
+	type ranked struct {
+		upstream Upstream
+		origIdx  int
+		inBack   bool
+		backoff  uint64
+		ewma     uint64
+		measured bool
+	}
+	service.statusMu.Lock()
+	items := make([]ranked, len(upstreams))
+	for i, u := range upstreams {
+		h := service.health[u.ID]
+		item := ranked{upstream: u, origIdx: i}
+		if h != nil {
+			item.inBack = now < h.backoffUntilNS
+			item.backoff = h.backoffUntilNS
+			item.ewma = h.ewmaNS
+			item.measured = h.measured
+		}
+		items[i] = item
+	}
+	service.statusMu.Unlock()
+
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].inBack != items[j].inBack {
+			return !items[i].inBack
+		}
+		if items[i].inBack && items[j].inBack {
+			if items[i].backoff != items[j].backoff {
+				return items[i].backoff < items[j].backoff
+			}
+			return items[i].origIdx < items[j].origIdx
+		}
+		if byLatency {
+			if items[i].measured != items[j].measured {
+				return items[i].measured
+			}
+			if items[i].measured && items[i].ewma != items[j].ewma {
+				return items[i].ewma < items[j].ewma
+			}
+		}
+		return items[i].origIdx < items[j].origIdx
+	})
+
+	ordered := make([]Upstream, len(items))
+	for i, item := range items {
+		ordered[i] = item.upstream
+	}
+	return ordered
+}
+
+func (service *Service) attemptUpstream(ctx context.Context, slot *requestSlot, query parsedQuery, outbound []byte, upstream Upstream, now uint64) upstreamOutcome {
+	attemptCtx, attemptCancel := context.WithTimeout(ctx, upstreamTimeout(service.configuration))
+	start := time.Now()
+	wire, resolveErr, timedOut := service.resolve(attemptCtx, slot, upstream, outbound)
+	elapsedNS := uint64(time.Since(start))
+	attemptCancel()
+	if timedOut {
+		service.recordFailure(upstream.ID, "timeout", now)
+		if err := ctx.Err(); err != nil {
+			return upstreamOutcome{err: err}
+		}
+		return upstreamOutcome{err: context.DeadlineExceeded}
+	}
+	if resolveErr != nil {
+		service.recordFailure(upstream.ID, "failed", now)
+		return upstreamOutcome{err: resolveErr}
+	}
+	metadata, normalized, validateErr := validateDNSResponse(query, wire)
+	if validateErr != nil {
+		service.recordFailure(upstream.ID, "invalid-response", now)
+		return upstreamOutcome{err: validateErr}
+	}
+	// Transient upstream DNS errors (SERVFAIL=2, REFUSED=5) are valid DNS responses
+	// that we can fall back to if no other upstream gives a better response.
+	if metadata.rcode == 2 || metadata.rcode == 5 {
+		service.recordSuccess(upstream.ID, elapsedNS)
+		return upstreamOutcome{metadata: metadata, normalized: normalized, valid: true, fallback: true}
+	}
+	service.recordSuccess(upstream.ID, elapsedNS)
+	return upstreamOutcome{metadata: metadata, normalized: normalized, valid: true}
+}
+
+func (service *Service) resolveSequential(ctx context.Context, slot *requestSlot, query parsedQuery, outbound []byte, upstreams []Upstream, now uint64) (responseMetadata, []byte, error) {
+	var fallback *upstreamOutcome
+	for _, upstream := range upstreams {
 		if !upstream.Enabled {
 			continue
 		}
-		attemptCtx, attemptCancel := context.WithTimeout(ctx, upstreamTimeout(service.configuration))
-		wire, resolveErr, timedOut := service.resolve(attemptCtx, slot, upstream, outbound)
-		attemptCancel()
-		if timedOut {
-			service.updateStatus(upstream.ID, "timeout", true)
-			if err := ctx.Err(); err != nil {
-				return HTTPResponse{}, err
-			}
+		outcome := service.attemptUpstream(ctx, slot, query, outbound, upstream, now)
+		if outcome.valid && !outcome.fallback {
+			return outcome.metadata, outcome.normalized, nil
+		}
+		if outcome.valid && outcome.fallback && fallback == nil {
+			copyOutcome := outcome
+			fallback = &copyOutcome
 			continue
 		}
-		if resolveErr != nil {
-			service.updateStatus(upstream.ID, "failed", true)
-			continue
+		if err := ctx.Err(); err != nil {
+			if fallback != nil {
+				return fallback.metadata, fallback.normalized, nil
+			}
+			return responseMetadata{}, nil, err
 		}
-		metadata, normalized, validateErr := validateDNSResponse(query, wire)
-		if validateErr != nil {
-			service.updateStatus(upstream.ID, "invalid-response", true)
-			continue
-		}
-		if err := ctx.Err(); err != nil || !service.live.Load() {
-			if err != nil {
-				return HTTPResponse{}, err
-			}
-			return HTTPResponse{}, ErrRevoked
-		}
-		service.updateStatus(upstream.ID, "healthy", false)
-		if metadata.cacheable && metadata.ttl >= service.configuration.MinTTLSeconds && service.configuration.MaxTTLSeconds > 0 {
-			ttl := metadata.ttl
-			if ttl > service.configuration.MaxTTLSeconds {
-				ttl = service.configuration.MaxTTLSeconds
-			}
-			cacheNow, clockErr := service.now(ctx, slot)
-			if clockErr != nil {
-				return HTTPResponse{}, ErrClockUnavailable
-			}
-			if err := service.ensureLive(ctx); err != nil {
-				return HTTPResponse{}, err
-			}
-			expires := cacheNow + uint64(ttl)*uint64(time.Second)
-			if expires < cacheNow {
-				return HTTPResponse{}, ErrClockUnavailable
-			}
-			_, putErr, _ := boundedHostCall(ctx, slot, func() (struct{}, error) {
-				return struct{}{}, service.runtime.Cache.Put(ctx, cacheKey, CacheEntry{Response: append([]byte(nil), normalized...), StoredAt: cacheNow, ExpiresAt: expires})
-			})
-			if putErr != nil {
-				return HTTPResponse{}, safeRuntimeError(putErr, ErrCacheUnavailable)
-			}
-			if err := service.ensureLive(ctx); err != nil {
-				return HTTPResponse{}, err
-			}
-		}
-		return HTTPResponse{Status: "200", ContentType: dnsMediaType, Body: responseWithID(normalized, query.id)}, nil
 	}
-	return HTTPResponse{}, ErrNoHealthyUpstream
+	if fallback != nil {
+		return fallback.metadata, fallback.normalized, nil
+	}
+	return responseMetadata{}, nil, ErrNoHealthyUpstream
+}
+
+func (service *Service) resolveParallel(ctx context.Context, slot *requestSlot, query parsedQuery, outbound []byte, upstreams []Upstream, now uint64) (responseMetadata, []byte, error) {
+	var active []Upstream
+	for _, u := range upstreams {
+		if u.Enabled {
+			active = append(active, u)
+		}
+	}
+	if len(active) == 0 {
+		return responseMetadata{}, nil, ErrNoHealthyUpstream
+	}
+	raceCtx, raceCancel := context.WithCancel(ctx)
+	defer raceCancel()
+
+	results := make(chan upstreamOutcome, len(active))
+	for _, upstream := range active {
+		u := upstream
+		go func() {
+			results <- service.attemptUpstream(raceCtx, slot, query, outbound, u, now)
+		}()
+	}
+
+	var fallback *upstreamOutcome
+	for remaining := len(active); remaining > 0; remaining-- {
+		select {
+		case outcome := <-results:
+			if outcome.valid && !outcome.fallback {
+				raceCancel()
+				return outcome.metadata, outcome.normalized, nil
+			}
+			if outcome.valid && outcome.fallback && fallback == nil {
+				copyOutcome := outcome
+				fallback = &copyOutcome
+			}
+		case <-ctx.Done():
+			if fallback != nil {
+				return fallback.metadata, fallback.normalized, nil
+			}
+			return responseMetadata{}, nil, ctx.Err()
+		}
+	}
+	if fallback != nil {
+		return fallback.metadata, fallback.normalized, nil
+	}
+	return responseMetadata{}, nil, ErrNoHealthyUpstream
 }
 
 func (service *Service) now(ctx context.Context, slot *requestSlot) (uint64, error) {
@@ -326,7 +617,37 @@ func (service *Service) resolve(ctx context.Context, slot *requestSlot, upstream
 	})
 }
 
-func (service *Service) updateStatus(id, result string, failed bool) {
+func (service *Service) recordSuccess(id string, elapsedNS uint64) {
+	if !service.live.Load() {
+		return
+	}
+	service.statusMu.Lock()
+	defer service.statusMu.Unlock()
+	if !service.live.Load() {
+		return
+	}
+	for index := range service.statuses {
+		if service.statuses[index].ID == id {
+			service.statuses[index].Result = "healthy"
+			break
+		}
+	}
+	h := service.health[id]
+	if h == nil {
+		h = &upstreamHealth{}
+		service.health[id] = h
+	}
+	h.consecutiveFailures = 0
+	h.backoffUntilNS = 0
+	if !h.measured {
+		h.ewmaNS = elapsedNS
+		h.measured = true
+	} else {
+		h.ewmaNS = (h.ewmaNS*3 + elapsedNS) / 4
+	}
+}
+
+func (service *Service) recordFailure(id, result string, now uint64) {
 	if !service.live.Load() {
 		return
 	}
@@ -338,12 +659,33 @@ func (service *Service) updateStatus(id, result string, failed bool) {
 	for index := range service.statuses {
 		if service.statuses[index].ID == id {
 			service.statuses[index].Result = result
-			if failed {
-				service.statuses[index].Failures++
-			}
-			return
+			service.statuses[index].Failures++
+			break
 		}
 	}
+	h := service.health[id]
+	if h == nil {
+		h = &upstreamHealth{}
+		service.health[id] = h
+	}
+	h.consecutiveFailures++
+	shift := h.consecutiveFailures - 1
+	if shift > 6 {
+		shift = 6
+	}
+	backoff := initialBackoffNS << shift
+	if backoff > maxBackoffNS {
+		backoff = maxBackoffNS
+	}
+	h.backoffUntilNS = now + backoff
+}
+
+func (service *Service) updateStatus(id, result string, failed bool) {
+	if failed {
+		service.recordFailure(id, result, 0)
+		return
+	}
+	service.recordSuccess(id, 0)
 }
 
 func (service *Service) Statuses() []UpstreamStatus {
@@ -367,6 +709,9 @@ func (service *Service) Close(ctx context.Context) error {
 			requestZero := service.requestZero
 			service.requestMu.Unlock()
 			<-requestZero
+			if closer, ok := service.runtime.Resolver.(io.Closer); ok {
+				_ = closer.Close()
+			}
 			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), time.Second)
 			cleanupErr := service.runtime.Cache.Reset(cleanupCtx, "")
 			cleanupCancel()
@@ -408,6 +753,42 @@ func safeRuntimeError(err, fallback error) error {
 }
 
 func cloneConfiguration(configuration Configuration) Configuration {
-	configuration.Upstreams = append([]Upstream(nil), configuration.Upstreams...)
+	upstreams := make([]Upstream, len(configuration.Upstreams))
+	for i, u := range configuration.Upstreams {
+		if len(u.Domains) > 0 {
+			u.Domains = append([]string(nil), u.Domains...)
+		}
+		upstreams[i] = u
+	}
+	configuration.Upstreams = upstreams
+	if configuration.ECSEnabled != nil {
+		v := *configuration.ECSEnabled
+		configuration.ECSEnabled = &v
+	}
+	if configuration.ECSIPv4Prefix != nil {
+		v := *configuration.ECSIPv4Prefix
+		configuration.ECSIPv4Prefix = &v
+	}
+	if configuration.ECSIPv6Prefix != nil {
+		v := *configuration.ECSIPv6Prefix
+		configuration.ECSIPv6Prefix = &v
+	}
+	if len(configuration.Hosts) > 0 {
+		copied := make(map[string][]string, len(configuration.Hosts))
+		for k, v := range configuration.Hosts {
+			copied[k] = append([]string(nil), v...)
+		}
+		configuration.Hosts = copied
+	}
+	if len(configuration.Rewrites) > 0 {
+		copied := make(map[string]string, len(configuration.Rewrites))
+		for k, v := range configuration.Rewrites {
+			copied[k] = v
+		}
+		configuration.Rewrites = copied
+	}
+	if len(configuration.BlockDomains) > 0 {
+		configuration.BlockDomains = append([]string(nil), configuration.BlockDomains...)
+	}
 	return configuration
 }

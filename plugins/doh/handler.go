@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 
@@ -24,8 +25,13 @@ const (
 var pageAssets embed.FS
 
 func (service *Service) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	kind, redirect := classifyPublicPath(request.URL.Path)
-	if kind == publicPathDNS {
+	kind := classifyPublicPath(request.URL.Path)
+	switch kind {
+	case publicPathDNS:
+		if request.Method == http.MethodGet && isDNSJSONQueryRequest(request) {
+			service.serveDNSJSON(writer, request)
+			return
+		}
 		body, err := readDNSBody(request)
 		if err != nil {
 			writeDoHError(writer, err)
@@ -44,23 +50,70 @@ func (service *Service) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 			return
 		}
 		writer.Header().Set("Content-Type", response.ContentType)
+		if response.CacheControl != "" {
+			writer.Header().Set("Cache-Control", response.CacheControl)
+		}
 		writer.WriteHeader(http.StatusOK)
 		_, _ = writer.Write(response.Body)
 		return
+	case publicPathResolve:
+		service.serveDNSJSON(writer, request)
+		return
+	case publicPathNotFound:
+		http.NotFound(writer, request)
+		return
+	default:
+		service.servePage(writer, request, kind)
 	}
-	service.servePage(writer, request, kind, redirect)
+}
+
+func isDNSJSONQueryRequest(request *http.Request) bool {
+	if !acceptsDNSJSON(request.Header.Get("Accept")) {
+		return false
+	}
+	values, err := url.ParseQuery(request.URL.RawQuery)
+	if err != nil {
+		return false
+	}
+	return values.Has("name") && !values.Has("dns")
+}
+
+func (service *Service) serveDNSJSON(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodGet {
+		writer.Header().Set("Allow", "GET")
+		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	response, err := service.ServeJSON(
+		request.Context(),
+		request.URL.RawQuery,
+		singleForwarded(request.Header.Values("Forwarded")),
+	)
+	if err != nil {
+		writeDoHError(writer, err)
+		return
+	}
+	writer.Header().Set("Content-Type", response.ContentType)
+	writer.Header().Set("X-Content-Type-Options", "nosniff")
+	if response.CacheControl != "" {
+		writer.Header().Set("Cache-Control", response.CacheControl)
+	}
+	writer.WriteHeader(http.StatusOK)
+	_, _ = writer.Write(response.Body)
 }
 
 const (
-	publicPathDNS    = "dns"
-	publicPathHTML   = "html"
-	publicPathJS     = "js"
-	publicPathCSS    = "css"
-	publicPathKitJS  = "kit-js"
-	publicPathKitCSS = "kit-css"
+	publicPathDNS      = "dns"
+	publicPathResolve  = "resolve"
+	publicPathHTML     = "html"
+	publicPathJS       = "js"
+	publicPathCSS      = "css"
+	publicPathKitJS    = "kit-js"
+	publicPathKitCSS   = "kit-css"
+	publicPathNotFound = "not-found"
 )
 
-func classifyPublicPath(raw string) (kind, redirect string) {
+func classifyPublicPath(raw string) string {
 	if raw == "" {
 		raw = "/"
 	}
@@ -70,36 +123,31 @@ func classifyPublicPath(raw string) (kind, redirect string) {
 	}
 	switch {
 	case cleaned == DNSQueryPath || strings.HasSuffix(cleaned, DNSQueryPath):
-		return publicPathDNS, ""
+		return publicPathDNS
+	case cleaned == ResolvePath || strings.HasSuffix(cleaned, ResolvePath):
+		return publicPathResolve
 	case cleaned == "/app.js" || strings.HasSuffix(cleaned, "/app.js"):
-		return publicPathJS, ""
+		return publicPathJS
 	case cleaned == "/style.css" || strings.HasSuffix(cleaned, "/style.css"):
-		return publicPathCSS, ""
+		return publicPathCSS
 	case cleaned == "/ui-kit.js" || strings.HasSuffix(cleaned, "/ui-kit.js"):
-		return publicPathKitJS, ""
+		return publicPathKitJS
 	case cleaned == "/ui-kit.css" || strings.HasSuffix(cleaned, "/ui-kit.css"):
-		return publicPathKitCSS, ""
-	case cleaned == "/index.html" || strings.HasSuffix(cleaned, "/index.html"):
-		return publicPathHTML, ""
+		return publicPathKitCSS
+	case cleaned == "/" || cleaned == "/index.html" || strings.HasSuffix(cleaned, "/index.html"):
+		return publicPathHTML
 	}
-	if raw != "/" && !strings.HasSuffix(raw, "/") {
-		return publicPathHTML, cleaned + "/"
+	// Preserve subpath mounts such as /doh/ without redirecting arbitrary unknown paths.
+	if strings.HasSuffix(raw, "/") && !strings.Contains(path.Base(cleaned), ".") {
+		return publicPathHTML
 	}
-	return publicPathHTML, ""
+	return publicPathNotFound
 }
 
-func (service *Service) servePage(writer http.ResponseWriter, request *http.Request, kind, redirect string) {
+func (service *Service) servePage(writer http.ResponseWriter, request *http.Request, kind string) {
 	if request.Method != http.MethodGet && request.Method != http.MethodHead {
 		writer.Header().Set("Allow", "GET, HEAD")
 		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if redirect != "" {
-		location := redirect
-		if request.URL.RawQuery != "" {
-			location += "?" + request.URL.RawQuery
-		}
-		http.Redirect(writer, request, location, http.StatusPermanentRedirect)
 		return
 	}
 	pluginsdk.SetPluginUIResponseHeaders(writer.Header())

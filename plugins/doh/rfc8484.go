@@ -19,7 +19,10 @@ const (
 	defaultECSv6Prefix = 56
 )
 
-const dnsMediaType = "application/dns-message"
+const (
+	dnsMediaType     = "application/dns-message"
+	dnsJSONMediaType = "application/dns-json"
+)
 
 type parsedQuery struct {
 	wire, normalized, question []byte
@@ -48,8 +51,8 @@ func parseHTTPRequest(request HTTPRequest) (parsedQuery, error) {
 		}
 		wire = decoded
 	case "POST":
-		mediaType, parameters, err := mime.ParseMediaType(request.ContentType)
-		if request.Query != "" || err != nil || !strings.EqualFold(mediaType, dnsMediaType) || len(parameters) != 0 {
+		mediaType, _, err := mime.ParseMediaType(request.ContentType)
+		if request.Query != "" || err != nil || !strings.EqualFold(mediaType, dnsMediaType) {
 			return parsedQuery{}, ErrUnsupportedMediaType
 		}
 		wire = append([]byte(nil), request.Body...)
@@ -83,6 +86,33 @@ func acceptsDNSMessage(value string) bool {
 			}
 		}
 		if quality > 0 && (strings.EqualFold(mediaType, dnsMediaType) || mediaType == "application/*" || mediaType == "*/*") {
+			return true
+		}
+	}
+	return false
+}
+
+func acceptsDNSJSON(value string) bool {
+	if strings.TrimSpace(value) == "" {
+		return false
+	}
+	ranges, ok := splitHTTPList(value)
+	if !ok {
+		return false
+	}
+	for _, current := range ranges {
+		mediaType, parameters, err := mime.ParseMediaType(current)
+		if err != nil {
+			return false
+		}
+		quality := 1.0
+		if raw, exists := parameters["q"]; exists {
+			quality, err = strconv.ParseFloat(raw, 64)
+			if err != nil || quality < 0 || quality > 1 {
+				return false
+			}
+		}
+		if quality > 0 && (strings.EqualFold(mediaType, dnsJSONMediaType) || strings.EqualFold(mediaType, "application/json")) {
 			return true
 		}
 	}
@@ -210,53 +240,84 @@ func ednsHasOption(wire []byte, offset int, code uint16) bool {
 	return false
 }
 
+func isPrivateOrNonGlobalIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		// 0.0.0.0/8 ("this network"), 100.64.0.0/10 (RFC 6598 CGNAT), 255.255.255.255 (broadcast).
+		if v4[0] == 0 {
+			return true
+		}
+		if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 {
+			return true
+		}
+		if v4[0] == 255 && v4[1] == 255 && v4[2] == 255 && v4[3] == 255 {
+			return true
+		}
+	}
+	return false
+}
+
 func applyOutboundECS(query parsedQuery, forwarded net.IP) (wire []byte, ecsSource string) {
+	return applyOutboundECSWithConfig(query, forwarded, true, defaultECSv4Prefix, defaultECSv6Prefix)
+}
+
+func applyOutboundECSWithConfig(query parsedQuery, forwarded net.IP, enabled bool, v4Prefix, v6Prefix uint8) (wire []byte, ecsSource string) {
 	if query.hasECS {
 		return append([]byte(nil), query.wire...), "query"
 	}
-	if forwarded == nil {
+	if !enabled || forwarded == nil || isPrivateOrNonGlobalIP(forwarded) {
 		return append([]byte(nil), query.wire...), "none"
 	}
-	injected, err := injectECS(query.wire, forwarded)
+	injected, subnetKey, err := injectECSWithPrefix(query.wire, forwarded, v4Prefix, v6Prefix)
 	if err != nil {
 		return append([]byte(nil), query.wire...), "none"
 	}
-	return injected, "forwarded:" + forwarded.String()
+	return injected, "forwarded:" + subnetKey
 }
 
 func injectECS(wire []byte, ip net.IP) ([]byte, error) {
+	result, _, err := injectECSWithPrefix(wire, ip, defaultECSv4Prefix, defaultECSv6Prefix)
+	return result, err
+}
+
+func injectECSWithPrefix(wire []byte, ip net.IP, v4Prefix, v6Prefix uint8) ([]byte, string, error) {
 	if len(wire) < 12 {
-		return nil, ErrInvalidDNSMessage
+		return nil, "", ErrInvalidDNSMessage
 	}
-	option, err := encodeECSOption(ip)
+	option, subnetKey, err := encodeECSOptionWithPrefix(ip, v4Prefix, v6Prefix)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	additionalCount := binary.BigEndian.Uint16(wire[10:12])
 	if additionalCount == 0 {
 		result := append(append([]byte(nil), wire...), encodeOPT(option)...)
 		if len(result) > MaxDNSRequestBytes {
-			return nil, ErrRequestTooLarge
+			return nil, "", ErrRequestTooLarge
 		}
 		binary.BigEndian.PutUint16(result[10:12], 1)
-		return result, nil
+		return result, subnetKey, nil
 	}
 	questionEnd, _, err := parseQuestionName(wire, 12)
 	if err != nil || questionEnd+4+11 > len(wire) || wire[questionEnd+4] != 0 {
-		return nil, ErrInvalidDNSMessage
+		return nil, "", ErrInvalidDNSMessage
 	}
 	optStart := questionEnd + 4
 	rdlengthOff := optStart + 9
 	rdlength := int(binary.BigEndian.Uint16(wire[rdlengthOff : rdlengthOff+2]))
 	if rdlengthOff+2+rdlength != len(wire) {
-		return nil, ErrInvalidDNSMessage
+		return nil, "", ErrInvalidDNSMessage
 	}
 	result := append(append([]byte(nil), wire...), option...)
 	if len(result) > MaxDNSRequestBytes {
-		return nil, ErrRequestTooLarge
+		return nil, "", ErrRequestTooLarge
 	}
 	binary.BigEndian.PutUint16(result[rdlengthOff:rdlengthOff+2], uint16(rdlength+len(option)))
-	return result, nil
+	return result, subnetKey, nil
 }
 
 func encodeOPT(option []byte) []byte {
@@ -265,9 +326,14 @@ func encodeOPT(option []byte) []byte {
 }
 
 func encodeECSOption(ip net.IP) ([]byte, error) {
-	family, prefix, addr := ecsAddress(ip)
+	opt, _, err := encodeECSOptionWithPrefix(ip, defaultECSv4Prefix, defaultECSv6Prefix)
+	return opt, err
+}
+
+func encodeECSOptionWithPrefix(ip net.IP, v4Prefix, v6Prefix uint8) ([]byte, string, error) {
+	family, prefix, addr, subnetKey := ecsAddressWithPrefix(ip, v4Prefix, v6Prefix)
 	if family == 0 {
-		return nil, ErrInvalidRequest
+		return nil, "", ErrInvalidRequest
 	}
 	optionLen := 4 + len(addr)
 	out := make([]byte, 4+optionLen)
@@ -277,20 +343,37 @@ func encodeECSOption(ip net.IP) ([]byte, error) {
 	out[6] = prefix
 	out[7] = 0
 	copy(out[8:], addr)
-	return out, nil
+	return out, subnetKey, nil
 }
 
 func ecsAddress(ip net.IP) (uint16, uint8, []byte) {
+	family, prefix, addr, _ := ecsAddressWithPrefix(ip, defaultECSv4Prefix, defaultECSv6Prefix)
+	return family, prefix, addr
+}
+
+func ecsAddressWithPrefix(ip net.IP, v4Prefix, v6Prefix uint8) (uint16, uint8, []byte, string) {
 	if ip == nil {
-		return 0, 0, nil
+		return 0, 0, nil, ""
 	}
 	if v4 := ip.To4(); v4 != nil {
-		return ecsFamilyIPv4, defaultECSv4Prefix, truncateIP(v4, defaultECSv4Prefix)
+		if v4Prefix > 32 {
+			v4Prefix = defaultECSv4Prefix
+		}
+		trunc := truncateIP(v4, v4Prefix)
+		full := make(net.IP, 4)
+		copy(full, trunc)
+		return ecsFamilyIPv4, v4Prefix, trunc, full.String() + "/" + strconv.Itoa(int(v4Prefix))
 	}
 	if v6 := ip.To16(); v6 != nil {
-		return ecsFamilyIPv6, defaultECSv6Prefix, truncateIP(v6, defaultECSv6Prefix)
+		if v6Prefix > 128 {
+			v6Prefix = defaultECSv6Prefix
+		}
+		trunc := truncateIP(v6, v6Prefix)
+		full := make(net.IP, 16)
+		copy(full, trunc)
+		return ecsFamilyIPv6, v6Prefix, trunc, full.String() + "/" + strconv.Itoa(int(v6Prefix))
 	}
-	return 0, 0, nil
+	return 0, 0, nil, ""
 }
 
 func truncateIP(ip []byte, prefix uint8) []byte {
@@ -388,6 +471,8 @@ type responseMetadata struct {
 	ttl       uint32
 	cacheable bool
 	negative  bool
+	truncated bool
+	rcode     uint16
 }
 
 func validateDNSResponse(query parsedQuery, wire []byte) (responseMetadata, []byte, error) {
@@ -447,18 +532,31 @@ func validateDNSResponse(query parsedQuery, wire []byte) (responseMetadata, []by
 		return responseMetadata{}, nil, ErrInvalidDNSMessage
 	}
 	rcode := flags & 0x000f
-	metadata := responseMetadata{}
+	truncated := flags&0x0200 != 0
+	metadata := responseMetadata{
+		truncated: truncated,
+		rcode:     rcode,
+	}
 	switch {
 	case rcode == 0 && answerCount > 0:
 		if !answerSeen {
 			return responseMetadata{}, nil, ErrInvalidDNSMessage
 		}
-		metadata.ttl, metadata.cacheable = minAnswerTTL, minAnswerTTL > 0
+		metadata.ttl = minAnswerTTL
+		metadata.cacheable = !truncated && minAnswerTTL > 0
 	case (rcode == 0 && answerCount == 0) || rcode == 3:
-		if !negativeSOASeen {
-			return responseMetadata{}, nil, ErrInvalidDNSMessage
+		metadata.negative = true
+		if negativeSOASeen {
+			metadata.ttl = minNegativeTTL
+			metadata.cacheable = !truncated && minNegativeTTL > 0
+		} else {
+			metadata.ttl = 0
+			metadata.cacheable = false
 		}
-		metadata.ttl, metadata.cacheable, metadata.negative = minNegativeTTL, minNegativeTTL > 0, true
+	case rcode == 1 || rcode == 2 || rcode == 4 || rcode == 5:
+		// FORMERR, SERVFAIL, NOTIMP, REFUSED: pass through as valid RFC 8484 DNS responses without caching.
+		metadata.ttl = 0
+		metadata.cacheable = false
 	default:
 		return responseMetadata{}, nil, ErrUpstreamFailed
 	}

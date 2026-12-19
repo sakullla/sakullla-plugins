@@ -16,8 +16,12 @@
         <h1 class="ui-title" data-i18n="hero_title">把当前入口复制到安全 DNS</h1>
         <p class="ui-lede" data-i18n="hero_lede">这是 DNS over HTTPS（DoH），不是 DNS over TLS。下面的地址由当前页面路径生成，从子路径打开时会自动带上子路径；复制后整段粘贴到浏览器或系统的加密 DNS 设置里。</p>
       </div>
-      <div class="ui-page-actions">
-        <button type="button" class="ui-btn ui-btn--secondary ui-btn--sm" data-ui-locale-toggle>EN</button>
+      <div class="ui-page-actions doh-head-actions">
+        <button type="button" class="ui-btn ui-btn--secondary ui-btn--sm" id="locale-toggle" data-ui-locale-toggle>EN</button>
+        <button type="button" class="ui-btn ui-btn--secondary ui-btn--icon doh-theme-toggle" id="theme-toggle" data-ui-theme-toggle aria-pressed="false" aria-label="切换深浅色" title="切换深浅色" data-i18n-aria-label="theme_toggle" data-i18n-title="theme_toggle">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.8v2.1M12 19.1v2.1M2.8 12h2.1M19.1 12h2.1M5.5 5.5 7 7M17 17l1.5 1.5M5.5 18.5 7 17M17 7l1.5-1.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M20 14.6A8.2 8.2 0 0 1 9.4 4a8.2 8.2 0 1 0 10.6 10.6Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+        </button>
       </div>
     </header>
 
@@ -27,23 +31,191 @@
           <h2 class="ui-card__title" id="doh-endpoint-title" data-i18n="endpoint_title">DoH 端点地址</h2>
           <p class="ui-card__desc" data-i18n="endpoint_desc">RFC 8484 端点，跟随当前页面路径生成。</p>
         </div>
-        <span class="ui-badge ui-badge--info" data-i18n="current_entry">当前入口</span>
+        <span class="ui-badge ui-badge--info" id="endpoint-badge" data-i18n="current_entry">当前入口</span>
       </div>
+
+      <div id="http-warning" class="doh-http-banner" role="status" hidden>
+        <svg class="ui-icon doh-http-banner__icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8.57 2.82a1.65 1.65 0 0 1 2.86 0l6.75 11.7A1.65 1.65 0 0 1 16.75 17H3.25a1.65 1.65 0 0 1-1.43-2.48l6.75-11.7ZM10 7a.75.75 0 0 0-.75.75v3.5a.75.75 0 0 0 1.5 0v-3.5A.75.75 0 0 0 10 7Zm0 7.75a.9.9 0 1 0 0-1.8.9.9 0 0 0 0 1.8Z"/></svg>
+        <div class="doh-http-banner__copy">
+          <p class="doh-http-banner__title" data-i18n="http_warn_title">当前通过明文 HTTP 访问</p>
+          <p class="doh-http-banner__text" data-i18n="http_warn_body">浏览器与操作系统配置 DoH 时要求使用正式 HTTPS 证书，当前地址仅用于调试或预览。</p>
+        </div>
+        <button type="button" id="preview-https-btn" class="ui-btn ui-btn--secondary ui-btn--sm" data-i18n="preview_https">预览 HTTPS 地址</button>
+      </div>
+
       <div class="doh-endpoint__row">
         <p class="doh-endpoint__value"><code id="doh-url">/dns-query</code></p>
-        <button type="button" id="copy-doh-url" class="ui-btn ui-btn--lg doh-copy">
-          <svg class="ui-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path fill="currentColor" d="M7 2a2 2 0 0 0-2 2v1H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-1h1a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H7Zm0 2h8v7h-1V6a2 2 0 0 0-2-2H7V4Zm-3 3h8v9H4V7Z"/></svg>
-          <span data-i18n="copy_url">复制地址</span>
-        </button>
+        <div class="doh-endpoint__actions">
+          <button type="button" id="copy-doh-url" class="ui-btn ui-btn--lg doh-copy">
+            <svg class="ui-icon doh-icon-copy" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path fill="currentColor" d="M7 2a2 2 0 0 0-2 2v1H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-1h1a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H7Zm0 2h8v7h-1V6a2 2 0 0 0-2-2H7V4Zm-3 3h8v9H4V7Z"/></svg>
+            <svg class="ui-icon doh-icon-check" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path fill="currentColor" d="M16.7 5.3a1 1 0 0 1 0 1.4l-7.5 7.5a1 1 0 0 1-1.4 0L3.3 9.7a1 1 0 1 1 1.4-1.4l3.8 3.8 6.8-6.8a1 1 0 0 1 1.4 0Z"/></svg>
+            <span id="copy-doh-label" data-i18n="copy_url">复制地址</span>
+          </button>
+          <button type="button" id="qr-open-btn" class="ui-btn ui-btn--secondary ui-btn--lg doh-qr-btn">
+            <svg class="ui-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path fill="currentColor" d="M3 3h5v5H3V3Zm1.5 1.5v2h2v-2h-2ZM12 3h5v5h-5V3Zm1.5 1.5v2h2v-2h-2ZM3 12h5v5H3v-5Zm1.5 1.5v2h2v-2h-2ZM11 11h2v2h-2v-2Zm3 0h3v2h-3v-2Zm-3 3h2v3h-2v-3Zm3 1.5h1.5V17H14v-1.5Zm1.5-1.5H17v1.5h-1.5V14Z"/></svg>
+            <span data-i18n="show_qr">二维码</span>
+          </button>
+        </div>
       </div>
       <p id="copy-status" class="doh-status" role="status" aria-live="polite" hidden></p>
       <p class="doh-endpoint__hint"><span data-i18n="hint_prefix">填完整的 </span><code>https://</code><span data-i18n="hint_suffix"> 地址，不要只填主机名；复制失败时点一下地址可全选，再手动复制。</span></p>
     </section>
 
-    <details class="ui-help doh-help">
-      <summary data-i18n="help_summary">配置步骤：Chrome / Edge 与 Windows 11</summary>
-      <div class="ui-help__body" id="doh-help-body">
-        <p data-i18n="help_intro">把上面的整段地址粘贴到对应设置。系统级加密 DNS 生效后，浏览器里不必重复配置；只配浏览器则只影响该浏览器。</p>
+    <section class="ui-card doh-diag" aria-labelledby="doh-diag-title">
+      <div class="ui-card__head">
+        <div>
+          <h2 class="ui-card__title" id="doh-diag-title" data-i18n="diag_title">在线 DNS 解析诊断台</h2>
+          <p class="ui-card__desc" data-i18n="diag_desc">通过同源 /resolve 与 RFC 8484 链路实时测试解析结果与耗时。</p>
+        </div>
+        <div class="doh-diag__badges">
+          <span class="ui-badge ui-badge--plain" id="diag-status-badge" data-i18n="diag_status_idle">待测试</span>
+          <span class="ui-badge ui-badge--info" id="diag-latency" hidden>0 ms</span>
+        </div>
+      </div>
+
+      <form id="diag-form" class="doh-diag__form" novalidate>
+        <div class="doh-diag__field doh-diag__field--domain">
+          <label class="doh-sr-only" for="diag-domain" data-i18n="diag_domain_label">查询域名</label>
+          <input type="text" id="diag-domain" class="ui-input" value="example.com" placeholder="输入域名，例如 example.com" data-i18n-placeholder="diag_domain_placeholder" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="doh-diag__field doh-diag__field--type">
+          <label class="doh-sr-only" for="diag-type" data-i18n="diag_type_label">记录类型</label>
+          <select id="diag-type" class="ui-select">
+            <option value="A">A</option>
+            <option value="AAAA">AAAA</option>
+            <option value="CNAME">CNAME</option>
+            <option value="MX">MX</option>
+            <option value="TXT">TXT</option>
+            <option value="HTTPS">HTTPS</option>
+            <option value="NS">NS</option>
+            <option value="SOA">SOA</option>
+          </select>
+        </div>
+        <div class="doh-diag__buttons">
+          <button type="submit" id="diag-submit" class="ui-btn"><span data-i18n="diag_query_btn">解析查询</span></button>
+          <button type="button" id="diag-self-test" class="ui-btn ui-btn--secondary"><span data-i18n="diag_self_test_btn">测试当前 DoH 入口</span></button>
+        </div>
+      </form>
+
+      <div class="doh-chips" role="group" aria-label="快捷示例" data-i18n-aria-label="diag_chips_label">
+        <span class="doh-chips__label" data-i18n="diag_examples">常用示例：</span>
+        <button type="button" class="ui-btn ui-btn--ghost ui-btn--sm doh-chip" data-diag-domain="example.com" data-diag-type="A">example.com (A)</button>
+        <button type="button" class="ui-btn ui-btn--ghost ui-btn--sm doh-chip" data-diag-domain="dns.google" data-diag-type="AAAA">dns.google (AAAA)</button>
+        <button type="button" class="ui-btn ui-btn--ghost ui-btn--sm doh-chip" data-diag-domain="cloudflare.com" data-diag-type="HTTPS">cloudflare.com (HTTPS)</button>
+        <button type="button" class="ui-btn ui-btn--ghost ui-btn--sm doh-chip" data-diag-domain="github.com" data-diag-type="MX">github.com (MX)</button>
+        <button type="button" class="ui-btn ui-btn--ghost ui-btn--sm doh-chip" data-diag-domain="google.com" data-diag-type="TXT">google.com (TXT)</button>
+      </div>
+
+      <div id="diag-self-test-result" class="doh-selftest" role="status" aria-live="polite" hidden></div>
+
+      <div id="diag-error" class="doh-diag__error" role="alert" hidden>
+        <p id="diag-error-text"></p>
+        <button type="button" id="diag-retry" class="ui-btn ui-btn--secondary ui-btn--sm" data-i18n="diag_retry">重试</button>
+      </div>
+
+      <div id="diag-empty" class="ui-empty doh-empty">
+        <p class="ui-empty__title" id="diag-empty-title" data-i18n="diag_empty_title">输入域名立即验证解析</p>
+        <p class="ui-empty__desc" id="diag-empty-desc" data-i18n="diag_empty_desc">选择记录类型并按 Enter 发起查询，或点击「测试当前 DoH 入口」同时验证 RFC 8484 与 DNS JSON 链路。</p>
+      </div>
+
+      <div id="diag-results" class="doh-results" hidden>
+        <div class="doh-results__meta" id="diag-meta"></div>
+        <div class="ui-table-wrap">
+          <table id="diag-table" class="ui-table doh-table">
+            <thead>
+              <tr>
+                <th scope="col" data-i18n="col_name">名称</th>
+                <th scope="col" data-i18n="col_type">类型</th>
+                <th scope="col" data-i18n="col_ttl">TTL</th>
+                <th scope="col" data-i18n="col_data">解析数据</th>
+                <th scope="col" class="ui-table__actions" data-i18n="col_action">操作</th>
+              </tr>
+            </thead>
+            <tbody id="diag-tbody"></tbody>
+          </table>
+        </div>
+        <details class="ui-help doh-raw-json" id="diag-raw-details">
+          <summary data-i18n="diag_raw_json">查看原始 DNS JSON 响应</summary>
+          <div class="ui-help__body">
+            <pre id="diag-raw-pre" class="doh-code-block"></pre>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section class="ui-card doh-guides" aria-labelledby="doh-guides-title">
+      <div class="ui-card__head">
+        <div>
+          <h2 class="ui-card__title" id="doh-guides-title" data-i18n="guides_title">全平台客户端配置向导</h2>
+          <p class="ui-card__desc" data-i18n="guides_desc">按设备或工具选择对应指引；系统级加密 DNS 生效后，浏览器无需重复配置。</p>
+        </div>
+      </div>
+
+      <div class="ui-tabs doh-platform-tabs" role="tablist" aria-label="客户端平台" data-i18n-aria-label="guides_tabs_aria">
+        <button type="button" class="ui-tab" role="tab" id="tab-apple" data-platform="apple" aria-selected="true" aria-controls="panel-apple" data-i18n="tab_apple">Apple（iOS / macOS）</button>
+        <button type="button" class="ui-tab" role="tab" id="tab-windows" data-platform="windows" aria-selected="false" aria-controls="panel-windows" tabindex="-1">Windows 11</button>
+        <button type="button" class="ui-tab" role="tab" id="tab-browsers" data-platform="browsers" aria-selected="false" aria-controls="panel-browsers" tabindex="-1">Chrome / Edge / Firefox</button>
+        <button type="button" class="ui-tab" role="tab" id="tab-android" data-platform="android" aria-selected="false" aria-controls="panel-android" tabindex="-1">Android</button>
+        <button type="button" class="ui-tab" role="tab" id="tab-cli" data-platform="cli" aria-selected="false" aria-controls="panel-cli" tabindex="-1">Linux / CLI</button>
+      </div>
+
+      <div id="panel-apple" class="doh-guide-panel" role="tabpanel" aria-labelledby="tab-apple">
+        <div class="doh-mobileconfig">
+          <div class="doh-mobileconfig__copy">
+            <h3 class="doh-guide-heading" data-i18n="apple_profile_title">一键生成加密 DNS 描述文件（.mobileconfig）</h3>
+            <p class="doh-guide-text" data-i18n="apple_profile_desc">在浏览器本地生成标准 Apple DNS 配置描述文件，零数据上传；支持 iOS 14+、iPadOS 14+ 与 macOS 11+。</p>
+          </div>
+          <div class="doh-mobileconfig__controls">
+            <label class="doh-sr-only" for="apple-profile-name" data-i18n="apple_profile_label">描述文件名称</label>
+            <input type="text" id="apple-profile-name" class="ui-input" value="DoH Encrypted DNS" maxlength="64" placeholder="描述文件名称" data-i18n-placeholder="apple_profile_placeholder">
+            <button type="button" id="download-mobileconfig" class="ui-btn">
+              <svg class="ui-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path fill="currentColor" d="M10 3a.75.75 0 0 1 .75.75v7.19l2.47-2.47a.75.75 0 1 1 1.06 1.06l-3.75 3.75a.75.75 0 0 1-1.06 0L5.72 9.53a.75.75 0 0 1 1.06-1.06l2.47 2.47V3.75A.75.75 0 0 1 10 3ZM4 14.25a.75.75 0 0 1 .75.75v.5c0 .14.11.25.25.25h10a.25.25 0 0 0 .25-.25V15a.75.75 0 0 1 1.5 0v.5A1.75 1.75 0 0 1 15 17.25H5A1.75 1.75 0 0 1 3.25 15.5V15a.75.75 0 0 1 .75-.75Z"/></svg>
+              <span data-i18n="apple_download_btn">下载 .mobileconfig</span>
+            </button>
+          </div>
+        </div>
+        <ol class="doh-steps">
+          <li class="doh-step">
+            <span class="doh-step__index" aria-hidden="true">1</span>
+            <div>
+              <h3 class="doh-step__title" data-i18n="apple_step1_title">iOS / iPadOS 安装</h3>
+              <p data-i18n="apple_step1_body">使用 Safari 下载描述文件后，打开「设置 → 已下载描述文件」（或「通用 → VPN 与设备管理」），点按安装并确认，随后在「DNS」中选中该配置。</p>
+            </div>
+          </li>
+          <li class="doh-step">
+            <span class="doh-step__index" aria-hidden="true">2</span>
+            <div>
+              <h3 class="doh-step__title" data-i18n="apple_step2_title">macOS 安装</h3>
+              <p data-i18n="apple_step2_body">双击下载的 .mobileconfig 文件，打开「系统设置 → 隐私与安全性 → 描述文件」，选中该描述文件并点击安装即可全局生效。</p>
+            </div>
+          </li>
+        </ol>
+      </div>
+
+      <div id="panel-windows" class="doh-guide-panel" role="tabpanel" aria-labelledby="tab-windows" hidden>
+        <ol class="doh-steps">
+          <li class="doh-step">
+            <span class="doh-step__index" aria-hidden="true">1</span>
+            <div>
+              <h3 class="doh-step__title" data-i18n="win_step1_title">系统设置界面配置</h3>
+              <p data-i18n="step_win11">设置 → 网络和 Internet → 当前网络（以太网或 WLAN）→ DNS 服务器分配 → 编辑 → IPv4 手动，打开加密 DNS，模板选「手动」并粘贴整段地址后保存。</p>
+            </div>
+          </li>
+          <li class="doh-step">
+            <span class="doh-step__index" aria-hidden="true">2</span>
+            <div>
+              <h3 class="doh-step__title" data-i18n="win_step2_title">PowerShell 参考命令（管理员）</h3>
+              <p data-i18n="win_step2_body">将下方命令中的服务器 IP 替换为当前 DoH 入口解析出的公网 IP 后执行：</p>
+              <div class="doh-snippet">
+                <pre class="doh-code-block" id="win-ps-cmd"></pre>
+                <button type="button" class="ui-btn ui-btn--secondary ui-btn--sm doh-snippet-copy" data-copy-target="win-ps-cmd" data-i18n="copy_cmd">复制命令</button>
+              </div>
+            </div>
+          </li>
+        </ol>
+      </div>
+
+      <div id="panel-browsers" class="doh-guide-panel" role="tabpanel" aria-labelledby="tab-browsers" hidden>
         <ol class="doh-steps">
           <li class="doh-step">
             <span class="doh-step__index" aria-hidden="true">1</span>
@@ -55,14 +227,99 @@
           <li class="doh-step">
             <span class="doh-step__index" aria-hidden="true">2</span>
             <div>
-              <h3 class="doh-step__title">Windows 11</h3>
-              <p data-i18n="step_win11">设置 → 网络和 Internet → 当前网络（以太网或 WLAN）→ DNS 服务器分配 → 编辑 → IPv4 手动，打开加密 DNS，模板选「手动」并粘贴整段地址后保存。</p>
+              <h3 class="doh-step__title">Firefox</h3>
+              <p data-i18n="step_firefox">Firefox：设置 → 隐私与安全 → 基于 HTTPS 的 DNS → 选择「加强保护」或「最高保护」→ 提供商选「自定义」，粘贴整段 DoH 地址。</p>
             </div>
           </li>
         </ol>
       </div>
+
+      <div id="panel-android" class="doh-guide-panel" role="tabpanel" aria-labelledby="tab-android" hidden>
+        <div class="doh-callout" role="note">
+          <p class="doh-callout__title" data-i18n="android_notice_title">Android 原生加密 DNS 说明</p>
+          <p class="doh-callout__body" data-i18n="android_notice_body">Android native Private DNS only supports DNS over TLS (DoT), not DoH. Use one of the DoH-compatible apps below to configure this endpoint.</p>
+        </div>
+        <ol class="doh-steps">
+          <li class="doh-step">
+            <span class="doh-step__index" aria-hidden="true">1</span>
+            <div>
+              <h3 class="doh-step__title">Intra / RethinkDNS</h3>
+              <p data-i18n="android_step1">安装并打开 Intra 或 RethinkDNS → 配置 → 选择自定义 DNS over HTTPS（DoH）服务器 → 粘贴完整 https:// 端点地址并启用保护。</p>
+            </div>
+          </li>
+          <li class="doh-step">
+            <span class="doh-step__index" aria-hidden="true">2</span>
+            <div>
+              <h3 class="doh-step__title">AdGuard for Android</h3>
+              <p data-i18n="android_step2">打开 AdGuard → DNS 保护 → DNS 服务器 → 添加自定义 DNS 服务器，直接粘贴完整 DoH 地址并保存启用。</p>
+            </div>
+          </li>
+        </ol>
+      </div>
+
+      <div id="panel-cli" class="doh-guide-panel" role="tabpanel" aria-labelledby="tab-cli" hidden>
+        <div class="doh-cli-list">
+          <div class="doh-cli-item">
+            <div class="doh-cli-item__head">
+              <h3 class="doh-step__title" data-i18n="cli_json_title">curl（DNS JSON /resolve）</h3>
+              <button type="button" class="ui-btn ui-btn--secondary ui-btn--sm doh-snippet-copy" data-copy-target="cli-curl-json" data-i18n="copy_cmd">复制命令</button>
+            </div>
+            <pre class="doh-code-block" id="cli-curl-json"></pre>
+          </div>
+          <div class="doh-cli-item">
+            <div class="doh-cli-item__head">
+              <h3 class="doh-step__title" data-i18n="cli_rfc_title">curl（RFC 8484 二进制查询）</h3>
+              <button type="button" class="ui-btn ui-btn--secondary ui-btn--sm doh-snippet-copy" data-copy-target="cli-curl-rfc" data-i18n="copy_cmd">复制命令</button>
+            </div>
+            <pre class="doh-code-block" id="cli-curl-rfc"></pre>
+          </div>
+          <div class="doh-cli-item">
+            <div class="doh-cli-item__head">
+              <h3 class="doh-step__title">doggo</h3>
+              <button type="button" class="ui-btn ui-btn--secondary ui-btn--sm doh-snippet-copy" data-copy-target="cli-doggo" data-i18n="copy_cmd">复制命令</button>
+            </div>
+            <pre class="doh-code-block" id="cli-doggo"></pre>
+          </div>
+          <div class="doh-cli-item">
+            <div class="doh-cli-item__head">
+              <h3 class="doh-step__title">cloudflared / dnscrypt-proxy</h3>
+              <button type="button" class="ui-btn ui-btn--secondary ui-btn--sm doh-snippet-copy" data-copy-target="cli-daemon" data-i18n="copy_cmd">复制命令</button>
+            </div>
+            <pre class="doh-code-block" id="cli-daemon"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <details class="ui-help doh-help">
+      <summary data-i18n="help_summary">常见问题：DoH 与系统配置说明</summary>
+      <div class="ui-help__body" id="doh-help-body">
+        <p data-i18n="help_intro">把上面的整段地址粘贴到对应设置。系统级加密 DNS 生效后，浏览器里不必重复配置；只配浏览器则只影响该浏览器。</p>
+        <p data-i18n="help_note">本入口兼容 RFC 8484（GET/POST application/dns-message）以及标准 DNS JSON（GET /resolve）。所有配置导出与二维码均在本地浏览器生成，不向外部发起请求。</p>
+      </div>
     </details>
   </main>
+
+  <dialog id="qr-dialog" class="ui-dialog doh-qr-dialog" aria-labelledby="qr-dialog-title">
+    <div class="ui-dialog__head">
+      <div>
+        <h2 class="ui-dialog__title" id="qr-dialog-title" data-i18n="qr_dialog_title">扫码获取 DoH 入口地址</h2>
+        <p class="ui-dialog__desc" data-i18n="qr_dialog_desc">使用手机相机或客户端扫描下方二维码，本地实时生成。</p>
+      </div>
+      <button type="button" class="ui-btn ui-btn--ghost ui-btn--icon" id="qr-close-x" aria-label="关闭" data-i18n-aria-label="close">
+        <svg class="ui-icon" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path fill="currentColor" d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L8.94 10l-4.72 4.72a.75.75 0 1 0 1.06 1.06L10 11.06l4.72 4.72a.75.75 0 1 0 1.06-1.06L11.06 10l4.72-4.72a.75.75 0 0 0-1.06-1.06L10 8.94 5.28 4.22Z"/></svg>
+      </button>
+    </div>
+    <div class="ui-dialog__body doh-qr-dialog__body">
+      <div id="qr-box" class="doh-qr-box" role="img" aria-label="DoH 端点二维码" data-i18n-aria-label="qr_img_label"></div>
+      <p class="doh-qr-url"><code id="qr-url-caption"></code></p>
+    </div>
+    <div class="ui-dialog__footer">
+      <button type="button" class="ui-btn ui-btn--secondary" id="qr-copy-btn" data-i18n="copy_url">复制地址</button>
+      <button type="button" class="ui-btn" id="qr-close-btn" data-i18n="close">关闭</button>
+    </div>
+  </dialog>
+
   <script src="app.js" defer></script>
 </body>
 </html>

@@ -125,7 +125,11 @@ func (controller *Controller) newService(config PluginConfig) (*Service, error) 
 	if controller.config.NewService != nil {
 		return controller.config.NewService(config)
 	}
-	return NewService(ConfigurationFromPlugin(config), RuntimeAdapters{})
+	configuration, err := configurationFromPluginErr(config)
+	if err != nil {
+		return nil, err
+	}
+	return NewService(configuration, RuntimeAdapters{})
 }
 
 func parsePluginConfig(wire []byte) (PluginConfig, error) {
@@ -135,19 +139,54 @@ func parsePluginConfig(wire []byte) (PluginConfig, error) {
 	if len(wire) > MaxPluginConfigBytes {
 		return PluginConfig{}, errors.New("plugin configuration exceeds the canonical bound")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(wire))
+	trimmedWire := bytes.TrimSpace(wire)
+	if len(trimmedWire) == 0 || trimmedWire[0] != '{' {
+		return PluginConfig{}, errors.New("doh configuration must be a JSON object")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(trimmedWire))
 	decoder.DisallowUnknownFields()
 	var raw struct {
-		Upstreams json.RawMessage `json:"upstreams"`
+		Upstreams         json.RawMessage     `json:"upstreams"`
+		UpstreamMode      string              `json:"upstream_mode"`
+		RequestTimeoutMS  *int64              `json:"request_timeout_ms"`
+		UpstreamTimeoutMS *int64              `json:"upstream_timeout_ms"`
+		MaxConcurrency    *int                `json:"max_concurrency"`
+		CacheEntries      *int                `json:"cache_entries"`
+		CacheBytes        *int                `json:"cache_bytes"`
+		MinTTLSeconds     *uint32             `json:"min_ttl_seconds"`
+		MaxTTLSeconds     *uint32             `json:"max_ttl_seconds"`
+		ECSEnabled        *bool               `json:"ecs_enabled"`
+		ECSIPv4Prefix     *uint8              `json:"ecs_ipv4_prefix"`
+		ECSIPv6Prefix     *uint8              `json:"ecs_ipv6_prefix"`
+		Hosts             map[string][]string `json:"hosts"`
+		Rewrites          map[string]string   `json:"rewrites"`
+		BlockDomains      []string            `json:"block_domains"`
+		BlockMode         string              `json:"block_mode"`
 	}
 	if err := decoder.Decode(&raw); err != nil {
-		return PluginConfig{}, errors.New("doh configuration must be an object with optional upstreams")
+		return PluginConfig{}, errors.New("doh configuration must be an object with valid schema fields")
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return PluginConfig{}, errors.New("doh configuration must contain one object")
 	}
-	var config PluginConfig
+	config := PluginConfig{
+		UpstreamMode:      raw.UpstreamMode,
+		RequestTimeoutMS:  raw.RequestTimeoutMS,
+		UpstreamTimeoutMS: raw.UpstreamTimeoutMS,
+		MaxConcurrency:    raw.MaxConcurrency,
+		CacheEntries:      raw.CacheEntries,
+		CacheBytes:        raw.CacheBytes,
+		MinTTLSeconds:     raw.MinTTLSeconds,
+		MaxTTLSeconds:     raw.MaxTTLSeconds,
+		ECSEnabled:        raw.ECSEnabled,
+		ECSIPv4Prefix:     raw.ECSIPv4Prefix,
+		ECSIPv6Prefix:     raw.ECSIPv6Prefix,
+		Hosts:             raw.Hosts,
+		Rewrites:          raw.Rewrites,
+		BlockDomains:      raw.BlockDomains,
+		BlockMode:         raw.BlockMode,
+	}
 	if len(raw.Upstreams) > 0 {
 		trimmed := bytes.TrimSpace(raw.Upstreams)
 		if len(trimmed) == 0 || trimmed[0] != '"' {
@@ -164,6 +203,12 @@ func parsePluginConfig(wire []byte) (PluginConfig, error) {
 }
 
 func validatePluginConfig(config PluginConfig) error {
-	_, err := parseUpstreamText(config.Upstreams)
+	if config.RequestTimeoutMS != nil && (*config.RequestTimeoutMS < 100 || *config.RequestTimeoutMS > 10000) {
+		return ErrInvalidRequest
+	}
+	if config.UpstreamTimeoutMS != nil && (*config.UpstreamTimeoutMS < 50 || *config.UpstreamTimeoutMS > 10000) {
+		return ErrInvalidRequest
+	}
+	_, err := configurationFromPluginErr(config)
 	return err
 }

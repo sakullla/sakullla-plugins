@@ -6,8 +6,138 @@
     "upstreams": {
       "type": "string",
       "maxLength": 16384,
-      "title": "上游",
-      "description": "按行填写，留空使用默认上游。"
+      "title": "上游服务器",
+      "description": "按行填写上游地址（支持 https://、h3://、quic://、tls://、tcp://、udp://、sdns:// 及 [/a.com/b.com/] 多域名分流），留空使用默认上游。"
+    },
+    "upstream_mode": {
+      "type": "string",
+      "enum": ["failover", "fastest", "parallel"],
+      "default": "failover",
+      "title": "上游路由策略",
+      "description": "failover 按顺序故障切换，fastest 优先使用低延迟上游，parallel 并发竞速返回最快结果。"
+    },
+    "request_timeout_ms": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 10000,
+      "default": 2000,
+      "title": "总请求超时（毫秒）",
+      "description": "单次 DNS 请求的总超时上限（100–10000 ms）。"
+    },
+    "upstream_timeout_ms": {
+      "type": "integer",
+      "minimum": 50,
+      "maximum": 10000,
+      "default": 1000,
+      "title": "单上游超时（毫秒）",
+      "description": "单次上游查询超时上限，不得大于总请求超时。"
+    },
+    "max_concurrency": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 256,
+      "default": 8,
+      "title": "最大并发数",
+      "description": "同时处理的 DNS 查询并发上限（1–256）。"
+    },
+    "cache_entries": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4096,
+      "default": 256,
+      "title": "缓存条目上限",
+      "description": "进程内 DNS 响应缓存的最大条目数（1–4096）。"
+    },
+    "cache_bytes": {
+      "type": "integer",
+      "minimum": 65535,
+      "maximum": 67108864,
+      "default": 1048576,
+      "title": "缓存字节上限",
+      "description": "进程内 DNS 响应缓存的最大内存占用（65535 B – 64 MiB）。"
+    },
+    "min_ttl_seconds": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 86400,
+      "default": 1,
+      "title": "最小缓存 TTL（秒）",
+      "description": "允许写入缓存的最小响应 TTL（秒）。"
+    },
+    "max_ttl_seconds": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 86400,
+      "default": 3600,
+      "title": "最大缓存 TTL（秒）",
+      "description": "缓存及响应 TTL 的上限（秒），不得小于最小缓存 TTL。"
+    },
+    "ecs_enabled": {
+      "type": "boolean",
+      "default": true,
+      "title": "启用 EDNS Client Subnet",
+      "description": "为公网客户端自动附加掩码后的 ECS 子网信息（私网与环回地址始终过滤）。"
+    },
+    "ecs_ipv4_prefix": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 32,
+      "default": 24,
+      "title": "ECS IPv4 掩码长度",
+      "description": "发送至上游与用于缓存键的 IPv4 前缀长度（0–32，默认 24）。"
+    },
+    "ecs_ipv6_prefix": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 128,
+      "default": 56,
+      "title": "ECS IPv6 掩码长度",
+      "description": "发送至上游与用于缓存键的 IPv6 前缀长度（0–128，默认 56）。"
+    },
+    "hosts": {
+      "type": "object",
+      "maxProperties": 2048,
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 32,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "title": "静态 Hosts 映射",
+      "description": "默认留空关闭。按精确域名或 *.example.com 通配符映射静态 A/AAAA 地址列表。"
+    },
+    "rewrites": {
+      "type": "object",
+      "maxProperties": 2048,
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 253
+      },
+      "title": "静态域名重写（CNAME）",
+      "description": "默认留空关闭。按精确域名或 *.example.com 通配符返回指定 CNAME 目标域名（禁止环路）。"
+    },
+    "block_domains": {
+      "type": "array",
+      "maxItems": 2048,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 253
+      },
+      "title": "域名屏蔽列表",
+      "description": "默认留空关闭。填写需拦截的精确域名或 *.example.com 子域通配符。"
+    },
+    "block_mode": {
+      "type": "string",
+      "enum": ["nxdomain", "zero_ip"],
+      "default": "nxdomain",
+      "title": "域名屏蔽响应模式",
+      "description": "nxdomain 返回 NXDOMAIN，zero_ip 对 A/AAAA 返回 0.0.0.0 或 ::。"
     }
   }
 }

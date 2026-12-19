@@ -1,7 +1,6 @@
 package doh
 
 import (
-	"encoding/base64"
 	"net"
 	"net/url"
 	"strconv"
@@ -34,15 +33,15 @@ func parseUpstreamText(text string) ([]Upstream, error) {
 		if len(tokens) == 0 {
 			return nil, ErrInvalidRequest
 		}
-		domain := ""
+		var domains []string
 		added := 0
 		for _, token := range tokens {
-			nextDomain, remainder, err := splitDomainPrefix(token)
+			nextDomains, remainder, err := splitDomainsPrefix(token)
 			if err != nil {
 				return nil, err
 			}
 			if strings.HasPrefix(token, "[/") {
-				domain = nextDomain
+				domains = nextDomains
 			}
 			remainder = strings.TrimSpace(remainder)
 			if remainder == "" {
@@ -51,12 +50,18 @@ func parseUpstreamText(text string) ([]Upstream, error) {
 			if err := validateUpstreamToken(remainder); err != nil {
 				return nil, err
 			}
-			upstreams = append(upstreams, Upstream{
+			upstream := Upstream{
 				ID:       "u" + strconv.Itoa(len(upstreams)+1),
 				Endpoint: remainder,
-				Domain:   domain,
 				Enabled:  true,
-			})
+			}
+			if len(domains) > 0 {
+				upstream.Domain = domains[0]
+				if len(domains) > 1 {
+					upstream.Domains = append([]string(nil), domains...)
+				}
+			}
+			upstreams = append(upstreams, upstream)
 			added++
 			if len(upstreams) > MaxUpstreams {
 				return nil, ErrInvalidRequest
@@ -82,19 +87,35 @@ func isUpstreamSeparator(char rune) bool {
 	}
 }
 
-func splitDomainPrefix(line string) (string, string, error) {
+func splitDomainsPrefix(line string) ([]string, string, error) {
 	if !strings.HasPrefix(line, "[/") {
-		return "", line, nil
+		return nil, line, nil
 	}
 	end := strings.Index(line, "/]")
 	if end < 2 {
-		return "", "", ErrInvalidRequest
+		return nil, "", ErrInvalidRequest
 	}
-	domain := normalizeDomain(line[2:end])
-	if domain == "" || len(domain) > MaxUpstreamDomainBytes {
-		return "", "", ErrInvalidRequest
+	rawList := line[2:end]
+	if rawList == "" {
+		return nil, "", ErrInvalidRequest
 	}
-	return domain, strings.TrimSpace(line[end+2:]), nil
+	parts := strings.Split(rawList, "/")
+	domains := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, part := range parts {
+		domain := normalizeDomain(part)
+		if domain == "" || len(domain) > MaxUpstreamDomainBytes || !isHostname(domain) {
+			return nil, "", ErrInvalidRequest
+		}
+		if _, dup := seen[domain]; !dup {
+			seen[domain] = struct{}{}
+			domains = append(domains, domain)
+		}
+	}
+	if len(domains) == 0 {
+		return nil, "", ErrInvalidRequest
+	}
+	return domains, strings.TrimSpace(line[end+2:]), nil
 }
 
 func validateUpstreamToken(token string) error {
@@ -131,23 +152,12 @@ func validateUpstreamToken(token string) error {
 }
 
 func validateDNSStamp(token string) error {
-	raw := strings.TrimPrefix(token, "sdns://")
-	if raw == "" {
-		return ErrInvalidRequest
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(raw, "="))
+	stamp, err := parseDNSStamp(token)
 	if err != nil {
-		payload, err = base64.URLEncoding.DecodeString(raw)
+		return err
 	}
-	if err != nil || len(payload) < 1 {
-		return ErrInvalidRequest
-	}
-	switch payload[0] {
-	case 0x00, 0x01, 0x02, 0x03, 0x04:
-		return nil
-	default:
-		return ErrInvalidRequest
-	}
+	_, err = specFromStamp(stamp)
+	return err
 }
 
 func isHostname(host string) bool {

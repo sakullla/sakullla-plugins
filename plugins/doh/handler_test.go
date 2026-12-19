@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -38,16 +39,28 @@ func TestHomepageServesChineseGuideWithoutDNS(t *testing.T) {
 		`data-theme="light"`,
 		`data-theme-mode="standalone"`,
 		`data-theme-key="doh.theme"`,
+		`data-ui-theme-toggle`,
+		`data-ui-locale-toggle`,
 		"DNS over HTTPS",
 		"/dns-query",
 		"Chrome",
 		"Edge",
+		"Firefox",
 		"Windows 11",
+		"Apple",
+		"Android",
+		"Linux / CLI",
 		"安全 DNS",
 		"加密 DNS",
 		`id="doh-url"`,
 		`id="copy-doh-url"`,
 		`id="copy-status"`,
+		`id="http-warning"`,
+		`id="diag-form"`,
+		`id="diag-domain"`,
+		`id="diag-table"`,
+		`id="download-mobileconfig"`,
+		`id="qr-dialog"`,
 		"复制地址",
 		`href="ui-kit.css"`,
 		`src="ui-kit.js"`,
@@ -70,7 +83,7 @@ func TestHomepageServesChineseGuideWithoutDNS(t *testing.T) {
 	}
 }
 
-func TestHomepageAssetsAndUnknownPaths(t *testing.T) {
+func TestHomepageAssetsAndUnknownPathsReturn404(t *testing.T) {
 	service, calls := homepageService(t)
 
 	script := servePageAsset(t, service, "/app.js", "text/javascript")
@@ -79,12 +92,17 @@ func TestHomepageAssetsAndUnknownPaths(t *testing.T) {
 		"window.location.origin",
 		"window.location.pathname",
 		`"/dns-query"`,
+		`"/resolve"`,
 		"navigator.clipboard",
 		"#copy-doh-url",
 		"NREUI.copyText",
 		"已复制地址。",
 		"复制失败，请手动选择地址。",
 		"selectUrl",
+		"buildMobileConfig",
+		"escapeXml",
+		"com.apple.dnsSettings.managed",
+		"私人 DNS",
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("script missing %q", want)
@@ -136,11 +154,6 @@ func TestHomepageAssetsAndUnknownPaths(t *testing.T) {
 	if !strings.Contains(prefixed.Body.String(), "DNS over HTTPS") {
 		t.Fatalf("prefixed homepage status=%d", prefixed.Code)
 	}
-	redirect := httptest.NewRecorder()
-	service.ServeHTTP(redirect, httptest.NewRequest(http.MethodGet, "/doh", nil))
-	if redirect.Code != http.StatusPermanentRedirect || redirect.Header().Get("Location") != "/doh/" {
-		t.Fatalf("prefix redirect status=%d location=%q", redirect.Code, redirect.Header().Get("Location"))
-	}
 	prefixedKit := servePageAsset(t, service, "/doh/ui-kit.css", "text/css")
 	if !strings.Contains(prefixedKit.Body.String(), "--ui-primary:") {
 		t.Fatal("prefixed ui-kit.css served an unexpected body")
@@ -150,6 +163,14 @@ func TestHomepageAssetsAndUnknownPaths(t *testing.T) {
 		t.Fatalf("prefixed script status=%d", prefixedScript.Code)
 	}
 
+	for _, unknown := range []string{"/favicon.ico", "/does-not-exist", "/doh", "/robots.txt", "/favicon.ico/"} {
+		rec := httptest.NewRecorder()
+		service.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, unknown, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s status=%d want 404", unknown, rec.Code)
+		}
+	}
+
 	post := httptest.NewRecorder()
 	service.ServeHTTP(post, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(nil)))
 	if post.Code != http.StatusMethodNotAllowed || calls.Load() != 0 {
@@ -157,19 +178,21 @@ func TestHomepageAssetsAndUnknownPaths(t *testing.T) {
 	}
 }
 
-func TestDNSQueryPathStillRFC8484(t *testing.T) {
+func TestDNSQueryPathStillRFC8484AndCacheControl(t *testing.T) {
 	service, calls := homepageService(t)
 
 	get := httptest.NewRecorder()
 	service.ServeHTTP(get, homepageDNSRequest(http.MethodGet, homepageDNSQuery(3, "open-get.example", 1)))
-	if get.Code != http.StatusOK || get.Header().Get("Content-Type") != "application/dns-message" {
-		t.Fatalf("GET /dns-query status=%d type=%q", get.Code, get.Header().Get("Content-Type"))
+	if get.Code != http.StatusOK || get.Header().Get("Content-Type") != "application/dns-message" || get.Header().Get("Cache-Control") != "max-age=30" {
+		t.Fatalf("GET /dns-query status=%d type=%q cc=%q", get.Code, get.Header().Get("Content-Type"), get.Header().Get("Cache-Control"))
 	}
 
 	post := httptest.NewRecorder()
-	service.ServeHTTP(post, homepageDNSRequest(http.MethodPost, homepageDNSQuery(4, "open-post.example", 1)))
-	if post.Code != http.StatusOK || post.Header().Get("Content-Type") != "application/dns-message" {
-		t.Fatalf("POST /dns-query status=%d type=%q", post.Code, post.Header().Get("Content-Type"))
+	postReq := homepageDNSRequest(http.MethodPost, homepageDNSQuery(4, "open-post.example", 1))
+	postReq.Header.Set("Content-Type", "application/dns-message; charset=utf-8")
+	service.ServeHTTP(post, postReq)
+	if post.Code != http.StatusOK || post.Header().Get("Content-Type") != "application/dns-message" || post.Header().Get("Cache-Control") != "max-age=30" {
+		t.Fatalf("POST /dns-query status=%d type=%q cc=%q", post.Code, post.Header().Get("Content-Type"), post.Header().Get("Cache-Control"))
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("resolver calls=%d", calls.Load())
@@ -191,14 +214,35 @@ func TestDNSQueryPathStillRFC8484(t *testing.T) {
 	if calls.Load() != 3 {
 		t.Fatalf("resolver calls=%d", calls.Load())
 	}
+
+	// DNS JSON via /resolve and via /dns-query with Accept: application/dns-json.
+	resolveRec := httptest.NewRecorder()
+	service.ServeHTTP(resolveRec, httptest.NewRequest(http.MethodGet, "/resolve?name=json-test.example&type=A", nil))
+	if resolveRec.Code != http.StatusOK || !strings.HasPrefix(resolveRec.Header().Get("Content-Type"), dnsJSONMediaType) || resolveRec.Header().Get("Cache-Control") != "max-age=30" {
+		t.Fatalf("GET /resolve status=%d type=%q cc=%q", resolveRec.Code, resolveRec.Header().Get("Content-Type"), resolveRec.Header().Get("Cache-Control"))
+	}
+	var payload DNSJSONResponse
+	if err := json.Unmarshal(resolveRec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal /resolve JSON: %v", err)
+	}
+	if payload.Status != 0 || len(payload.Answer) != 1 || payload.Answer[0].Data != "192.0.2.1" {
+		t.Fatalf("unexpected /resolve JSON: %#v", payload)
+	}
+
+	jsonViaQuery := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/dns-query?name=json-test.example&type=A", nil)
+	req.Header.Set("Accept", "application/dns-json")
+	service.ServeHTTP(jsonViaQuery, req)
+	if jsonViaQuery.Code != http.StatusOK || !strings.HasPrefix(jsonViaQuery.Header().Get("Content-Type"), dnsJSONMediaType) {
+		t.Fatalf("GET /dns-query JSON status=%d type=%q", jsonViaQuery.Code, jsonViaQuery.Header().Get("Content-Type"))
+	}
 }
 
 func TestClassifyPublicPath(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		path     string
-		kind     string
-		redirect string
+		path string
+		kind string
 	}{
 		{path: "/", kind: publicPathHTML},
 		{path: "/index.html", kind: publicPathHTML},
@@ -207,7 +251,7 @@ func TestClassifyPublicPath(t *testing.T) {
 		{path: "/ui-kit.js", kind: publicPathKitJS},
 		{path: "/ui-kit.css", kind: publicPathKitCSS},
 		{path: "/dns-query", kind: publicPathDNS},
-		{path: "/doh", kind: publicPathHTML, redirect: "/doh/"},
+		{path: "/resolve", kind: publicPathResolve},
 		{path: "/doh/", kind: publicPathHTML},
 		{path: "/doh/index.html", kind: publicPathHTML},
 		{path: "/doh/app.js", kind: publicPathJS},
@@ -215,12 +259,18 @@ func TestClassifyPublicPath(t *testing.T) {
 		{path: "/doh/ui-kit.js", kind: publicPathKitJS},
 		{path: "/doh/ui-kit.css", kind: publicPathKitCSS},
 		{path: "/doh/dns-query", kind: publicPathDNS},
+		{path: "/doh/resolve", kind: publicPathResolve},
 		{path: "/gateway/v1/dns-query", kind: publicPathDNS},
+		{path: "/gateway/v1/resolve", kind: publicPathResolve},
+		{path: "/doh", kind: publicPathNotFound},
+		{path: "/favicon.ico", kind: publicPathNotFound},
+		{path: "/does-not-exist", kind: publicPathNotFound},
+		{path: "/favicon.ico/", kind: publicPathNotFound},
 	}
 	for _, test := range cases {
-		kind, redirect := classifyPublicPath(test.path)
-		if kind != test.kind || redirect != test.redirect {
-			t.Fatalf("path %q kind=%q redirect=%q want %q %q", test.path, kind, redirect, test.kind, test.redirect)
+		kind := classifyPublicPath(test.path)
+		if kind != test.kind {
+			t.Fatalf("path %q kind=%q want %q", test.path, kind, test.kind)
 		}
 	}
 }
@@ -318,5 +368,7 @@ func homepagePositiveResponse(query []byte) []byte {
 	response := append([]byte(nil), query[:questionEnd]...)
 	binary.BigEndian.PutUint16(response[2:4], 0x8180)
 	binary.BigEndian.PutUint16(response[6:8], 1)
+	binary.BigEndian.PutUint16(response[8:10], 0)
+	binary.BigEndian.PutUint16(response[10:12], 0)
 	return append(response, 0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 192, 0, 2, 1)
 }

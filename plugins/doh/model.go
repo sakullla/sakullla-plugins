@@ -11,19 +11,27 @@ import (
 
 const (
 	PluginID                 = "doh"
-	PluginVersion            = "0.2.11"
+	PluginVersion            = "0.3.0"
 	ProviderID               = "default"
 	DNSQueryPath             = "/dns-query"
+	ResolvePath              = "/resolve"
 	DefaultUpstreamID        = "default"
 	DefaultUpstreamEndpoint  = "https://dns.google/dns-query"
+	UpstreamModeFailover     = "failover"
+	UpstreamModeFastest      = "fastest"
+	UpstreamModeParallel     = "parallel"
+	BlockModeNXDomain        = "nxdomain"
+	BlockModeZeroIP          = "zero_ip"
 	MaxConfigBytes           = 1 << 20
-	MaxPluginConfigBytes     = 16384
+	MaxPluginConfigBytes     = 256 * 1024
 	MaxUpstreams             = 32
 	MaxUpstreamLines         = 64
 	MaxUpstreamLineBytes     = 512
 	MaxUpstreamDomainBytes   = 253
 	MaxDNSRequestBytes       = 4096
 	MaxDNSResponseBytes      = 65535
+	MaxRuleEntries           = 2048
+	MaxHostIPs               = 32
 	defaultRequestTimeoutMS  = 2000
 	defaultUpstreamTimeoutMS = 1000
 	defaultMaxConcurrency    = 8
@@ -52,34 +60,142 @@ var (
 var opaqueRefPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._:/-]{0,127}$`)
 
 type Upstream struct {
-	ID       string `json:"id"`
-	Endpoint string `json:"endpoint"`
-	Domain   string `json:"domain,omitempty"`
-	Priority int    `json:"priority"`
-	Enabled  bool   `json:"enabled"`
+	ID       string   `json:"id"`
+	Endpoint string   `json:"endpoint"`
+	Domain   string   `json:"domain,omitempty"`
+	Domains  []string `json:"domains,omitempty"`
+	Priority int      `json:"priority"`
+	Enabled  bool     `json:"enabled"`
+}
+
+func (upstream Upstream) matchingDomains() []string {
+	if len(upstream.Domains) > 0 {
+		return upstream.Domains
+	}
+	if upstream.Domain != "" {
+		return []string{upstream.Domain}
+	}
+	return nil
 }
 
 type PluginConfig struct {
-	Upstreams string `json:"upstreams,omitempty"`
+	Upstreams         string              `json:"upstreams,omitempty"`
+	UpstreamMode      string              `json:"upstream_mode,omitempty"`
+	RequestTimeoutMS  *int64              `json:"request_timeout_ms,omitempty"`
+	UpstreamTimeoutMS *int64              `json:"upstream_timeout_ms,omitempty"`
+	MaxConcurrency    *int                `json:"max_concurrency,omitempty"`
+	CacheEntries      *int                `json:"cache_entries,omitempty"`
+	CacheBytes        *int                `json:"cache_bytes,omitempty"`
+	MinTTLSeconds     *uint32             `json:"min_ttl_seconds,omitempty"`
+	MaxTTLSeconds     *uint32             `json:"max_ttl_seconds,omitempty"`
+	ECSEnabled        *bool               `json:"ecs_enabled,omitempty"`
+	ECSIPv4Prefix     *uint8              `json:"ecs_ipv4_prefix,omitempty"`
+	ECSIPv6Prefix     *uint8              `json:"ecs_ipv6_prefix,omitempty"`
+	Hosts             map[string][]string `json:"hosts,omitempty"`
+	Rewrites          map[string]string   `json:"rewrites,omitempty"`
+	BlockDomains      []string            `json:"block_domains,omitempty"`
+	BlockMode         string              `json:"block_mode,omitempty"`
 }
 
 type Configuration struct {
-	RequestTimeoutMS  int64      `json:"request_timeout_ms"`
-	UpstreamTimeoutMS int64      `json:"upstream_timeout_ms"`
-	MaxConcurrency    int        `json:"max_concurrency"`
-	CacheEntries      int        `json:"cache_entries"`
-	CacheBytes        int        `json:"cache_bytes"`
-	MinTTLSeconds     uint32     `json:"min_ttl_seconds"`
-	MaxTTLSeconds     uint32     `json:"max_ttl_seconds"`
-	Upstreams         []Upstream `json:"upstreams"`
+	RequestTimeoutMS  int64               `json:"request_timeout_ms"`
+	UpstreamTimeoutMS int64               `json:"upstream_timeout_ms"`
+	MaxConcurrency    int                 `json:"max_concurrency"`
+	CacheEntries      int                 `json:"cache_entries"`
+	CacheBytes        int                 `json:"cache_bytes"`
+	MinTTLSeconds     uint32              `json:"min_ttl_seconds"`
+	MaxTTLSeconds     uint32              `json:"max_ttl_seconds"`
+	UpstreamMode      string              `json:"upstream_mode,omitempty"`
+	ECSEnabled        *bool               `json:"ecs_enabled,omitempty"`
+	ECSIPv4Prefix     *uint8              `json:"ecs_ipv4_prefix,omitempty"`
+	ECSIPv6Prefix     *uint8              `json:"ecs_ipv6_prefix,omitempty"`
+	Hosts             map[string][]string `json:"hosts,omitempty"`
+	Rewrites          map[string]string   `json:"rewrites,omitempty"`
+	BlockDomains      []string            `json:"block_domains,omitempty"`
+	BlockMode         string              `json:"block_mode,omitempty"`
+	Upstreams         []Upstream          `json:"upstreams"`
+
+	ttlConfigured bool
 }
 
 func ConfigurationFromPlugin(config PluginConfig) Configuration {
-	upstreams, err := parseUpstreamText(config.Upstreams)
+	configuration, err := configurationFromPluginErr(config)
 	if err != nil {
 		return Configuration{}
 	}
-	return Configuration{Upstreams: upstreams}
+	return configuration
+}
+
+func configurationFromPluginErr(config PluginConfig) (Configuration, error) {
+	upstreams, err := parseUpstreamText(config.Upstreams)
+	if err != nil {
+		return Configuration{}, err
+	}
+	configuration := Configuration{
+		UpstreamMode: config.UpstreamMode,
+		Upstreams:    upstreams,
+		BlockMode:    config.BlockMode,
+	}
+	if config.RequestTimeoutMS != nil {
+		configuration.RequestTimeoutMS = *config.RequestTimeoutMS
+	}
+	if config.UpstreamTimeoutMS != nil {
+		configuration.UpstreamTimeoutMS = *config.UpstreamTimeoutMS
+	}
+	if config.MaxConcurrency != nil {
+		configuration.MaxConcurrency = *config.MaxConcurrency
+	}
+	if config.CacheEntries != nil {
+		configuration.CacheEntries = *config.CacheEntries
+	}
+	if config.CacheBytes != nil {
+		configuration.CacheBytes = *config.CacheBytes
+	}
+	if config.MinTTLSeconds != nil || config.MaxTTLSeconds != nil {
+		configuration.ttlConfigured = true
+		if config.MinTTLSeconds != nil {
+			configuration.MinTTLSeconds = *config.MinTTLSeconds
+		} else {
+			configuration.MinTTLSeconds = defaultMinTTLSeconds
+		}
+		if config.MaxTTLSeconds != nil {
+			configuration.MaxTTLSeconds = *config.MaxTTLSeconds
+		} else {
+			configuration.MaxTTLSeconds = defaultMaxTTLSeconds
+		}
+	}
+	if config.ECSEnabled != nil {
+		value := *config.ECSEnabled
+		configuration.ECSEnabled = &value
+	}
+	if config.ECSIPv4Prefix != nil {
+		value := *config.ECSIPv4Prefix
+		configuration.ECSIPv4Prefix = &value
+	}
+	if config.ECSIPv6Prefix != nil {
+		value := *config.ECSIPv6Prefix
+		configuration.ECSIPv6Prefix = &value
+	}
+	if len(config.Hosts) > 0 {
+		configuration.Hosts = make(map[string][]string, len(config.Hosts))
+		for k, v := range config.Hosts {
+			configuration.Hosts[k] = append([]string(nil), v...)
+		}
+	}
+	if len(config.Rewrites) > 0 {
+		configuration.Rewrites = make(map[string]string, len(config.Rewrites))
+		for k, v := range config.Rewrites {
+			configuration.Rewrites[k] = v
+		}
+	}
+	if len(config.BlockDomains) > 0 {
+		configuration.BlockDomains = append([]string(nil), config.BlockDomains...)
+	}
+	configuration = applyConfigurationDefaults(configuration)
+	if err := configuration.Validate(); err != nil {
+		return Configuration{}, err
+	}
+	return configuration, nil
 }
 
 func applyConfigurationDefaults(configuration Configuration) Configuration {
@@ -88,6 +204,9 @@ func applyConfigurationDefaults(configuration Configuration) Configuration {
 	}
 	if configuration.UpstreamTimeoutMS == 0 {
 		configuration.UpstreamTimeoutMS = defaultUpstreamTimeoutMS
+		if configuration.UpstreamTimeoutMS > configuration.RequestTimeoutMS {
+			configuration.UpstreamTimeoutMS = configuration.RequestTimeoutMS
+		}
 	}
 	if configuration.MaxConcurrency == 0 {
 		configuration.MaxConcurrency = defaultMaxConcurrency
@@ -98,9 +217,15 @@ func applyConfigurationDefaults(configuration Configuration) Configuration {
 	if configuration.CacheBytes == 0 {
 		configuration.CacheBytes = defaultCacheBytes
 	}
-	if configuration.MinTTLSeconds == 0 && configuration.MaxTTLSeconds == 0 {
+	if !configuration.ttlConfigured && configuration.MinTTLSeconds == 0 && configuration.MaxTTLSeconds == 0 {
 		configuration.MinTTLSeconds = defaultMinTTLSeconds
 		configuration.MaxTTLSeconds = defaultMaxTTLSeconds
+	}
+	if configuration.UpstreamMode == "" {
+		configuration.UpstreamMode = UpstreamModeFailover
+	}
+	if configuration.BlockMode == "" {
+		configuration.BlockMode = BlockModeNXDomain
 	}
 	if len(configuration.Upstreams) == 0 {
 		configuration.Upstreams = []Upstream{{
@@ -112,6 +237,41 @@ func applyConfigurationDefaults(configuration Configuration) Configuration {
 	return configuration
 }
 
+func (configuration Configuration) ecsEnabled() bool {
+	if configuration.ECSEnabled == nil {
+		return true
+	}
+	return *configuration.ECSEnabled
+}
+
+func (configuration Configuration) ecsIPv4Prefix() uint8 {
+	if configuration.ECSIPv4Prefix == nil {
+		return defaultECSv4Prefix
+	}
+	return *configuration.ECSIPv4Prefix
+}
+
+func (configuration Configuration) ecsIPv6Prefix() uint8 {
+	if configuration.ECSIPv6Prefix == nil {
+		return defaultECSv6Prefix
+	}
+	return *configuration.ECSIPv6Prefix
+}
+
+func (configuration Configuration) upstreamMode() string {
+	if configuration.UpstreamMode == "" {
+		return UpstreamModeFailover
+	}
+	return configuration.UpstreamMode
+}
+
+func (configuration Configuration) blockMode() string {
+	if configuration.BlockMode == "" {
+		return BlockModeNXDomain
+	}
+	return configuration.BlockMode
+}
+
 func (configuration Configuration) Validate() error {
 	if configuration.RequestTimeoutMS < 1 || configuration.RequestTimeoutMS > 10000 || configuration.UpstreamTimeoutMS < 1 || configuration.UpstreamTimeoutMS > configuration.RequestTimeoutMS ||
 		configuration.MaxConcurrency < 1 || configuration.MaxConcurrency > 256 || configuration.CacheEntries < 1 || configuration.CacheEntries > 4096 ||
@@ -119,15 +279,39 @@ func (configuration Configuration) Validate() error {
 		len(configuration.Upstreams) > MaxUpstreams {
 		return ErrInvalidRequest
 	}
+	switch configuration.UpstreamMode {
+	case "", UpstreamModeFailover, UpstreamModeFastest, UpstreamModeParallel:
+	default:
+		return ErrInvalidRequest
+	}
+	switch configuration.BlockMode {
+	case "", BlockModeNXDomain, BlockModeZeroIP:
+	default:
+		return ErrInvalidRequest
+	}
+	if configuration.ECSIPv4Prefix != nil && *configuration.ECSIPv4Prefix > 32 {
+		return ErrInvalidRequest
+	}
+	if configuration.ECSIPv6Prefix != nil && *configuration.ECSIPv6Prefix > 128 {
+		return ErrInvalidRequest
+	}
 	seen := make(map[string]struct{}, len(configuration.Upstreams))
 	for _, upstream := range configuration.Upstreams {
 		if !opaqueRefPattern.MatchString(upstream.ID) || len(upstream.Endpoint) == 0 || len(upstream.Endpoint) > MaxUpstreamLineBytes || len(upstream.Domain) > MaxUpstreamDomainBytes || upstream.Priority < -1000 || upstream.Priority > 1000 {
 			return ErrInvalidRequest
 		}
+		for _, d := range upstream.Domains {
+			if len(d) == 0 || len(d) > MaxUpstreamDomainBytes {
+				return ErrInvalidRequest
+			}
+		}
 		if _, exists := seen[upstream.ID]; exists {
 			return ErrInvalidRequest
 		}
 		seen[upstream.ID] = struct{}{}
+	}
+	if _, err := compileStaticRules(configuration.Hosts, configuration.Rewrites, configuration.BlockDomains, configuration.blockMode()); err != nil {
+		return err
 	}
 	return nil
 }
@@ -138,17 +322,30 @@ func (configuration Configuration) orderedUpstreams() []Upstream {
 
 func (configuration Configuration) upstreamsForName(qname string) []Upstream {
 	qname = normalizeDomain(qname)
-	best := ""
+	bestLen := 0
 	var matched []Upstream
 	for _, upstream := range configuration.Upstreams {
-		if !upstream.Enabled || upstream.Domain == "" || !domainMatches(qname, upstream.Domain) {
+		if !upstream.Enabled {
 			continue
 		}
-		if len(upstream.Domain) > len(best) {
-			best = upstream.Domain
+		domains := upstream.matchingDomains()
+		if len(domains) == 0 {
+			continue
+		}
+		longestForUpstream := 0
+		for _, d := range domains {
+			if domainMatches(qname, d) && len(d) > longestForUpstream {
+				longestForUpstream = len(d)
+			}
+		}
+		if longestForUpstream == 0 {
+			continue
+		}
+		if longestForUpstream > bestLen {
+			bestLen = longestForUpstream
 			matched = matched[:0]
 		}
-		if upstream.Domain == best {
+		if longestForUpstream == bestLen {
 			matched = append(matched, upstream)
 		}
 	}
@@ -157,7 +354,7 @@ func (configuration Configuration) upstreamsForName(qname string) []Upstream {
 	}
 	var defaults []Upstream
 	for _, upstream := range configuration.Upstreams {
-		if upstream.Enabled && upstream.Domain == "" {
+		if upstream.Enabled && len(upstream.matchingDomains()) == 0 {
 			defaults = append(defaults, upstream)
 		}
 	}
@@ -173,6 +370,8 @@ type HTTPResponse struct {
 	Status, ContentType string
 	Body                []byte
 	CacheHit            bool
+	TTL                 uint32
+	CacheControl        string
 }
 
 type ResolveRequest struct {
@@ -251,27 +450,37 @@ type UpstreamStatus struct {
 	Failures   uint64
 }
 
+type upstreamHealth struct {
+	consecutiveFailures uint64
+	backoffUntilNS      uint64
+	ewmaNS              uint64
+	measured            bool
+}
+
 type Service struct {
-	configuration Configuration
-	runtime       RuntimeAdapters
-	semaphore     chan struct{}
-	live          atomic.Bool
-	requestCtx    context.Context
-	requestCancel context.CancelFunc
-	requestMu     sync.Mutex
-	requestCount  uint64
-	requestZero   chan struct{}
-	leaseMu       sync.RWMutex
-	requestLease  func(context.Context, HTTPRequest) (HTTPResponse, error)
-	closeOnce     sync.Once
-	closeDone     chan struct{}
-	closeMu       sync.Mutex
-	closeErr      error
-	statusMu      sync.Mutex
-	statuses      []UpstreamStatus
-	clockMu       sync.Mutex
-	clockSet      bool
-	lastNow       uint64
+	configuration  Configuration
+	runtime        RuntimeAdapters
+	rules          *staticRuleEngine
+	semaphore      chan struct{}
+	live           atomic.Bool
+	requestCtx     context.Context
+	requestCancel  context.CancelFunc
+	requestMu      sync.Mutex
+	requestCount   uint64
+	requestZero    chan struct{}
+	leaseMu        sync.RWMutex
+	requestLease   func(context.Context, HTTPRequest) (HTTPResponse, error)
+	closeOnce      sync.Once
+	closeDone      chan struct{}
+	closeMu        sync.Mutex
+	closeErr       error
+	statusMu       sync.Mutex
+	statuses       []UpstreamStatus
+	health         map[string]*upstreamHealth
+	fastestCounter atomic.Uint64
+	clockMu        sync.Mutex
+	clockSet       bool
+	lastNow        uint64
 }
 
 func requestTimeout(configuration Configuration) time.Duration {
