@@ -697,6 +697,51 @@ const redactDotEnvLine = (line) => {
   return String(line || "");
 };
 
+const composePrivateKeyPEMRe = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+const composeUrlUserInfoRe = /([a-z][a-z0-9+.-]*:\/\/)([^:@/\s]*):([^@/\s]+)@/gi;
+const composeAuthHeaderRe = /\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+/gi;
+const composeAwsAccessKeyRe = /\bAKIA[0-9A-Z]{16}\b/g;
+const composeSecretAssignRe = /((?:password|passwd|secret|token|key|credential|authorization)[=:\s]+)[^\s,;]+/gi;
+const composeDeploySecretRe = /\b(password|passwd|secret|token|access_key)\s*[:=]\s*\S+/gi;
+
+const redactComposeLine = (line) => {
+  let out = String(line || "");
+  if (!out) return "";
+  out = out.replace(composeUrlUserInfoRe, "$1***:***@");
+  out = out.replace(composeAuthHeaderRe, "$1 ***");
+  out = out.replace(composeAwsAccessKeyRe, "***");
+  const envAssign = out.match(/^(\s*(?:-\s*)?)(["']?)((?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/);
+  if (envAssign && isSensitiveEnvName(envAssign[4])) {
+    const quote = envAssign[2] || "";
+    const rawVal = envAssign[5] || "";
+    const stripped = quote && rawVal.trim().endsWith(quote) ? rawVal.trim().slice(0, -quote.length) : rawVal.trim();
+    if (stripped !== "") {
+      out = `${envAssign[1] || ""}${quote}${envAssign[3] || ""}${envAssign[4]}=***${quote}`;
+    }
+  } else {
+    const yamlMap = out.match(/^(\s*(?:-\s*)?)(["']?)([A-Za-z_][A-Za-z0-9_-]*)\2\s*:\s*(.+)$/);
+    if (yamlMap && isSensitiveEnvName(yamlMap[3])) {
+      const val = (yamlMap[4] || "").trim();
+      if (val && !val.startsWith("#") && val !== "|" && val !== ">" && val !== "|-" && val !== ">-") {
+        out = `${yamlMap[1] || ""}${yamlMap[2] || ""}${yamlMap[3]}${yamlMap[2] || ""}: ***`;
+      }
+    }
+  }
+  out = out.replace(composeSecretAssignRe, "$1***");
+  out = out.replace(composeDeploySecretRe, "$1=***");
+  return out;
+};
+
+const redactComposeText = (text) => {
+  const normalized = String(text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (!normalized) return "";
+  return normalized
+    .replace(composePrivateKeyPEMRe, "***")
+    .split("\n")
+    .map((line) => redactComposeLine(line))
+    .join("\n");
+};
+
 const analyzeComposeVariablesLocal = (compose, envText) => {
   if (!String(compose || "").trim()) return [];
   const values = parseDotEnvMap(envText);
@@ -992,7 +1037,9 @@ const buildDiffSectionNode = (filename, lines, options = {}) => {
     row.className = "compose-diff-line";
     row.dataset.kind = entry.kind;
     const prefix = entry.kind === "add" ? "+ " : entry.kind === "del" ? "- " : "  ";
-    const displayText = options.redactEnv ? redactDotEnvLine(entry.text) : entry.text;
+    const displayText = options.redactCompose
+      ? redactComposeLine(entry.text)
+      : (options.redactEnv ? redactDotEnvLine(entry.text) : entry.text);
     row.textContent = `${prefix}${displayText}`;
     pre.append(row);
   });
@@ -1012,7 +1059,7 @@ const confirmComposeDiff = async (currentApp, nextApp) => {
     composeDiffContent.replaceChildren();
     const yamlDiff = computeLineDiff(currentApp.compose || "", nextApp.compose || "");
     if (yamlDiff.length) {
-      composeDiffContent.append(buildDiffSectionNode("compose.yaml", yamlDiff));
+      composeDiffContent.append(buildDiffSectionNode("compose.yaml", yamlDiff, { redactCompose: true }));
     } else {
       composeDiffContent.append(buildDiffSectionNode("compose.yaml", [], { note: "compose.yaml 内容无变更。", badge: "无变更" }));
     }

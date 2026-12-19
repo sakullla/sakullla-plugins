@@ -2195,9 +2195,27 @@ function occupiedPortsForTargetAgent() {
     appPorts(app).forEach((port) => {
       const p = Number(port);
       if (p > 0 && !occupied.has(p)) {
-        occupied.set(p, app.meta?.display_name || app.name || app.id);
+        occupied.set(p, {
+          owner: app.meta?.display_name || app.name || app.id,
+          unmanaged: false,
+        });
       }
     });
+  });
+  const createPreflightState = typeof preflightState !== "undefined" ? preflightState.create : null;
+  const cachedConflicts = (createPreflightState && Array.isArray(createPreflightState.portConflicts)
+    && (!targetAgent || !createPreflightState.agentID || createPreflightState.agentID === targetAgent))
+    ? createPreflightState.portConflicts
+    : [];
+  cachedConflicts.forEach((conflict) => {
+    const p = Number(conflict?.port);
+    if (p > 0 && !occupied.has(p)) {
+      const owner = String(conflict.app_id || "").trim() || (conflict.unmanaged ? "未纳管容器" : "已有应用");
+      occupied.set(p, {
+        owner,
+        unmanaged: Boolean(conflict.unmanaged),
+      });
+    }
   });
   return occupied;
 }
@@ -2241,12 +2259,17 @@ function renderTemplateAssistant() {
     const portsBox = document.createElement("div");
     portsBox.className = "template-assistant__ports";
     portConflicts.forEach((port) => {
-      const owner = occupiedMap.get(port) || "已有应用";
+      const entry = occupiedMap.get(port);
+      const owner = (entry && entry.owner) || "已有应用";
+      const isUnmanaged = Boolean(entry && entry.unmanaged);
       const suggested = CF.suggestFreePort(port, new Set([...occupiedSet, ...hostPorts]));
       const row = document.createElement("div");
       row.className = "template-assistant__port-row";
+      if (isUnmanaged) row.dataset.conflictSource = "unmanaged";
       const copy = document.createElement("span");
-      copy.textContent = `宿主端口 :${port} 已被「${owner}」占用，建议改用空闲端口 :${suggested}`;
+      copy.textContent = isUnmanaged
+        ? `宿主端口 :${port} 已被未纳管容器「${owner}」占用，建议改用空闲端口 :${suggested}`
+        : `宿主端口 :${port} 已被「${owner}」占用，建议改用空闲端口 :${suggested}`;
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "ui-btn ui-btn--secondary ui-btn--sm";
@@ -2261,7 +2284,7 @@ function renderTemplateAssistant() {
         updateDraftIndicators();
         syncCreateIngressPorts();
         createWizardController?.syncFromYaml();
-        schedulePreflight("create");
+        schedulePreflight("create", true);
         renderTemplateAssistant();
       });
       row.append(copy, btn);

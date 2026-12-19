@@ -160,8 +160,8 @@ const openRestoreDialog = (record) => {
     const restoreDiff = document.querySelector("#restore-diff");
     if (!restoreDiff) return;
     restoreDiff.replaceChildren();
-    const snap = String(snapshotCompose || "").trim();
-    const cur = String(currentCompose || "").trim();
+    const snap = redactComposeText(String(snapshotCompose || "").trim());
+    const cur = redactComposeText(String(currentCompose || "").trim());
     if (!snap) {
       restoreDiff.append(buildDiffSectionNode("compose.yaml（快照差异预览）", [], {
         note: "该历史快照未包含 Compose 预览（由旧版本创建），恢复时将直接还原归档内的 compose.yaml。",
@@ -172,13 +172,13 @@ const openRestoreDialog = (record) => {
     }
     if (!appExists || !cur) {
       const addedLines = computeLineDiff("", snap);
-      restoreDiff.append(buildDiffSectionNode("compose.yaml（待恢复快照预览）", addedLines, { redactEnv: true }));
+      restoreDiff.append(buildDiffSectionNode("compose.yaml（待恢复快照预览）", addedLines, { redactCompose: true }));
       restoreDiff.hidden = false;
       return;
     }
     const diffLines = computeLineDiff(cur, snap);
     if (diffLines.length) {
-      restoreDiff.append(buildDiffSectionNode("compose.yaml（当前 → 快照变更预览）", diffLines, { redactEnv: true }));
+      restoreDiff.append(buildDiffSectionNode("compose.yaml（当前 → 快照变更预览）", diffLines, { redactCompose: true }));
     } else {
       restoreDiff.append(buildDiffSectionNode("compose.yaml（当前 → 快照变更预览）", [], {
         note: "当前应用与目标快照的 compose.yaml 内容一致，恢复将主要还原工作区文件与数据卷。",

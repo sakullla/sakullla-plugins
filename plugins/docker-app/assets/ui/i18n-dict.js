@@ -1006,7 +1006,17 @@ window.DockerAppI18n = {
     "部分异常": "Degraded",
     "发布中": "Publishing",
     "编辑元信息": "Edit Metadata",
-    "已置顶": "Pinned"
+    "已置顶": "Pinned",
+    "已有应用": "Existing app",
+    "未纳管容器": "Unmanaged container",
+    "YAML 锚点/引用（& / * / <<）": "YAML anchors/aliases (& / * / <<)",
+    "带 condition 的 depends_on": "depends_on with condition",
+    "自定义网络驱动/参数": "Custom network driver/options",
+    "多行块级 command": "Multi-line block command",
+    "部署等待超时": "Deployment timed out",
+    "同节点宿主机端口冲突预警（不阻断显式提交）": "Host port conflict warning on the same node (does not block explicit submit)",
+    "YAML 语法预检异常": "YAML syntax preflight warning",
+    "请检查 Compose YAML 缩进与结构。": "Please check Compose YAML indentation and structure."
   },
   patterns: [
     [/^(\d+) 秒前$/, "$1s ago"],
@@ -1050,6 +1060,19 @@ window.DockerAppI18n = {
     }],
     [/^可升级到 (.+)$/, "Upgrade to $1"],
     [/^已是最新 (.+)$/, "Up to date ($1)"],
+    [/^当前 YAML 包含可视化表单暂不支持的高级字段（(.+)）。为避免丢失配置，请留在 YAML 模式编辑，或主动重置为表单。$/, (_, fields) => {
+      const fieldMap = {
+        "YAML 锚点/引用（& / * / <<）": "YAML anchors/aliases (& / * / <<)",
+        "带 condition 的 depends_on": "depends_on with condition",
+        "自定义网络驱动/参数": "custom network driver/options",
+        "多行块级 command": "multi-line block command",
+      };
+      const translated = fields
+        .split("、")
+        .map((item) => fieldMap[item] || item)
+        .join(", ");
+      return `This YAML contains advanced directives (${translated}) not supported by the visual form. Stay in YAML mode or explicitly reset to form.`;
+    }],
     [/^当前 (.+)$/, "Current $1"],
     [/^已发布端口 (.+)$/, "Published port $1"],
     [/^发布端口 (.+)$/, "Published port $1"],
@@ -1068,6 +1091,7 @@ window.DockerAppI18n = {
     [/^(.+?) · (\d+) 个服务$/, "$1 · $2 service(s)"],
     [/^共 (\d+) 项 · 仅键名，已脱敏$/, "$1 total · Keys only, redacted"],
     [/^编辑 (.+) 元信息$/, "Edit $1 metadata"],
+    [/^打开 (.+) 实时日志诊断台$/, "Open live logs for $1"],
     [/^打开 (.+)$/, "Open $1"],
     [/^启动 (.+)$/, "Start $1"],
     [/^重启 (.+)$/, "Restart $1"],
@@ -1182,9 +1206,15 @@ window.DockerAppI18n = {
     [/^应用 (.+) 已部署并配置 HTTP 入口 (.+)。$/, "App $1 deployed with HTTP route $2."],
     [/^应用 (.+) 已部署，但 HTTP 入口创建失败（未回滚应用）。$/, "App $1 deployed, but HTTP route creation failed (app not rolled back)."],
     [/^应用已成功部署，但 HTTP 入口创建失败：(.*)$/, (_, msg) => `App deployed successfully, but HTTP route creation failed: ${msg === "请重试" ? "Please retry" : msg}`],
-    [/^节点 (.+?) · 应用 (.+?)：已恢复备份并启动应用。$/, "Node $1 · App $2: Backup restored and app started."],
-    [/^节点 (.+?) · 应用 (.+?)：备份已完成。$/, "Node $1 · App $2: Backup completed."],
-    [/^节点 (.+?) · 应用 (.+?)：(.+)$/, (_, node, app, rest) => {
+    [/^节点 (.+?) · 应用 (.+?) 当前镜像：(.+?) 目标：(.+?)。将重新创建应用服务，期间可能短暂不可用。取消不会更改应用。$/, (_, node, appName, curImg, targetRev) => {
+      const translatedRev = targetRev
+        .replace(/^服务端记录的上一部署版本$/, "previous server-recorded deployment")
+        .replace(/（服务端记录的上一部署版本）$/, " (previous server-recorded deployment)");
+      return `Node ${node} · App ${appName}\nCurrent image: ${curImg}\nTarget: ${translatedRev}. App services will be recreated and may be briefly unavailable. Cancel makes no changes.`;
+    }],
+    [/^节点 (.+?) · 应用 ([^：\s]+?)：已恢复备份并启动应用。$/, "Node $1 · App $2: Backup restored and app started."],
+    [/^节点 (.+?) · 应用 ([^：\s]+?)：备份已完成。$/, "Node $1 · App $2: Backup completed."],
+    [/^节点 (.+?) · 应用 ([^：\s]+?)：(.+)$/, (_, node, app, rest) => {
       const restMap = { "恢复失败": "Restore failed", "备份失败": "Backup failed" };
       return `Node ${node} · App ${app}: ${restMap[rest] || rest}`;
     }],
@@ -1224,12 +1254,22 @@ window.DockerAppI18n = {
     [/^跨 (\d+) 台节点总览所有应用与入口$/, "Overview of apps & routes across $1 nodes"],
     [/^节点 ID：(.+)$/, "Node ID: $1"],
     [/^查看 (.+) 日志$/, "View logs for $1"],
-    [/^打开 (.+) 实时日志诊断台$/, "Open live logs for $1"],
-    [/^宿主端口 :(\d+) 已被「(.+)」占用，建议改用空闲端口 :(\d+)$/, "Host port :$1 is occupied by \"$2\"; suggested free port :$3"],
+    [/^宿主端口 :(\d+) 已被未纳管容器「(.+)」占用，建议改用空闲端口 :(\d+)$/, (_, port, owner, suggested) => `Host port :${port} is occupied by unmanaged container "${owner === "未纳管容器" ? "unmanaged container" : owner}"; suggested free port :${suggested}`],
+    [/^宿主端口 :(\d+) 已被「(.+)」占用，建议改用空闲端口 :(\d+)$/, (_, port, owner, suggested) => `Host port :${port} is occupied by "${owner === "已有应用" ? "existing app" : owner}"; suggested free port :${suggested}`],
+    [/^YAML 语法错误（第 (\d+) 行，第 (\d+) 列）$/, "YAML syntax error (line $1, column $2)"],
+    [/^YAML 语法错误（第 (\d+) 行）$/, "YAML syntax error (line $1)"],
+    [/^端口 (\d+) 已被同节点未纳管容器 (.+?)（(.+?)）占用$/, (_, port, name, status) => {
+      const sMap = { "运行中": "Running", "已停止": "Stopped", "异常": "Unhealthy", "部分异常": "Degraded" };
+      return `Port ${port} is occupied by unmanaged container ${name} (${sMap[status] || status}) on the same node`;
+    }],
+    [/^端口 (\d+) 已被同节点应用 (.+?)（(.+?)）声明占用$/, (_, port, appId, status) => {
+      const sMap = { "运行中": "Running", "已停止": "Stopped", "异常": "Unhealthy", "部分异常": "Degraded" };
+      return `Port ${port} is declared by app ${appId} (${sMap[status] || status}) on the same node`;
+    }],
     [/^改用 :(\d+)$/, "Use :$1"],
+    [/^目标：(.+)（服务端记录的上一部署版本）$/, "Target: $1 (previous server-recorded deployment)"],
     [/^Compose 文本一致，将回滚镜像摘要至 (.+)。$/, "Compose YAML is unchanged; rollback will restore image digest to $1."],
     [/^将回滚至历史镜像版本：(.+)$/, "Will roll back to previous image revision: $1"],
-    [/^当前 YAML 包含可视化表单暂不支持的高级字段（(.+)）。为避免丢失配置，请留在 YAML 模式编辑，或主动重置为表单。$/, "This YAML contains advanced directives ($1) not supported by the visual form. Stay in YAML mode or explicitly reset to form."],
     [/^部署应用 (.+)$/, "Deploy app $1"]
   ]
 };

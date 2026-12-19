@@ -780,10 +780,39 @@
     let preservedEnvComments = [];
     let syncingEnv = false;
     let syncingYamlFromForm = false;
+    let formProtected = false;
     let pendingTargetMode = "form";
     let servicesState = [defaultService("web")];
     let topNetworksState = [];
     let activeServiceIdx = 0;
+
+    const setYamlControlsDisabled = (disabled) => {
+      [
+        serviceInput,
+        containerNameInput,
+        imageInput,
+        restartSelect,
+        commandInput,
+        dependsOnInput,
+        networksInput,
+        topNetworksInput,
+        addServiceBtn,
+        addPortBtn,
+        addVolumeBtn,
+        addServiceEnvBtn,
+      ].forEach((el) => {
+        if (el) el.disabled = disabled;
+      });
+      if (removeServiceBtn) {
+        removeServiceBtn.disabled = disabled || servicesState.length <= 1;
+      }
+      [serviceTabs, portsList, volumesList, serviceEnvList].forEach((container) => {
+        if (!container) return;
+        container.querySelectorAll("input, select, button").forEach((el) => {
+          el.disabled = disabled;
+        });
+      });
+    };
 
     const syncPairHeader = (container, kind) => {
       if (!container) return;
@@ -1080,7 +1109,7 @@
     };
 
     const syncFormToYaml = () => {
-      if (mode !== "form" && mode !== "split") return;
+      if ((mode !== "form" && mode !== "split") || formProtected) return;
       const state = readFormState();
       const activeTab = serviceTabs?.querySelector(`[data-wizard-service-idx="${activeServiceIdx}"]`);
       if (activeTab && servicesState[activeServiceIdx]) {
@@ -1119,12 +1148,33 @@
       }
     };
 
+    const setFormProtected = (nextProtected, unsupportedKeys = [], { keepWarning = false } = {}) => {
+      formProtected = Boolean(nextProtected);
+      if (formPane) {
+        if (formProtected) {
+          formPane.dataset.protected = "true";
+          formPane.setAttribute("aria-disabled", "true");
+        } else {
+          delete formPane.dataset.protected;
+          formPane.removeAttribute("aria-disabled");
+        }
+      }
+      setYamlControlsDisabled(formProtected);
+      if (formProtected) {
+        pendingTargetMode = mode === "split" ? "split" : "form";
+        updateWarningCopy(unsupportedKeys);
+        if (warningBox) warningBox.hidden = false;
+      } else if (!keepWarning && warningBox) {
+        warningBox.hidden = true;
+      }
+    };
+
     const setMode = (nextMode, { forceReset = false } = {}) => {
       const target = nextMode === "form" ? "form" : (nextMode === "split" ? "split" : "yaml");
       const codeCol = document.querySelector("#create-code-column");
       if (target === "yaml") {
         mode = "yaml";
-        if (warningBox) warningBox.hidden = true;
+        setFormProtected(false);
         if (formPane) formPane.hidden = true;
         if (yamlPane) yamlPane.hidden = false;
         if (codeCol) codeCol.hidden = false;
@@ -1135,6 +1185,7 @@
 
       const parsed = yamlToForm(composeInput.value);
       if (!parsed.supported && !forceReset) {
+        setFormProtected(false, [], { keepWarning: true });
         pendingTargetMode = target;
         updateWarningCopy(parsed.unsupportedKeys);
         if (warningBox) warningBox.hidden = false;
@@ -1145,7 +1196,7 @@
         updateModeButtons();
         return;
       }
-      if (warningBox) warningBox.hidden = true;
+      setFormProtected(false);
       fillFormState(parsed.state);
       mode = target;
       if (formPane) formPane.hidden = false;
@@ -1161,15 +1212,17 @@
       setMode(btn.dataset.createMode);
     });
     warningResetBtn?.addEventListener("click", () => {
+      setFormProtected(false);
       setMode(pendingTargetMode || "form", { forceReset: true });
       syncFormToYaml();
     });
     warningBackBtn?.addEventListener("click", () => {
-      if (warningBox) warningBox.hidden = true;
+      setFormProtected(false);
       setMode("yaml");
     });
 
     addServiceBtn?.addEventListener("click", () => {
+      if (formProtected) return;
       if (servicesState[activeServiceIdx]) {
         servicesState[activeServiceIdx] = readActiveServiceFromInputs();
       }
@@ -1189,6 +1242,7 @@
     });
 
     removeServiceBtn?.addEventListener("click", () => {
+      if (formProtected) return;
       if (servicesState.length <= 1) return;
       servicesState.splice(activeServiceIdx, 1);
       activeServiceIdx = Math.max(0, activeServiceIdx - 1);
@@ -1205,15 +1259,20 @@
     dependsOnInput?.addEventListener("input", syncFormToYaml);
     networksInput?.addEventListener("input", syncFormToYaml);
     topNetworksInput?.addEventListener("input", syncFormToYaml);
-    addPortBtn?.addEventListener("click", () => addPairRow(portsList, "port"));
-    addVolumeBtn?.addEventListener("click", () => addPairRow(volumesList, "volume"));
-    addServiceEnvBtn?.addEventListener("click", () => addPairRow(serviceEnvList, "svcenv"));
+    addPortBtn?.addEventListener("click", () => { if (!formProtected) addPairRow(portsList, "port"); });
+    addVolumeBtn?.addEventListener("click", () => { if (!formProtected) addPairRow(volumesList, "volume"); });
+    addServiceEnvBtn?.addEventListener("click", () => { if (!formProtected) addPairRow(serviceEnvList, "svcenv"); });
     addEnvBtn?.addEventListener("click", () => addPairRow(envList, "env"));
 
     composeInput?.addEventListener("input", () => {
       if (mode === "split" && !syncingYamlFromForm) {
         const parsed = yamlToForm(composeInput.value);
-        if (parsed.supported) fillFormState(parsed.state);
+        if (parsed.supported) {
+          setFormProtected(false);
+          fillFormState(parsed.state);
+        } else {
+          setFormProtected(true, parsed.unsupportedKeys);
+        }
       }
     });
     envInput?.addEventListener("input", () => {
@@ -1225,8 +1284,9 @@
     return {
       setMode,
       getMode: () => mode,
+      isProtected: () => formProtected,
       reset() {
-        if (warningBox) warningBox.hidden = true;
+        setFormProtected(false);
         preservedEnvComments = [];
         servicesState = [defaultService("web")];
         topNetworksState = [];
@@ -1240,8 +1300,14 @@
       syncFromYaml() {
         if (mode === "form" || mode === "split") {
           const parsed = yamlToForm(composeInput.value);
-          if (parsed.supported) fillFormState(parsed.state);
-          else setMode("yaml");
+          if (parsed.supported) {
+            setFormProtected(false);
+            fillFormState(parsed.state);
+          } else if (mode === "split") {
+            setFormProtected(true, parsed.unsupportedKeys);
+          } else {
+            setMode("yaml");
+          }
         }
       },
     };

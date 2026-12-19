@@ -192,6 +192,79 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     assert.equal(state.apps[0].version,"nginx:1.26");
   });
 
+  await test("restore and rollback Compose diffs redact inline YAML secrets without false diffs and translate cleanly in en-US", async () => {
+    state.reset();
+    state.apps[0].compose = [
+      "services:",
+      "  web:",
+      "    image: nginx:1.27-alpine",
+      "    environment:",
+      "      - POSTGRES_PASSWORD=super-secret-db-pass",
+      "      API_KEY: super-secret-api-key",
+      "      DATABASE_URL: https://admin:super-secret-url@db.internal/app",
+    ].join("\n") + "\n";
+    state.apps[0].rollback_compose = [
+      "services:",
+      "  web:",
+      "    image: nginx:1.26-alpine",
+      "    environment:",
+      "      - POSTGRES_PASSWORD=***",
+      "      API_KEY: ***",
+      "      DATABASE_URL: https://***:***@db.internal/app",
+    ].join("\n");
+    state.apps[0].rollback_image = "nginx:1.26-alpine";
+    state.backups[0].compose_preview = [
+      "services:",
+      "  web:",
+      "    image: nginx:1.27-alpine",
+      "    environment:",
+      "      - POSTGRES_PASSWORD=***",
+      "      API_KEY: ***",
+      "      DATABASE_URL: https://***:***@db.internal/app",
+    ].join("\n");
+
+    await navigate("?agent_id=node-a"); await page.waitVisible('[data-id="alpha"]');
+    await page.click('[data-id="alpha"] [data-action="detail"]'); await page.waitVisible("#app-detail");
+
+    // 1) Rollback diff must redact all inline secrets and show ONLY the real image diff (no false secret diff lines).
+    await page.click('#detail-overview [data-action="rollback"]'); await dialog();
+    const rbDiff = await text("#confirm-diff");
+    for (const leaked of ["super-secret-db-pass", "super-secret-api-key", "super-secret-url"]) {
+      assert.equal(rbDiff.includes(leaked), false, `rollback diff must not leak ${leaked}`);
+    }
+    const rbDelLines = await page.evaluate(`Array.from(document.querySelectorAll('#confirm-diff .compose-diff-line[data-kind="del"]')).map((el) => el.textContent)`);
+    const rbAddLines = await page.evaluate(`Array.from(document.querySelectorAll('#confirm-diff .compose-diff-line[data-kind="add"]')).map((el) => el.textContent)`);
+    assert.equal(rbDelLines.length, 1, `expected only 1 deleted line (image), got ${JSON.stringify(rbDelLines)}`);
+    assert.equal(rbAddLines.length, 1, `expected only 1 added line (image), got ${JSON.stringify(rbAddLines)}`);
+    assert.match(rbDelLines[0], /nginx:1\.27-alpine/);
+    assert.match(rbAddLines[0], /nginx:1\.26-alpine/);
+
+    // Verify en-US translation of rollback confirmation body has zero Chinese UI leakage.
+    await page.evaluate(`window.NREUI.i18n.setLocale("en-US")`);
+    await page.evaluate(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    const enRollbackBody = await text("#confirm-body");
+    const enRollbackDiff = await text("#confirm-diff");
+    assert.match(enRollbackBody, /Node .+ · App alpha\nCurrent image: .+\nTarget: nginx:1\.26-alpine \(previous server-recorded deployment\)\. App services will be recreated/, `en-US rollback confirm body must translate cleanly: ${enRollbackBody}`);
+    assert.doesNotMatch(enRollbackBody.replace("节点 A", ""), /[\u4e00-\u9fff]/, `en-US rollback confirm body must not leak Chinese UI copy: ${enRollbackBody}`);
+    assert.doesNotMatch(enRollbackDiff, /[\u4e00-\u9fff]/, `en-US rollback diff must not leak Chinese: ${enRollbackDiff}`);
+    await page.evaluate(`window.NREUI.i18n.setLocale("zh-CN")`);
+    await page.evaluate(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    await close(false); await idle();
+
+    // 2) Restore backup diff with matching redacted secrets must report no false diff and never leak plaintext.
+    await page.click('#detail-nav [data-section="backup"]'); await page.waitVisible("#backup-scope-card");
+    await page.waitVisible('.backup-list [data-action="backup-restore"]');
+    await page.click('.backup-list [data-action="backup-restore"]'); await page.waitVisible("#restore-dialog");
+    const restoreDiffText = await text("#restore-diff");
+    for (const leaked of ["super-secret-db-pass", "super-secret-api-key", "super-secret-url"]) {
+      assert.equal(restoreDiffText.includes(leaked), false, `restore diff must not leak ${leaked}`);
+    }
+    assert.match(restoreDiffText, /无变更/, `unchanged secrets must not produce false diff in restore preview: ${restoreDiffText}`);
+    await page.click("#restore-cancel");
+    await eventually(async () => !(await page.visible("#restore-dialog")), "restore dialog closed");
+    await idle();
+  });
+
   await test("changed server risk digests require fresh confirmation and cancellation applies nothing", async () => {
     await reset(); state.riskDigests = ["risk-a","risk-b"];
     await update(); await close(true,"update"); await page.waitVisible("#risk-confirm-dialog");

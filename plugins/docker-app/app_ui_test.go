@@ -9936,3 +9936,106 @@ func TestUnifiedDeployTaskCenterObserverLogTailAndCancel(t *testing.T) {
 		t.Fatalf("task cancel did not forward to uiDeploy: calls=%d status=%s busy=%v", cancelCalls, resCanceled.Record.Status, controller.isAppBusy("demo2"))
 	}
 }
+
+func TestWatchPendingDeployTimeoutAndCancelTaskIsolation(t *testing.T) {
+	deployTaskPollMu.Lock()
+	prevInterval := deployTaskPollInterval
+	prevTimeout := deployTaskWatchTimeout
+	deployTaskPollInterval = 15 * time.Millisecond
+	deployTaskWatchTimeout = 70 * time.Millisecond
+	deployTaskPollMu.Unlock()
+	t.Cleanup(func() {
+		deployTaskPollMu.Lock()
+		deployTaskPollInterval = prevInterval
+		deployTaskWatchTimeout = prevTimeout
+		deployTaskPollMu.Unlock()
+	})
+
+	catalog := NewReportedEngineCatalog()
+	catalog.Replace(AgentEngineReport{AgentID: "agent-1", Online: true, Installed: true, Version: "27.1.1"})
+	deployStub := &stubTrackedDeploySupervisor{
+		startPhase:  deployPhasePulling,
+		startLogs:   "web Pulling\n",
+		statusPhase: deployPhasePulling,
+		statusLogs:  "web Pulling\n",
+	}
+	controller := newSchedulerTestController(t, ControllerConfig{
+		UIEngineSource: catalog,
+		UIApply:        AppApplyExecutorFunc(func(context.Context, App) error { return nil }),
+		UIDeploy:       deployStub,
+		UIAppState:     &failingAppStateStore{},
+	})
+
+	// 1. Stuck deploy must time out, clear pendingDeploys/busy lock, and fail the task.
+	startRec := httptest.NewRecorder()
+	controller.ServeHTTP(startRec, uiJSONRequest(http.MethodPost, "/api/deploy-jobs", `{"id":"stuck-app","agent_id":"agent-1","compose":"services:\n  web:\n    image: nginx:1.27\n"}`))
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("deploy start status=%d body=%s", startRec.Code, startRec.Body.String())
+	}
+	var startPayload appAPIResponse
+	if err := json.Unmarshal(startRec.Body.Bytes(), &startPayload); err != nil || startPayload.Task == nil {
+		t.Fatalf("missing deploy task: %s", startRec.Body.String())
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		res, found, _ := controller.asyncJobs.GetTask(context.Background(), startPayload.Task.ID)
+		if found && res.Record.Status == ActivityStatusFailed && !controller.isAppBusy("stuck-app") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	resTimedOut, foundTimedOut, _ := controller.asyncJobs.GetTask(context.Background(), startPayload.Task.ID)
+	if !foundTimedOut || resTimedOut.Record.Status != ActivityStatusFailed || controller.isAppBusy("stuck-app") {
+		t.Fatalf("watchPendingDeployAsync did not clean up on timeout: found=%v status=%s busy=%v", foundTimedOut, resTimedOut.Record.Status, controller.isAppBusy("stuck-app"))
+	}
+	if !strings.Contains(resTimedOut.Record.Error, "超时") {
+		t.Fatalf("expected timeout error message, got %q", resTimedOut.Record.Error)
+	}
+
+	// 2. Stale task cancel callback must not clear a newer deploy for the same app.
+	deployTaskPollMu.Lock()
+	deployTaskWatchTimeout = 5 * time.Second
+	deployTaskPollMu.Unlock()
+
+	rec1 := httptest.NewRecorder()
+	controller.ServeHTTP(rec1, uiJSONRequest(http.MethodPost, "/api/deploy-jobs", `{"id":"iso-app","agent_id":"agent-1","compose":"services:\n  web:\n    image: nginx:1.27\n"}`))
+	var p1 appAPIResponse
+	if err := json.Unmarshal(rec1.Body.Bytes(), &p1); err != nil || p1.Task == nil {
+		t.Fatalf("first iso-app deploy failed: %s", rec1.Body.String())
+	}
+	// Replace pending deploy with a newer task ID (simulating task 1 superseded while its cancelFn is invoked late).
+	controller.mu.Lock()
+	controller.pendingDeployTasks["iso-app"] = "task-newer-deploy"
+	controller.mu.Unlock()
+
+	cancelRec := httptest.NewRecorder()
+	controller.ServeHTTP(cancelRec, uiJSONRequest(http.MethodPost, "/api/tasks/"+p1.Task.ID+"/cancel", `{}`))
+	if cancelRec.Code != http.StatusOK {
+		t.Fatalf("cancel stale deploy status=%d body=%s", cancelRec.Code, cancelRec.Body.String())
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		res, found, _ := controller.asyncJobs.GetTask(context.Background(), p1.Task.ID)
+		if found && res.Record.Status == ActivityStatusCanceled {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	controller.mu.Lock()
+	stillNewer := controller.pendingDeployTasks["iso-app"] == "task-newer-deploy"
+	_, hasPending := controller.pendingDeploys["iso-app"]
+	controller.mu.Unlock()
+	if !stillNewer || !hasPending {
+		t.Fatalf("stale cancelFn clobbered newer deploy: stillNewer=%v hasPending=%v", stillNewer, hasPending)
+	}
+	controller.clearPendingDeploy("iso-app")
+
+	// 3. Backend Compose preview redaction covers DB_PASSWD, POSTGRES_PASSWORD, and API_KEY.
+	preview := sanitizeBoundedComposePreview("services:\n  db:\n    environment:\n      - POSTGRES_PASSWORD=topsecret\n      - DB_PASSWD=passwdsecret\n      API_KEY: apikeysecret\n", MaxBackupComposePreviewBytes)
+	for _, secret := range []string{"topsecret", "passwdsecret", "apikeysecret"} {
+		if strings.Contains(preview, secret) {
+			t.Fatalf("sanitizeBoundedComposePreview leaked %q in %q", secret, preview)
+		}
+	}
+}

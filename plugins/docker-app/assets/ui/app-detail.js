@@ -37,16 +37,19 @@ const runAppAction = async (app, action) => {
       return;
     }
     if (action.id === "rollback") {
-      const currentCompose = String(app.compose || "");
-      let targetCompose = String(app.rollback_compose || "");
-      if (!targetCompose && currentCompose && app.rollback_image) {
-        targetCompose = currentCompose.replace(/^(\s*image:\s*)(.+)$/m, `$1${app.rollback_image}`);
+      const rawCurrentCompose = String(app.compose || "").trim();
+      const currentCompose = redactComposeText(rawCurrentCompose);
+      let targetCompose = String(app.rollback_compose || "").trim();
+      if (!targetCompose && rawCurrentCompose && app.rollback_image) {
+        targetCompose = redactComposeText(rawCurrentCompose.replace(/^(\s*image:\s*)(.+)$/m, `$1${app.rollback_image}`));
+      } else if (targetCompose) {
+        targetCompose = redactComposeText(targetCompose);
       }
       let rollbackDiffNode = null;
       if (currentCompose && targetCompose) {
         const lines = computeLineDiff(currentCompose, targetCompose);
         rollbackDiffNode = lines.length
-          ? buildDiffSectionNode("compose.yaml（回滚预览）", lines, { redactEnv: true })
+          ? buildDiffSectionNode("compose.yaml（回滚预览）", lines, { redactCompose: true })
           : buildDiffSectionNode("compose.yaml（回滚预览）", [], {
             note: app.rollback_image
               ? `Compose 文本一致，将回滚镜像摘要至 ${app.rollback_image}。`

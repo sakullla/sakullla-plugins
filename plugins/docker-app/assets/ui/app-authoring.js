@@ -72,8 +72,8 @@ const confirmLeaveEditor = () => confirmDiscardDrafts();
 // Dual-mode .env editor (raw text <-> lossless KV table with sensitive masking)
 // and live ${VAR} reference status strip + one-click autofill.
 const preflightState = {
-  create: { timer: 0, seq: 0, controller: null },
-  compose: { timer: 0, seq: 0, controller: null },
+  create: { timer: 0, seq: 0, controller: null, portConflicts: [], agentID: "" },
+  compose: { timer: 0, seq: 0, controller: null, portConflicts: [], agentID: "" },
 };
 
 const preflightNodeFor = (scope) => (scope === "create" ? createPreflight : composePreflight);
@@ -85,6 +85,8 @@ const clearPreflight = (scope) => {
     state.timer = 0;
     state.seq += 1;
     if (state.controller) { state.controller.abort(); state.controller = null; }
+    state.portConflicts = [];
+    state.agentID = "";
   }
   setEditorErrorLine(scope === "create" ? composeInput : detailComposeInput, 0);
   const node = preflightNodeFor(scope);
@@ -92,17 +94,29 @@ const clearPreflight = (scope) => {
     node.replaceChildren();
     node.hidden = true;
   }
+  if (scope === "create" && typeof renderTemplateAssistant === "function") {
+    renderTemplateAssistant();
+  }
 };
 
 const renderPreflight = (scope, { yamlError = null, portConflicts = null } = {}) => {
   const targetField = scope === "create" ? composeInput : detailComposeInput;
   setEditorErrorLine(targetField, yamlError && yamlError.line > 0 ? yamlError.line : 0);
-  const node = preflightNodeFor(scope);
-  if (!node) return;
-  node.replaceChildren();
   const conflicts = Array.isArray(portConflicts) ? portConflicts : [];
+  const state = preflightState[scope];
+  if (state) {
+    state.portConflicts = conflicts;
+    state.agentID = preflightTargetAgent(scope);
+  }
+  const node = preflightNodeFor(scope);
+  if (!node) {
+    if (scope === "create" && typeof renderTemplateAssistant === "function") renderTemplateAssistant();
+    return;
+  }
+  node.replaceChildren();
   if (!yamlError && !conflicts.length) {
     node.hidden = true;
+    if (scope === "create" && typeof renderTemplateAssistant === "function") renderTemplateAssistant();
     return;
   }
   if (yamlError && (yamlError.message || yamlError.line)) {
@@ -138,7 +152,9 @@ const renderPreflight = (scope, { yamlError = null, portConflicts = null } = {})
     conflicts.forEach((conflict) => {
       const li = document.createElement("li");
       const statusLabel = conflict.status || (conflict.running ? "运行中" : "已停止");
-      li.textContent = `端口 ${conflict.port} 已被同节点应用 ${conflict.app_id}（${statusLabel}）声明占用`;
+      li.textContent = conflict.unmanaged
+        ? `端口 ${conflict.port} 已被同节点未纳管容器 ${conflict.app_id}（${statusLabel}）占用`
+        : `端口 ${conflict.port} 已被同节点应用 ${conflict.app_id}（${statusLabel}）声明占用`;
       list.append(li);
     });
     body.append(strong, list);
@@ -146,6 +162,9 @@ const renderPreflight = (scope, { yamlError = null, portConflicts = null } = {})
     node.append(alert);
   }
   node.hidden = false;
+  if (scope === "create" && typeof renderTemplateAssistant === "function") {
+    renderTemplateAssistant();
+  }
 };
 
 const preflightTargetAgent = (scope) => {
@@ -653,7 +672,7 @@ const applyCreateTemplate = async (name) => {
   markCreateTemplate(name);
   updateDraftIndicators();
   envEditors.create.renderVariables();
-  schedulePreflight("create");
+  schedulePreflight("create", true);
   if (typeof syncCreateIngressPorts === "function") syncCreateIngressPorts();
   if (typeof renderTemplateAssistant === "function") renderTemplateAssistant();
   createWizardController?.syncFromYaml();
@@ -720,6 +739,9 @@ const convertDockerRunCommand = async () => {
     createDraft.touch();
     updateDraftIndicators();
     envEditors.create.renderVariables();
+    preflightState.create.portConflicts = [];
+    preflightState.create.agentID = preflightTargetAgent("create");
+    if (typeof renderTemplateAssistant === "function") renderTemplateAssistant();
     schedulePreflight("create", true);
     if (typeof syncCreateIngressPorts === "function") syncCreateIngressPorts();
     showStatus("已将 docker run 转换为 Compose 配置。", false);
@@ -936,6 +958,9 @@ if (createAgentSelect) {
         ? `克隆自 ${cloneSourceID} · 目标节点：${nodeLabel}`
         : `目标节点：${nodeLabel}`;
     }
+    preflightState.create.portConflicts = [];
+    preflightState.create.agentID = preflightTargetAgent("create");
+    if (typeof renderTemplateAssistant === "function") renderTemplateAssistant();
     schedulePreflight("create", true);
   });
 }

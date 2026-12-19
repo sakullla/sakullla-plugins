@@ -821,6 +821,7 @@ func (controller *Controller) recordSyncActivity(ctx context.Context, kind, sour
 var (
 	deployTaskPollMu       sync.RWMutex
 	deployTaskPollInterval = 1500 * time.Millisecond
+	deployTaskWatchTimeout = defaultAsyncJobTimeout
 )
 
 func currentDeployTaskPollInterval() time.Duration {
@@ -831,6 +832,16 @@ func currentDeployTaskPollInterval() time.Duration {
 		return 1500 * time.Millisecond
 	}
 	return interval
+}
+
+func currentDeployTaskWatchTimeout() time.Duration {
+	deployTaskPollMu.RLock()
+	timeout := deployTaskWatchTimeout
+	deployTaskPollMu.RUnlock()
+	if timeout <= 0 {
+		return defaultAsyncJobTimeout
+	}
+	return timeout
 }
 
 func deployProgressPercent(phase string) int {
@@ -911,14 +922,24 @@ func (controller *Controller) watchPendingDeployAsync(app App, taskID string) {
 		baseCtx = context.Background()
 	}
 	go func() {
-		watchCtx, cancel := context.WithTimeout(baseCtx, defaultAsyncJobTimeout)
+		watchCtx, cancel := context.WithTimeout(baseCtx, currentDeployTaskWatchTimeout())
 		defer cancel()
+		finishOnTimeout := func() {
+			if baseCtx.Err() != nil {
+				return
+			}
+			if _, cleared := controller.clearPendingDeployForTask(app.ID, taskID); cleared {
+				controller.allowImageObservation(app.ID)
+				controller.asyncJobs.FinishExternal(taskID, ActivityStatusFailed, "部署应用 "+app.ID+" 失败", "部署等待超时")
+			}
+		}
 		for {
 			interval := currentDeployTaskPollInterval()
 			timer := time.NewTimer(interval)
 			select {
 			case <-watchCtx.Done():
 				timer.Stop()
+				finishOnTimeout()
 				return
 			case <-timer.C:
 			}
@@ -932,6 +953,10 @@ func (controller *Controller) watchPendingDeployAsync(app App, taskID string) {
 			progress, err := controller.uiDeploy.DeployStatus(pollCtx, app)
 			pollCancel()
 			if err != nil {
+				if watchCtx.Err() != nil {
+					finishOnTimeout()
+					return
+				}
 				continue
 			}
 			progress.AppID = app.ID
@@ -1010,21 +1035,27 @@ func (controller *Controller) serveDeployStart(writer http.ResponseWriter, reque
 	var taskID string
 	if controller.asyncJobs != nil {
 		cancelApp := app
+		deployTaskID := newAsyncTaskID("task")
 		cancelFn := func() {
 			go func() {
-				cancelCtx, cancelTimeout := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancelTimeout()
-				_ = controller.uiDeploy.CancelDeploy(cancelCtx, cancelApp)
-				_, tID, hadPending := controller.clearPendingDeploy(cancelApp.ID)
-				if hadPending {
+				controller.mu.Lock()
+				stillActive := controller.pendingDeployTasks[cancelApp.ID] == deployTaskID
+				controller.mu.Unlock()
+				if stillActive {
+					cancelCtx, cancelTimeout := context.WithTimeout(context.Background(), 15*time.Second)
+					_ = controller.uiDeploy.CancelDeploy(cancelCtx, cancelApp)
+					cancelTimeout()
+				}
+				if _, hadPending := controller.clearPendingDeployForTask(cancelApp.ID, deployTaskID); hadPending {
 					controller.allowImageObservation(cancelApp.ID)
 				}
-				if controller.asyncJobs != nil && tID != "" {
-					controller.asyncJobs.FinishExternal(tID, ActivityStatusCanceled, "部署应用 "+cancelApp.ID+" 已取消", "任务已取消")
+				if controller.asyncJobs != nil {
+					controller.asyncJobs.FinishExternal(deployTaskID, ActivityStatusCanceled, "部署应用 "+cancelApp.ID+" 已取消", "任务已取消")
 				}
 			}()
 		}
 		rec := controller.asyncJobs.RegisterExternal(asyncTaskSpec{
+			ID:         deployTaskID,
 			Kind:       TaskKindAppDeploy,
 			Source:     ActivitySourceManual,
 			AppID:      body.ID,

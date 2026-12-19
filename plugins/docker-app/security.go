@@ -12,7 +12,7 @@ import (
 	"sync"
 )
 
-var secretAssignmentPattern = regexp.MustCompile(`(?i)((?:password|secret|token|key|credential|authorization)[=:\s]+)[^\s,;]+`)
+var secretAssignmentPattern = regexp.MustCompile(`(?i)((?:password|passwd|secret|token|key|credential|authorization)[=:\s]+)[^\s,;]+`)
 
 func sanitizePublicText(text string) string {
 	text = strings.TrimSpace(text)

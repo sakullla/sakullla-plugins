@@ -644,6 +644,71 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     assert.equal(await page.visible("#create-wizard-pane"), false, "advanced YAML stays protected");
     await page.click("#create-form-back-yaml");
     assert.equal(await value('#create-form textarea[name="compose"]'), advancedYaml, "YAML preserved verbatim");
+
+    // Split mode must ALSO protect advanced YAML when typed in YAML pane, never silently overwriting on form input!
+    const simpleYaml = 'services:\n  web:\n    image: nginx:1.27\n    ports:\n      - "8089:80"\n';
+    await fill('#create-form textarea[name="compose"]', simpleYaml);
+    await page.click('#create-mode-switch [data-create-mode="split"]');
+    await page.waitVisible("#create-wizard-pane");
+    assert.equal(await page.visible("#create-form-warning"), false, "supported YAML opens cleanly in split mode");
+    const splitAdvancedYaml = 'services:\n  web:\n    image: nginx:1.27\n    ports:\n      - "8089:80"\n    healthcheck:\n      test: ["CMD", "curl", "-f", "http://localhost"]\n';
+    await fill('#create-form textarea[name="compose"]', splitAdvancedYaml);
+    await page.waitVisible("#create-form-warning");
+    assert.match(await text("#create-form-warning"), /healthcheck/, "split warning names unsupported directive");
+    assert.equal(await page.evaluate(`document.querySelector('#create-wizard-pane').dataset.protected`), "true", "split form enters protected state");
+    assert.equal(await page.evaluate(`document.querySelector('#wizard-image').disabled`), true, "split form inputs disabled while protected");
+    // Even programmatic form input events must not overwrite compose YAML while protected.
+    await page.evaluate(`(() => {
+      const img = document.querySelector('#wizard-image');
+      img.value = 'nginx:overwritten';
+      img.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    assert.equal(await value('#create-form textarea[name="compose"]'), splitAdvancedYaml, "split mode never silently overwrites advanced YAML");
+    // Removing the unsupported directive in YAML pane automatically unlocks split sync.
+    await fill('#create-form textarea[name="compose"]', simpleYaml);
+    await eventually(async () => !(await page.visible("#create-form-warning")), "removing advanced directive clears split warning");
+    assert.equal(await page.evaluate(`document.querySelector('#wizard-image').disabled`), false, "split form inputs re-enabled once YAML is supported");
+    // Re-entering advanced directive and explicitly clicking Reset applies form reset cleanly.
+    await fill('#create-form textarea[name="compose"]', splitAdvancedYaml);
+    await page.waitVisible("#create-form-warning");
+    await page.click("#create-form-force-reset");
+    await eventually(async () => !(await page.visible("#create-form-warning")), "explicit reset clears warning");
+    assert.doesNotMatch(await value('#create-form textarea[name="compose"]'), /healthcheck/, "explicit reset overwrites YAML as requested");
+
+    // Unmanaged container port conflicts returned by POST /api/apps/preview surface in #create-template-assistant with free-port suggestion.
+    state.portConflicts = [
+      { port: 8089, app_id: "legacy-nginx", status: "运行中", running: true, unmanaged: true },
+    ];
+    await fill('#create-form textarea[name="compose"]', simpleYaml);
+    await page.waitVisible('#create-template-assistant [data-conflict-source="unmanaged"]');
+    const assistantText = await text("#create-template-assistant");
+    assert.match(assistantText, /未纳管容器.*legacy-nginx/, "template assistant identifies unmanaged container port conflict");
+    await page.waitVisible('[data-suggest-port-from="8089"]');
+    const unmanagedSuggested = await page.evaluate(`document.querySelector('[data-suggest-port-from="8089"]').dataset.suggestPortTo`);
+    state.portConflicts = [];
+    await page.click('[data-suggest-port-from="8089"]');
+    assert.match(await value('#create-form textarea[name="compose"]'), new RegExp(`"${unmanagedSuggested}:80"`), "clicking unmanaged suggestion rewrites host port");
+
+    // Verify en-US translation has no shadowed patterns or CJK leakage for advanced YAML warning (including anchor labels) & unmanaged port conflict.
+    await page.evaluate(`window.NREUI.i18n.setLocale("en-US")`);
+    state.portConflicts = [
+      { port: 8089, app_id: "legacy-nginx", status: "运行中", running: true, unmanaged: true },
+    ];
+    const anchorYaml = 'x-base: &base\n  restart: always\nservices:\n  web:\n    <<: *base\n    image: nginx:1.27\n    ports:\n      - "8089:80"\n';
+    await fill('#create-form textarea[name="compose"]', anchorYaml);
+    await page.waitVisible("#create-form-warning");
+    await page.waitVisible('#create-template-assistant [data-conflict-source="unmanaged"]');
+    await page.evaluate(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    const enWarning = await text("#create-form-warning");
+    const enAssistant = await text("#create-template-assistant");
+    const enPreflight = await text("#create-preflight");
+    assert.doesNotMatch(enWarning, /[\u4e00-\u9fff]/, `en-US form warning must not leak Chinese: ${enWarning}`);
+    assert.match(enWarning, /YAML anchors\/aliases/, `en-US form warning translates anchor label: ${enWarning}`);
+    assert.doesNotMatch(enAssistant, /[\u4e00-\u9fff]/, `en-US template assistant must not leak Chinese: ${enAssistant}`);
+    assert.doesNotMatch(enPreflight, /[\u4e00-\u9fff]/, `en-US preflight alert must not leak Chinese: ${enPreflight}`);
+    state.portConflicts = null;
+    await page.evaluate(`window.NREUI.i18n.setLocale("zh-CN")`);
+
     await page.click("#create-cancel");
     await confirm(true);
   });

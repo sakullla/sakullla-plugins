@@ -88,7 +88,7 @@ export async function runExperience({page,test,navigate,capture,eventually,origi
       await page.key("Tab",{shift:i%2 === 0});
       assert.ok(await page.evaluate(`document.querySelector('#confirm-dialog').contains(document.activeElement)`),"native dialog traps keyboard focus");
     }
-    await page.key("Escape"); await eventually(() => page.evaluate(`!document.querySelector('.agent-search-select__trigger').disabled && !document.querySelector('#confirm-dialog').open`),"cancel completed");
+    await page.key("Escape"); await eventually(() => page.evaluate(`!document.querySelector('[data-app-busy="true"]') && !document.querySelector('#confirm-dialog').open`),"cancel completed");
     assert.equal(await page.evaluate(`document.activeElement.dataset.action`),"delete");
     await page.click("#detail-back"); await page.waitVisible("#app-list");
     assert.ok(await page.evaluate(`document.querySelector('#app-workspace').contains(document.activeElement) && document.activeElement.getClientRects().length > 0`),"returning to list restores visible focus");

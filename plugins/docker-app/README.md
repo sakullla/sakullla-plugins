@@ -110,9 +110,9 @@ The management page is a modern 4-section console workbench built with
 zero-build native modular assets (`index.html`, `i18n-dict.js`,
 `catalog-icons.js`, `console-ux.js`, `editor.js`, `compose-form.js`,
 `views-resources.js`, `views-automation.js`, `views-activity.js`,
-`app-core.js`, `app-files.js`, `app-backup.js`, `app-logs.js`,
-`app-authoring.js`, `app.js`, `style.css`, `style-workspace.css`,
-`style-views.css`, `ui-kit.css`, and `ui-kit.js`). A sticky command bar carries
+`app-core.js`, `app-authoring.js`, `app-files.js`, `app-detail.js`,
+`app-backup.js`, `app-logs.js`, `app-catalog.js`, `app.js`, `style.css`,
+`style-workspace.css`, `style-views.css`, `ui-kit.css`, and `ui-kit.js`). A sticky command bar carries
 the brand, the searchable target-node picker (with a cross-node **All Nodes** /
 `全部节点` option when two or more deployed nodes exist, live engine badge, and
 force refresh), the `Cmd/Ctrl+K` command palette trigger, and the single primary
