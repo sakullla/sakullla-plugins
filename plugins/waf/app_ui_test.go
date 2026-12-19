@@ -108,7 +108,7 @@ func TestManagementPageServesChineseCopy(t *testing.T) {
 	page := httptest.NewRecorder()
 	controller.ServeHTTP(page, uiRequest(http.MethodGet, "/", ""))
 	body := page.Body.String()
-	if page.Code != http.StatusOK || !strings.Contains(body, `id="app-workspace"`) || !strings.Contains(body, "Web 防火墙") {
+	if page.Code != http.StatusOK || !strings.Contains(body, `id="waf-app"`) || !strings.Contains(body, "Web 防火墙") {
 		t.Fatalf("page status=%d body=%s", page.Code, body)
 	}
 	if strings.Contains(body, "{{") {
