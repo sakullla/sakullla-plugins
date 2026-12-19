@@ -354,4 +354,50 @@ test("SNI port sharing wizard flow, TCP+SNI to UDP edit, capability rejection co
   await until(() => run("Boolean(document.querySelector('#map-unavailable')) && !document.querySelector('#map-unavailable').hidden && document.querySelector('#map-workspace').hidden"), "initial load error visible");
   await run("document.querySelector('#refresh-btn').click()");
   await until(() => run("document.querySelector('#map-unavailable')?.hidden === true && document.querySelector('#map-workspace')?.hidden === false && document.querySelectorAll('#map-list .map-card').length === 2"), "refresh button restored workspace");
+
+  // 4. Unknown (timed-out) channel must not falsely claim "unsupported by node", and 504 probe shows timeout copy
+  await page.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `(() => {
+      const origFetch = window.fetch;
+      window.fetch = async (url, opts) => {
+        const path = String(url);
+        if (path.endsWith('api/mappings') && (!opts || !opts.method || opts.method === 'GET')) {
+          return new Response(JSON.stringify({
+            access: { can_write: true },
+            mappings: [{
+              id: 'timeout-map',
+              name: 'timeout-svc',
+              entry_agent_id: 'edge-hk',
+              exit_agent_id: 'home-nas',
+              protocol: 'tcp',
+              listen_host: '0.0.0.0',
+              listen_port: 58766,
+              backend_host: '127.0.0.1',
+              backend_port: 8765,
+              enabled: true,
+              channel_state: 'unknown',
+              last_error: 'timeout: context deadline exceeded',
+            }],
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (path.includes('/probe') && opts && opts.method === 'POST') {
+          return new Response(JSON.stringify({ error: 'host operation timed out' }), {
+            status: 504,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return origFetch(url, opts);
+      };
+    })()`,
+  });
+  await page.send("Page.navigate", { url: preview.url });
+  await until(() => run("document.querySelectorAll('#map-list .map-card').length === 1"), "timeout mapping card rendered");
+  const telText = await run("document.querySelector('#map-list .map-card .map-telemetry').textContent");
+  assert.match(telText, /状态查询失败|Status unavailable/);
+  assert.doesNotMatch(telText, /当前节点暂不支持|Unsupported by node/);
+  const kpiConnsSub = await run("document.querySelector('#kpi-conns-sub').textContent");
+  assert.match(kpiConnsSub, /超时|暂不可用|Channel status unavailable/);
+  assert.doesNotMatch(kpiConnsSub, /节点版本暂不支持|Metrics unavailable on current node/);
+  await run("Array.from(document.querySelectorAll('#map-list .map-card .map-actions button')).find(b => /检测|Probe/.test(b.textContent)).click()");
+  await until(() => run("Boolean(document.querySelector('#map-toasts .ui-toast')) && /超时|timed out/i.test(document.querySelector('#map-toasts .ui-toast').textContent)"), "504 probe toast reports timeout");
 });

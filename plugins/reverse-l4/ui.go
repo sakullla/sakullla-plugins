@@ -1,6 +1,7 @@
 package reversel4
 
 import (
+	"context"
 	"crypto/rand"
 	"embed"
 	"encoding/hex"
@@ -446,6 +447,8 @@ func newUIOperationKey(action string) string {
 
 func mappingHTTPStatus(err error) int {
 	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return http.StatusGatewayTimeout
 	case errors.Is(err, ErrUnauthorized):
 		return http.StatusForbidden
 	case errors.Is(err, ErrInvalidMapping), errors.Is(err, ErrBoundExceeded), errors.Is(err, ErrDeleteUnconfirmed), errors.Is(err, ErrHostRejectedRequest):
@@ -463,6 +466,8 @@ func mappingHTTPStatus(err error) int {
 
 func publicMappingError(err error) string {
 	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "host operation timed out"
 	case errors.Is(err, ErrUnauthorized),
 		errors.Is(err, ErrInvalidMapping),
 		errors.Is(err, ErrMappingExists),

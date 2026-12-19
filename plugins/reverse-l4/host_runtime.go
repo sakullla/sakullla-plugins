@@ -146,7 +146,8 @@ func isUnsupportedProbeError(err error) bool {
 	return strings.Contains(lower, "unsupported") ||
 		strings.Contains(lower, "not supported") ||
 		strings.Contains(lower, "unknown action") ||
-		strings.Contains(lower, "unknown field")
+		strings.Contains(lower, "unknown field") ||
+		strings.Contains(lower, "operation id is required")
 }
 
 func (runtime *hostRuntime) teardownChannel(ctx context.Context, operationID, sessionRef string) error {

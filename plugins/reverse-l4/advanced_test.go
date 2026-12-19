@@ -1,6 +1,7 @@
 package reversel4
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -644,5 +645,19 @@ func TestHostCapabilityRejectionReturns400WithCapabilityMessage(t *testing.T) {
 		`{"id":"mb-legacy","entry_agent_id":"entry-agent","exit_agent_id":"exit-agent","protocol":"tcp","listen_port":8444,"backend_host":"127.0.0.1","backend_port":9443,"backends":[{"host":"127.0.0.1","port":9443},{"host":"127.0.0.2","port":9443}]}`))
 	if mbResp.Code != http.StatusBadRequest || !strings.Contains(mbResp.Body.String(), "channel.reverse.v2") {
 		t.Fatalf("channel.reverse.v2 rejection status=%d body=%s, want 400 with capability message", mbResp.Code, mbResp.Body.String())
+	}
+}
+
+func TestProbeTimeoutReturns504AndV17OperationIDErrorDegradesCleanly(t *testing.T) {
+	t.Parallel()
+	if got := mappingHTTPStatus(context.DeadlineExceeded); got != http.StatusGatewayTimeout {
+		t.Fatalf("mappingHTTPStatus(DeadlineExceeded) = %d, want 504", got)
+	}
+	if msg := publicMappingError(context.DeadlineExceeded); msg != "host operation timed out" {
+		t.Fatalf("publicMappingError(DeadlineExceeded) = %q, want host operation timed out", msg)
+	}
+	v17Err := fmt.Errorf("%w: host rejected the channel.reverse operation: host resource operation id is required", ErrHostRejectedRequest)
+	if !isUnsupportedProbeError(v17Err) {
+		t.Fatalf("expected v1.7.10 operation-id-required error to be recognized as unsupported probe")
 	}
 }

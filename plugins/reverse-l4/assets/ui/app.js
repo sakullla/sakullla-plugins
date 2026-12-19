@@ -505,6 +505,9 @@ const errorCopy = (error) => {
     return pick("网络连接失败。请检查网络或宿主连接，然后重试。", "Network connection failed. Check connectivity to the host and try again.");
   }
   if (status >= 500) {
+    if (status === 504 || /timed out|deadline exceeded/i.test(raw)) {
+      return pick("宿主或节点响应超时。请确认入口与出口节点在线后重试。", "Host or node timed out. Verify entry and exit nodes are online and retry.");
+    }
     if (/state store is unavailable/i.test(raw)) {
       return pick("映射状态存储暂时不可用。请稍后重试；若持续失败，请联系管理员。", "Mapping state store is temporarily unavailable. Please try again later.");
     }
@@ -2659,10 +2662,16 @@ const buildTelemetryStrip = (mapping) => {
     addItem(pick("活跃连接", "Conns"), String(tel.active_connections ?? 0));
     addItem(pick("流量", "Traffic"), `↓ ${formatBytes(tel.bytes_in || 0)} / ↑ ${formatBytes(tel.bytes_out || 0)}`);
     addItem("RTT", tel.rtt_ms > 0 ? `${tel.rtt_ms} ms` : "—");
-  } else if (mapping.enabled) {
-    addItem(pick("实时遥测", "Telemetry"), pick("—（当前节点暂不支持）", "— (Unsupported by node)"), "map-telemetry__health--muted");
-  } else {
+  } else if (!mapping.enabled) {
     addItem(pick("实时遥测", "Telemetry"), "—", "map-telemetry__health--muted");
+  } else if (mapping.channel_state === "unknown") {
+    addItem(pick("实时遥测", "Telemetry"), pick("—（状态查询失败，暂不可用）", "— (Status unavailable)"), "map-telemetry__health--muted");
+  } else if (mapping.channel_state === "offline") {
+    addItem(pick("实时遥测", "Telemetry"), pick("—（通道离线）", "— (Channel offline)"), "map-telemetry__health--muted");
+  } else if (mapping.capabilities && mapping.capabilities.telemetry === true) {
+    addItem(pick("实时遥测", "Telemetry"), pick("—（等待流量采样）", "— (Awaiting telemetry)"), "map-telemetry__health--muted");
+  } else {
+    addItem(pick("实时遥测", "Telemetry"), pick("—（当前节点暂不支持）", "— (Unsupported by node)"), "map-telemetry__health--muted");
   }
 
   if (health) {
@@ -2990,6 +2999,9 @@ const renderKPI = (list) => {
     }
   });
 
+  const unknownCount = list.filter((m) => m.enabled && m.channel_state === "unknown").length;
+  const anyOnlineSupportsTelemetry = list.some((m) => m.channel_state === "online" && m.capabilities && m.capabilities.telemetry === true);
+
   if (hasTelemetry) {
     if (kpiConns) kpiConns.textContent = String(totalConns);
     if (kpiConnsSub) kpiConnsSub.textContent = pick("来自在线反向通道实时聚合", "Aggregated from active tunnels");
@@ -2997,13 +3009,23 @@ const renderKPI = (list) => {
     if (kpiTrafficSub) kpiTrafficSub.textContent = `↓ ${formatBytes(totalIn)} / ↑ ${formatBytes(totalOut)}`;
   } else {
     if (kpiConns) kpiConns.textContent = "—";
-    if (kpiConnsSub) kpiConnsSub.textContent = total === 0
-      ? pick("暂无运行中映射", "No active mappings")
-      : pick("当前节点版本暂不支持指标", "Metrics unavailable on current node");
     if (kpiTraffic) kpiTraffic.textContent = "—";
-    if (kpiTrafficSub) kpiTrafficSub.textContent = total === 0
-      ? pick("暂无流量数据", "No traffic yet")
-      : pick("当前节点版本暂不支持流量统计", "Traffic metrics unavailable on current node");
+    if (total === 0 || enabledCount === 0) {
+      if (kpiConnsSub) kpiConnsSub.textContent = pick("暂无运行中映射", "No active mappings");
+      if (kpiTrafficSub) kpiTrafficSub.textContent = pick("暂无流量数据", "No traffic yet");
+    } else if (onlineCount === 0 && unknownCount > 0) {
+      if (kpiConnsSub) kpiConnsSub.textContent = pick("通道状态查询超时或暂不可用", "Channel status unavailable");
+      if (kpiTrafficSub) kpiTrafficSub.textContent = pick("通道状态暂不可用", "Channel status unavailable");
+    } else if (onlineCount === 0) {
+      if (kpiConnsSub) kpiConnsSub.textContent = pick("暂无在线通道", "No online channels");
+      if (kpiTrafficSub) kpiTrafficSub.textContent = pick("通道离线，暂无流量", "Channel offline");
+    } else if (anyOnlineSupportsTelemetry) {
+      if (kpiConnsSub) kpiConnsSub.textContent = pick("等待通道流量采样", "Awaiting telemetry");
+      if (kpiTrafficSub) kpiTrafficSub.textContent = pick("等待流量数据", "Awaiting traffic metrics");
+    } else {
+      if (kpiConnsSub) kpiConnsSub.textContent = pick("当前节点版本暂不支持指标", "Metrics unavailable on current node");
+      if (kpiTrafficSub) kpiTrafficSub.textContent = pick("当前节点版本暂不支持流量统计", "Traffic metrics unavailable on current node");
+    }
   }
 };
 
