@@ -36,7 +36,7 @@ func TestPolicyChainCanonicalArtifactsFailClosedWithoutCapabilities(t *testing.T
 		config   []byte
 	}{
 		{name: "rate-limit", artifact: rateArtifact, config: []byte(`{"enabled":true}`)},
-		{name: "waf", artifact: wafArtifact, config: []byte(`{"mode":"deny"}`)},
+		{name: "waf", artifact: wafArtifact, config: []byte(`{"default_mode":"deny"}`)},
 	} {
 		session, status := initPolicyArtifact(t, stage.artifact, stage.config, "/", nil, true)
 		sessions = append(sessions, session)
