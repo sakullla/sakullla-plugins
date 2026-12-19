@@ -26,7 +26,7 @@ func TestNodeBulkModePreservesOtherNodesAndInstanceDefault(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatal(response.Body.String())
 	}
-	if catalog.entries["node-a"][0].Mode != ModeDeny || catalog.entries["node-b"][0].Mode != ModeObserve || controller.currentConfig().Mode != ModeObserve {
+	if catalog.entries["node-a"][0].Mode != ModeDeny || catalog.entries["node-b"][0].Mode != ModeObserve || controller.currentConfig().DefaultMode != ModeObserve {
 		t.Fatal("node-only update leaked into another node or instance default")
 	}
 }
@@ -45,7 +45,10 @@ func TestWAFDeclaresCompleteOwnedDataCleanup(t *testing.T) {
 		t.Fatalf("plugin-owned state must be deleted on uninstall: %+v", cleanup)
 	}
 	controller := newUIController(t, uiControllerOptions{catalog: newMemoryCatalog()})
-	if err := controller.addCustomRule(t.Context(), CustomRule{ID: "temporary", Target: "path", Needle: "/private"}); err != nil {
+	if err := controller.addCustomRule(t.Context(), CustomRule{
+		ID:         "temporary",
+		Conditions: []RuleCondition{{Field: "path", Operator: "contains", Value: "/private"}},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := controller.stop(t.Context(), nil); err != nil {
@@ -58,14 +61,17 @@ func TestWAFDeclaresCompleteOwnedDataCleanup(t *testing.T) {
 
 func TestCustomRuleRemovalRemovesRelatedExclusions(t *testing.T) {
 	controller := newUIController(t, uiControllerOptions{catalog: newMemoryCatalog()})
-	if err := controller.addCustomRule(t.Context(), CustomRule{ID: "test-rule", Target: "path", Needle: "/private"}); err != nil {
+	if err := controller.addCustomRule(t.Context(), CustomRule{
+		ID:         "test-rule",
+		Conditions: []RuleCondition{{Field: "path", Operator: "contains", Value: "/private"}},
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := controller.addExclusion(t.Context(), Exclusion{RuleID: "test-rule", PathPrefix: "/public"}); err != nil {
+	if _, err := controller.addExclusion(t.Context(), Exclusion{RuleID: "test-rule", PathPrefix: "/public"}); err != nil {
 		t.Fatal(err)
 	}
 	response := httptest.NewRecorder()
-	controller.ServeHTTP(response, uiJSONRequest(http.MethodDelete, "/api/custom-rules", `{"id":"test-rule"}`))
+	controller.ServeHTTP(response, uiRequest(http.MethodDelete, "/api/rules/test-rule", ""))
 	config := controller.currentConfig()
 	if response.Code != http.StatusOK || len(config.CustomRules) != 0 || len(config.Exclusions) != 0 {
 		t.Fatalf("response=%s config=%+v", response.Body.String(), config)
@@ -105,8 +111,10 @@ func TestOverviewSettingsAndPresetsEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !ov.Ready || ov.Profile != ProfileBalanced || ov.Counts.ManagedTotal != len(cachedManagedRules) ||
-		!ov.BansAvailable || ov.ActiveBansCount != 1 || len(ov.TopRules) < 2 || ov.TopRules[0].Key != "managed-sqli-union" ||
-		ov.TopRules[0].Count != 2 || len(ov.TopSources) == 0 || ov.TopSources[0].Key != "198.51.100.1" || len(ov.Presets) < 4 {
+		ov.Counts.ManagedEnabled == 0 || !ov.Access.CanRead || !ov.Access.CanWrite ||
+		!ov.BansAvailable || ov.ActiveBansCount != 1 || len(ov.EventAggregations.TopRules) < 2 ||
+		ov.EventAggregations.TopRules[0].Key != "managed-sqli-union" || ov.TopRules[0].Count != 2 ||
+		len(ov.TopSources) == 0 || ov.TopSources[0].Key != "198.51.100.1" || len(ov.Presets) < 4 {
 		t.Fatalf("overview=%+v", ov)
 	}
 
@@ -175,21 +183,41 @@ func TestManagedRulesSearchAndOverrides(t *testing.T) {
 		t.Fatalf("rule override status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Search & filter managed rules.
+	// Search & filter managed rules and verify 10-category summary matrix.
 	rec = httptest.NewRecorder()
 	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/managed-rules?category=sqli&q=union&page=1&page_size=10", ""))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("managed rules status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	var payload struct {
-		Total int               `json:"total"`
-		Items []ManagedRuleView `json:"items"`
+		Total      int                      `json:"total"`
+		Items      []ManagedRuleView        `json:"items"`
+		Categories []ManagedCategorySummary `json:"categories"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
 	if payload.Total < 2 || len(payload.Items) == 0 || payload.Items[0].GroupOverride != "observe" || payload.Items[0].NameZH == "" || payload.Items[0].DescEN == "" {
 		t.Fatalf("managed rules search=%+v", payload)
+	}
+	if len(payload.Categories) != 10 {
+		t.Fatalf("expected 10 category summaries, got %d: %+v", len(payload.Categories), payload.Categories)
+	}
+	var sqliCat ManagedCategorySummary
+	for _, c := range payload.Categories {
+		if c.ID == "sqli" {
+			sqliCat = c
+		}
+	}
+	if sqliCat.Total == 0 || sqliCat.GroupOverride != "observe" || sqliCat.Overridden != sqliCat.Total {
+		t.Fatalf("sqli category summary = %+v", sqliCat)
+	}
+
+	// Filter overridden managed rules using canonical ?overridden=true.
+	rec = httptest.NewRecorder()
+	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/managed-rules?overridden=true&q=managed-git-config", ""))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"managed-git-config"`) {
+		t.Fatalf("overridden managed rule filter=%d %s", rec.Code, rec.Body.String())
 	}
 
 	// Filter disabled managed rules.
@@ -346,31 +374,52 @@ func TestExclusionsRateRulesOverlaysAndBansEndpoints(t *testing.T) {
 		t.Fatalf("exclusions export code=%d", rec.Code)
 	}
 
-	// 2. Structured entry overlay via PUT /api/entries/{id}/overlay.
+	// 2. Streamlined entry overlay via PUT /api/entries/{id}/overlay (including body_inspect_max_bytes and reset).
 	rec = httptest.NewRecorder()
 	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPut, "/api/entries/12/overlay", `{
 		"agent_id": "agent-1",
 		"mode": "deny",
 		"profile": "strict",
 		"anomaly_threshold": 4,
+		"body_inspect_max_bytes": 16384,
 		"body_truncated_action": "allow_silent",
 		"disabled_groups": ["scanner_ua"],
-		"disabled_rules": ["managed-git-config"],
-		"extra_exclusions": [{"rule_group": "xss", "path_prefix": "/rich/"}]
+		"block_response": {"status_code": 451, "message": "Entry blocked"}
 	}`))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("entry overlay code=%d body=%s", rec.Code, rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
 	controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/api/entries?agent_id=agent-1", ""))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"profile":"strict"`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"profile":"strict"`) || !strings.Contains(rec.Body.String(), `"entries_page"`) || !strings.Contains(rec.Body.String(), `"coverage"`) {
 		t.Fatalf("entries list code=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 3. Rate rules & adaptive ban CRUD.
+	// Reject removed overlay fields cleanly with 400.
+	badOverlay := httptest.NewRecorder()
+	controller.ServeHTTP(badOverlay, uiJSONRequest(http.MethodPut, "/api/entries/12/overlay?agent_id=agent-1", `{
+		"disabled_rules": ["managed-git-config"]
+	}`))
+	if badOverlay.Code != http.StatusBadRequest {
+		t.Fatalf("removed overlay field disabled_rules must return 400, got %d body=%s", badOverlay.Code, badOverlay.Body.String())
+	}
+
+	// Reset overlay to inherit via reset:true.
+	resetRec := httptest.NewRecorder()
+	controller.ServeHTTP(resetRec, uiJSONRequest(http.MethodPut, "/api/entries/12/overlay?agent_id=agent-1", `{"reset":true}`))
+	if resetRec.Code != http.StatusOK {
+		t.Fatalf("reset overlay code=%d body=%s", resetRec.Code, resetRec.Body.String())
+	}
+	listedAfterReset, err := rt.List(t.Context(), "agent-1")
+	if err != nil || len(listedAfterReset) != 1 || listedAfterReset[0].Overlay != nil {
+		t.Fatalf("overlay not cleared after reset: %+v err=%v", listedAfterReset, err)
+	}
+
+	// 3. Rate rules (including ?entry_id= filter) & adaptive ban CRUD.
 	rec = httptest.NewRecorder()
 	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/rate-rules", `{
 		"id": "login-limit",
+		"entry_id": "12",
 		"path_prefix": "/api/login",
 		"methods": ["POST"],
 		"qps": 2,
@@ -379,6 +428,16 @@ func TestExclusionsRateRulesOverlaysAndBansEndpoints(t *testing.T) {
 	}`))
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create rate rule code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	filteredRates := httptest.NewRecorder()
+	controller.ServeHTTP(filteredRates, uiRequest(http.MethodGet, "/api/rate-rules?entry_id=12", ""))
+	if filteredRates.Code != http.StatusOK || !strings.Contains(filteredRates.Body.String(), `"login-limit"`) {
+		t.Fatalf("rate rules entry_id=12 code=%d body=%s", filteredRates.Code, filteredRates.Body.String())
+	}
+	otherRates := httptest.NewRecorder()
+	controller.ServeHTTP(otherRates, uiRequest(http.MethodGet, "/api/rate-rules?entry_id=99", ""))
+	if otherRates.Code != http.StatusOK || strings.Contains(otherRates.Body.String(), `"login-limit"`) {
+		t.Fatalf("rate rules entry_id=99 should be empty: code=%d body=%s", otherRates.Code, otherRates.Body.String())
 	}
 	rec = httptest.NewRecorder()
 	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPut, "/api/rate-rules/login-limit", `{
@@ -430,20 +489,9 @@ func TestExclusionsRateRulesOverlaysAndBansEndpoints(t *testing.T) {
 	if offlineUnban.Code != http.StatusServiceUnavailable {
 		t.Fatalf("offline unban code=%d body=%s", offlineUnban.Code, offlineUnban.Body.String())
 	}
-
-	// 5. PUT /api/entries/{id}/overlay rejects unsupported body_inspect_max_bytes with HTTP 400.
-	badBodyMax := httptest.NewRecorder()
-	controller.ServeHTTP(badBodyMax, uiJSONRequest(http.MethodPut, "/api/entries/12/overlay", `{
-		"agent_id": "agent-1",
-		"mode": "deny",
-		"body_inspect_max_bytes": 16384
-	}`))
-	if badBodyMax.Code != http.StatusBadRequest {
-		t.Fatalf("body_inspect_max_bytes on host overlay must return 400, got %d body=%s", badBodyMax.Code, badBodyMax.Body.String())
-	}
 }
 
-func TestQuickModeTogglesPreserveStructuredOverlays(t *testing.T) {
+func TestModeAllPreservesStreamlinedStructuredOverlays(t *testing.T) {
 	t.Parallel()
 	host := newFakeHostRuntime()
 	host.rules["agent-1"] = []pluginsdk.HTTPRuleListItem{{
@@ -455,18 +503,17 @@ func TestQuickModeTogglesPreserveStructuredOverlays(t *testing.T) {
 		catalog: rt, overlays: rt, events: rt, configs: rt,
 	})
 
-	// Seed rich structured overlay on entry 12.
+	// Seed streamlined structured overlay on entry 12.
 	rec := httptest.NewRecorder()
 	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPut, "/api/entries/12/overlay", `{
 		"agent_id": "agent-1",
 		"mode": "observe",
 		"profile": "strict",
 		"anomaly_threshold": 4,
-		"truncated_body_action": "allow_silent",
+		"body_inspect_max_bytes": 16384,
+		"body_truncated_action": "allow_silent",
 		"disabled_groups": ["scanner_ua"],
-		"disabled_rules": ["managed-git-config"],
-		"exclusions": [{"rule_group": "xss", "path_prefix": "/rich/"}],
-		"rate_rules": [{"id": "login-rl", "path_prefix": "/login", "qps": 5, "burst": 10}]
+		"block_response": {"status_code": 451, "message": "Compliance"}
 	}`))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("seed overlay code=%d body=%s", rec.Code, rec.Body.String())
@@ -480,43 +527,28 @@ func TestQuickModeTogglesPreserveStructuredOverlays(t *testing.T) {
 		}
 		ov := entries[0].Overlay
 		if ov.Mode != wantMode || ov.Profile != ProfileStrict || ov.AnomalyThreshold != 4 ||
-			ov.EffectiveTruncatedBodyAction() != TruncatedBodyAllowSilent ||
-			len(ov.DisabledGroups) != 1 || ov.RuleOverrides["managed-git-config"].Mode != overrideOff ||
-			len(ov.EffectiveExclusions()) != 1 || len(ov.RateRules) != 1 {
+			ov.BodyInspectMaxBytes != 16384 || ov.BodyTruncatedAction != TruncatedBodyAllowSilent ||
+			len(ov.DisabledGroups) != 1 || ov.BlockResponse == nil || ov.BlockResponse.StatusCode != 451 {
 			t.Fatalf("structured overlay wiped on mode=%s toggle: %+v", wantMode, ov)
 		}
 	}
 
-	// 1. Per-entry mode toggle preserves structured overlay.
-	rec = httptest.NewRecorder()
-	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/entries/mode", `{"agent_id":"agent-1","rule_ref":"12","mode":"deny"}`))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("entry mode code=%d body=%s", rec.Code, rec.Body.String())
+	// Node bulk mode-all toggle preserves structured overlay across deny, observe, and off.
+	for _, nextMode := range []string{ModeDeny, ModeOff, ModeObserve} {
+		rec = httptest.NewRecorder()
+		controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/entries/mode-all", fmt.Sprintf(`{"agent_id":"agent-1","mode":%q}`, nextMode)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("mode-all %s code=%d body=%s", nextMode, rec.Code, rec.Body.String())
+		}
+		assertStructuredIntact(nextMode)
 	}
-	assertStructuredIntact(ModeDeny)
-
-	// 2. Node bulk mode-all toggle preserves structured overlay.
-	rec = httptest.NewRecorder()
-	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/entries/mode-all", `{"agent_id":"agent-1","mode":"observe"}`))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("mode-all code=%d body=%s", rec.Code, rec.Body.String())
-	}
-	assertStructuredIntact(ModeObserve)
-
-	// 3. Global mode toggle preserves structured overlay.
-	rec = httptest.NewRecorder()
-	controller.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/mode", `{"agent_id":"agent-1","mode":"deny"}`))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("global mode code=%d body=%s", rec.Code, rec.Body.String())
-	}
-	assertStructuredIntact(ModeDeny)
 }
 
 func TestManagedRuleEnabledTrueActivatesStrictRuleUnderBalanced(t *testing.T) {
 	t.Parallel()
 	controller := newUIController(t, uiControllerOptions{
 		catalog: newMemoryCatalog(),
-		config:  `{"mode":"deny","profile":"balanced"}`,
+		config:  `{"default_mode":"deny","profile":"balanced"}`,
 	})
 	// Find a strict-only managed rule (e.g. managed-xss-expression).
 	strictRuleID := "managed-xss-expression"
@@ -596,7 +628,10 @@ func TestConcurrentConfigMutationsAndPostStopResurrectionGuard(t *testing.T) {
 	stoppedCtrl := newUIController(t, uiControllerOptions{catalog: newMemoryCatalog(), configs: store})
 	done := make(chan error, 1)
 	go func() {
-		done <- stoppedCtrl.addCustomRule(context.Background(), CustomRule{ID: "late-rule", Target: "path", Needle: "/late"})
+		done <- stoppedCtrl.addCustomRule(context.Background(), CustomRule{
+			ID:         "late-rule",
+			Conditions: []RuleCondition{{Field: "path", Operator: "contains", Value: "/late"}},
+		})
 	}()
 	<-store.started
 	if err := stoppedCtrl.stop(context.Background(), nil); err != nil {

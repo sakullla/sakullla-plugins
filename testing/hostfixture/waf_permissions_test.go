@@ -46,7 +46,7 @@ func TestWAFArtifactImportsStayWithinManifestPermissions(t *testing.T) {
 	if len(largeHeaders) <= 4096 {
 		t.Fatalf("test headers must exceed 4 KiB output frame limit, got %d", len(largeHeaders))
 	}
-	config := []byte(`{"mode":"observe","custom_rules":[{"id":"sss3232","target":"query","needle":"323232"}]}`)
+	config := []byte(`{"default_mode":"observe","custom_rules":[{"id":"sss3232","conditions":[{"field":"query","operator":"contains","value":"323232"}]}]}`)
 	session, status := startWAFArtifact(t, artifact, wafArtifactOptions{
 		config:   config,
 		grants:   grants,
@@ -153,8 +153,8 @@ func TestWAFArtifactImportsStayWithinManifestPermissions(t *testing.T) {
 
 	// With active rate rules or adaptive_ban, missing any rate-limit scope must fail closed with PermissionDenied.
 	rateConfigs := map[string][]byte{
-		"rate_rules":   []byte(`{"mode":"deny","rate_rules":[{"id":"rl-login","path_prefix":"/login","qps":2,"burst":2}]}`),
-		"adaptive_ban": []byte(`{"mode":"deny","adaptive_ban":{"enabled":true,"window_sec":60,"violation_threshold":3,"ban_durations_sec":[60]}}`),
+		"rate_rules":   []byte(`{"default_mode":"deny","rate_rules":[{"id":"rl-login","path_prefix":"/login","qps":2,"burst":2}]}`),
+		"adaptive_ban": []byte(`{"default_mode":"deny","adaptive_ban":{"enabled":true,"window_sec":60,"violation_threshold":3,"ban_durations_sec":[60]}}`),
 	}
 	for cfgName, rateCfg := range rateConfigs {
 		for _, missing := range []string{"policy.read", "policy.atomic-state", "policy.monotonic-clock"} {

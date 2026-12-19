@@ -2214,7 +2214,7 @@ type SimulatedRuleMatch struct {
 
 type SimulatedExclusionHit struct {
 	ExclusionID   string `json:"exclusion_id,omitempty"`
-	Scope         string `json:"scope"` // "global" | "overlay" | "allow_skip"
+	Scope         string `json:"scope"` // "global" | "allow_skip"
 	RuleID        string `json:"rule_id,omitempty"`
 	RuleGroup     string `json:"rule_group,omitempty"`
 	Path          string `json:"path,omitempty"`
@@ -2243,12 +2243,14 @@ type SimulateResponse struct {
 	Target           string                   `json:"target,omitempty"`
 	Score            int                      `json:"score"`
 	DenyScore        int                      `json:"deny_score"`
+	Threshold        int                      `json:"threshold"`
 	AnomalyThreshold int                      `json:"anomaly_threshold"`
 	MatchedSample    string                   `json:"matched_sample,omitempty"`
 	Reason           string                   `json:"reason"`
 	BlockMessage     string                   `json:"block_message,omitempty"`
 	MatchedRules     []SimulatedRuleMatch     `json:"matched_rules"`
 	ExcludedBy       []SimulatedExclusionHit  `json:"excluded_by"`
+	ExcludedRules    []SimulatedExclusionHit  `json:"excluded_rules"`
 	Normalized       SimulatedNormalizedViews `json:"normalized"`
 }
 
@@ -2300,9 +2302,7 @@ type simPolicy struct {
 	truncatedAction    string
 	blockStatusCode    int
 	blockMessage       string
-	overlay            *EntryOverlay
 	overlayDisabledGrp map[string]struct{}
-	overlayRuleOv      map[string]RuleOverride
 }
 
 func resolveSimPolicy(cfg Configuration, overlay *EntryOverlay) simPolicy {
@@ -2310,7 +2310,7 @@ func resolveSimPolicy(cfg Configuration, overlay *EntryOverlay) simPolicy {
 	profile := cfg.EffectiveProfile()
 	threshold := cfg.AnomalyThreshold
 	bodyMax := cfg.EffectiveBodyInspectMaxBytes()
-	truncAction := cfg.EffectiveTruncatedBodyAction()
+	truncAction := cfg.EffectiveBodyTruncatedAction()
 	blockCode := 0
 	blockMsg := ""
 	if cfg.BlockResponse != nil {
@@ -2319,7 +2319,6 @@ func resolveSimPolicy(cfg Configuration, overlay *EntryOverlay) simPolicy {
 	}
 
 	var ovDisGrp map[string]struct{}
-	var ovRuleOv map[string]RuleOverride
 	if overlay != nil {
 		if overlay.Mode != "" {
 			mode = overlay.Mode
@@ -2333,8 +2332,8 @@ func resolveSimPolicy(cfg Configuration, overlay *EntryOverlay) simPolicy {
 		if overlay.BodyInspectMaxBytes > 0 {
 			bodyMax = overlay.BodyInspectMaxBytes
 		}
-		if ta := overlay.EffectiveTruncatedBodyAction(); ta != "" {
-			truncAction = ta
+		if overlay.BodyTruncatedAction != "" {
+			truncAction = overlay.BodyTruncatedAction
 		}
 		if overlay.BlockResponse != nil {
 			if overlay.BlockResponse.StatusCode > 0 {
@@ -2352,7 +2351,6 @@ func resolveSimPolicy(cfg Configuration, overlay *EntryOverlay) simPolicy {
 				}
 			}
 		}
-		ovRuleOv = overlay.mergedRuleOverrides()
 	}
 
 	if threshold <= 0 {
@@ -2370,9 +2368,7 @@ func resolveSimPolicy(cfg Configuration, overlay *EntryOverlay) simPolicy {
 		truncatedAction:    truncAction,
 		blockStatusCode:    blockCode,
 		blockMessage:       blockMsg,
-		overlay:            overlay,
 		overlayDisabledGrp: ovDisGrp,
-		overlayRuleOv:      ovRuleOv,
 	}
 }
 
@@ -2433,16 +2429,21 @@ func (s *simSkipFilter) isSkipped(ruleID, category string) bool {
 
 // SimulateEvaluation runs a pure in-memory, side-effect-free WAF evaluation mirroring
 // the Rust WASM engine (`plugins/waf/src/engine.rs` + `normalize.rs` + `regex.rs`).
-func SimulateEvaluation(cfg Configuration, req SimulateRequest) SimulateResponse {
+func SimulateEvaluation(cfg Configuration, req SimulateRequest) (resp SimulateResponse) {
 	policy := resolveSimPolicy(cfg, req.OverlayOverride)
-	resp := SimulateResponse{
+	resp = SimulateResponse{
 		Ready:            true,
 		EffectiveMode:    policy.mode,
 		EffectiveProfile: policy.profile,
+		Threshold:        policy.threshold,
 		AnomalyThreshold: policy.threshold,
 		MatchedRules:     []SimulatedRuleMatch{},
 		ExcludedBy:       []SimulatedExclusionHit{},
+		ExcludedRules:    []SimulatedExclusionHit{},
 	}
+	defer func() {
+		resp.ExcludedRules = resp.ExcludedBy
+	}()
 
 	if policy.mode == ModeOff {
 		resp.Action = "allow"
@@ -2568,7 +2569,7 @@ func SimulateEvaluation(cfg Configuration, req SimulateRequest) SimulateResponse
 		if !matched {
 			continue
 		}
-		if hit, excluded := findMatchingExclusion(cfg, policy.overlay, rule.ID, "custom", &views); excluded {
+		if hit, excluded := findMatchingExclusion(cfg, rule.ID, "custom", &views); excluded {
 			resp.ExcludedBy = append(resp.ExcludedBy, hit)
 			resp.MatchedRules = append(resp.MatchedRules, SimulatedRuleMatch{
 				RuleID:        rule.ID,
@@ -2721,7 +2722,7 @@ func SimulateEvaluation(cfg Configuration, req SimulateRequest) SimulateResponse
 		if !matched {
 			continue
 		}
-		if hit, excluded := findMatchingExclusion(cfg, policy.overlay, cr.rule.ID, cr.rule.Category, &views); excluded {
+		if hit, excluded := findMatchingExclusion(cfg, cr.rule.ID, cr.rule.Category, &views); excluded {
 			resp.ExcludedBy = append(resp.ExcludedBy, hit)
 			resp.MatchedRules = append(resp.MatchedRules, SimulatedRuleMatch{
 				RuleID:        cr.rule.ID,
@@ -2843,7 +2844,7 @@ func simRequiresBody(cfg Configuration, policy *simPolicy, views *simViews) bool
 		if managedRuleEffectiveMode(cfg, r, policy) == overrideOff {
 			continue
 		}
-		if _, excluded := findMatchingExclusion(cfg, policy.overlay, r.ID, r.Category, views); !excluded {
+		if _, excluded := findMatchingExclusion(cfg, r.ID, r.Category, views); !excluded {
 			return true
 		}
 	}
@@ -2854,26 +2855,22 @@ func simRequiresBody(cfg Configuration, policy *simPolicy, views *simViews) bool
 		}
 		usesBody := false
 		methodAllowed := true
-		if len(r.Conditions) == 0 {
-			usesBody = normalizeCondField(r.Target) == "body"
-		} else {
-			logicAll := r.EffectiveLogic() == "all"
-			for _, c := range r.Conditions {
-				f := normalizeCondField(c.Field)
-				if f == "body" {
-					usesBody = true
-				}
-				if logicAll && f == "method" && normalizeCondOp(c.Operator) == "equals" && !c.Negate && c.Value != "" {
-					if methodBucketIndex(c.Value) != reqMethodBucket {
-						methodAllowed = false
-					}
+		logicAll := r.EffectiveLogic() == "all"
+		for _, c := range r.Conditions {
+			f := normalizeCondField(c.Field)
+			if f == "body" {
+				usesBody = true
+			}
+			if logicAll && f == "method" && normalizeCondOp(c.Operator) == "equals" && !c.Negate && c.Value != "" {
+				if methodBucketIndex(c.Value) != reqMethodBucket {
+					methodAllowed = false
 				}
 			}
 		}
 		if !usesBody || !methodAllowed {
 			continue
 		}
-		if _, excluded := findMatchingExclusion(cfg, policy.overlay, r.ID, "custom", views); !excluded {
+		if _, excluded := findMatchingExclusion(cfg, r.ID, "custom", views); !excluded {
 			return true
 		}
 	}
@@ -3216,14 +3213,8 @@ func runCompiledManagedMatcher(cr *compiledManagedRule, view []byte, lowered boo
 }
 
 func managedRuleEffectiveMode(cfg Configuration, rule ManagedRule, policy *simPolicy) string {
-	// 1. Entry overlay per-rule override.
+	// 1. Entry overlay disabled group.
 	if policy != nil {
-		if ro, ok := policy.overlayRuleOv[rule.ID]; ok {
-			m := ro.EffectiveMode()
-			if m != overrideInherit {
-				return m
-			}
-		}
 		if _, disabled := policy.overlayDisabledGrp[rule.Category]; disabled {
 			return overrideOff
 		}
@@ -3257,19 +3248,14 @@ func managedRuleEffectiveMode(cfg Configuration, rule ManagedRule, policy *simPo
 	return groupOv
 }
 
-func managedRuleEffectiveScore(cfg Configuration, rule ManagedRule, policy *simPolicy) int {
-	if policy != nil {
-		if ro, ok := policy.overlayRuleOv[rule.ID]; ok && ro.Score > 0 {
-			return ro.Score
-		}
-	}
+func managedRuleEffectiveScore(cfg Configuration, rule ManagedRule, _ *simPolicy) int {
 	if ro, ok := cfg.RuleOverrides[rule.ID]; ok && ro.Score > 0 {
 		return ro.Score
 	}
 	return rule.Score
 }
 
-func findMatchingExclusion(cfg Configuration, overlay *EntryOverlay, ruleID, category string, views *simViews) (SimulatedExclusionHit, bool) {
+func findMatchingExclusion(cfg Configuration, ruleID, category string, views *simViews) (SimulatedExclusionHit, bool) {
 	for _, excl := range cfg.Exclusions {
 		if exclusionMatchesSim(excl, ruleID, category, views) {
 			return SimulatedExclusionHit{
@@ -3281,21 +3267,6 @@ func findMatchingExclusion(cfg Configuration, overlay *EntryOverlay, ruleID, cat
 				PathPrefix:    excl.PathPrefix,
 				MatchedRuleID: ruleID,
 			}, true
-		}
-	}
-	if overlay != nil {
-		for _, excl := range overlay.EffectiveExclusions() {
-			if exclusionMatchesSim(excl, ruleID, category, views) {
-				return SimulatedExclusionHit{
-					ExclusionID:   excl.ID,
-					Scope:         "overlay",
-					RuleID:        excl.RuleID,
-					RuleGroup:     excl.RuleGroup,
-					Path:          excl.Path,
-					PathPrefix:    excl.PathPrefix,
-					MatchedRuleID: ruleID,
-				}, true
-			}
 		}
 	}
 	return SimulatedExclusionHit{}, false

@@ -27,11 +27,8 @@ const (
 	MaxConditionsPerRule = 8
 	MaxExclusions        = 1024
 	MaxRateRules         = 128
-	MaxOverlayExclusions = 64
-	MaxOverlayRateRules  = 16
 	MaxOverlayJSONBytes  = pluginsdk.PolicyStageOverlayMaxBytes // 32 KiB
 	maxStringPoolBytes   = 524288                               // Rust index.rs STRING_POOL_BYTES (512 KiB)
-	overlayPoolBytes     = 8192                                 // Rust engine.rs OVERLAY_POOL_BYTES (8 KiB)
 	maxConfigJSONBytes   = int(pluginsdk.PolicyV1MaxInitFrameBytes) - 4096
 
 	DefaultBodyInspectMaxBytes = 8192
@@ -64,7 +61,7 @@ var (
 	ErrInvalidConfig        = errors.New("Web 防火墙设置无效。")
 	ErrBoundExceeded        = errors.New("超出自定义规则或排除项上限。")
 	ErrUnknownEntry         = errors.New("HTTP 入口不存在。")
-	ErrInvalidMode          = errors.New("只能切换为观察或拦截。")
+	ErrInvalidMode          = errors.New("模式只能为 observe、deny 或 off。")
 	ErrInvalidRule          = errors.New("自定义规则无效。")
 	ErrInvalidExclusion     = errors.New("排除项无效。")
 	ErrInvalidRateRule      = errors.New("频控规则无效。")
@@ -78,6 +75,7 @@ var (
 	nullJSONBytes           = []byte("null")
 	observeOverlayBytes     = []byte(`{"mode":"observe"}`)
 	denyOverlayBytes        = []byte(`{"mode":"deny"}`)
+	offOverlayBytes         = []byte(`{"mode":"off"}`)
 	canonicalCategoriesList = []string{
 		"sqli", "xss", "rce", "lfi", "ssrf",
 		"xxe", "ssti", "sensitive_file", "scanner_ua", "protocol_anomaly",
@@ -112,6 +110,15 @@ type ManagedRuleView struct {
 	OverrideMode     string `json:"override_mode,omitempty"`
 	OverrideScore    int    `json:"override_score,omitempty"`
 	GroupOverride    string `json:"group_override,omitempty"`
+}
+
+// ManagedCategorySummary summarizes managed rule counts and override status for one category.
+type ManagedCategorySummary struct {
+	ID            string `json:"id"`
+	Total         int    `json:"total"`
+	Enabled       int    `json:"enabled"`
+	Overridden    int    `json:"overridden"`
+	GroupOverride string `json:"group_override,omitempty"`
 }
 
 // RuleOverride configures per-rule or per-group override settings matching `config_json.rs`.
@@ -283,42 +290,19 @@ type RuleCondition struct {
 func (c *RuleCondition) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		Field      string          `json:"field"`
-		Target     string          `json:"target"`
 		Operator   string          `json:"operator"`
-		Op         string          `json:"op"`
 		HeaderName string          `json:"header_name"`
 		Value      json.RawMessage `json:"value"`
 		Negate     bool            `json:"negate"`
-		Raw        *bool           `json:"raw"`
-		RawView    *bool           `json:"raw_view"`
+		Raw        bool            `json:"raw"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&raw); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidRule, err)
 	}
-	if raw.Field != "" && raw.Target != "" {
-		return fmt.Errorf("%w: duplicate field/target", ErrInvalidRule)
-	}
-	if raw.Operator != "" && raw.Op != "" {
-		return fmt.Errorf("%w: duplicate operator/op", ErrInvalidRule)
-	}
-	if raw.Raw != nil && raw.RawView != nil {
-		return fmt.Errorf("%w: duplicate raw/raw_view", ErrInvalidRule)
-	}
-	field := raw.Field
-	if field == "" {
-		field = raw.Target
-	}
-	op := raw.Operator
-	if op == "" {
-		op = raw.Op
-	}
-	rawFlag := false
-	if raw.Raw != nil {
-		rawFlag = *raw.Raw
-	} else if raw.RawView != nil {
-		rawFlag = *raw.RawView
+	if dec.More() {
+		return fmt.Errorf("%w: trailing condition tokens", ErrInvalidRule)
 	}
 	valTrimmed := bytes.TrimSpace(raw.Value)
 	var valStr string
@@ -336,31 +320,29 @@ func (c *RuleCondition) UnmarshalJSON(data []byte) error {
 		}
 	}
 	*c = RuleCondition{
-		Field:      normalizeCondField(field),
-		Operator:   normalizeCondOp(op),
+		Field:      normalizeCondField(raw.Field),
+		Operator:   normalizeCondOp(raw.Operator),
 		HeaderName: strings.ToLower(strings.TrimSpace(raw.HeaderName)),
 		Value:      valStr,
 		Negate:     raw.Negate,
-		Raw:        rawFlag,
+		Raw:        raw.Raw,
 	}
 	return nil
 }
 
-// CustomRule supports both v0.2.4 legacy `{id, target, needle}` and v0.3.0 multi-condition rules.
+// CustomRule defines a canonical multi-condition WAF custom rule (1..8 conditions).
 type CustomRule struct {
 	ID          string          `json:"id"`
 	Name        string          `json:"name,omitempty"`
 	Description string          `json:"description,omitempty"`
-	Target      string          `json:"target,omitempty"`
-	Needle      string          `json:"needle,omitempty"`
+	Enabled     *bool           `json:"enabled,omitempty"`
+	Priority    int             `json:"priority,omitempty"`
 	Logic       string          `json:"logic,omitempty"`
 	Action      string          `json:"action,omitempty"`
 	Score       int             `json:"score,omitempty"`
-	Enabled     *bool           `json:"enabled,omitempty"`
-	Priority    int             `json:"priority,omitempty"`
 	SkipGroups  []string        `json:"skip_groups,omitempty"`
 	SkipRuleID  string          `json:"skip_rule_id,omitempty"`
-	Conditions  []RuleCondition `json:"conditions,omitempty"`
+	Conditions  []RuleCondition `json:"conditions"`
 }
 
 func (r CustomRule) IsEnabled() bool {
@@ -369,7 +351,7 @@ func (r CustomRule) IsEnabled() bool {
 
 func (r CustomRule) EffectiveLogic() string {
 	switch strings.ToLower(strings.TrimSpace(r.Logic)) {
-	case "any", "or":
+	case "any":
 		return "any"
 	default:
 		return "all"
@@ -380,7 +362,7 @@ func (r CustomRule) EffectiveAction() string {
 	switch strings.ToLower(strings.TrimSpace(r.Action)) {
 	case "observe":
 		return "observe"
-	case "allow_skip", "allow":
+	case "allow_skip":
 		return "allow_skip"
 	case "score":
 		return "score"
@@ -390,17 +372,7 @@ func (r CustomRule) EffectiveAction() string {
 }
 
 func (r CustomRule) EffectiveConditions() []RuleCondition {
-	if len(r.Conditions) > 0 {
-		return r.Conditions
-	}
-	if r.Target != "" && r.Needle != "" {
-		return []RuleCondition{{
-			Field:    normalizeCondField(r.Target),
-			Operator: "contains",
-			Value:    r.Needle,
-		}}
-	}
-	return nil
+	return r.Conditions
 }
 
 func (r *CustomRule) UnmarshalJSON(data []byte) error {
@@ -408,17 +380,14 @@ func (r *CustomRule) UnmarshalJSON(data []byte) error {
 		ID          string          `json:"id"`
 		Name        string          `json:"name,omitempty"`
 		Description string          `json:"description,omitempty"`
-		Note        string          `json:"note,omitempty"`
-		Target      string          `json:"target,omitempty"`
-		Needle      string          `json:"needle,omitempty"`
+		Enabled     *bool           `json:"enabled,omitempty"`
+		Priority    int             `json:"priority,omitempty"`
 		Logic       string          `json:"logic,omitempty"`
 		Action      string          `json:"action,omitempty"`
 		Score       int             `json:"score,omitempty"`
-		Enabled     *bool           `json:"enabled,omitempty"`
-		Priority    int             `json:"priority,omitempty"`
 		SkipGroups  []string        `json:"skip_groups,omitempty"`
 		SkipRuleID  string          `json:"skip_rule_id,omitempty"`
-		Conditions  []RuleCondition `json:"conditions,omitempty"`
+		Conditions  []RuleCondition `json:"conditions"`
 	}
 	var raw alias
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -426,24 +395,18 @@ func (r *CustomRule) UnmarshalJSON(data []byte) error {
 	if err := dec.Decode(&raw); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidRule, err)
 	}
-	if raw.Description != "" && raw.Note != "" {
-		return fmt.Errorf("%w: duplicate description/note", ErrInvalidRule)
-	}
-	desc := raw.Description
-	if desc == "" {
-		desc = raw.Note
+	if dec.More() {
+		return fmt.Errorf("%w: trailing rule tokens", ErrInvalidRule)
 	}
 	*r = CustomRule{
 		ID:          raw.ID,
 		Name:        raw.Name,
-		Description: desc,
-		Target:      raw.Target,
-		Needle:      raw.Needle,
+		Description: raw.Description,
+		Enabled:     raw.Enabled,
+		Priority:    raw.Priority,
 		Logic:       raw.Logic,
 		Action:      raw.Action,
 		Score:       raw.Score,
-		Enabled:     raw.Enabled,
-		Priority:    raw.Priority,
 		SkipGroups:  raw.SkipGroups,
 		SkipRuleID:  raw.SkipRuleID,
 		Conditions:  raw.Conditions,
@@ -486,8 +449,6 @@ func (r CustomRule) canonicalize() CustomRule {
 			conds[i] = c
 		}
 		out.Conditions = conds
-	} else if out.Target != "" {
-		out.Target = normalizeCondField(out.Target)
 	}
 	return out
 }
@@ -587,15 +548,13 @@ type BlockResponseConfig struct {
 	Message    string `json:"message,omitempty"`
 }
 
-// Configuration is the full WAF plugin instance configuration (100% compatible with v0.2.4 & Rust config_json.rs).
+// Configuration is the canonical WAF plugin instance configuration matching Rust `config_json.rs`.
 type Configuration struct {
-	Mode                string                   `json:"mode,omitempty"`
 	DefaultMode         string                   `json:"default_mode,omitempty"`
 	Profile             string                   `json:"profile,omitempty"`
 	AnomalyThreshold    int                      `json:"anomaly_threshold,omitempty"`
 	BodyInspectMaxBytes int                      `json:"body_inspect_max_bytes,omitempty"`
 	BodyTruncatedAction string                   `json:"body_truncated_action,omitempty"`
-	TruncatedBodyAction string                   `json:"truncated_body_action,omitempty"`
 	RuleGroupOverrides  map[string]GroupOverride `json:"rule_group_overrides,omitempty"`
 	RuleOverrides       map[string]RuleOverride  `json:"rule_overrides,omitempty"`
 	CustomRules         []CustomRule             `json:"custom_rules,omitempty"`
@@ -608,9 +567,6 @@ type Configuration struct {
 func (config Configuration) EffectiveDefaultMode() string {
 	if strings.TrimSpace(config.DefaultMode) != "" {
 		return strings.TrimSpace(config.DefaultMode)
-	}
-	if strings.TrimSpace(config.Mode) != "" {
-		return strings.TrimSpace(config.Mode)
 	}
 	return ModeObserve
 }
@@ -636,26 +592,17 @@ func (config Configuration) EffectiveBodyInspectMaxBytes() int {
 	return DefaultBodyInspectMaxBytes
 }
 
-func (config Configuration) EffectiveTruncatedBodyAction() string {
+func (config Configuration) EffectiveBodyTruncatedAction() string {
 	if strings.TrimSpace(config.BodyTruncatedAction) != "" {
 		return strings.TrimSpace(config.BodyTruncatedAction)
-	}
-	if strings.TrimSpace(config.TruncatedBodyAction) != "" {
-		return strings.TrimSpace(config.TruncatedBodyAction)
 	}
 	return TruncatedBodyObserveSkip
 }
 
-// canonicalizeForWire prepares a clean Configuration matching Rust `config_json.rs` without alias duplication.
+// canonicalizeForWire prepares a clean Configuration matching Rust `config_json.rs`.
 func (config Configuration) canonicalizeForWire() Configuration {
 	out := cloneConfiguration(config)
-	mode := out.EffectiveDefaultMode()
-	out.Mode = mode
-	out.DefaultMode = ""
-	if out.TruncatedBodyAction != "" && out.BodyTruncatedAction == "" {
-		out.BodyTruncatedAction = out.TruncatedBodyAction
-	}
-	out.TruncatedBodyAction = ""
+	out.DefaultMode = out.EffectiveDefaultMode()
 	if len(out.RuleGroupOverrides) > 0 {
 		norm := make(map[string]GroupOverride, len(out.RuleGroupOverrides))
 		for k, v := range out.RuleGroupOverrides {
@@ -686,70 +633,25 @@ func (config Configuration) canonicalizeForWire() Configuration {
 	return out
 }
 
-// EntryOverlay represents a per-HTTP-entry structured overlay (up to 32 KiB JSON),
-// backward-compatible with v0.2.4 `{"mode":"observe"|"deny"}`.
+// EntryOverlay represents a streamlined per-HTTP-entry override (up to 32 KiB JSON)
+// matching Rust `decode_entry_overlay`.
 type EntryOverlay struct {
-	Mode                string                  `json:"mode,omitempty"`
-	Profile             string                  `json:"profile,omitempty"`
-	AnomalyThreshold    int                     `json:"anomaly_threshold,omitempty"`
-	BodyInspectMaxBytes int                     `json:"body_inspect_max_bytes,omitempty"`
-	TruncatedBodyAction string                  `json:"truncated_body_action,omitempty"`
-	BodyTruncatedAction string                  `json:"body_truncated_action,omitempty"`
-	DisabledGroups      []string                `json:"disabled_groups,omitempty"`
-	DisabledRules       []string                `json:"disabled_rules,omitempty"`
-	RuleOverrides       map[string]RuleOverride `json:"rule_overrides,omitempty"`
-	Exclusions          []Exclusion             `json:"exclusions,omitempty"`
-	ExtraExclusions     []Exclusion             `json:"extra_exclusions,omitempty"`
-	RateRules           []RateRule              `json:"rate_rules,omitempty"`
-	BlockResponse       *BlockResponseConfig    `json:"block_response,omitempty"`
-}
-
-func (o EntryOverlay) EffectiveTruncatedBodyAction() string {
-	if o.TruncatedBodyAction != "" {
-		return o.TruncatedBodyAction
-	}
-	return o.BodyTruncatedAction
-}
-
-func (o EntryOverlay) EffectiveExclusions() []Exclusion {
-	if len(o.Exclusions) > 0 {
-		return o.Exclusions
-	}
-	return o.ExtraExclusions
-}
-
-func (o EntryOverlay) mergedRuleOverrides() map[string]RuleOverride {
-	if len(o.RuleOverrides) == 0 && len(o.DisabledRules) == 0 {
-		return nil
-	}
-	merged := make(map[string]RuleOverride, len(o.RuleOverrides)+len(o.DisabledRules))
-	for _, id := range o.DisabledRules {
-		merged[id] = RuleOverride{Mode: overrideOff}
-	}
-	for id, ov := range o.RuleOverrides {
-		if ov.EffectiveMode() == overrideInherit && ov.Score == 0 {
-			delete(merged, id)
-			continue
-		}
-		merged[id] = ov
-	}
-	if len(merged) == 0 {
-		return nil
-	}
-	return merged
+	Mode                string               `json:"mode,omitempty"`
+	Profile             string               `json:"profile,omitempty"`
+	AnomalyThreshold    int                  `json:"anomaly_threshold,omitempty"`
+	BodyInspectMaxBytes int                  `json:"body_inspect_max_bytes,omitempty"`
+	BodyTruncatedAction string               `json:"body_truncated_action,omitempty"`
+	DisabledGroups      []string             `json:"disabled_groups,omitempty"`
+	BlockResponse       *BlockResponseConfig `json:"block_response,omitempty"`
 }
 
 func (o EntryOverlay) hasStructuredFields() bool {
 	return o.Profile != "" ||
 		o.AnomalyThreshold != 0 ||
 		o.BodyInspectMaxBytes != 0 ||
-		o.EffectiveTruncatedBodyAction() != "" ||
+		o.BodyTruncatedAction != "" ||
 		len(o.DisabledGroups) > 0 ||
-		len(o.DisabledRules) > 0 ||
-		len(o.mergedRuleOverrides()) > 0 ||
-		len(o.EffectiveExclusions()) > 0 ||
-		len(o.RateRules) > 0 ||
-		o.BlockResponse != nil
+		(o.BlockResponse != nil && (o.BlockResponse.StatusCode != 0 || o.BlockResponse.Message != ""))
 }
 
 func exclusionPooledBytes(ex Exclusion) int {
@@ -773,37 +675,11 @@ func rateRulePooledBytes(rr RateRule) int {
 	return len(rr.ID) + len(rr.PathPrefix) + len(rr.EntryID)
 }
 
-func (o EntryOverlay) stringPoolUsage() int {
-	used := 0
-	if o.BlockResponse != nil {
-		used += len(o.BlockResponse.Message)
-	}
-	for _, ex := range o.EffectiveExclusions() {
-		used += exclusionPooledBytes(ex)
-	}
-	for _, rr := range o.RateRules {
-		used += rateRulePooledBytes(rr)
-	}
-	return used
-}
-
 func (o EntryOverlay) IsEmpty() bool {
-	return o.Mode == "" &&
-		o.Profile == "" &&
-		o.AnomalyThreshold == 0 &&
-		o.BodyInspectMaxBytes == 0 &&
-		o.TruncatedBodyAction == "" &&
-		o.BodyTruncatedAction == "" &&
-		len(o.DisabledGroups) == 0 &&
-		len(o.DisabledRules) == 0 &&
-		len(o.RuleOverrides) == 0 &&
-		len(o.Exclusions) == 0 &&
-		len(o.ExtraExclusions) == 0 &&
-		len(o.RateRules) == 0 &&
-		o.BlockResponse == nil
+	return o.Mode == "" && !o.hasStructuredFields()
 }
 
-func (o EntryOverlay) Validate(cfg *Configuration) error {
+func (o EntryOverlay) Validate() error {
 	if o.Mode != "" && !validConfigMode(o.Mode) {
 		return ErrInvalidMode
 	}
@@ -816,106 +692,38 @@ func (o EntryOverlay) Validate(cfg *Configuration) error {
 	if o.BodyInspectMaxBytes != 0 && (o.BodyInspectMaxBytes < MinBodyInspectMaxBytes || o.BodyInspectMaxBytes > MaxBodyInspectMaxBytes) {
 		return fmt.Errorf("%w: overlay body_inspect_max_bytes must be within %d..%d", ErrInvalidConfig, MinBodyInspectMaxBytes, MaxBodyInspectMaxBytes)
 	}
-	if o.TruncatedBodyAction != "" && o.BodyTruncatedAction != "" {
-		return fmt.Errorf("%w: duplicate truncated_body_action", ErrInvalidConfig)
-	}
-	if ta := o.EffectiveTruncatedBodyAction(); ta != "" && !validTruncatedBodyAction(ta) {
-		return fmt.Errorf("%w: invalid overlay truncated_body_action %q", ErrInvalidConfig, ta)
+	if o.BodyTruncatedAction != "" && !validTruncatedBodyAction(o.BodyTruncatedAction) {
+		return fmt.Errorf("%w: invalid overlay body_truncated_action %q", ErrInvalidConfig, o.BodyTruncatedAction)
 	}
 	for _, g := range o.DisabledGroups {
 		if _, ok := normalizeCategory(g); !ok {
 			return fmt.Errorf("%w: unknown disabled_group %q", ErrInvalidConfig, g)
 		}
 	}
-	for _, id := range o.DisabledRules {
-		if _, ok := managedRuleIDs[id]; !ok {
-			return fmt.Errorf("%w: unknown disabled_rule %q", ErrInvalidConfig, id)
-		}
-	}
-	for id, ov := range o.RuleOverrides {
-		if _, ok := managedRuleIDs[id]; !ok {
-			return fmt.Errorf("%w: unknown rule_override %q", ErrInvalidConfig, id)
-		}
-		if ov.Score != 0 && (ov.Score < 1 || ov.Score > 10) {
-			return fmt.Errorf("%w: invalid rule_override score for %q", ErrInvalidConfig, id)
-		}
-	}
-	if len(o.Exclusions) > 0 && len(o.ExtraExclusions) > 0 {
-		return fmt.Errorf("%w: duplicate exclusions/extra_exclusions", ErrInvalidConfig)
-	}
-	excls := o.EffectiveExclusions()
-	if len(excls) > MaxOverlayExclusions {
-		return ErrBoundExceeded
-	}
-	var customIDs map[string]struct{}
-	if cfg != nil && len(cfg.CustomRules) > 0 {
-		customIDs = make(map[string]struct{}, len(cfg.CustomRules))
-		for _, r := range cfg.CustomRules {
-			customIDs[r.ID] = struct{}{}
-		}
-	}
-	for _, ex := range excls {
-		if err := ex.Validate(); err != nil {
-			return err
-		}
-		if ex.RuleID != "" && ex.RuleID != "*" && cfg != nil && !knownRule(customIDs, ex.RuleID) {
-			return ErrInvalidExclusion
-		}
-	}
-	if len(o.RateRules) > MaxOverlayRateRules {
-		return ErrBoundExceeded
-	}
-	seenRate := make(map[string]struct{}, len(o.RateRules))
-	for _, rr := range o.RateRules {
-		if err := rr.Validate(); err != nil {
-			return err
-		}
-		if _, dup := seenRate[rr.ID]; dup {
-			return ErrInvalidRateRule
-		}
-		seenRate[rr.ID] = struct{}{}
-	}
 	if o.BlockResponse != nil {
 		if err := o.BlockResponse.Validate(); err != nil {
 			return err
 		}
 	}
-	if o.stringPoolUsage() > overlayPoolBytes {
-		return ErrBoundExceeded
-	}
 	return nil
 }
 
-// MarshalHostJSON encodes an EntryOverlay into canonical JSON accepted by BOTH
-// `pluginsdk.ValidateWAFPolicyOverlay` AND Rust `decode_entry_overlay` (<= 32 KiB).
+// MarshalHostJSON encodes an EntryOverlay into canonical JSON accepted by the host
+// and Rust `decode_entry_overlay` (<= 32 KiB).
 func (o EntryOverlay) MarshalHostJSON() (json.RawMessage, error) {
-	if o.Mode == ModeOff {
-		return nil, ErrInvalidMode
+	if err := o.Validate(); err != nil {
+		return nil, err
 	}
-	if o.BodyInspectMaxBytes != 0 {
-		return nil, fmt.Errorf("%w: body_inspect_max_bytes is not supported in host entry overlays", ErrInvalidConfig)
-	}
-	if o.stringPoolUsage() > overlayPoolBytes {
-		return nil, ErrBoundExceeded
-	}
-	type hostWire struct {
-		Mode                string                  `json:"mode,omitempty"`
-		Profile             string                  `json:"profile,omitempty"`
-		AnomalyThreshold    int                     `json:"anomaly_threshold,omitempty"`
-		TruncatedBodyAction string                  `json:"truncated_body_action,omitempty"`
-		DisabledGroups      []string                `json:"disabled_groups,omitempty"`
-		RuleOverrides       map[string]RuleOverride `json:"rule_overrides,omitempty"`
-		Exclusions          []Exclusion             `json:"exclusions,omitempty"`
-		RateRules           []RateRule              `json:"rate_rules,omitempty"`
-		BlockResponse       *BlockResponseConfig    `json:"block_response,omitempty"`
-	}
-	w := hostWire{
+	w := EntryOverlay{
 		Mode:                o.Mode,
 		Profile:             o.Profile,
 		AnomalyThreshold:    o.AnomalyThreshold,
-		TruncatedBodyAction: o.EffectiveTruncatedBodyAction(),
-		RuleOverrides:       o.mergedRuleOverrides(),
-		BlockResponse:       o.BlockResponse,
+		BodyInspectMaxBytes: o.BodyInspectMaxBytes,
+		BodyTruncatedAction: o.BodyTruncatedAction,
+	}
+	if o.BlockResponse != nil && (o.BlockResponse.StatusCode != 0 || o.BlockResponse.Message != "") {
+		br := *o.BlockResponse
+		w.BlockResponse = &br
 	}
 	if len(o.DisabledGroups) > 0 {
 		groups := make([]string, 0, len(o.DisabledGroups))
@@ -931,22 +739,8 @@ func (o EntryOverlay) MarshalHostJSON() (json.RawMessage, error) {
 		sort.Strings(groups)
 		w.DisabledGroups = groups
 	}
-	if excls := o.EffectiveExclusions(); len(excls) > 0 {
-		w.Exclusions = make([]Exclusion, len(excls))
-		for i, ex := range excls {
-			w.Exclusions[i] = ex.canonicalize()
-		}
-	}
-	if len(o.RateRules) > 0 {
-		w.RateRules = make([]RateRule, len(o.RateRules))
-		for i, rr := range o.RateRules {
-			w.RateRules[i] = rr.canonicalize()
-		}
-	}
 	// Empty host overlay -> explicit JSON null (inherit defaults).
-	if w.Mode == "" && w.Profile == "" && w.AnomalyThreshold == 0 && w.TruncatedBodyAction == "" &&
-		len(w.DisabledGroups) == 0 && len(w.RuleOverrides) == 0 && len(w.Exclusions) == 0 &&
-		len(w.RateRules) == 0 && w.BlockResponse == nil {
+	if w.IsEmpty() {
 		return json.RawMessage("null"), nil
 	}
 	encoded, err := json.Marshal(w)
@@ -956,13 +750,10 @@ func (o EntryOverlay) MarshalHostJSON() (json.RawMessage, error) {
 	if len(encoded) > MaxOverlayJSONBytes {
 		return nil, ErrBoundExceeded
 	}
-	if err := pluginsdk.ValidateWAFPolicyOverlay(encoded); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
-	}
 	return encoded, nil
 }
 
-// ParseEntryOverlay decodes a standalone WAF entry overlay (<= 32 KiB) with full v0.2.4 compat.
+// ParseEntryOverlay decodes a canonical streamlined WAF entry overlay (<= 32 KiB).
 func ParseEntryOverlay(raw json.RawMessage) (*EntryOverlay, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, nullJSONBytes) {
@@ -977,6 +768,9 @@ func ParseEntryOverlay(raw json.RawMessage) (*EntryOverlay, error) {
 	if bytes.Equal(trimmed, denyOverlayBytes) {
 		return &EntryOverlay{Mode: ModeDeny}, nil
 	}
+	if bytes.Equal(trimmed, offOverlayBytes) {
+		return &EntryOverlay{Mode: ModeOff}, nil
+	}
 	var overlay EntryOverlay
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
@@ -986,8 +780,11 @@ func ParseEntryOverlay(raw json.RawMessage) (*EntryOverlay, error) {
 	if dec.More() {
 		return nil, fmt.Errorf("%w: trailing overlay tokens", ErrInvalidConfig)
 	}
-	if err := overlay.Validate(nil); err != nil {
+	if err := overlay.Validate(); err != nil {
 		return nil, err
+	}
+	if overlay.IsEmpty() {
+		return nil, nil
 	}
 	return &overlay, nil
 }
@@ -1069,12 +866,12 @@ type BanListResult struct {
 	Truncated bool        `json:"truncated,omitempty"`
 }
 
-// ParseConfiguration decodes and validates a WAF JSON configuration (v0.2.4 and v0.3.0).
+// ParseConfiguration decodes and validates a canonical WAF JSON configuration.
 func ParseConfiguration(raw []byte) (Configuration, error) {
 	config := Configuration{}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		config.Mode = ModeObserve
+		config.DefaultMode = ModeObserve
 		return config, nil
 	}
 	decoder := json.NewDecoder(bytes.NewReader(trimmed))
@@ -1085,15 +882,7 @@ func ParseConfiguration(raw []byte) (Configuration, error) {
 	if decoder.More() {
 		return Configuration{}, fmt.Errorf("%w: trailing tokens", ErrInvalidConfig)
 	}
-	if config.BodyTruncatedAction != "" && config.TruncatedBodyAction != "" {
-		return Configuration{}, fmt.Errorf("%w: duplicate body_truncated_action", ErrInvalidConfig)
-	}
-	if config.BodyTruncatedAction == "" && config.TruncatedBodyAction != "" {
-		config.BodyTruncatedAction = config.TruncatedBodyAction
-		config.TruncatedBodyAction = ""
-	}
-	mode := config.EffectiveDefaultMode()
-	config.Mode = mode
+	config.DefaultMode = config.EffectiveDefaultMode()
 	if err := config.Validate(); err != nil {
 		return Configuration{}, err
 	}
@@ -1101,9 +890,6 @@ func ParseConfiguration(raw []byte) (Configuration, error) {
 }
 
 func (config Configuration) Validate() error {
-	if config.Mode != "" && !validConfigMode(config.Mode) {
-		return ErrInvalidMode
-	}
 	if config.DefaultMode != "" && !validConfigMode(config.DefaultMode) {
 		return ErrInvalidMode
 	}
@@ -1116,10 +902,7 @@ func (config Configuration) Validate() error {
 	if config.BodyInspectMaxBytes != 0 && (config.BodyInspectMaxBytes < MinBodyInspectMaxBytes || config.BodyInspectMaxBytes > MaxBodyInspectMaxBytes) {
 		return fmt.Errorf("%w: body_inspect_max_bytes must be within %d..%d", ErrInvalidConfig, MinBodyInspectMaxBytes, MaxBodyInspectMaxBytes)
 	}
-	if config.BodyTruncatedAction != "" && config.TruncatedBodyAction != "" {
-		return fmt.Errorf("%w: duplicate body_truncated_action", ErrInvalidConfig)
-	}
-	if ta := config.EffectiveTruncatedBodyAction(); ta != "" && !validTruncatedBodyAction(ta) {
+	if ta := config.EffectiveBodyTruncatedAction(); ta != "" && !validTruncatedBodyAction(ta) {
 		return fmt.Errorf("%w: invalid body_truncated_action %q", ErrInvalidConfig, ta)
 	}
 	if len(config.CustomRules) > MaxRules || len(config.Exclusions) > MaxExclusions || len(config.RateRules) > MaxRateRules {
@@ -1274,14 +1057,14 @@ func (rule CustomRule) Validate() error {
 	}
 	if rule.Logic != "" {
 		switch strings.ToLower(strings.TrimSpace(rule.Logic)) {
-		case "all", "and", "any", "or":
+		case "all", "any":
 		default:
 			return ErrInvalidRule
 		}
 	}
 	if rule.Action != "" {
 		switch strings.ToLower(strings.TrimSpace(rule.Action)) {
-		case "deny", "observe", "allow_skip", "allow", "score":
+		case "deny", "observe", "allow_skip", "score":
 		default:
 			return ErrInvalidRule
 		}
@@ -1301,21 +1084,7 @@ func (rule CustomRule) Validate() error {
 		return ErrInvalidRule
 	}
 
-	hasConditions := len(rule.Conditions) > 0
-	hasLegacy := rule.Target != "" || rule.Needle != ""
-	if hasConditions && hasLegacy {
-		return ErrInvalidRule
-	}
-	if !hasConditions {
-		if !validCondField(rule.Target) {
-			return ErrInvalidRule
-		}
-		if !boundedLiteral(rule.Needle, 2, 256) {
-			return ErrInvalidRule
-		}
-		return nil
-	}
-	if len(rule.Conditions) > MaxConditionsPerRule {
+	if len(rule.Conditions) == 0 || len(rule.Conditions) > MaxConditionsPerRule {
 		return ErrInvalidRule
 	}
 	for _, cond := range rule.Conditions {
@@ -1714,7 +1483,7 @@ func normalizeCondOp(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "contains":
 		return "contains"
-	case "equals", "exact":
+	case "equals":
 		return "equals"
 	case "prefix":
 		return "prefix"
@@ -1830,6 +1599,9 @@ func parseOverlayMode(overlay json.RawMessage) (string, bool) {
 	if bytes.Equal(trimmed, denyOverlayBytes) {
 		return ModeDeny, true
 	}
+	if bytes.Equal(trimmed, offOverlayBytes) {
+		return ModeOff, true
+	}
 	parsed, err := ParseEntryOverlay(trimmed)
 	if err != nil {
 		return "", false
@@ -1837,7 +1609,7 @@ func parseOverlayMode(overlay json.RawMessage) (string, bool) {
 	if parsed == nil {
 		return "", true
 	}
-	if parsed.Mode != "" && !validMode(parsed.Mode) {
+	if parsed.Mode != "" && !validConfigMode(parsed.Mode) {
 		return "", false
 	}
 	return parsed.Mode, true
@@ -1889,33 +1661,6 @@ func cloneEntryOverlay(o *EntryOverlay) *EntryOverlay {
 	if len(o.DisabledGroups) > 0 {
 		cloned.DisabledGroups = append([]string(nil), o.DisabledGroups...)
 	}
-	if len(o.DisabledRules) > 0 {
-		cloned.DisabledRules = append([]string(nil), o.DisabledRules...)
-	}
-	if len(o.RuleOverrides) > 0 {
-		cloned.RuleOverrides = make(map[string]RuleOverride, len(o.RuleOverrides))
-		for k, v := range o.RuleOverrides {
-			cloned.RuleOverrides[k] = v
-		}
-	}
-	if len(o.Exclusions) > 0 {
-		cloned.Exclusions = make([]Exclusion, len(o.Exclusions))
-		for i, ex := range o.Exclusions {
-			cloned.Exclusions[i] = cloneExclusion(ex)
-		}
-	}
-	if len(o.ExtraExclusions) > 0 {
-		cloned.ExtraExclusions = make([]Exclusion, len(o.ExtraExclusions))
-		for i, ex := range o.ExtraExclusions {
-			cloned.ExtraExclusions[i] = cloneExclusion(ex)
-		}
-	}
-	if len(o.RateRules) > 0 {
-		cloned.RateRules = make([]RateRule, len(o.RateRules))
-		for i, rr := range o.RateRules {
-			cloned.RateRules[i] = cloneRateRule(rr)
-		}
-	}
 	if o.BlockResponse != nil {
 		br := *o.BlockResponse
 		cloned.BlockResponse = &br
@@ -1925,13 +1670,11 @@ func cloneEntryOverlay(o *EntryOverlay) *EntryOverlay {
 
 func cloneConfiguration(config Configuration) Configuration {
 	cloned := Configuration{
-		Mode:                config.Mode,
 		DefaultMode:         config.DefaultMode,
 		Profile:             config.Profile,
 		AnomalyThreshold:    config.AnomalyThreshold,
 		BodyInspectMaxBytes: config.BodyInspectMaxBytes,
 		BodyTruncatedAction: config.BodyTruncatedAction,
-		TruncatedBodyAction: config.TruncatedBodyAction,
 	}
 	if len(config.RuleGroupOverrides) > 0 {
 		cloned.RuleGroupOverrides = make(map[string]GroupOverride, len(config.RuleGroupOverrides))

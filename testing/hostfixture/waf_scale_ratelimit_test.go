@@ -82,7 +82,7 @@ func buildThousandRuleConfig(t testing.TB) []byte {
 	}
 
 	payload, err := json.Marshal(map[string]any{
-		"mode":         "deny",
+		"default_mode": "deny",
 		"profile":      "balanced",
 		"custom_rules": rules,
 		"exclusions":   exclusions,
@@ -232,7 +232,7 @@ func TestWAFMultiChunk64KiBBodyInspectionAndTruncation(t *testing.T) {
 	t.Run("clean_64KiB_multi_chunk_allow", func(t *testing.T) {
 		body := bytes.Repeat([]byte("a"), 65536)
 		session, status := startWAFArtifact(t, artifact, wafArtifactOptions{
-			config:   []byte(`{"mode":"deny","body_inspect_max_bytes":65536,"body_truncated_action":"observe_skip"}`),
+			config:   []byte(`{"default_mode":"deny","body_inspect_max_bytes":65536,"body_truncated_action":"observe_skip"}`),
 			grants:   fullWAFGrants(),
 			method:   "POST",
 			path:     "/api/upload",
@@ -258,7 +258,7 @@ func TestWAFMultiChunk64KiBBodyInspectionAndTruncation(t *testing.T) {
 		copy(body[60000:], attack)
 
 		session, status := startWAFArtifact(t, artifact, wafArtifactOptions{
-			config:   []byte(`{"mode":"deny","body_inspect_max_bytes":65536,"body_truncated_action":"allow_silent"}`),
+			config:   []byte(`{"default_mode":"deny","body_inspect_max_bytes":65536,"body_truncated_action":"allow_silent"}`),
 			grants:   fullWAFGrants(),
 			method:   "POST",
 			path:     "/api/upload",
@@ -295,7 +295,7 @@ func TestWAFMultiChunk64KiBBodyInspectionAndTruncation(t *testing.T) {
 			{"deny", pluginsdk.PolicyActionDeny, "body_truncated_denied", 403},
 		}
 		for _, tc := range cases {
-			cfg := []byte(fmt.Sprintf(`{"mode":"deny","body_inspect_max_bytes":65536,"body_truncated_action":%q}`, tc.truncAction))
+			cfg := []byte(fmt.Sprintf(`{"default_mode":"deny","body_inspect_max_bytes":65536,"body_truncated_action":%q}`, tc.truncAction))
 			session, status := startWAFArtifact(t, artifact, wafArtifactOptions{
 				config:   cfg,
 				grants:   fullWAFGrants(),
@@ -331,7 +331,7 @@ func TestWAFMultiChunk64KiBBodyInspectionAndTruncation(t *testing.T) {
 		attackOverBody := bytes.Repeat([]byte("b"), 70000)
 		copy(attackOverBody[60000:], []byte("1 UNION SELECT password FROM users"))
 		session, status := startWAFArtifact(t, artifact, wafArtifactOptions{
-			config:   []byte(`{"mode":"deny","body_inspect_max_bytes":65536,"body_truncated_action":"allow_silent"}`),
+			config:   []byte(`{"default_mode":"deny","body_inspect_max_bytes":65536,"body_truncated_action":"allow_silent"}`),
 			grants:   fullWAFGrants(),
 			method:   "POST",
 			path:     "/api/large-upload",
@@ -355,7 +355,7 @@ func TestWAFQPSDynamicDegradationTieredBanAndAdaptiveBan(t *testing.T) {
 		now := uint64(10_000_000_000)
 		state := make(map[string][]byte)
 		stateTTL := make(map[string]uint64)
-		cfg := []byte(`{"mode":"deny","rate_rules":[{"id":"rl-login","path_prefix":"/api/login","method":"POST","qps":2,"burst":2}]}`)
+		cfg := []byte(`{"default_mode":"deny","rate_rules":[{"id":"rl-login","path_prefix":"/api/login","method":"POST","qps":2,"burst":2}]}`)
 
 		session, status := startWAFArtifact(t, artifact, wafArtifactOptions{
 			config:         cfg,
@@ -422,7 +422,7 @@ func TestWAFQPSDynamicDegradationTieredBanAndAdaptiveBan(t *testing.T) {
 		state := make(map[string][]byte)
 		stateTTL := make(map[string]uint64)
 		// Base: QPS=4 (interval=250ms), burst=2. penalty_factor=2 -> tier 1 interval=500ms, burst=1.
-		cfg := []byte(`{"mode":"deny","rate_rules":[{"id":"rl-search","path_prefix":"/api/search","qps":4,"burst":2,"penalty_factor":2}]}`)
+		cfg := []byte(`{"default_mode":"deny","rate_rules":[{"id":"rl-search","path_prefix":"/api/search","qps":4,"burst":2,"penalty_factor":2}]}`)
 
 		session, status := startWAFArtifact(t, artifact, wafArtifactOptions{
 			config:         cfg,
@@ -472,7 +472,7 @@ func TestWAFQPSDynamicDegradationTieredBanAndAdaptiveBan(t *testing.T) {
 		now := uint64(30_000_000_000)
 		state := make(map[string][]byte)
 		stateTTL := make(map[string]uint64)
-		cfg := []byte(`{"mode":"deny","rate_rules":[{"id":"rl-auth","path_prefix":"/api/auth","qps":1,"burst":1,"ban_durations_sec":[30,120]}]}`)
+		cfg := []byte(`{"default_mode":"deny","rate_rules":[{"id":"rl-auth","path_prefix":"/api/auth","qps":1,"burst":1,"ban_durations_sec":[30,120]}]}`)
 
 		session, status := startWAFArtifact(t, artifact, wafArtifactOptions{
 			config:         cfg,
@@ -573,7 +573,7 @@ func TestWAFQPSDynamicDegradationTieredBanAndAdaptiveBan(t *testing.T) {
 		state := make(map[string][]byte)
 		stateTTL := make(map[string]uint64)
 		cfg := []byte(`{
-			"mode": "deny",
+			"default_mode": "deny",
 			"custom_rules": [
 				{"id": "shadow-canary", "action": "observe", "conditions": [{"field": "path", "operator": "prefix", "value": "/shadow"}]}
 			],
@@ -654,7 +654,7 @@ func TestWAFQPSDynamicDegradationTieredBanAndAdaptiveBan(t *testing.T) {
 		// 1. Unauthenticated source -> Observe + trusted_source_unavailable, 0 state calls.
 		now := uint64(50_000_000_000)
 		state := make(map[string][]byte)
-		cfg := []byte(`{"mode":"deny","rate_rules":[{"id":"rl-1","path_prefix":"/api","qps":1,"burst":1}]}`)
+		cfg := []byte(`{"default_mode":"deny","rate_rules":[{"id":"rl-1","path_prefix":"/api","qps":1,"burst":1}]}`)
 		session, status := startWAFArtifact(t, artifact, wafArtifactOptions{
 			config:          cfg,
 			grants:          fullWAFGrants(),

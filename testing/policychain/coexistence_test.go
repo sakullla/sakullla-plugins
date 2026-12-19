@@ -478,7 +478,7 @@ func TestThreePluginCoexistenceZeroKeyCollisionsAndDeterministicOrdering(t *test
 	ipCfg := []byte(`{"schema":"sakullla.ip-policy/v1","default_action":"allow","datasets":[],"province_whitelist":[],"rules":[{"id":"block-bad-net","action":"deny","selector":{"type":"cidr","value":"198.51.100.0/24"}}]}`)
 	rateCfg := []byte(`{"enabled":true,"max_keys":1024,"http":{"source":{"emission_interval_ns":100000000,"burst":4},"global":{"enabled":true,"emission_interval_ns":50000000,"burst":20}},"l4":{"source":{"emission_interval_ns":100000000,"burst":4}}}`)
 	wafCfg := []byte(`{
-		"mode": "deny",
+		"default_mode": "deny",
 		"profile": "balanced",
 		"rate_rules": [
 			{"id": "waf-login-rl", "path_prefix": "/api/login", "method": "POST", "qps": 2, "burst": 2, "ban_durations_sec": [30]}

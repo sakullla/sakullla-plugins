@@ -1,8 +1,11 @@
 package waf
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -143,7 +146,7 @@ func TestSafeRegexValidationAndLinearExecution(t *testing.T) {
 
 func TestSimulatorAllTenManagedCategoriesIncludingBody(t *testing.T) {
 	t.Parallel()
-	cfg := Configuration{Mode: ModeDeny, Profile: ProfileBalanced}
+	cfg := Configuration{DefaultMode: ModeDeny, Profile: ProfileBalanced}
 
 	cases := []struct {
 		name    string
@@ -229,12 +232,12 @@ func TestSimulatorProfilesAnomalyScoringAndOverrides(t *testing.T) {
 		Method: "GET",
 		Path:   "/actuator/env",
 	}
-	balanced := SimulateEvaluation(Configuration{Mode: ModeDeny, Profile: ProfileBalanced}, lowScoreReq)
-	if balanced.Action != "allow" || balanced.Score != 3 || balanced.AnomalyThreshold != 5 {
+	balanced := SimulateEvaluation(Configuration{DefaultMode: ModeDeny, Profile: ProfileBalanced}, lowScoreReq)
+	if balanced.Action != "allow" || balanced.Score != 3 || balanced.AnomalyThreshold != 5 || balanced.Threshold != 5 {
 		t.Fatalf("balanced single low-score = %+v", balanced)
 	}
-	strict := SimulateEvaluation(Configuration{Mode: ModeDeny, Profile: ProfileStrict}, lowScoreReq)
-	if strict.Action != ModeDeny || strict.Score != 3 || strict.AnomalyThreshold != 3 {
+	strict := SimulateEvaluation(Configuration{DefaultMode: ModeDeny, Profile: ProfileStrict}, lowScoreReq)
+	if strict.Action != ModeDeny || strict.Score != 3 || strict.AnomalyThreshold != 3 || strict.Threshold != 3 {
 		t.Fatalf("strict single low-score = %+v", strict)
 	}
 
@@ -244,14 +247,14 @@ func TestSimulatorProfilesAnomalyScoringAndOverrides(t *testing.T) {
 		Path:    "/actuator/env",
 		Headers: "X-Original-URL: /admin",
 	}
-	combo := SimulateEvaluation(Configuration{Mode: ModeDeny, Profile: ProfileBalanced}, comboReq)
+	combo := SimulateEvaluation(Configuration{DefaultMode: ModeDeny, Profile: ProfileBalanced}, comboReq)
 	if combo.Action != ModeDeny || combo.Score < 6 || len(combo.RuleIDs) < 2 {
 		t.Fatalf("combined anomaly score = %+v", combo)
 	}
 
 	// Group override `off` disables category; rule override `observe` downgrades deny to observe.
 	groupOff := SimulateEvaluation(Configuration{
-		Mode:               ModeDeny,
+		DefaultMode:        ModeDeny,
 		Profile:            ProfileBalanced,
 		RuleGroupOverrides: map[string]GroupOverride{"sqli": {Mode: "off"}},
 	}, SimulateRequest{Method: "GET", Path: "/", Query: "q=1+union+select+1"})
@@ -260,7 +263,7 @@ func TestSimulatorProfilesAnomalyScoringAndOverrides(t *testing.T) {
 	}
 
 	ruleObs := SimulateEvaluation(Configuration{
-		Mode:          ModeDeny,
+		DefaultMode:   ModeDeny,
 		Profile:       ProfileBalanced,
 		RuleOverrides: map[string]RuleOverride{"managed-git-config": {Mode: "observe"}},
 	}, SimulateRequest{Method: "GET", Path: "/.git/config"})
@@ -273,8 +276,8 @@ func TestSimulatorCustomRulesMultiConditionAndExclusions(t *testing.T) {
 	t.Parallel()
 
 	cfg := Configuration{
-		Mode:    ModeDeny,
-		Profile: ProfileBalanced,
+		DefaultMode: ModeDeny,
+		Profile:     ProfileBalanced,
 		CustomRules: []CustomRule{
 			{
 				ID:       "allow-health-ip",
@@ -386,7 +389,7 @@ func TestSimulatorTruncatedBodyActionsOverlayAndRedaction(t *testing.T) {
 		{TruncatedBodyObserveSkip, ModeObserve, "body_window_skipped"},
 		{TruncatedBodyDeny, ModeDeny, "body_truncated_denied"},
 	} {
-		cfg := Configuration{Mode: ModeDeny, BodyTruncatedAction: tc.truncAct}
+		cfg := Configuration{DefaultMode: ModeDeny, BodyTruncatedAction: tc.truncAct}
 		res := SimulateEvaluation(cfg, SimulateRequest{
 			Method:        "POST",
 			Path:          "/upload",
@@ -400,7 +403,7 @@ func TestSimulatorTruncatedBodyActionsOverlayAndRedaction(t *testing.T) {
 
 	// 2. Malicious prefix still denied even under allow_silent.
 	maliciousTrunc := SimulateEvaluation(Configuration{
-		Mode:                ModeDeny,
+		DefaultMode:         ModeDeny,
 		BodyTruncatedAction: TruncatedBodyAllowSilent,
 	}, SimulateRequest{
 		Method:        "POST",
@@ -413,7 +416,7 @@ func TestSimulatorTruncatedBodyActionsOverlayAndRedaction(t *testing.T) {
 	}
 
 	// 3. Structured overlay override (mode + profile + block_response).
-	ovRes := SimulateEvaluation(Configuration{Mode: ModeObserve, Profile: ProfileRelaxed}, SimulateRequest{
+	ovRes := SimulateEvaluation(Configuration{DefaultMode: ModeObserve, Profile: ProfileRelaxed}, SimulateRequest{
 		Method: "GET",
 		Path:   "/actuator/env",
 		OverlayOverride: &EntryOverlay{
@@ -427,7 +430,7 @@ func TestSimulatorTruncatedBodyActionsOverlayAndRedaction(t *testing.T) {
 	}
 
 	// 4. Secret redaction in matched_sample.
-	headerSecret := SimulateEvaluation(Configuration{Mode: ModeDeny}, SimulateRequest{
+	headerSecret := SimulateEvaluation(Configuration{DefaultMode: ModeDeny}, SimulateRequest{
 		Method:  "GET",
 		Path:    "/",
 		Headers: "Authorization: Bearer super-secret-jwt-token sqlmap",
@@ -436,7 +439,7 @@ func TestSimulatorTruncatedBodyActionsOverlayAndRedaction(t *testing.T) {
 		t.Fatalf("Authorization secret leaked in matched_sample: %q", headerSecret.MatchedSample)
 	}
 
-	querySecret := SimulateEvaluation(Configuration{Mode: ModeDeny}, SimulateRequest{
+	querySecret := SimulateEvaluation(Configuration{DefaultMode: ModeDeny}, SimulateRequest{
 		Method: "GET",
 		Path:   "/login",
 		Query:  "password=MySecretPass123&q=1+union+select+1",
@@ -455,7 +458,7 @@ func TestSimulateEndpointHasZeroSideEffects(t *testing.T) {
 		overlays: catalog,
 		events:   catalog,
 		configs:  store,
-		config:   `{"mode":"deny","profile":"balanced"}`,
+		config:   `{"default_mode":"deny","profile":"balanced"}`,
 	})
 	beforeCfg := controller.currentConfig()
 
@@ -470,10 +473,10 @@ func TestSimulateEndpointHasZeroSideEffects(t *testing.T) {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, `"action":"deny"`) || strings.Contains(body, "secret-tok-999") {
+	if !strings.Contains(body, `"action":"deny"`) || !strings.Contains(body, `"threshold":5`) || !strings.Contains(body, `"excluded_rules":[]`) || strings.Contains(body, "secret-tok-999") {
 		t.Fatalf("unexpected simulate response: %s", body)
 	}
-	if len(catalog.events) != 0 || store.snapshot().Mode != "" || controller.currentConfig().Mode != beforeCfg.Mode {
+	if len(catalog.events) != 0 || store.snapshot().DefaultMode != "" || controller.currentConfig().DefaultMode != beforeCfg.DefaultMode {
 		t.Fatalf("simulate must have zero side effects: events=%d store=%+v", len(catalog.events), store.snapshot())
 	}
 }
@@ -481,9 +484,9 @@ func TestSimulateEndpointHasZeroSideEffects(t *testing.T) {
 func TestSimulatorBodyCapAutoTruncationAndParityEdgeCases(t *testing.T) {
 	t.Parallel()
 
-	// 1. Body exceeding body_inspect_max_bytes triggers truncated_body_action even when BodyTruncated == false.
+	// 1. Body exceeding body_inspect_max_bytes triggers body_truncated_action even when BodyTruncated == false.
 	res := SimulateEvaluation(Configuration{
-		Mode:                ModeDeny,
+		DefaultMode:         ModeDeny,
 		BodyInspectMaxBytes: 4096,
 		BodyTruncatedAction: TruncatedBodyDeny,
 	}, SimulateRequest{
@@ -502,7 +505,7 @@ func TestSimulatorBodyCapAutoTruncationAndParityEdgeCases(t *testing.T) {
 		allGroupsOff[cat] = GroupOverride{Mode: "off"}
 	}
 	methodBodyCfg := Configuration{
-		Mode:                ModeDeny,
+		DefaultMode:         ModeDeny,
 		RuleGroupOverrides:  allGroupsOff,
 		BodyTruncatedAction: TruncatedBodyDeny,
 		CustomRules: []CustomRule{{
@@ -536,7 +539,7 @@ func TestSimulatorBodyCapAutoTruncationAndParityEdgeCases(t *testing.T) {
 
 	// 3. parseNumericOrLen rejects leading '+' (falls back to byte length 4, matching Rust parse_i64_ascii).
 	plusCfg := Configuration{
-		Mode: ModeDeny,
+		DefaultMode: ModeDeny,
 		CustomRules: []CustomRule{{
 			ID:     "gt-ten",
 			Action: "deny",
@@ -562,9 +565,9 @@ func TestSimulatorBodyCapAutoTruncationAndParityEdgeCases(t *testing.T) {
 		t.Fatalf("123 must parse as 123 (> 10): %+v", plainRes)
 	}
 
-	// 4. Scoped allow_skip records one group-level excluded_by entry instead of dumping all group rules.
+	// 4. Scoped allow_skip records one group-level excluded_by/excluded_rules entry instead of dumping all group rules.
 	skipCfg := Configuration{
-		Mode: ModeDeny,
+		DefaultMode: ModeDeny,
 		CustomRules: []CustomRule{{
 			ID:         "skip-xss-blog",
 			Action:     "allow_skip",
@@ -578,7 +581,87 @@ func TestSimulatorBodyCapAutoTruncationAndParityEdgeCases(t *testing.T) {
 		Method: "GET",
 		Path:   "/blog/hello",
 	})
-	if cleanSkip.Action != "allow" || len(cleanSkip.ExcludedBy) != 1 || cleanSkip.ExcludedBy[0].RuleGroup != "xss" || cleanSkip.ExcludedBy[0].ExclusionID != "skip-xss-blog" {
+	if cleanSkip.Action != "allow" || len(cleanSkip.ExcludedBy) != 1 || len(cleanSkip.ExcludedRules) != 1 || cleanSkip.ExcludedBy[0].RuleGroup != "xss" || cleanSkip.ExcludedBy[0].ExclusionID != "skip-xss-blog" {
 		t.Fatalf("expected single concise group allow_skip excluded_by entry, got %+v", cleanSkip.ExcludedBy)
+	}
+}
+
+func TestSimulatorMatchesParityCorpusCanonicalFixtures(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "testing", "corpus", "waf", "parity-cases.json"))
+	if err != nil {
+		t.Fatalf("read parity corpus: %v", err)
+	}
+	var corpus struct {
+		Cases []struct {
+			ID               string          `json:"id"`
+			Config           json.RawMessage `json:"config"`
+			Overlay          json.RawMessage `json:"overlay,omitempty"`
+			Method           string          `json:"method,omitempty"`
+			Path             string          `json:"path"`
+			Query            string          `json:"query,omitempty"`
+			Headers          string          `json:"headers,omitempty"`
+			Body             string          `json:"body,omitempty"`
+			BodyTruncated    bool            `json:"body_truncated,omitempty"`
+			Source           string          `json:"source,omitempty"`
+			EntryID          string          `json:"entry_id,omitempty"`
+			ExpectedAction   string          `json:"expected_action"`
+			ExpectedCategory string          `json:"expected_category,omitempty"`
+			ForbidLeaks      []string        `json:"forbid_leaks,omitempty"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &corpus); err != nil {
+		t.Fatalf("unmarshal parity corpus: %v", err)
+	}
+	if len(corpus.Cases) < 100 {
+		t.Fatalf("corpus cases = %d, want >= 100", len(corpus.Cases))
+	}
+	for _, tc := range corpus.Cases {
+		cfg, err := ParseConfiguration(tc.Config)
+		if err != nil {
+			t.Fatalf("%s: ParseConfiguration(%s): %v", tc.ID, tc.Config, err)
+		}
+		var overlay *EntryOverlay
+		if len(tc.Overlay) > 0 {
+			overlay, err = ParseEntryOverlay(tc.Overlay)
+			if err != nil {
+				t.Fatalf("%s: ParseEntryOverlay(%s): %v", tc.ID, tc.Overlay, err)
+			}
+		}
+		method := tc.Method
+		if method == "" {
+			method = "GET"
+		}
+		headers := tc.Headers
+		if headers == "" {
+			headers = "content-type: application/octet-stream"
+		}
+		source := tc.Source
+		if source == "" {
+			source = "192.0.2.10"
+		}
+		res := SimulateEvaluation(cfg, SimulateRequest{
+			Method:          method,
+			Path:            tc.Path,
+			Query:           tc.Query,
+			Headers:         SimulateHeaders(headers),
+			Body:            tc.Body,
+			BodyTruncated:   tc.BodyTruncated,
+			SourceIP:        source,
+			EntryID:         tc.EntryID,
+			OverlayOverride: overlay,
+		})
+		if tc.ExpectedAction != "" && res.Action != tc.ExpectedAction {
+			t.Fatalf("%s: action=%q want %q (rule=%q cat=%q reason=%q)", tc.ID, res.Action, tc.ExpectedAction, res.RuleID, res.Category, res.Reason)
+		}
+		if tc.ExpectedCategory != "" && res.Category != tc.ExpectedCategory {
+			t.Fatalf("%s: category=%q want %q (rule=%q)", tc.ID, res.Category, tc.ExpectedCategory, res.RuleID)
+		}
+		for _, secret := range tc.ForbidLeaks {
+			low := strings.ToLower(secret)
+			if strings.Contains(strings.ToLower(res.MatchedSample), low) {
+				t.Fatalf("%s: matched_sample leaked %q", tc.ID, secret)
+			}
+		}
 	}
 }

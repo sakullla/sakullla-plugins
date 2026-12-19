@@ -114,7 +114,7 @@ func projectHostHTTPEntry(item pluginsdk.HTTPRuleListItem, ref string) HTTPEntry
 		return entry
 	}
 	if overlay != nil {
-		if overlay.Mode != "" && !validMode(overlay.Mode) {
+		if overlay.Mode != "" && !validConfigMode(overlay.Mode) {
 			entry.OverlayInvalid = true
 			entry.Notice = invalidOverlayNotice
 			return entry
@@ -135,7 +135,7 @@ func (runtime *hostCapabilityRuntime) SetMode(ctx context.Context, agentID, rule
 	if strings.TrimSpace(ruleRef) == "" {
 		return ErrUnknownEntry
 	}
-	if !validMode(mode) {
+	if !validConfigMode(mode) {
 		return ErrInvalidMode
 	}
 	overlay, err := json.Marshal(struct {
@@ -169,7 +169,7 @@ func (runtime *hostCapabilityRuntime) SetOverlay(ctx context.Context, agentID, r
 	if strings.TrimSpace(ruleRef) == "" {
 		return ErrUnknownEntry
 	}
-	if err := overlay.Validate(nil); err != nil {
+	if err := overlay.Validate(); err != nil {
 		return err
 	}
 	encoded, err := overlay.MarshalHostJSON()

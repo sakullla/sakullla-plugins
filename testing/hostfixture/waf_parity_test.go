@@ -294,7 +294,7 @@ func TestWAFReDoSAndInvalidRegexRejectedParity(t *testing.T) {
 	for _, tc := range badPatterns {
 		t.Run(tc.name, func(t *testing.T) {
 			cfgObj := map[string]any{
-				"mode": "deny",
+				"default_mode": "deny",
 				"custom_rules": []map[string]any{
 					{
 						"id":     "bad-rx",

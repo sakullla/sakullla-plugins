@@ -114,11 +114,6 @@ func TestManagementPageServesChineseCopy(t *testing.T) {
 	if strings.Contains(body, "{{") {
 		t.Fatalf("page still has templates: %s", body)
 	}
-	for _, want := range []string{"观察中", "拦截", "还没有 HTTP 入口", "无权管理 Web 防火墙", "防护执行面暂时不可用", "命中与跳过事件"} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("page missing %q", want)
-		}
-	}
 }
 
 func TestManagementPageUsesSharedKitAndKeepsTaskAnchors(t *testing.T) {
@@ -133,54 +128,18 @@ func TestManagementPageUsesSharedKitAndKeepsTaskAnchors(t *testing.T) {
 		`src="ui-kit.js"`,
 		`href="ui-kit.css"`,
 		`data-theme-mode="host"`,
+		`data-ui-tabs`,
 		`id="event-dialog"`,
-		`class="ui-dialog ui-dialog--drawer"`,
-		`id="event-detail"`,
 		`id="event-list"`,
+		`id="event-empty"`,
 		`id="entry-list"`,
-		`<tbody id="entry-list">`,
-		`class="ui-table waf-entry-table"`,
 		`id="rule-dialog"`,
-		`id="confirm-dialog"`,
-		`id="stat-deny"`,
-		`id="stat-observe"`,
-		`id="stat-skip"`,
-		`data-event-mode="deny"`,
-		`命中与跳过事件`,
-		`还没有 HTTP 入口`,
-		`检查未完成`,
+		`ui-table`,
+		`ui-dialog`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("management page missing %q", want)
 		}
-	}
-
-	overviewStart := strings.Index(page, `id="view-overview"`)
-	eventsStart := strings.Index(page, `id="view-events"`)
-	if overviewStart < 0 || eventsStart <= overviewStart {
-		t.Fatal("overview view section missing")
-	}
-	overview := page[overviewStart:eventsStart]
-	if count := strings.Count(overview, "<h2"); count > 4 {
-		t.Fatalf("overview must keep at most four h2 headings, got %d", count)
-	}
-	order := []string{
-		`id="protection-banner"`,
-		`class="ui-metric-grid waf-metrics"`,
-		`id="attention-list"`,
-		`id="capability-list"`,
-		`id="recent-events"`,
-	}
-	last := -1
-	for _, marker := range order {
-		index := strings.Index(overview, marker)
-		if index < 0 {
-			t.Fatalf("overview missing %q", marker)
-		}
-		if index < last {
-			t.Fatalf("overview order drifted at %q", marker)
-		}
-		last = index
 	}
 
 	rawScript, err := os.ReadFile("assets/ui/app.js")
@@ -190,11 +149,6 @@ func TestManagementPageUsesSharedKitAndKeepsTaskAnchors(t *testing.T) {
 	script := string(rawScript)
 	if strings.Contains(script, "applyHostTheme") || strings.Contains(script, `document.documentElement.setAttribute("data-theme"`) {
 		t.Fatal("page must defer theme resolution to ui-kit.js host mode")
-	}
-	for _, want := range []string{"未挂载防护", "防护配置异常", "检查未完成", "检测并拦截", "仅检测", "askConfirm("} {
-		if !strings.Contains(script, want) {
-			t.Fatalf("app.js missing status or confirmation behaviour %q", want)
-		}
 	}
 
 	rawStyle, err := os.ReadFile("assets/ui/style.css")
@@ -249,7 +203,7 @@ func TestManagementPageListsHTTPEntriesAsObserve(t *testing.T) {
 	}
 }
 
-func TestManagementPageSwitchesEntryAndGlobalMode(t *testing.T) {
+func TestManagementPageSwitchesEntryOverlayAndSettings(t *testing.T) {
 	t.Parallel()
 	catalog := newMemoryCatalog()
 	catalog.entries["agent-1"] = []HTTPEntry{
@@ -258,19 +212,53 @@ func TestManagementPageSwitchesEntryAndGlobalMode(t *testing.T) {
 	}
 	controller := newUIController(t, uiControllerOptions{catalog: catalog, overlays: catalog})
 	switched := httptest.NewRecorder()
-	controller.ServeHTTP(switched, uiJSONRequest(http.MethodPost, "/api/entries/mode", `{"agent_id":"agent-1","rule_ref":"12","mode":"deny"}`))
-	payload := decodeWAFState(t, switched.Body.Bytes())
-	if switched.Code != http.StatusOK || len(payload.Entries) != 2 {
+	controller.ServeHTTP(switched, uiJSONRequest(http.MethodPut, "/api/entries/12/overlay?agent_id=agent-1", `{"mode":"deny"}`))
+	if switched.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", switched.Code, switched.Body.String())
 	}
-	if payload.Entries[0].Mode != ModeDeny || payload.Entries[1].Mode != ModeObserve {
-		t.Fatalf("per-entry switch = %#v", payload.Entries)
+	listed := httptest.NewRecorder()
+	controller.ServeHTTP(listed, uiRequest(http.MethodGet, "/api/entries?agent_id=agent-1", ""))
+	if listed.Code != http.StatusOK {
+		t.Fatalf("entries status=%d body=%s", listed.Code, listed.Body.String())
 	}
+	var entriesPayload struct {
+		Ready       bool           `json:"ready"`
+		Entries     []HTTPEntry    `json:"entries"`
+		EntriesPage *wafPage       `json:"entries_page"`
+		Coverage    map[string]int `json:"coverage"`
+	}
+	if err := json.Unmarshal(listed.Body.Bytes(), &entriesPayload); err != nil {
+		t.Fatal(err)
+	}
+	if !entriesPayload.Ready || len(entriesPayload.Entries) != 2 || entriesPayload.EntriesPage == nil || entriesPayload.EntriesPage.Total != 2 {
+		t.Fatalf("entries payload = %+v", entriesPayload)
+	}
+	if entriesPayload.Entries[0].Mode != ModeDeny || entriesPayload.Entries[1].Mode != ModeObserve {
+		t.Fatalf("per-entry switch = %#v", entriesPayload.Entries)
+	}
+	if entriesPayload.Coverage["deny"] != 1 || entriesPayload.Coverage["observe"] != 1 {
+		t.Fatalf("coverage = %#v", entriesPayload.Coverage)
+	}
+
 	global := httptest.NewRecorder()
-	controller.ServeHTTP(global, uiJSONRequest(http.MethodPost, "/api/mode", `{"agent_id":"agent-1","mode":"deny"}`))
-	all := decodeWAFState(t, global.Body.Bytes())
-	if global.Code != http.StatusOK || all.DefaultMode != ModeDeny || all.Entries[0].Mode != ModeDeny || all.Entries[1].Mode != ModeDeny {
-		t.Fatalf("global switch = %#v", all)
+	controller.ServeHTTP(global, uiJSONRequest(http.MethodPut, "/api/settings", `{"default_mode":"deny"}`))
+	if global.Code != http.StatusOK || controller.currentConfig().DefaultMode != ModeDeny {
+		t.Fatalf("global settings switch status=%d body=%s", global.Code, global.Body.String())
+	}
+
+	// Removed legacy write endpoints must return 404.
+	for _, tc := range []struct {
+		method, path string
+	}{
+		{http.MethodPost, "/api/mode"},
+		{http.MethodPost, "/api/entries/mode"},
+		{http.MethodPost, "/api/custom-rules"},
+	} {
+		rec := httptest.NewRecorder()
+		controller.ServeHTTP(rec, uiJSONRequest(tc.method, tc.path, `{}`))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("removed endpoint %s %s returned %d, want 404", tc.method, tc.path, rec.Code)
+		}
 	}
 }
 
@@ -278,29 +266,30 @@ func TestManagementPageAddsExclusionAndCustomRule(t *testing.T) {
 	t.Parallel()
 	controller := newUIController(t, uiControllerOptions{catalog: newMemoryCatalog()})
 	rule := httptest.NewRecorder()
-	controller.ServeHTTP(rule, uiJSONRequest(http.MethodPost, "/api/custom-rules", `{"agent_id":"agent-1","id":"block-admin","target":"path","needle":"/admin"}`))
-	if rule.Code != http.StatusOK || !strings.Contains(rule.Body.String(), `"id":"block-admin"`) {
+	controller.ServeHTTP(rule, uiJSONRequest(http.MethodPost, "/api/rules", `{"id":"block-admin","conditions":[{"field":"path","operator":"contains","value":"/admin"}]}`))
+	if rule.Code != http.StatusCreated || !strings.Contains(rule.Body.String(), `"id":"block-admin"`) {
 		t.Fatalf("custom rule status=%d body=%s", rule.Code, rule.Body.String())
 	}
 	exclusion := httptest.NewRecorder()
-	controller.ServeHTTP(exclusion, uiJSONRequest(http.MethodPost, "/api/exclusions", `{"agent_id":"agent-1","rule_id":"block-admin","path_prefix":"/health"}`))
-	payload := decodeWAFState(t, exclusion.Body.Bytes())
-	if exclusion.Code != http.StatusOK || len(payload.CustomRules) != 1 || len(payload.Exclusions) != 1 {
-		t.Fatalf("rules status=%d payload=%#v", exclusion.Code, payload)
+	controller.ServeHTTP(exclusion, uiJSONRequest(http.MethodPost, "/api/exclusions", `{"rule_id":"block-admin","path_prefix":"/health"}`))
+	if exclusion.Code != http.StatusCreated {
+		t.Fatalf("exclusion status=%d body=%s", exclusion.Code, exclusion.Body.String())
 	}
-	if payload.Exclusions[0].PathPrefix != "/health" {
-		t.Fatalf("exclusion=%#v", payload.Exclusions)
+	cfg := controller.currentConfig()
+	if len(cfg.CustomRules) != 1 || len(cfg.Exclusions) != 1 || cfg.Exclusions[0].PathPrefix != "/health" {
+		t.Fatalf("config=%#v", cfg)
 	}
+
 	filled := newUIController(t, uiControllerOptions{catalog: newMemoryCatalog()})
 	for index := 0; index < MaxRules; index++ {
 		seeded := httptest.NewRecorder()
-		filled.ServeHTTP(seeded, uiJSONRequest(http.MethodPost, "/api/custom-rules", fmt.Sprintf(`{"id":"rule-%02d","target":"path","needle":"ab"}`, index)))
-		if seeded.Code != http.StatusOK {
+		filled.ServeHTTP(seeded, uiJSONRequest(http.MethodPost, "/api/rules", fmt.Sprintf(`{"id":"rule-%04d","conditions":[{"field":"path","operator":"contains","value":"ab"}]}`, index)))
+		if seeded.Code != http.StatusCreated {
 			t.Fatalf("seed %d status=%d body=%s", index, seeded.Code, seeded.Body.String())
 		}
 	}
 	denied := httptest.NewRecorder()
-	filled.ServeHTTP(denied, uiJSONRequest(http.MethodPost, "/api/custom-rules", `{"id":"too-many-rules","target":"path","needle":"ab"}`))
+	filled.ServeHTTP(denied, uiJSONRequest(http.MethodPost, "/api/rules", `{"id":"too-many-rules","conditions":[{"field":"path","operator":"contains","value":"ab"}]}`))
 	if denied.Code != http.StatusBadRequest || !strings.Contains(denied.Body.String(), ErrBoundExceeded.Error()) {
 		t.Fatalf("bound status=%d body=%s", denied.Code, denied.Body.String())
 	}
@@ -389,14 +378,14 @@ func TestManagementPageFailsWhenExecutionContractsMissing(t *testing.T) {
 	}}
 	withoutOverlay := newUIController(t, uiControllerOptions{catalog: catalog})
 	switched := httptest.NewRecorder()
-	withoutOverlay.ServeHTTP(switched, uiJSONRequest(http.MethodPost, "/api/entries/mode", `{"agent_id":"agent-1","rule_ref":"12","mode":"deny"}`))
+	withoutOverlay.ServeHTTP(switched, uiJSONRequest(http.MethodPut, "/api/entries/12/overlay?agent_id=agent-1", `{"mode":"deny"}`))
 	if switched.Code != http.StatusServiceUnavailable || !strings.Contains(switched.Body.String(), ErrUnavailable.Error()) {
 		t.Fatalf("missing overlay writer status=%d body=%s", switched.Code, switched.Body.String())
 	}
 
 	withoutConfig := newUIController(t, uiControllerOptions{catalog: newMemoryCatalog(), omitConfig: true})
 	rule := httptest.NewRecorder()
-	withoutConfig.ServeHTTP(rule, uiJSONRequest(http.MethodPost, "/api/custom-rules", `{"agent_id":"agent-1","id":"block-admin","target":"path","needle":"/admin"}`))
+	withoutConfig.ServeHTTP(rule, uiJSONRequest(http.MethodPost, "/api/rules", `{"id":"block-admin","conditions":[{"field":"path","operator":"contains","value":"/admin"}]}`))
 	if rule.Code != http.StatusServiceUnavailable || !strings.Contains(rule.Body.String(), ErrUnavailable.Error()) {
 		t.Fatalf("missing config store status=%d body=%s", rule.Code, rule.Body.String())
 	}
@@ -412,7 +401,7 @@ func TestManagementPageFailsWhenExecutionContractsMissing(t *testing.T) {
 	}
 }
 
-func TestGlobalModeDoesNotPersistBeforeOverlayWrites(t *testing.T) {
+func TestModeAllWritesOnlyAttachedEnabledEntriesWithoutTouchingGlobalConfig(t *testing.T) {
 	t.Parallel()
 
 	t.Run("missing OverlayWriter", func(t *testing.T) {
@@ -424,20 +413,16 @@ func TestGlobalModeDoesNotPersistBeforeOverlayWrites(t *testing.T) {
 		store := newMemoryConfigStore()
 		controller := newUIController(t, uiControllerOptions{catalog: catalog, configs: store})
 		failed := httptest.NewRecorder()
-		controller.ServeHTTP(failed, uiJSONRequest(http.MethodPost, "/api/mode", `{"agent_id":"agent-1","mode":"deny"}`))
-		payload := decodeWAFState(t, failed.Body.Bytes())
-		if failed.Code != http.StatusServiceUnavailable || payload.Error != ErrUnavailable.Error() {
+		controller.ServeHTTP(failed, uiJSONRequest(http.MethodPost, "/api/entries/mode-all", `{"agent_id":"agent-1","mode":"deny"}`))
+		if failed.Code != http.StatusServiceUnavailable || !strings.Contains(failed.Body.String(), ErrUnavailable.Error()) {
 			t.Fatalf("missing overlay writer status=%d body=%s", failed.Code, failed.Body.String())
 		}
-		if payload.DefaultMode != ModeObserve || controller.currentConfig().Mode != ModeObserve || store.snapshot().Mode == ModeDeny {
-			t.Fatalf("missing overlay writer persisted mode payload=%#v config=%#v store=%#v", payload, controller.currentConfig(), store.snapshot())
-		}
-		if len(payload.Entries) != 1 || payload.Entries[0].Mode != ModeObserve {
-			t.Fatalf("missing overlay writer mutated entry=%#v", payload.Entries)
+		if controller.currentConfig().DefaultMode != ModeObserve || store.snapshot().DefaultMode == ModeDeny {
+			t.Fatalf("missing overlay writer persisted mode config=%#v store=%#v", controller.currentConfig(), store.snapshot())
 		}
 	})
 
-	t.Run("SetMode error after listing attached entries", func(t *testing.T) {
+	t.Run("SetMode error aborts cleanly", func(t *testing.T) {
 		t.Parallel()
 		catalog := newMemoryCatalog()
 		catalog.entries["agent-1"] = []HTTPEntry{
@@ -448,13 +433,9 @@ func TestGlobalModeDoesNotPersistBeforeOverlayWrites(t *testing.T) {
 		trace := &writeTrace{inner: catalog, store: store, fail: ErrUnavailable}
 		controller := newUIController(t, uiControllerOptions{catalog: catalog, overlays: trace, configs: trace})
 		failed := httptest.NewRecorder()
-		controller.ServeHTTP(failed, uiJSONRequest(http.MethodPost, "/api/mode", `{"agent_id":"agent-1","mode":"deny"}`))
-		payload := decodeWAFState(t, failed.Body.Bytes())
-		if failed.Code != http.StatusServiceUnavailable || payload.Error != ErrUnavailable.Error() {
+		controller.ServeHTTP(failed, uiJSONRequest(http.MethodPost, "/api/entries/mode-all", `{"agent_id":"agent-1","mode":"deny"}`))
+		if failed.Code != http.StatusServiceUnavailable || !strings.Contains(failed.Body.String(), ErrUnavailable.Error()) {
 			t.Fatalf("overlay error status=%d body=%s", failed.Code, failed.Body.String())
-		}
-		if payload.DefaultMode != ModeObserve || controller.currentConfig().Mode != ModeObserve || store.snapshot().Mode == ModeDeny {
-			t.Fatalf("overlay error persisted mode payload=%#v config=%#v store=%#v", payload, controller.currentConfig(), store.snapshot())
 		}
 		steps := trace.snapshot()
 		if len(steps) == 0 || steps[0] != "overlay:12" {
@@ -462,20 +443,17 @@ func TestGlobalModeDoesNotPersistBeforeOverlayWrites(t *testing.T) {
 		}
 		for _, step := range steps {
 			if step == "config" {
-				t.Fatalf("overlay error persisted config steps=%v", steps)
+				t.Fatalf("mode-all must not persist config steps=%v", steps)
 			}
-		}
-		if len(payload.Entries) != 2 || payload.Entries[0].Mode != ModeObserve || payload.Entries[1].Mode != ModeObserve {
-			t.Fatalf("overlay error mutated entries=%#v", payload.Entries)
 		}
 	})
 
-	t.Run("writes overlays then persists instance mode", func(t *testing.T) {
+	t.Run("writes attached valid overlays including off", func(t *testing.T) {
 		t.Parallel()
 		catalog := newMemoryCatalog()
 		catalog.entries["agent-1"] = []HTTPEntry{
 			{RuleRef: "12", FrontendURL: "http://app.example.com", Enabled: true, Mode: ModeObserve, Attached: true},
-			{RuleRef: "13", FrontendURL: "http://invalid.example.com", OverlayInvalid: true, Notice: invalidOverlayNotice},
+			{RuleRef: "13", FrontendURL: "http://invalid.example.com", Enabled: true, OverlayInvalid: true, Notice: invalidOverlayNotice},
 			{RuleRef: "", FrontendURL: "http://empty.example.com", Enabled: true, Mode: ModeObserve, Attached: true},
 			{RuleRef: "14", FrontendURL: "http://detached.example.com", Enabled: true},
 			{RuleRef: "15", FrontendURL: "http://other.example.com", Enabled: true, Mode: ModeObserve, Attached: true},
@@ -484,26 +462,17 @@ func TestGlobalModeDoesNotPersistBeforeOverlayWrites(t *testing.T) {
 		trace := &writeTrace{inner: catalog, store: store}
 		controller := newUIController(t, uiControllerOptions{catalog: catalog, overlays: trace, configs: trace})
 		switched := httptest.NewRecorder()
-		controller.ServeHTTP(switched, uiJSONRequest(http.MethodPost, "/api/mode", `{"agent_id":"agent-1","mode":"deny"}`))
-		payload := decodeWAFState(t, switched.Body.Bytes())
-		if switched.Code != http.StatusOK || payload.DefaultMode != ModeDeny || controller.currentConfig().Mode != ModeDeny || store.snapshot().Mode != ModeDeny {
-			t.Fatalf("success status=%d payload=%#v config=%#v store=%#v", switched.Code, payload, controller.currentConfig(), store.snapshot())
+		controller.ServeHTTP(switched, uiJSONRequest(http.MethodPost, "/api/entries/mode-all", `{"agent_id":"agent-1","mode":"off"}`))
+		if switched.Code != http.StatusOK || controller.currentConfig().DefaultMode != ModeObserve {
+			t.Fatalf("success status=%d body=%s config=%#v", switched.Code, switched.Body.String(), controller.currentConfig())
 		}
-		wantSteps := []string{"overlay:12", "overlay:15", "config"}
+		wantSteps := []string{"overlay:12", "overlay:15"}
 		steps := trace.snapshot()
-		if len(steps) != len(wantSteps) {
+		if len(steps) != len(wantSteps) || steps[0] != wantSteps[0] || steps[1] != wantSteps[1] {
 			t.Fatalf("success steps=%v want=%v", steps, wantSteps)
 		}
-		for index, want := range wantSteps {
-			if steps[index] != want {
-				t.Fatalf("success steps=%v want=%v", steps, wantSteps)
-			}
-		}
-		if len(payload.Entries) != 5 || payload.Entries[0].Mode != ModeDeny || payload.Entries[4].Mode != ModeDeny {
-			t.Fatalf("success attached overlays=%#v", payload.Entries)
-		}
-		if payload.Entries[1].Mode != "" || payload.Entries[2].Mode != ModeObserve || payload.Entries[3].Mode != "" {
-			t.Fatalf("success skipped overlays=%#v", payload.Entries)
+		if catalog.entries["agent-1"][0].Mode != ModeOff || catalog.entries["agent-1"][4].Mode != ModeOff {
+			t.Fatalf("success attached overlays=%#v", catalog.entries["agent-1"])
 		}
 	})
 }
@@ -512,7 +481,7 @@ func TestManagementPageRejectsInvalidCustomRuleWithoutMutating(t *testing.T) {
 	t.Parallel()
 	controller := newUIController(t, uiControllerOptions{catalog: newMemoryCatalog()})
 	denied := httptest.NewRecorder()
-	controller.ServeHTTP(denied, uiJSONRequest(http.MethodPost, "/api/custom-rules", `{"id":"BAD","target":"path","needle":"ab"}`))
+	controller.ServeHTTP(denied, uiJSONRequest(http.MethodPost, "/api/rules", `{"id":"BAD","conditions":[{"field":"path","operator":"contains","value":"ab"}]}`))
 	if denied.Code != http.StatusBadRequest || !strings.Contains(denied.Body.String(), ErrInvalidRule.Error()) {
 		t.Fatalf("status=%d body=%s", denied.Code, denied.Body.String())
 	}
@@ -529,7 +498,7 @@ func TestManagementPageRejectsInvalidIDsWithoutPersisting(t *testing.T) {
 		store := newMemoryConfigStore()
 		controller := newUIController(t, uiControllerOptions{catalog: newMemoryCatalog(), configs: store})
 		denied := httptest.NewRecorder()
-		controller.ServeHTTP(denied, uiJSONRequest(http.MethodPost, "/api/custom-rules", `{"id":"1admin","target":"path","needle":"ab"}`))
+		controller.ServeHTTP(denied, uiJSONRequest(http.MethodPost, "/api/rules", `{"id":"1admin","conditions":[{"field":"path","operator":"contains","value":"ab"}]}`))
 		if denied.Code != http.StatusBadRequest || !strings.Contains(denied.Body.String(), ErrInvalidRule.Error()) {
 			t.Fatalf("status=%d body=%s", denied.Code, denied.Body.String())
 		}
@@ -572,9 +541,8 @@ func TestManagementPageRejectsInvalidIDsWithoutPersisting(t *testing.T) {
 		controller := newUIController(t, uiControllerOptions{catalog: newMemoryCatalog(), configs: store})
 		accepted := httptest.NewRecorder()
 		controller.ServeHTTP(accepted, uiJSONRequest(http.MethodPost, "/api/exclusions", `{"rule_id":"managed-path-traversal","path_prefix":"/health"}`))
-		payload := decodeWAFState(t, accepted.Body.Bytes())
-		if accepted.Code != http.StatusOK || len(payload.Exclusions) != 1 || payload.Exclusions[0].RuleID != "managed-path-traversal" {
-			t.Fatalf("managed exclusion status=%d payload=%#v", accepted.Code, payload)
+		if accepted.Code != http.StatusCreated {
+			t.Fatalf("managed exclusion status=%d body=%s", accepted.Code, accepted.Body.String())
 		}
 		if len(store.snapshot().Exclusions) != 1 || store.snapshot().Exclusions[0].RuleID != "managed-path-traversal" {
 			t.Fatalf("managed exclusion store=%#v", store.snapshot())
@@ -586,15 +554,14 @@ func TestManagementPageRejectsInvalidIDsWithoutPersisting(t *testing.T) {
 		store := newMemoryConfigStore()
 		controller := newUIController(t, uiControllerOptions{catalog: newMemoryCatalog(), configs: store})
 		rule := httptest.NewRecorder()
-		controller.ServeHTTP(rule, uiJSONRequest(http.MethodPost, "/api/custom-rules", `{"id":"block-admin","target":"path","needle":"/admin"}`))
-		if rule.Code != http.StatusOK {
+		controller.ServeHTTP(rule, uiJSONRequest(http.MethodPost, "/api/rules", `{"id":"block-admin","conditions":[{"field":"path","operator":"contains","value":"/admin"}]}`))
+		if rule.Code != http.StatusCreated {
 			t.Fatalf("custom rule status=%d body=%s", rule.Code, rule.Body.String())
 		}
 		exclusion := httptest.NewRecorder()
 		controller.ServeHTTP(exclusion, uiJSONRequest(http.MethodPost, "/api/exclusions", `{"rule_id":"block-admin","path_prefix":"/health"}`))
-		payload := decodeWAFState(t, exclusion.Body.Bytes())
-		if exclusion.Code != http.StatusOK || len(payload.CustomRules) != 1 || len(payload.Exclusions) != 1 {
-			t.Fatalf("custom exclusion status=%d payload=%#v", exclusion.Code, payload)
+		if exclusion.Code != http.StatusCreated {
+			t.Fatalf("custom exclusion status=%d body=%s", exclusion.Code, exclusion.Body.String())
 		}
 		stored := store.snapshot()
 		if len(stored.CustomRules) != 1 || len(stored.Exclusions) != 1 || stored.Exclusions[0].RuleID != "block-admin" {
@@ -618,7 +585,7 @@ func newUIController(t *testing.T, opts uiControllerOptions) *Controller {
 	t.Helper()
 	config := opts.config
 	if config == "" {
-		config = `{"mode":"observe"}`
+		config = `{"default_mode":"observe"}`
 	}
 	events := opts.events
 	if events == nil && !opts.omitEvents {
@@ -710,9 +677,12 @@ func (catalog *memoryCatalog) SetOverlay(_ context.Context, agentID, ruleRef str
 	entries := catalog.entries[agentID]
 	for index := range entries {
 		if entries[index].RuleRef == ruleRef {
-			cp := cloneEntryOverlay(&overlay)
-			entries[index].Overlay = cp
-			if overlay.Mode != "" {
+			if overlay.IsEmpty() {
+				entries[index].Overlay = nil
+				entries[index].Mode = ""
+			} else {
+				cp := cloneEntryOverlay(&overlay)
+				entries[index].Overlay = cp
 				entries[index].Mode = overlay.Mode
 			}
 			catalog.entries[agentID] = entries

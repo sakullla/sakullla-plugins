@@ -10,18 +10,21 @@ import (
 	"strings"
 	"testing"
 
-	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 func TestCustomRuleValidateRejectsDigitStartID(t *testing.T) {
 	t.Parallel()
-	rule := CustomRule{ID: "1admin", Target: "path", Needle: "/admin"}
+	conds := []RuleCondition{{Field: "path", Operator: "contains", Value: "/admin"}}
+	rule := CustomRule{ID: "1admin", Conditions: conds}
 	if err := rule.Validate(); !errors.Is(err, ErrInvalidRule) {
 		t.Fatalf("digit-start custom id error=%v", err)
 	}
-	if err := (CustomRule{ID: "block-admin", Target: "path", Needle: "/admin"}).Validate(); err != nil {
+	if err := (CustomRule{ID: "block-admin", Conditions: conds}).Validate(); err != nil {
 		t.Fatalf("valid custom id error=%v", err)
+	}
+	if err := (CustomRule{ID: "no-conds"}).Validate(); !errors.Is(err, ErrInvalidRule) {
+		t.Fatalf("empty conditions error=%v", err)
 	}
 }
 
@@ -47,13 +50,13 @@ func TestExclusionValidateRejectsInvalidRuleID(t *testing.T) {
 func TestConfigurationValidateRejectsUnknownExclusion(t *testing.T) {
 	t.Parallel()
 	unknown := Configuration{
-		Mode:       ModeObserve,
-		Exclusions: []Exclusion{{RuleID: "not-present", PathPrefix: "/"}},
+		DefaultMode: ModeObserve,
+		Exclusions:  []Exclusion{{RuleID: "not-present", PathPrefix: "/"}},
 	}
 	if err := unknown.Validate(); !errors.Is(err, ErrInvalidExclusion) {
 		t.Fatalf("unknown exclusion error=%v", err)
 	}
-	if _, err := ParseConfiguration([]byte(`{"mode":"observe","exclusions":[{"rule_id":"not-present","path_prefix":"/"}]}`)); !errors.Is(err, ErrInvalidExclusion) {
+	if _, err := ParseConfiguration([]byte(`{"default_mode":"observe","exclusions":[{"rule_id":"not-present","path_prefix":"/"}]}`)); !errors.Is(err, ErrInvalidExclusion) {
 		t.Fatalf("parse unknown exclusion error=%v", err)
 	}
 }
@@ -61,16 +64,19 @@ func TestConfigurationValidateRejectsUnknownExclusion(t *testing.T) {
 func TestConfigurationValidateAcceptsManagedAndCustomExclusions(t *testing.T) {
 	t.Parallel()
 	managed := Configuration{
-		Mode:       ModeObserve,
-		Exclusions: []Exclusion{{RuleID: "managed-path-traversal", PathPrefix: "/health"}},
+		DefaultMode: ModeObserve,
+		Exclusions:  []Exclusion{{RuleID: "managed-path-traversal", PathPrefix: "/health"}},
 	}
 	if err := managed.Validate(); err != nil {
 		t.Fatalf("managed exclusion error=%v", err)
 	}
 	custom := Configuration{
-		Mode:        ModeObserve,
-		CustomRules: []CustomRule{{ID: "block-admin", Target: "path", Needle: "/admin"}},
-		Exclusions:  []Exclusion{{RuleID: "block-admin", PathPrefix: "/health"}},
+		DefaultMode: ModeObserve,
+		CustomRules: []CustomRule{{
+			ID:         "block-admin",
+			Conditions: []RuleCondition{{Field: "path", Operator: "contains", Value: "/admin"}},
+		}},
+		Exclusions: []Exclusion{{RuleID: "block-admin", PathPrefix: "/health"}},
 	}
 	if err := custom.Validate(); err != nil {
 		t.Fatalf("custom exclusion error=%v", err)
@@ -167,7 +173,7 @@ func TestConfigSchemaIDPatternRejectsDigitStart(t *testing.T) {
 	}
 }
 
-func TestConfigSchemaValidatesDefaultLegacyAndV030Configs(t *testing.T) {
+func TestConfigSchemaValidatesCanonicalConfigs(t *testing.T) {
 	t.Parallel()
 	schemaRaw, err := os.ReadFile("config.schema.json")
 	if err != nil {
@@ -186,28 +192,20 @@ func TestConfigSchemaValidatesDefaultLegacyAndV030Configs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	defaultRaw, err := os.ReadFile("config.default.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ParseConfiguration(defaultRaw); err != nil {
-		t.Fatalf("config.default.json failed ParseConfiguration: %v", err)
-	}
-
 	validSamples := map[string][]byte{
-		"default": defaultRaw,
-		"v024_legacy": []byte(`{
-			"mode": "deny",
-			"custom_rules": [{"id": "block-admin", "target": "path", "needle": "/admin"}],
-			"exclusions": [{"rule_id": "block-admin", "path_prefix": "/health"}]
+		"minimal": []byte(`{
+			"default_mode": "observe",
+			"profile": "balanced",
+			"body_inspect_max_bytes": 8192,
+			"body_truncated_action": "observe_skip"
 		}`),
-		"v030_full": []byte(`{
+		"canonical_full": []byte(`{
 			"default_mode": "deny",
 			"profile": "strict",
 			"anomaly_threshold": 6,
 			"body_inspect_max_bytes": 16384,
 			"body_truncated_action": "allow_silent",
-			"rule_group_overrides": {"sqli": {"mode": "deny"}, "scanner_ua": "off"},
+			"rule_group_overrides": {"sqli": {"mode": "deny"}, "scanner_ua": {"mode": "off"}},
 			"rule_overrides": {"managed-git-config": {"mode": "observe", "score": 4}},
 			"custom_rules": [{
 				"id": "api-regex-block",
@@ -251,6 +249,12 @@ func TestConfigSchemaValidatesDefaultLegacyAndV030Configs(t *testing.T) {
 		}`),
 	}
 
+	defaultRaw, err := os.ReadFile("config.default.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	validSamples["default_file"] = defaultRaw
+
 	for name, raw := range validSamples {
 		t.Run(name, func(t *testing.T) {
 			inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
@@ -264,10 +268,20 @@ func TestConfigSchemaValidatesDefaultLegacyAndV030Configs(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseConfiguration rejected %s: %v", name, err)
 			}
-			// Canonicalized wire form must also remain valid.
+			// Canonicalized wire form must also remain valid and emit top-level default_mode (never legacy mode).
 			wireBytes, err := json.Marshal(cfg.canonicalizeForWire())
 			if err != nil {
 				t.Fatal(err)
+			}
+			var wireTop map[string]any
+			if err := json.Unmarshal(wireBytes, &wireTop); err != nil {
+				t.Fatal(err)
+			}
+			if _, hasDefaultMode := wireTop["default_mode"]; !hasDefaultMode {
+				t.Fatalf("wire JSON for %s missing top-level default_mode: %s", name, wireBytes)
+			}
+			if _, hasLegacyMode := wireTop["mode"]; hasLegacyMode {
+				t.Fatalf("wire JSON for %s unexpectedly emitted top-level mode: %s", name, wireBytes)
 			}
 			if _, err := ParseConfiguration(wireBytes); err != nil {
 				t.Fatalf("wire round-trip failed for %s: %v (%s)", name, err, wireBytes)
@@ -276,29 +290,39 @@ func TestConfigSchemaValidatesDefaultLegacyAndV030Configs(t *testing.T) {
 	}
 }
 
-func TestV030ConfigValidationRejectsInvalidFieldsAndRegex(t *testing.T) {
+func TestConfigValidationRejectsInvalidFieldsLegacyAliasesAndRegex(t *testing.T) {
 	t.Parallel()
 	badConfigs := []struct {
 		name string
 		raw  string
 	}{
-		{"invalid_profile", `{"mode":"deny","profile":"ultra"}`},
-		{"zero_threshold", `{"mode":"deny","anomaly_threshold":101}`},
-		{"body_limit_too_small", `{"mode":"deny","body_inspect_max_bytes":100}`},
-		{"body_limit_too_large", `{"mode":"deny","body_inspect_max_bytes":65537}`},
-		{"invalid_truncated_action", `{"mode":"deny","body_truncated_action":"drop"}`},
-		{"unknown_group_override", `{"mode":"deny","rule_group_overrides":{"unknown":"off"}}`},
-		{"unknown_rule_override", `{"mode":"deny","rule_overrides":{"no-such-rule":"off"}}`},
-		{"backref_regex", `{"mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"path","operator":"regex","value":"(a)\\1"}]}]}`},
-		{"lookahead_regex", `{"mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"path","operator":"regex","value":"foo(?=bar)"}]}]}`},
-		{"excessive_rep_regex", `{"mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"path","operator":"regex","value":"a{65}"}]}]}`},
-		{"cidr_non_ip", `{"mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"path","operator":"cidr","value":"10.0.0.0/8"}]}]}`},
-		{"mixed_legacy_and_conditions", `{"mode":"deny","custom_rules":[{"id":"r1","target":"path","needle":"/a","conditions":[{"field":"path","operator":"contains","value":"/a"}]}]}`},
-		{"header_missing_name", `{"mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"header","operator":"contains","value":"abc"}]}]}`},
-		{"excl_both_path_and_prefix", `{"mode":"deny","exclusions":[{"rule_group":"xss","path":"/a","path_prefix":"/a"}]}`},
-		{"rate_rule_zero_qps", `{"mode":"deny","rate_rules":[{"id":"rl-1","path_prefix":"/api"}]}`},
-		{"rate_rule_bad_ban_tier", `{"mode":"deny","rate_rules":[{"id":"rl-1","qps":5,"ban_durations_sec":[0]}]}`},
-		{"block_response_bad_status", `{"mode":"deny","block_response":{"status_code":200}}`},
+		{"legacy_top_level_mode", `{"mode":"deny"}`},
+		{"legacy_truncated_body_action", `{"default_mode":"deny","truncated_body_action":"allow_silent"}`},
+		{"legacy_flat_custom_rule", `{"default_mode":"deny","custom_rules":[{"id":"r1","target":"path","needle":"/admin"}]}`},
+		{"legacy_custom_rule_note", `{"default_mode":"deny","custom_rules":[{"id":"r1","note":"x","conditions":[{"field":"path","operator":"contains","value":"/a"}]}]}`},
+		{"legacy_logic_and", `{"default_mode":"deny","custom_rules":[{"id":"r1","logic":"and","conditions":[{"field":"path","operator":"contains","value":"/a"}]}]}`},
+		{"legacy_logic_or", `{"default_mode":"deny","custom_rules":[{"id":"r1","logic":"or","conditions":[{"field":"path","operator":"contains","value":"/a"}]}]}`},
+		{"legacy_action_allow", `{"default_mode":"deny","custom_rules":[{"id":"r1","action":"allow","conditions":[{"field":"path","operator":"contains","value":"/a"}]}]}`},
+		{"legacy_cond_target", `{"default_mode":"deny","custom_rules":[{"id":"r1","conditions":[{"target":"path","operator":"contains","value":"/a"}]}]}`},
+		{"legacy_cond_op", `{"default_mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"path","op":"contains","value":"/a"}]}]}`},
+		{"legacy_cond_raw_view", `{"default_mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"path","operator":"contains","value":"/a","raw_view":true}]}]}`},
+		{"legacy_cond_exact_op", `{"default_mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"method","operator":"exact","value":"POST"}]}]}`},
+		{"invalid_profile", `{"default_mode":"deny","profile":"ultra"}`},
+		{"zero_threshold", `{"default_mode":"deny","anomaly_threshold":101}`},
+		{"body_limit_too_small", `{"default_mode":"deny","body_inspect_max_bytes":100}`},
+		{"body_limit_too_large", `{"default_mode":"deny","body_inspect_max_bytes":65537}`},
+		{"invalid_truncated_action", `{"default_mode":"deny","body_truncated_action":"drop"}`},
+		{"unknown_group_override", `{"default_mode":"deny","rule_group_overrides":{"unknown":"off"}}`},
+		{"unknown_rule_override", `{"default_mode":"deny","rule_overrides":{"no-such-rule":"off"}}`},
+		{"backref_regex", `{"default_mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"path","operator":"regex","value":"(a)\\1"}]}]}`},
+		{"lookahead_regex", `{"default_mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"path","operator":"regex","value":"foo(?=bar)"}]}]}`},
+		{"excessive_rep_regex", `{"default_mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"path","operator":"regex","value":"a{65}"}]}]}`},
+		{"cidr_non_ip", `{"default_mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"path","operator":"cidr","value":"10.0.0.0/8"}]}]}`},
+		{"header_missing_name", `{"default_mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"header","operator":"contains","value":"abc"}]}]}`},
+		{"excl_both_path_and_prefix", `{"default_mode":"deny","exclusions":[{"rule_group":"xss","path":"/a","path_prefix":"/a"}]}`},
+		{"rate_rule_zero_qps", `{"default_mode":"deny","rate_rules":[{"id":"rl-1","path_prefix":"/api"}]}`},
+		{"rate_rule_bad_ban_tier", `{"default_mode":"deny","rate_rules":[{"id":"rl-1","qps":5,"ban_durations_sec":[0]}]}`},
+		{"block_response_bad_status", `{"default_mode":"deny","block_response":{"status_code":200}}`},
 	}
 	for _, tc := range badConfigs {
 		t.Run(tc.name, func(t *testing.T) {
@@ -309,74 +333,67 @@ func TestV030ConfigValidationRejectsInvalidFieldsAndRegex(t *testing.T) {
 	}
 }
 
-func TestStructuredEntryOverlaySDKCompatibility(t *testing.T) {
+func TestStreamlinedEntryOverlayValidationAndWireFormat(t *testing.T) {
 	t.Parallel()
 	ov := EntryOverlay{
 		Mode:                ModeDeny,
 		Profile:             ProfileStrict,
 		AnomalyThreshold:    4,
+		BodyInspectMaxBytes: 16384,
 		BodyTruncatedAction: TruncatedBodyAllowSilent,
-		DisabledGroups:      []string{"scanner_ua"},
-		DisabledRules:       []string{"managed-git-config"},
-		ExtraExclusions:     []Exclusion{{RuleGroup: "xss", PathPrefix: "/rich/"}},
-		RateRules:           []RateRule{{ID: "entry-login", PathPrefix: "/login", QPS: 3, Burst: 6, BanDurationsSec: []uint32{60}}},
+		DisabledGroups:      []string{"scanner_ua", "xss", "scanner_ua"},
 		BlockResponse:       &BlockResponseConfig{StatusCode: 403, Message: "Blocked"},
 	}
-	if err := ov.Validate(nil); err != nil {
+	if err := ov.Validate(); err != nil {
 		t.Fatalf("overlay Validate error=%v", err)
 	}
 	hostJSON, err := ov.MarshalHostJSON()
 	if err != nil {
 		t.Fatalf("MarshalHostJSON error=%v", err)
 	}
-	if err := pluginsdk.ValidateWAFPolicyOverlay(hostJSON); err != nil {
-		t.Fatalf("SDK ValidateWAFPolicyOverlay rejected host JSON %s: %v", hostJSON, err)
+	if !strings.Contains(string(hostJSON), `"body_truncated_action":"allow_silent"`) ||
+		!strings.Contains(string(hostJSON), `"body_inspect_max_bytes":16384`) {
+		t.Fatalf("host JSON missing canonical fields: %s", hostJSON)
 	}
 	parsed, err := ParseEntryOverlay(hostJSON)
-	if err != nil || parsed == nil || parsed.Profile != ProfileStrict || parsed.Mode != ModeDeny {
+	if err != nil || parsed == nil || parsed.Profile != ProfileStrict || parsed.Mode != ModeDeny ||
+		parsed.BodyInspectMaxBytes != 16384 || parsed.BodyTruncatedAction != TruncatedBodyAllowSilent ||
+		len(parsed.DisabledGroups) != 2 {
 		t.Fatalf("round-trip ParseEntryOverlay=%+v err=%v", parsed, err)
 	}
-	if parsed.RuleOverrides["managed-git-config"].Mode != overrideOff {
-		t.Fatalf("disabled_rules must merge into rule_overrides: %+v", parsed.RuleOverrides)
+
+	// ModeOff is supported in host entry overlays.
+	offOv := EntryOverlay{Mode: ModeOff}
+	offJSON, err := offOv.MarshalHostJSON()
+	if err != nil || string(offJSON) != `{"mode":"off"}` {
+		t.Fatalf("off overlay MarshalHostJSON=%s err=%v", offJSON, err)
+	}
+	parsedOff, err := ParseEntryOverlay(offJSON)
+	if err != nil || parsedOff == nil || parsedOff.Mode != ModeOff {
+		t.Fatalf("ParseEntryOverlay(off)=%+v err=%v", parsedOff, err)
 	}
 
-	// Inherit-only RuleOverride must be filtered out so host JSON never emits `{}`.
-	inheritOv := EntryOverlay{
-		Mode: ModeDeny,
-		RuleOverrides: map[string]RuleOverride{
-			"managed-git-config": {Mode: overrideInherit, Score: 0},
-		},
+	// Empty overlay encodes to JSON null and parses back to nil (inherit).
+	nullJSON, err := (EntryOverlay{}).MarshalHostJSON()
+	if err != nil || string(nullJSON) != "null" {
+		t.Fatalf("empty overlay MarshalHostJSON=%s err=%v", nullJSON, err)
 	}
-	inheritWire, err := inheritOv.MarshalHostJSON()
-	if err != nil {
-		t.Fatalf("inherit overlay MarshalHostJSON error=%v", err)
-	}
-	if strings.Contains(string(inheritWire), "rule_overrides") || strings.Contains(string(inheritWire), "{}") {
-		t.Fatalf("inherit-only rule_override leaked into host JSON: %s", inheritWire)
+	if parsedEmpty, err := ParseEntryOverlay(json.RawMessage(`{}`)); err != nil || parsedEmpty != nil {
+		t.Fatalf("ParseEntryOverlay({}) = (%+v, %v), want (nil, nil)", parsedEmpty, err)
 	}
 
-	// Non-zero body_inspect_max_bytes is allowed for simulation Validate() but rejected by MarshalHostJSON().
-	bodyMaxOv := EntryOverlay{Mode: ModeDeny, BodyInspectMaxBytes: 16384}
-	if err := bodyMaxOv.Validate(nil); err != nil {
-		t.Fatalf("overlay Validate should allow body_inspect_max_bytes for simulator: %v", err)
-	}
-	if _, err := bodyMaxOv.MarshalHostJSON(); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("MarshalHostJSON must reject body_inspect_max_bytes with ErrInvalidConfig, got %v", err)
-	}
-
-	// Exceeding Rust's 8 KiB OVERLAY_POOL_BYTES string pool must return ErrBoundExceeded.
-	bigOverlay := EntryOverlay{Mode: ModeDeny}
-	for i := 0; i < 40; i++ {
-		bigOverlay.Exclusions = append(bigOverlay.Exclusions, Exclusion{
-			RuleGroup:  "xss",
-			PathPrefix: "/" + strings.Repeat("a", 240),
-		})
-	}
-	if err := bigOverlay.Validate(nil); !errors.Is(err, ErrBoundExceeded) {
-		t.Fatalf("oversized overlay string pool Validate error=%v, want ErrBoundExceeded", err)
-	}
-	if _, err := bigOverlay.MarshalHostJSON(); !errors.Is(err, ErrBoundExceeded) {
-		t.Fatalf("oversized overlay string pool MarshalHostJSON error=%v, want ErrBoundExceeded", err)
+	// Removed overlay fields must be rejected cleanly.
+	for _, legacyOverlay := range []string{
+		`{"truncated_body_action":"allow_silent"}`,
+		`{"disabled_rules":["managed-git-config"]}`,
+		`{"rule_overrides":{"managed-git-config":{"mode":"off"}}}`,
+		`{"exclusions":[{"rule_group":"xss","path_prefix":"/rich/"}]}`,
+		`{"extra_exclusions":[{"rule_group":"xss","path_prefix":"/rich/"}]}`,
+		`{"rate_rules":[{"id":"rl-1","qps":5}]}`,
+	} {
+		if _, err := ParseEntryOverlay(json.RawMessage(legacyOverlay)); err == nil {
+			t.Fatalf("ParseEntryOverlay unexpectedly accepted removed overlay field: %s", legacyOverlay)
+		}
 	}
 }
 
@@ -385,7 +402,7 @@ func TestConfigRustDecodeParityValidation(t *testing.T) {
 
 	// 1. gt/lt canonicalizes "+100" and " 100 " to "100", and rejects math.MinInt64.
 	cfg, err := ParseConfiguration([]byte(`{
-		"mode": "deny",
+		"default_mode": "deny",
 		"custom_rules": [{
 			"id": "num-rule",
 			"conditions": [
@@ -402,7 +419,7 @@ func TestConfigRustDecodeParityValidation(t *testing.T) {
 		t.Fatalf("canonicalized numeric values = %+v", wire.CustomRules[0].Conditions)
 	}
 	if _, err := ParseConfiguration([]byte(`{
-		"mode": "deny",
+		"default_mode": "deny",
 		"custom_rules": [{"id": "min-i64", "conditions": [{"field": "body", "operator": "gt", "value": "-9223372036854775808"}]}]
 	}`)); err == nil {
 		t.Fatal("math.MinInt64 must be rejected to match Rust parse_i64_ascii")
@@ -410,14 +427,14 @@ func TestConfigRustDecodeParityValidation(t *testing.T) {
 
 	// 2. IPv6 zone ID rejected in CIDR condition.
 	if _, err := ParseConfiguration([]byte(`{
-		"mode": "deny",
+		"default_mode": "deny",
 		"custom_rules": [{"id": "zone-ip", "conditions": [{"field": "ip", "operator": "cidr", "value": "fe80::1%eth0"}]}]
 	}`)); err == nil {
 		t.Fatal("IPv6 zone ID must be rejected in CIDR condition")
 	}
 
 	// 3. Exceeding Rust's 512 KiB STRING_POOL_BYTES returns ErrBoundExceeded.
-	poolCfg := Configuration{Mode: ModeDeny}
+	poolCfg := Configuration{DefaultMode: ModeDeny}
 	bigVal := strings.Repeat("x", 500)
 	for i := 0; i < 600; i++ {
 		poolCfg.CustomRules = append(poolCfg.CustomRules, CustomRule{
@@ -434,7 +451,7 @@ func TestConfigRustDecodeParityValidation(t *testing.T) {
 
 	// 4. Exceeding PolicyV1MaxInitFrameBytes - 4096 wire JSON returns ErrBoundExceeded
 	// even while staying under 512 KiB string pool (using long descriptions/names/reasons which are not pooled in Rust).
-	jsonCfg := Configuration{Mode: ModeDeny}
+	jsonCfg := Configuration{DefaultMode: ModeDeny}
 	longDesc := strings.Repeat("d", 250)
 	longName := strings.Repeat("n", 120)
 	for i := 0; i < 1024; i++ {
@@ -468,11 +485,11 @@ func TestConfigRustDecodeParityValidation(t *testing.T) {
 func TestParseConfigurationAndOverlayModeFastPaths(t *testing.T) {
 	t.Parallel()
 	cfg, err := ParseConfiguration([]byte("  \n\t  "))
-	if err != nil || cfg.Mode != ModeObserve {
+	if err != nil || cfg.DefaultMode != ModeObserve {
 		t.Fatalf("empty config = %+v, err=%v", cfg, err)
 	}
-	cfg, err = ParseConfiguration([]byte(`  {"mode":"deny","custom_rules":[{"id":"r1","target":"path","needle":"/admin"}]}  `))
-	if err != nil || cfg.Mode != ModeDeny || len(cfg.CustomRules) != 1 {
+	cfg, err = ParseConfiguration([]byte(`  {"default_mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"path","operator":"contains","value":"/admin"}]}]}  `))
+	if err != nil || cfg.DefaultMode != ModeDeny || len(cfg.CustomRules) != 1 {
 		t.Fatalf("padded config = %+v, err=%v", cfg, err)
 	}
 	for _, tc := range []struct {
@@ -482,8 +499,10 @@ func TestParseConfigurationAndOverlayModeFastPaths(t *testing.T) {
 	}{
 		{"", "", true},
 		{"  null  ", "", true},
+		{`{}`, "", true},
 		{`{"mode":"observe"}`, ModeObserve, true},
 		{`{"mode":"deny"}`, ModeDeny, true},
+		{`{"mode":"off"}`, ModeOff, true},
 		{`  { "mode" : "deny" }  `, ModeDeny, true},
 		{`{"mode":"deny","profile":"strict"}`, ModeDeny, true},
 		{`{"mode":"block"}`, "", false},
