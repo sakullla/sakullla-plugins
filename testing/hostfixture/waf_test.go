@@ -26,24 +26,24 @@ func TestWAFStreamingBodyWindowObserveDenyBudgetGeneration(t *testing.T) {
 
 func TestWAFArtifactInitEvaluateConfigAndBodyWindowBoundaries(t *testing.T) {
 	artifact := buildWAFArtifact(t)
-	denyWithObserveNeedle := []byte(`{"mode":"deny","custom_rules":[{"id":"observe-probe","target":"path","needle":"observe"}],"exclusions":[{"rule_id":"observe-probe","path_prefix":"/allowed"}]}`)
+	denyWithObserveNeedle := []byte(`{"default_mode":"deny","custom_rules":[{"id":"observe-probe","conditions":[{"field":"path","operator":"contains","value":"observe"}]}],"exclusions":[{"rule_id":"observe-probe","path_prefix":"/allowed"}]}`)
 	if status, action := runWAFArtifact(t, artifact, denyWithObserveNeedle, "/observe", nil, true); status != pluginsdk.PolicyStatusOK || action != pluginsdk.PolicyActionDeny {
 		t.Fatalf("deny custom rule = status %d action %d", status, action)
 	}
 	if status, action := runWAFArtifact(t, artifact, denyWithObserveNeedle, "/allowed/observe", nil, true); status != pluginsdk.PolicyStatusOK || action != pluginsdk.PolicyActionAllow {
 		t.Fatalf("excluded custom rule = status %d action %d", status, action)
 	}
-	if status, _ := runWAFArtifact(t, artifact, []byte(`{"mode":"deny","unknown":true}`), "/", nil, true); status != pluginsdk.PolicyStatusInvalidArgument {
+	if status, _ := runWAFArtifact(t, artifact, []byte(`{"default_mode":"deny","unknown":true}`), "/", nil, true); status != pluginsdk.PolicyStatusInvalidArgument {
 		t.Fatalf("invalid config init status = %d", status)
 	}
 
 	complete := bytes.Repeat([]byte{'a'}, 4088)
 	copy(complete[len(complete)-len("<script"):], []byte("<script"))
-	if status, action := runWAFArtifact(t, artifact, []byte(`{"mode":"deny"}`), "/upload", complete, true); status != pluginsdk.PolicyStatusOK || action != pluginsdk.PolicyActionDeny {
+	if status, action := runWAFArtifact(t, artifact, []byte(`{"default_mode":"deny"}`), "/upload", complete, true); status != pluginsdk.PolicyStatusOK || action != pluginsdk.PolicyActionDeny {
 		t.Fatalf("complete 4088-byte window = status %d action %d", status, action)
 	}
 	truncated := bytes.Repeat([]byte{'a'}, 4089)
-	if status, action := runWAFArtifact(t, artifact, []byte(`{"mode":"deny"}`), "/upload", truncated, false); status != pluginsdk.PolicyStatusOK || action != pluginsdk.PolicyActionObserve {
+	if status, action := runWAFArtifact(t, artifact, []byte(`{"default_mode":"deny"}`), "/upload", truncated, false); status != pluginsdk.PolicyStatusOK || action != pluginsdk.PolicyActionObserve {
 		t.Fatalf("truncated 4089-byte body = status %d action %d", status, action)
 	}
 }
@@ -62,9 +62,14 @@ func TestWAFDefaultObserveOverlayAndExpandedManagedRules(t *testing.T) {
 		t.Fatalf("deny overlay = status %d action %d", status, action)
 	}
 	if status, action := runWAFArtifactWith(t, artifact, wafArtifactOptions{
-		config: []byte(`{"mode":"deny"}`), path: "/etc/passwd", complete: true, overlay: []byte(`{"mode":"observe"}`),
+		config: []byte(`{"default_mode":"deny"}`), path: "/etc/passwd", complete: true, overlay: []byte(`{"mode":"observe"}`),
 	}); status != pluginsdk.PolicyStatusOK || action != pluginsdk.PolicyActionObserve {
 		t.Fatalf("observe overlay = status %d action %d", status, action)
+	}
+	if status, action := runWAFArtifactWith(t, artifact, wafArtifactOptions{
+		config: []byte(`{"default_mode":"deny"}`), path: "/etc/passwd", complete: true, overlay: []byte(`{"mode":"off"}`),
+	}); status != pluginsdk.PolicyStatusOK || action != pluginsdk.PolicyActionAllow {
+		t.Fatalf("off overlay = status %d action %d", status, action)
 	}
 	if status, action := runWAFArtifactWith(t, artifact, wafArtifactOptions{
 		config: []byte(`{}`), path: "/", query: "q=1 OR 1=1", complete: true,
@@ -94,7 +99,7 @@ func TestWAFDefaultObserveOverlayAndExpandedManagedRules(t *testing.T) {
 
 func TestWAFArtifactResetPreservesInitializedGenerationConfig(t *testing.T) {
 	artifact := buildWAFArtifact(t)
-	observeWithCustomRule := []byte(`{"mode":"observe","custom_rules":[{"id":"reset-probe","target":"path","needle":"reset-probe"}]}`)
+	observeWithCustomRule := []byte(`{"default_mode":"observe","custom_rules":[{"id":"reset-probe","conditions":[{"field":"path","operator":"contains","value":"reset-probe"}]}]}`)
 	session, status := initPolicyArtifact(t, artifact, observeWithCustomRule, "/reset-probe", nil, true)
 	defer session.Close()
 	if status != pluginsdk.PolicyStatusOK {
@@ -114,7 +119,7 @@ func TestWAFArtifactHostCallsAreDemandDriven(t *testing.T) {
 	artifact := buildWAFArtifact(t)
 
 	t.Run("allow", func(t *testing.T) {
-		session, status := initPolicyArtifact(t, artifact, []byte(`{"mode":"deny"}`), "/safe", nil, true)
+		session, status := initPolicyArtifact(t, artifact, []byte(`{"default_mode":"deny"}`), "/safe", nil, true)
 		defer session.Close()
 		if status != pluginsdk.PolicyStatusOK || session.Evaluate() != pluginsdk.PolicyActionAllow {
 			t.Fatalf("allow evaluation status = %d", status)
@@ -141,7 +146,7 @@ func TestWAFArtifactHostCallsAreDemandDriven(t *testing.T) {
 	})
 
 	t.Run("snapshot import fallback", func(t *testing.T) {
-		session, status := initPolicyArtifact(t, artifact, []byte(`{"mode":"deny"}`), "/safe", nil, true)
+		session, status := initPolicyArtifact(t, artifact, []byte(`{"default_mode":"deny"}`), "/safe", nil, true)
 		defer session.Close()
 		if status != pluginsdk.PolicyStatusOK || session.EvaluateWithImportFallback() != pluginsdk.PolicyActionAllow {
 			t.Fatalf("fallback evaluation status = %d", status)
@@ -155,7 +160,7 @@ func TestWAFArtifactHostCallsAreDemandDriven(t *testing.T) {
 	})
 
 	t.Run("path match", func(t *testing.T) {
-		config := []byte(`{"mode":"deny","custom_rules":[{"id":"path-probe","target":"path","needle":"probe"}]}`)
+		config := []byte(`{"default_mode":"deny","custom_rules":[{"id":"path-probe","conditions":[{"field":"path","operator":"contains","value":"probe"}]}]}`)
 		session, status := initPolicyArtifact(t, artifact, config, "/probe", nil, true)
 		defer session.Close()
 		if status != pluginsdk.PolicyStatusOK || session.Evaluate() != pluginsdk.PolicyActionDeny {
@@ -173,7 +178,7 @@ func TestWAFArtifactHostCallsAreDemandDriven(t *testing.T) {
 	})
 
 	t.Run("body rule excluded", func(t *testing.T) {
-		config := []byte(`{"mode":"deny","exclusions":[{"rule_id":"managed-xss-script","path_prefix":"/"},{"rule_id":"managed-xss-iframe","path_prefix":"/"},{"rule_id":"managed-xss-svg","path_prefix":"/"},{"rule_id":"managed-sqli-union-body","path_prefix":"/"}]}`)
+		config := []byte(`{"default_mode":"deny","exclusions":[{"rule_id":"managed-xss-script","path_prefix":"/"},{"rule_id":"managed-xss-iframe","path_prefix":"/"},{"rule_id":"managed-xss-svg","path_prefix":"/"},{"rule_id":"managed-sqli-union-body","path_prefix":"/"}]}`)
 		session, status := initPolicyArtifact(t, artifact, config, "/safe", nil, true)
 		defer session.Close()
 		if status != pluginsdk.PolicyStatusOK || session.Evaluate() != pluginsdk.PolicyActionAllow {

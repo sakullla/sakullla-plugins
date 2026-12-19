@@ -1,12 +1,9 @@
 package waf
 
 import (
-	"bytes"
 	"context"
 	"embed"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -68,32 +65,6 @@ type wafStateOptions struct {
 	includeManaged bool
 }
 
-type wafWriteRequest struct {
-	AgentID     string          `json:"agent_id"`
-	RuleRef     string          `json:"rule_ref"`
-	Mode        string          `json:"mode"`
-	ID          string          `json:"id"`
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	Target      string          `json:"target"`
-	Needle      string          `json:"needle"`
-	Logic       string          `json:"logic"`
-	Action      string          `json:"action"`
-	Score       int             `json:"score"`
-	Enabled     *bool           `json:"enabled"`
-	Priority    int             `json:"priority"`
-	SkipGroups  []string        `json:"skip_groups"`
-	SkipRuleID  string          `json:"skip_rule_id"`
-	Conditions  []RuleCondition `json:"conditions"`
-	RuleID      string          `json:"rule_id"`
-	RuleGroup   string          `json:"rule_group"`
-	Path        string          `json:"path"`
-	PathPrefix  string          `json:"path_prefix"`
-	Method      string          `json:"method"`
-	EntryID     string          `json:"entry_id"`
-	Host        string          `json:"host"`
-}
-
 func (controller *Controller) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	pluginsdk.SetPluginUIResponseHeaders(writer.Header())
 	if pluginsdk.ServePluginUIAsset(writer, request, appUIAssets, "assets/ui") {
@@ -119,20 +90,14 @@ func (controller *Controller) ServeHTTP(writer http.ResponseWriter, request *htt
 		controller.servePresets(writer, request)
 	case "/api/presets/apply":
 		controller.servePresetApply(writer, request)
-	case "/api/mode":
-		controller.serveGlobalMode(writer, request)
 	case "/api/entries":
 		controller.serveEntriesList(writer, request)
 	case "/api/entries/mode-all":
 		controller.serveEntryModes(writer, request)
-	case "/api/entries/mode":
-		controller.serveEntryMode(writer, request)
 	case "/api/entries/overlay":
 		controller.serveEntryOverlay(writer, request, "")
 	case "/api/managed-rules":
 		controller.serveManagedRules(writer, request)
-	case "/api/custom-rules":
-		controller.serveCustomRules(writer, request)
 	case "/api/rules":
 		controller.serveRulesCollection(writer, request)
 	case "/api/rules/bulk":
@@ -301,10 +266,11 @@ func paginateWAFState(response *wafAPIResponse, query url.Values, opts wafStateO
 		return err
 	}
 	entryMode, eventMode := query.Get("entry_mode"), query.Get("event_mode")
-	for _, mode := range []string{entryMode, eventMode} {
-		if mode != "" && mode != ModeObserve && mode != ModeDeny && mode != "skip" {
-			return ErrInvalidMode
-		}
+	if entryMode != "" && entryMode != ModeObserve && entryMode != ModeDeny && entryMode != ModeOff && entryMode != "skip" {
+		return ErrInvalidMode
+	}
+	if eventMode != "" && eventMode != ModeObserve && eventMode != ModeDeny && eventMode != "skip" {
+		return ErrInvalidMode
 	}
 	entryQuery := strings.ToLower(strings.TrimSpace(query.Get("entry_query")))
 	eventQuery := strings.ToLower(strings.TrimSpace(query.Get("event_query")))
@@ -401,99 +367,9 @@ func paginateWAFState(response *wafAPIResponse, query url.Values, opts wafStateO
 	return nil
 }
 
-func (controller *Controller) serveGlobalMode(writer http.ResponseWriter, request *http.Request) {
-	if request.Method != http.MethodPost {
-		writer.Header().Set("Allow", http.MethodPost)
-		writeWAFJSON(writer, http.StatusMethodNotAllowed, wafAPIResponse{Error: "method not allowed"})
-		return
-	}
-	if _, err := controller.uiIdentity(request); err != nil {
-		writeWAFJSON(writer, http.StatusForbidden, wafAPIResponse{Error: deniedMessage})
-		return
-	}
-	body, err := decodeWAFWrite(request)
-	if err != nil {
-		writeWAFJSON(writer, http.StatusBadRequest, wafAPIResponse{Error: ErrInvalidConfig.Error()})
-		return
-	}
-	if err := controller.setGlobalMode(request.Context(), body.AgentID, body.Mode); err != nil {
-		writeWAFJSON(writer, wafStatus(err), controller.stateResponse(request.Context(), body.AgentID, publicWAFError(err)))
-		return
-	}
-	writeWAFJSON(writer, http.StatusOK, controller.stateResponse(request.Context(), body.AgentID, ""))
-}
-
-func (controller *Controller) serveEntryMode(writer http.ResponseWriter, request *http.Request) {
-	if request.Method != http.MethodPost {
-		writer.Header().Set("Allow", http.MethodPost)
-		writeWAFJSON(writer, http.StatusMethodNotAllowed, wafAPIResponse{Error: "method not allowed"})
-		return
-	}
-	if _, err := controller.uiIdentity(request); err != nil {
-		writeWAFJSON(writer, http.StatusForbidden, wafAPIResponse{Error: deniedMessage})
-		return
-	}
-	body, err := decodeWAFWrite(request)
-	if err != nil {
-		writeWAFJSON(writer, http.StatusBadRequest, wafAPIResponse{Error: ErrInvalidConfig.Error()})
-		return
-	}
-	if err := controller.setEntryMode(request.Context(), body.AgentID, body.RuleRef, body.Mode); err != nil {
-		writeWAFJSON(writer, wafStatus(err), controller.stateResponse(request.Context(), body.AgentID, publicWAFError(err)))
-		return
-	}
-	writeWAFJSON(writer, http.StatusOK, controller.stateResponse(request.Context(), body.AgentID, ""))
-}
-
-func (controller *Controller) serveCustomRules(writer http.ResponseWriter, request *http.Request) {
-	if request.Method != http.MethodPost && request.Method != http.MethodDelete {
-		writer.Header().Set("Allow", "POST, DELETE")
-		writeWAFJSON(writer, http.StatusMethodNotAllowed, wafAPIResponse{Error: "method not allowed"})
-		return
-	}
-	if _, err := controller.uiIdentity(request); err != nil {
-		writeWAFJSON(writer, http.StatusForbidden, wafAPIResponse{Error: deniedMessage})
-		return
-	}
-	body, err := decodeWAFWrite(request)
-	if err != nil {
-		writeWAFJSON(writer, http.StatusBadRequest, wafAPIResponse{Error: ErrInvalidRule.Error()})
-		return
-	}
-	if request.Method == http.MethodDelete {
-		if err := controller.removeCustomRule(request.Context(), body.ID); err != nil {
-			writeWAFJSON(writer, wafStatus(err), wafAPIResponse{Error: publicWAFError(err)})
-			return
-		}
-		writeWAFJSON(writer, http.StatusOK, wafAPIResponse{Ready: true})
-		return
-	}
-	agentID := strings.TrimSpace(body.AgentID)
-	rule := CustomRule{
-		ID:          body.ID,
-		Name:        body.Name,
-		Description: body.Description,
-		Target:      body.Target,
-		Needle:      body.Needle,
-		Logic:       body.Logic,
-		Action:      body.Action,
-		Score:       body.Score,
-		Enabled:     body.Enabled,
-		Priority:    body.Priority,
-		SkipGroups:  body.SkipGroups,
-		SkipRuleID:  body.SkipRuleID,
-		Conditions:  body.Conditions,
-	}
-	if err := controller.addCustomRule(request.Context(), rule); err != nil {
-		writeWAFJSON(writer, wafStatus(err), controller.stateResponse(request.Context(), agentID, publicWAFError(err)))
-		return
-	}
-	writeWAFJSON(writer, http.StatusOK, controller.stateResponse(request.Context(), agentID, ""))
-}
-
 func (controller *Controller) serveExclusions(writer http.ResponseWriter, request *http.Request) {
 	if _, err := controller.uiIdentity(request); err != nil {
-		writeWAFJSON(writer, http.StatusForbidden, wafAPIResponse{Error: deniedMessage})
+		writeJSONAny(writer, http.StatusForbidden, map[string]any{"error": deniedMessage})
 		return
 	}
 	if request.Method == http.MethodGet {
@@ -502,47 +378,66 @@ func (controller *Controller) serveExclusions(writer http.ResponseWriter, reques
 	}
 	if request.Method != http.MethodPost && request.Method != http.MethodDelete {
 		writer.Header().Set("Allow", "GET, POST, DELETE")
-		writeWAFJSON(writer, http.StatusMethodNotAllowed, wafAPIResponse{Error: "method not allowed"})
-		return
-	}
-	body, err := decodeWAFWrite(request)
-	if err != nil {
-		writeWAFJSON(writer, http.StatusBadRequest, wafAPIResponse{Error: ErrInvalidExclusion.Error()})
+		writeJSONAny(writer, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
 		return
 	}
 	if request.Method == http.MethodDelete {
+		var body struct {
+			ID         string `json:"id"`
+			RuleID     string `json:"rule_id"`
+			PathPrefix string `json:"path_prefix"`
+		}
+		if err := decodeStrictJSON(request, 64<<10, &body); err != nil {
+			writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrInvalidExclusion.Error()})
+			return
+		}
 		if body.ID != "" && body.RuleID == "" && body.PathPrefix == "" {
 			if err := controller.removeExclusionByID(request.Context(), body.ID); err != nil {
-				writeWAFJSON(writer, wafStatus(err), wafAPIResponse{Error: publicWAFError(err)})
+				writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
 				return
 			}
-			writeWAFJSON(writer, http.StatusOK, wafAPIResponse{Ready: true})
+			writeJSONAny(writer, http.StatusOK, map[string]any{"ready": true, "deleted": body.ID})
 			return
 		}
 		if err := controller.removeExclusion(request.Context(), body.RuleID, body.PathPrefix); err != nil {
-			writeWAFJSON(writer, wafStatus(err), wafAPIResponse{Error: publicWAFError(err)})
+			writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
 			return
 		}
-		writeWAFJSON(writer, http.StatusOK, wafAPIResponse{Ready: true})
+		writeJSONAny(writer, http.StatusOK, map[string]any{"ready": true})
 		return
 	}
-	agentID := strings.TrimSpace(body.AgentID)
-	excl := Exclusion{
-		ID:         body.ID,
-		RuleID:     body.RuleID,
-		RuleGroup:  body.RuleGroup,
-		Path:       body.Path,
-		PathPrefix: body.PathPrefix,
-		Method:     body.Method,
-		EntryID:    body.EntryID,
-		Host:       body.Host,
-		Enabled:    body.Enabled,
-	}
-	if err := controller.addExclusion(request.Context(), excl); err != nil {
-		writeWAFJSON(writer, wafStatus(err), controller.stateResponse(request.Context(), agentID, publicWAFError(err)))
+	var excl Exclusion
+	if err := decodeStrictJSON(request, 64<<10, &excl); err != nil {
+		writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrInvalidExclusion.Error()})
 		return
 	}
-	writeWAFJSON(writer, http.StatusOK, controller.stateResponse(request.Context(), agentID, ""))
+	created, err := controller.addExclusion(request.Context(), excl)
+	if err != nil {
+		writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
+		return
+	}
+	writeJSONAny(writer, http.StatusCreated, map[string]any{
+		"ready": true,
+		"item":  created,
+		"total": len(controller.currentConfig().Exclusions),
+	})
+}
+
+func computeEntriesCoverage(entries []HTTPEntry) map[string]int {
+	coverage := map[string]int{"total": 0, "deny": 0, "observe": 0, "off": 0, "unprotected": 0, "disabled": 0}
+	for _, entry := range entries {
+		coverage["total"]++
+		if !entry.Enabled {
+			coverage["disabled"]++
+			continue
+		}
+		if !entry.Attached || entry.OverlayInvalid {
+			coverage["unprotected"]++
+			continue
+		}
+		coverage[entry.Mode]++
+	}
+	return coverage
 }
 
 func (controller *Controller) stateResponse(ctx context.Context, agentID, failed string) wafAPIResponse {
@@ -566,7 +461,7 @@ func (controller *Controller) stateResponseWithOptions(ctx context.Context, agen
 		AnomalyThreshold:          config.AnomalyThreshold,
 		EffectiveAnomalyThreshold: config.EffectiveAnomalyThreshold(),
 		BodyInspectMaxBytes:       config.EffectiveBodyInspectMaxBytes(),
-		BodyTruncatedAction:       config.EffectiveTruncatedBodyAction(),
+		BodyTruncatedAction:       config.EffectiveBodyTruncatedAction(),
 		RuleGroupOverrides:        config.RuleGroupOverrides,
 		RuleOverrides:             config.RuleOverrides,
 		CustomRules:               config.CustomRules,
@@ -580,7 +475,7 @@ func (controller *Controller) stateResponseWithOptions(ctx context.Context, agen
 		response.ManagedRules = managedRuleCatalog()
 	}
 	if opts.includeEntries {
-		response.Coverage = map[string]int{"total": 0, "deny": 0, "observe": 0, "unprotected": 0, "disabled": 0}
+		response.Coverage = computeEntriesCoverage(nil)
 	}
 	response.Access.CanRead = true
 	response.Access.CanWrite = true
@@ -632,18 +527,7 @@ func (controller *Controller) stateResponseWithOptions(ctx context.Context, agen
 			return response
 		}
 		response.Entries = entries
-		for _, entry := range entries {
-			response.Coverage["total"]++
-			if !entry.Enabled {
-				response.Coverage["disabled"]++
-				continue
-			}
-			if !entry.Attached || entry.OverlayInvalid {
-				response.Coverage["unprotected"]++
-				continue
-			}
-			response.Coverage[entry.Mode]++
-		}
+		response.Coverage = computeEntriesCoverage(entries)
 		if len(entries) == 0 {
 			response.Notice = emptyEntriesNotice
 		}
@@ -701,7 +585,7 @@ func (controller *Controller) listEntries(ctx context.Context, agentID string) (
 			entries = append(entries, projected)
 			continue
 		}
-		if projected.Attached && !validMode(projected.Mode) {
+		if projected.Attached && !validConfigMode(projected.Mode) {
 			projected.Mode = defaultMode
 		}
 		if !projected.Attached {
@@ -726,67 +610,6 @@ func (controller *Controller) writeEntryMode(ctx context.Context, agentID string
 	return controller.overlaysW.SetMode(ctx, agentID, entry.RuleRef, mode)
 }
 
-func (controller *Controller) setEntryMode(ctx context.Context, agentID, ruleRef, mode string) error {
-	if !validAgentID(agentID) {
-		return ErrAgentRequired
-	}
-	if strings.TrimSpace(ruleRef) == "" {
-		return ErrUnknownEntry
-	}
-	if !validMode(mode) {
-		return ErrInvalidMode
-	}
-	entries, err := controller.listEntries(ctx, agentID)
-	if err != nil {
-		return err
-	}
-	var matched HTTPEntry
-	found := false
-	for _, entry := range entries {
-		if entry.RuleRef == ruleRef {
-			found = true
-			if entry.OverlayInvalid {
-				return ErrInvalidConfig
-			}
-			matched = entry
-			break
-		}
-	}
-	if !found {
-		return ErrUnknownEntry
-	}
-	return controller.writeEntryMode(ctx, agentID, matched, mode)
-}
-
-func (controller *Controller) setGlobalMode(ctx context.Context, agentID, mode string) error {
-	if !validMode(mode) {
-		return ErrInvalidMode
-	}
-	if controller.overlaysW == nil {
-		return ErrUnavailable
-	}
-	if strings.TrimSpace(agentID) != "" {
-		entries, err := controller.listEntries(ctx, agentID)
-		if err != nil {
-			return err
-		}
-		for _, entry := range entries {
-			if entry.OverlayInvalid || !entry.Attached || strings.TrimSpace(entry.RuleRef) == "" {
-				continue
-			}
-			if err := controller.writeEntryMode(ctx, agentID, entry, mode); err != nil {
-				return err
-			}
-		}
-	}
-	_, err := controller.mutateConfig(ctx, func(config *Configuration) error {
-		config.Mode = mode
-		config.DefaultMode = ""
-		return nil
-	})
-	return err
-}
-
 func (controller *Controller) addCustomRule(ctx context.Context, rule CustomRule) error {
 	if err := rule.Validate(); err != nil {
 		return err
@@ -806,10 +629,11 @@ func (controller *Controller) addCustomRule(ctx context.Context, rule CustomRule
 	return err
 }
 
-func (controller *Controller) addExclusion(ctx context.Context, exclusion Exclusion) error {
+func (controller *Controller) addExclusion(ctx context.Context, exclusion Exclusion) (Exclusion, error) {
 	if err := exclusion.Validate(); err != nil {
-		return err
+		return Exclusion{}, err
 	}
+	var created Exclusion
 	_, err := controller.mutateConfig(ctx, func(config *Configuration) error {
 		if len(config.Exclusions) >= MaxExclusions {
 			return ErrBoundExceeded
@@ -818,10 +642,14 @@ func (controller *Controller) addExclusion(ctx context.Context, exclusion Exclus
 		if canonical.ID == "" {
 			canonical.ID = nextExclusionID(config.Exclusions)
 		}
+		created = canonical
 		config.Exclusions = append(config.Exclusions, canonical)
 		return nil
 	})
-	return err
+	if err != nil {
+		return Exclusion{}, err
+	}
+	return created, nil
 }
 
 func (controller *Controller) uiIdentity(request *http.Request) (string, error) {
@@ -830,22 +658,6 @@ func (controller *Controller) uiIdentity(request *http.Request) (string, error) 
 		return "", ErrUnauthorized
 	}
 	return actor, nil
-}
-
-func decodeWAFWrite(request *http.Request) (wafWriteRequest, error) {
-	body, err := io.ReadAll(io.LimitReader(request.Body, 1<<20))
-	if err != nil {
-		return wafWriteRequest{}, err
-	}
-	var decoded wafWriteRequest
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 {
-		return decoded, nil
-	}
-	if err := json.Unmarshal(trimmed, &decoded); err != nil {
-		return wafWriteRequest{}, err
-	}
-	return decoded, nil
 }
 
 func writeWAFJSON(writer http.ResponseWriter, status int, payload wafAPIResponse) {

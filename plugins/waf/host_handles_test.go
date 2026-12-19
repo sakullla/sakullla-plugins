@@ -28,13 +28,17 @@ func TestHostListProjectsAttachmentFromPolicyRef(t *testing.T) {
 			RuleRef: "14", FrontendURL: "http://broken.example.com", Enabled: true,
 			PolicyRef: &pluginsdk.PolicyRef{ID: "waf-instance", Overlay: json.RawMessage(`{"mode":"block"}`)},
 		},
+		{
+			RuleRef: "15", FrontendURL: "http://off.example.com", Enabled: true,
+			PolicyRef: &pluginsdk.PolicyRef{ID: "waf-instance", Overlay: json.RawMessage(`{"mode":"off"}`)},
+		},
 	}
 	runtime := newHostCapabilityRuntime(host)
 	entries, err := runtime.List(context.Background(), "agent-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 4 {
+	if len(entries) != 5 {
 		t.Fatalf("entries=%#v", entries)
 	}
 	if entries[0].Attached || entries[0].Mode != "" {
@@ -48,6 +52,9 @@ func TestHostListProjectsAttachmentFromPolicyRef(t *testing.T) {
 	}
 	if !entries[3].Attached || !entries[3].OverlayInvalid || entries[3].Notice != invalidOverlayNotice {
 		t.Fatalf("invalid overlay = %#v", entries[3])
+	}
+	if !entries[4].Attached || entries[4].Mode != ModeOff || entries[4].OverlayInvalid {
+		t.Fatalf("off overlay = %#v", entries[4])
 	}
 	if host.lastHTTPRule.Action != pluginsdk.HTTPRuleActionList || len(host.lastHTTPRule.Overlay) != 0 {
 		t.Fatalf("list must not carry overlay: %#v", host.lastHTTPRule)
@@ -77,11 +84,17 @@ func TestHostRuntimePersistsConfigOverlayAndEvents(t *testing.T) {
 	if err != nil || len(entries) != 1 || entries[0].Mode != ModeDeny || !entries[0].Attached {
 		t.Fatalf("overlay persist entries=%#v err=%v", entries, err)
 	}
-	config := Configuration{Mode: ModeDeny, CustomRules: []CustomRule{{ID: "block-admin", Target: "path", Needle: "/admin"}}}
+	config := Configuration{
+		DefaultMode: ModeDeny,
+		CustomRules: []CustomRule{{
+			ID:         "block-admin",
+			Conditions: []RuleCondition{{Field: "path", Operator: "contains", Value: "/admin"}},
+		}},
+	}
 	if err := runtime.StoreConfig(context.Background(), config); err != nil {
 		t.Fatal(err)
 	}
-	if host.stored.Mode != ModeDeny || len(host.stored.CustomRules) != 1 || host.stored.CustomRules[0].ID != "block-admin" {
+	if host.stored.DefaultMode != ModeDeny || len(host.stored.CustomRules) != 1 || host.stored.CustomRules[0].ID != "block-admin" {
 		t.Fatalf("instance config = %#v", host.stored)
 	}
 	if len(host.lastConfig.Config) == 0 {
@@ -104,7 +117,7 @@ func TestHostRuntimeFailsVisiblyWhenContractsReject(t *testing.T) {
 	if err := runtime.SetMode(context.Background(), "agent-1", "12", ModeDeny); err != ErrUnavailable {
 		t.Fatalf("SetMode error=%v", err)
 	}
-	if err := runtime.StoreConfig(context.Background(), Configuration{Mode: ModeObserve}); err != ErrUnavailable {
+	if err := runtime.StoreConfig(context.Background(), Configuration{DefaultMode: ModeObserve}); err != ErrUnavailable {
 		t.Fatalf("StoreConfig error=%v", err)
 	}
 	if _, err := runtime.ListEvents(context.Background(), "agent-1"); err != ErrUnavailable {
@@ -279,8 +292,14 @@ func TestHostRuntimeOperationIDsAreUniquePerMutationAndDeterministicWithKey(t *t
 
 	// Without X-NRE-Operation-Key: add -> delete -> re-add config writes and
 	// observe -> deny -> observe -> deny overlay toggles must all emit distinct OperationIDs.
-	cfgWithRule := Configuration{Mode: ModeObserve, CustomRules: []CustomRule{{ID: "sss3232", Target: "query", Needle: "323232"}}}
-	cfgEmpty := Configuration{Mode: ModeObserve}
+	cfgWithRule := Configuration{
+		DefaultMode: ModeObserve,
+		CustomRules: []CustomRule{{
+			ID:         "sss3232",
+			Conditions: []RuleCondition{{Field: "query", Operator: "contains", Value: "323232"}},
+		}},
+	}
+	cfgEmpty := Configuration{DefaultMode: ModeObserve}
 	if err := runtime.StoreConfig(context.Background(), cfgWithRule); err != nil {
 		t.Fatal(err)
 	}
@@ -381,24 +400,25 @@ func TestHostRuntimeStructuredOverlayQueryEventsAndPolicyStateManage(t *testing.
 
 	runtime := newHostCapabilityRuntime(host)
 
-	// 1. Structured overlay round-trip.
+	// 1. Streamlined structured overlay round-trip.
 	ov := EntryOverlay{
 		Mode:                ModeDeny,
 		Profile:             ProfileStrict,
 		AnomalyThreshold:    4,
+		BodyInspectMaxBytes: 16384,
 		BodyTruncatedAction: TruncatedBodyAllowSilent,
 		DisabledGroups:      []string{"scanner_ua"},
-		DisabledRules:       []string{"managed-git-config"},
-		ExtraExclusions:     []Exclusion{{RuleGroup: "xss", PathPrefix: "/rich/"}},
+		BlockResponse:       &BlockResponseConfig{StatusCode: 451, Message: "Blocked"},
 	}
 	if err := runtime.SetOverlay(context.Background(), "agent-1", "12", ov); err != nil {
 		t.Fatal(err)
 	}
-	if err := pluginsdk.ValidateWAFPolicyOverlay(host.lastHTTPRule.Overlay); err != nil {
-		t.Fatalf("host overlay failed SDK validation: %v", err)
+	if _, err := ParseEntryOverlay(host.lastHTTPRule.Overlay); err != nil {
+		t.Fatalf("host overlay failed canonical ParseEntryOverlay: %v", err)
 	}
 	entries, err := runtime.List(context.Background(), "agent-1")
-	if err != nil || len(entries) != 1 || entries[0].Overlay == nil || entries[0].Overlay.Profile != ProfileStrict || entries[0].OverlayInvalid {
+	if err != nil || len(entries) != 1 || entries[0].Overlay == nil || entries[0].Overlay.Profile != ProfileStrict ||
+		entries[0].Overlay.BodyInspectMaxBytes != 16384 || entries[0].OverlayInvalid {
 		t.Fatalf("structured overlay list = %+v err=%v", entries, err)
 	}
 
@@ -469,7 +489,7 @@ func TestHostRuntimeStructuredOverlayQueryEventsAndPolicyStateManage(t *testing.
 	}
 
 	// 5. Oversize StoreConfig maps cleanly to ErrBoundExceeded (HTTP 400) rather than ErrUnavailable.
-	huge := Configuration{Mode: ModeDeny}
+	huge := Configuration{DefaultMode: ModeDeny}
 	bigVal := strings.Repeat("z", 500)
 	for i := 0; i < 2000; i++ {
 		huge.CustomRules = append(huge.CustomRules, CustomRule{

@@ -573,7 +573,7 @@ func runWasmEvalBenchmark(b *testing.B, artifact []byte, options wafArtifactOpti
 func BenchmarkWAFWasmEvalAllowClean(b *testing.B) {
 	artifact := benchWAFArtifact(b)
 	opts := wafArtifactOptions{
-		config:   []byte(`{"mode":"deny","custom_rules":[{"id":"block-admin","target":"path","needle":"/internal-admin"},{"id":"block-debug","target":"query","needle":"debug=trace"}]}`),
+		config:   []byte(`{"default_mode":"deny","custom_rules":[{"id":"block-admin","conditions":[{"field":"path","operator":"contains","value":"/internal-admin"}]},{"id":"block-debug","conditions":[{"field":"query","operator":"contains","value":"debug=trace"}]}]}`),
 		path:     "/api/v1/media/items/42",
 		query:    "page=1&limit=20&sort=recent",
 		headers:  []byte("host: media.example.com\nuser-agent: Mozilla/5.0 (X11; Linux x86_64)\naccept: application/json\naccept-language: zh-CN,zh;q=0.9"),
@@ -586,7 +586,7 @@ func BenchmarkWAFWasmEvalAllowWithBody(b *testing.B) {
 	artifact := benchWAFArtifact(b)
 	body := bytes.Repeat([]byte(`{"item":"episode","watched":true,"position":120}`), 20)
 	opts := wafArtifactOptions{
-		config:   []byte(`{"mode":"deny"}`),
+		config:   []byte(`{"default_mode":"deny"}`),
 		path:     "/api/v1/playback/progress",
 		query:    "client=web",
 		headers:  []byte("host: media.example.com\ncontent-type: application/json\nuser-agent: Mozilla/5.0"),
@@ -599,7 +599,7 @@ func BenchmarkWAFWasmEvalAllowWithBody(b *testing.B) {
 func BenchmarkWAFWasmEvalDenyPath(b *testing.B) {
 	artifact := benchWAFArtifact(b)
 	opts := wafArtifactOptions{
-		config:   []byte(`{"mode":"deny"}`),
+		config:   []byte(`{"default_mode":"deny"}`),
 		path:     "/static/../../etc/passwd",
 		query:    "download=1",
 		complete: true,
@@ -610,7 +610,7 @@ func BenchmarkWAFWasmEvalDenyPath(b *testing.B) {
 func BenchmarkWAFWasmEvalOverlayDeny(b *testing.B) {
 	artifact := benchWAFArtifact(b)
 	opts := wafArtifactOptions{
-		config:   []byte(`{"mode":"observe","custom_rules":[{"id":"custom-1","target":"query","needle":"drop-table"}],"exclusions":[{"rule_id":"managed-xss-script","path_prefix":"/admin/preview"}]}`),
+		config:   []byte(`{"default_mode":"observe","custom_rules":[{"id":"custom-1","conditions":[{"field":"query","operator":"contains","value":"drop-table"}]}],"exclusions":[{"rule_id":"managed-xss-script","path_prefix":"/admin/preview"}]}`),
 		path:     "/api/v1/catalog/search",
 		query:    "q=movies&year=2026",
 		overlay:  []byte(`{"mode":"deny"}`),
@@ -622,7 +622,7 @@ func BenchmarkWAFWasmEvalOverlayDeny(b *testing.B) {
 func BenchmarkWAFWasmEvalImportFallback(b *testing.B) {
 	artifact := benchWAFArtifact(b)
 	opts := wafArtifactOptions{
-		config:   []byte(`{"mode":"deny"}`),
+		config:   []byte(`{"default_mode":"deny"}`),
 		path:     "/api/v1/library/recent/episodes",
 		query:    "limit=50&offset=0&sort=date_added&order=desc",
 		headers:  []byte("host: media.example.com\nuser-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\naccept: application/json, text/plain, */*\naccept-encoding: gzip, deflate, br\naccept-language: zh-CN,zh;q=0.9,en;q=0.8\ncache-control: no-cache\nx-forwarded-proto: https"),
@@ -634,7 +634,7 @@ func BenchmarkWAFWasmEvalImportFallback(b *testing.B) {
 func BenchmarkWAFWasmEvalManaged119Clean(b *testing.B) {
 	artifact := benchWAFArtifact(b)
 	opts := wafArtifactOptions{
-		config:   []byte(`{"mode":"deny","profile":"strict"}`),
+		config:   []byte(`{"default_mode":"deny","profile":"strict"}`),
 		method:   "GET",
 		path:     "/api/v1/media/items/98412",
 		query:    "SearchTerm=Union+Station&SortBy=DateCreated&Limit=20",
@@ -647,7 +647,7 @@ func BenchmarkWAFWasmEvalManaged119Clean(b *testing.B) {
 func BenchmarkWAFWasmEvalManaged119DenyBodySQLi(b *testing.B) {
 	artifact := benchWAFArtifact(b)
 	opts := wafArtifactOptions{
-		config:   []byte(`{"mode":"deny","profile":"balanced"}`),
+		config:   []byte(`{"default_mode":"deny","profile":"balanced"}`),
 		method:   "POST",
 		path:     "/api/v1/search",
 		headers:  []byte("host: api.example.com\ncontent-type: application/json\nuser-agent: Mozilla/5.0"),
@@ -700,7 +700,7 @@ func BenchmarkWAFWasmEval8KiBBodyClean(b *testing.B) {
 		body = body[:8192]
 	}
 	opts := wafArtifactOptions{
-		config:   []byte(`{"mode":"deny","profile":"balanced","body_inspect_max_bytes":8192,"body_truncated_action":"allow_silent"}`),
+		config:   []byte(`{"default_mode":"deny","profile":"balanced","body_inspect_max_bytes":8192,"body_truncated_action":"allow_silent"}`),
 		method:   "POST",
 		path:     "/api/v1/upload/metadata",
 		headers:  []byte("host: app.example.com\ncontent-type: application/json"),
@@ -717,7 +717,7 @@ func BenchmarkWAFWasmEval64KiBBodyClean(b *testing.B) {
 		body = body[:65536]
 	}
 	opts := wafArtifactOptions{
-		config:   []byte(`{"mode":"deny","profile":"balanced","body_inspect_max_bytes":65536,"body_truncated_action":"allow_silent"}`),
+		config:   []byte(`{"default_mode":"deny","profile":"balanced","body_inspect_max_bytes":65536,"body_truncated_action":"allow_silent"}`),
 		method:   "POST",
 		path:     "/api/v1/upload/metadata",
 		headers:  []byte("host: app.example.com\ncontent-type: application/json"),
@@ -732,7 +732,7 @@ func BenchmarkWAFWasmEval64KiBBodyHit60KiB(b *testing.B) {
 	body := bytes.Repeat([]byte("a"), 65536)
 	copy(body[60000:], []byte("<script>alert(1)</script>"))
 	opts := wafArtifactOptions{
-		config:   []byte(`{"mode":"deny","profile":"balanced","body_inspect_max_bytes":65536,"body_truncated_action":"allow_silent"}`),
+		config:   []byte(`{"default_mode":"deny","profile":"balanced","body_inspect_max_bytes":65536,"body_truncated_action":"allow_silent"}`),
 		method:   "POST",
 		path:     "/api/v1/upload/metadata",
 		headers:  []byte("host: app.example.com\ncontent-type: text/plain"),
@@ -938,7 +938,7 @@ func newBenchWAFController(b *testing.B) *waf.Controller {
 	}); err != nil {
 		b.Fatal(err)
 	}
-	cfg := []byte(`{"mode":"deny","custom_rules":[{"id":"r1","target":"path","needle":"/admin"},{"id":"r2","target":"query","needle":"debug=1"}],"exclusions":[{"rule_id":"managed-xss-script","path_prefix":"/preview"}]}`)
+	cfg := []byte(`{"default_mode":"deny","custom_rules":[{"id":"r1","conditions":[{"field":"path","operator":"contains","value":"/admin"}]},{"id":"r2","conditions":[{"field":"query","operator":"contains","value":"debug=1"}]}],"exclusions":[{"rule_id":"managed-xss-script","path_prefix":"/preview"}]}`)
 	if resp := controller.Prepare(context.Background(), pluginsdk.LifecycleRequest{Generation: "bench-gen-1", Config: cfg}); resp.Error != nil {
 		b.Fatal(resp.Error)
 	}
@@ -979,12 +979,12 @@ func BenchmarkWAFControlPlaneStateNoEvents(b *testing.B) {
 }
 
 func BenchmarkWAFControlPlaneParseConfig(b *testing.B) {
-	raw := []byte(`{"mode":"deny","custom_rules":[{"id":"block-1","target":"path","needle":"/admin"},{"id":"block-2","target":"query","needle":"union select"},{"id":"block-3","target":"headers","needle":"evil-scanner"},{"id":"block-4","target":"body","needle":"<script"}],"exclusions":[{"rule_id":"managed-xss-script","path_prefix":"/editor"},{"rule_id":"block-1","path_prefix":"/admin/health"}]}`)
+	raw := []byte(`{"default_mode":"deny","custom_rules":[{"id":"block-1","conditions":[{"field":"path","operator":"contains","value":"/admin"}]},{"id":"block-2","conditions":[{"field":"query","operator":"contains","value":"union select"}]},{"id":"block-3","conditions":[{"field":"headers","operator":"contains","value":"evil-scanner"}]},{"id":"block-4","conditions":[{"field":"body","operator":"contains","value":"<script"}]}],"exclusions":[{"rule_id":"managed-xss-script","path_prefix":"/editor"},{"rule_id":"block-1","path_prefix":"/admin/health"}]}`)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		cfg, err := waf.ParseConfiguration(raw)
-		if err != nil || cfg.Mode != waf.ModeDeny {
+		if err != nil || cfg.DefaultMode != waf.ModeDeny {
 			b.Fatalf("ParseConfiguration = %+v, %v", cfg, err)
 		}
 	}

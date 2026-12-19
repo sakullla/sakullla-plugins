@@ -165,14 +165,12 @@ func applyPresetToConfig(base Configuration, preset PresetDefinition) Configurat
 	next := cloneConfiguration(base)
 	s := preset.Settings
 	if s.DefaultMode != "" {
-		next.Mode = s.DefaultMode
-		next.DefaultMode = ""
+		next.DefaultMode = s.DefaultMode
 	}
 	next.Profile = s.Profile
 	next.AnomalyThreshold = s.AnomalyThreshold
 	next.BodyInspectMaxBytes = s.BodyInspectMaxBytes
 	next.BodyTruncatedAction = s.BodyTruncatedAction
-	next.TruncatedBodyAction = ""
 	if s.AdaptiveBan != nil {
 		ab := *s.AdaptiveBan
 		if len(ab.BanDurationsSec) > 0 {
@@ -292,16 +290,19 @@ func topBuckets(counts map[string]int, limit int) []EventAggregationBucket {
 func (controller *Controller) serveEntryModes(writer http.ResponseWriter, request *http.Request) {
 	if request.Method != http.MethodPost {
 		writer.Header().Set("Allow", "POST")
-		writeWAFJSON(writer, http.StatusMethodNotAllowed, wafAPIResponse{Error: "method not allowed"})
+		writeJSONAny(writer, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
 		return
 	}
 	if _, err := controller.uiIdentity(request); err != nil {
-		writeWAFJSON(writer, http.StatusForbidden, wafAPIResponse{Error: deniedMessage})
+		writeJSONAny(writer, http.StatusForbidden, map[string]any{"error": deniedMessage})
 		return
 	}
-	body, err := decodeWAFWrite(request)
-	if err != nil || !validMode(body.Mode) || !validAgentID(body.AgentID) {
-		writeWAFJSON(writer, http.StatusBadRequest, wafAPIResponse{Error: ErrInvalidConfig.Error()})
+	var body struct {
+		AgentID string `json:"agent_id"`
+		Mode    string `json:"mode"`
+	}
+	if err := decodeStrictJSON(request, 16<<10, &body); err != nil || !validConfigMode(body.Mode) || !validAgentID(body.AgentID) {
+		writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrInvalidConfig.Error()})
 		return
 	}
 	entries, err := controller.listEntries(request.Context(), body.AgentID)
@@ -319,10 +320,10 @@ func (controller *Controller) serveEntryModes(writer http.ResponseWriter, reques
 		}
 	}
 	if err != nil {
-		writeWAFJSON(writer, wafStatus(err), wafAPIResponse{Error: publicWAFError(err)})
+		writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
 		return
 	}
-	writeWAFJSON(writer, http.StatusOK, wafAPIResponse{Ready: true})
+	writeJSONAny(writer, http.StatusOK, map[string]any{"ready": true})
 }
 
 func (controller *Controller) removeCustomRule(ctx context.Context, id string) error {
@@ -397,13 +398,20 @@ func nextExclusionID(existing []Exclusion) string {
 // ============================================================================
 
 type overviewCounts struct {
-	ManagedTotal     int `json:"managed_total"`
-	ManagedActive    int `json:"managed_active"`
-	CustomTotal      int `json:"custom_total"`
-	CustomEnabled    int `json:"custom_enabled"`
-	ExclusionsTotal  int `json:"exclusions_total"`
-	RateRulesTotal   int `json:"rate_rules_total"`
-	RateRulesEnabled int `json:"rate_rules_enabled"`
+	ManagedTotal      int `json:"managed_total"`
+	ManagedEnabled    int `json:"managed_enabled"`
+	ManagedActive     int `json:"managed_active"`
+	ManagedOverridden int `json:"managed_overridden"`
+	CustomTotal       int `json:"custom_total"`
+	CustomEnabled     int `json:"custom_enabled"`
+	ExclusionsTotal   int `json:"exclusions_total"`
+	RateRulesTotal    int `json:"rate_rules_total"`
+	RateRulesEnabled  int `json:"rate_rules_enabled"`
+}
+
+type overviewAccess struct {
+	CanRead  bool `json:"can_read"`
+	CanWrite bool `json:"can_write"`
 }
 
 type overviewResponse struct {
@@ -414,6 +422,7 @@ type overviewResponse struct {
 	EffectiveAnomalyThreshold int                      `json:"effective_anomaly_threshold"`
 	BodyInspectMaxBytes       int                      `json:"body_inspect_max_bytes"`
 	BodyTruncatedAction       string                   `json:"body_truncated_action"`
+	RuleGroupOverrides        map[string]GroupOverride `json:"rule_group_overrides,omitempty"`
 	AdaptiveBan               *AdaptiveBanConfig       `json:"adaptive_ban,omitempty"`
 	BlockResponse             *BlockResponseConfig     `json:"block_response,omitempty"`
 	Counts                    overviewCounts           `json:"counts"`
@@ -421,6 +430,7 @@ type overviewResponse struct {
 	EventsAvailable           bool                     `json:"events_available"`
 	EventSummary              map[string]int           `json:"event_summary,omitempty"`
 	RecentEvents              []SecurityEvent          `json:"recent_events,omitempty"`
+	EventAggregations         EventAggregations        `json:"event_aggregations"`
 	Aggregations              EventAggregations        `json:"aggregations"`
 	TopRules                  []EventAggregationBucket `json:"top_rules"`
 	TopPaths                  []EventAggregationBucket `json:"top_paths"`
@@ -431,6 +441,7 @@ type overviewResponse struct {
 	ActiveBansCount           int                      `json:"active_bans_count"`
 	BansError                 string                   `json:"bans_error,omitempty"`
 	Presets                   []PresetDefinition       `json:"presets"`
+	Access                    overviewAccess           `json:"access"`
 	Error                     string                   `json:"error,omitempty"`
 	Notice                    string                   `json:"notice,omitempty"`
 }
@@ -446,10 +457,14 @@ func (controller *Controller) serveOverview(writer http.ResponseWriter, request 
 		return
 	}
 	cfg := controller.currentConfig()
-	managedActive := 0
+	managedEnabled := 0
+	managedOverridden := 0
 	for _, r := range cachedManagedRules {
 		if managedRuleEffectiveMode(cfg, r, nil) != overrideOff {
-			managedActive++
+			managedEnabled++
+		}
+		if hasManagedRuleOverride(cfg, r) {
+			managedOverridden++
 		}
 	}
 	customEnabled := 0
@@ -465,6 +480,12 @@ func (controller *Controller) serveOverview(writer http.ResponseWriter, request 
 		}
 	}
 
+	emptyAggs := EventAggregations{
+		TopRules:      []EventAggregationBucket{},
+		TopPaths:      []EventAggregationBucket{},
+		TopSources:    []EventAggregationBucket{},
+		TopCategories: []EventAggregationBucket{},
+	}
 	resp := overviewResponse{
 		Ready:                     true,
 		DefaultMode:               cfg.EffectiveDefaultMode(),
@@ -472,30 +493,30 @@ func (controller *Controller) serveOverview(writer http.ResponseWriter, request 
 		AnomalyThreshold:          cfg.AnomalyThreshold,
 		EffectiveAnomalyThreshold: cfg.EffectiveAnomalyThreshold(),
 		BodyInspectMaxBytes:       cfg.EffectiveBodyInspectMaxBytes(),
-		BodyTruncatedAction:       cfg.EffectiveTruncatedBodyAction(),
+		BodyTruncatedAction:       cfg.EffectiveBodyTruncatedAction(),
+		RuleGroupOverrides:        cfg.RuleGroupOverrides,
 		AdaptiveBan:               cfg.AdaptiveBan,
 		BlockResponse:             cfg.BlockResponse,
 		Counts: overviewCounts{
-			ManagedTotal:     len(cachedManagedRules),
-			ManagedActive:    managedActive,
-			CustomTotal:      len(cfg.CustomRules),
-			CustomEnabled:    customEnabled,
-			ExclusionsTotal:  len(cfg.Exclusions),
-			RateRulesTotal:   len(cfg.RateRules),
-			RateRulesEnabled: rateEnabled,
+			ManagedTotal:      len(cachedManagedRules),
+			ManagedEnabled:    managedEnabled,
+			ManagedActive:     managedEnabled,
+			ManagedOverridden: managedOverridden,
+			CustomTotal:       len(cfg.CustomRules),
+			CustomEnabled:     customEnabled,
+			ExclusionsTotal:   len(cfg.Exclusions),
+			RateRulesTotal:    len(cfg.RateRules),
+			RateRulesEnabled:  rateEnabled,
 		},
-		Aggregations: EventAggregations{
-			TopRules:      []EventAggregationBucket{},
-			TopPaths:      []EventAggregationBucket{},
-			TopSources:    []EventAggregationBucket{},
-			TopCategories: []EventAggregationBucket{},
-		},
-		TopRules:      []EventAggregationBucket{},
-		TopPaths:      []EventAggregationBucket{},
-		TopSources:    []EventAggregationBucket{},
-		TopCategories: []EventAggregationBucket{},
-		WindowNote:    windowStatsNotice,
-		Presets:       builtInPresets(),
+		EventAggregations: emptyAggs,
+		Aggregations:      emptyAggs,
+		TopRules:          []EventAggregationBucket{},
+		TopPaths:          []EventAggregationBucket{},
+		TopSources:        []EventAggregationBucket{},
+		TopCategories:     []EventAggregationBucket{},
+		WindowNote:        windowStatsNotice,
+		Presets:           builtInPresets(),
+		Access:            overviewAccess{CanRead: true, CanWrite: true},
 	}
 
 	agentID := strings.TrimSpace(request.URL.Query().Get("agent_id"))
@@ -514,6 +535,7 @@ func (controller *Controller) serveOverview(writer http.ResponseWriter, request 
 		resp.EventSummary = state.EventSummary
 		resp.RecentEvents = state.RecentEvents
 		if state.EventAggregations != nil {
+			resp.EventAggregations = *state.EventAggregations
 			resp.Aggregations = *state.EventAggregations
 			resp.TopRules = state.EventAggregations.TopRules
 			resp.TopPaths = state.EventAggregations.TopPaths
@@ -539,14 +561,26 @@ func (controller *Controller) serveOverview(writer http.ResponseWriter, request 
 	writeJSONAny(writer, http.StatusOK, resp)
 }
 
+func hasManagedRuleOverride(cfg Configuration, r ManagedRule) bool {
+	if ro, ok := cfg.RuleOverrides[r.ID]; ok {
+		if ro.EffectiveMode() != overrideInherit || ro.Score > 0 {
+			return true
+		}
+	}
+	if goItem, ok := cfg.RuleGroupOverrides[r.Category]; ok {
+		if goItem.EffectiveMode() != overrideInherit {
+			return true
+		}
+	}
+	return false
+}
+
 type settingsUpdateRequest struct {
-	Mode                *string                  `json:"mode"`
 	DefaultMode         *string                  `json:"default_mode"`
 	Profile             *string                  `json:"profile"`
 	AnomalyThreshold    *int                     `json:"anomaly_threshold"`
 	BodyInspectMaxBytes *int                     `json:"body_inspect_max_bytes"`
 	BodyTruncatedAction *string                  `json:"body_truncated_action"`
-	TruncatedBodyAction *string                  `json:"truncated_body_action"`
 	AdaptiveBan         *AdaptiveBanConfig       `json:"adaptive_ban"`
 	BlockResponse       *BlockResponseConfig     `json:"block_response"`
 	RuleGroupOverrides  map[string]GroupOverride `json:"rule_group_overrides"`
@@ -564,12 +598,11 @@ func (controller *Controller) serveSettings(writer http.ResponseWriter, request 
 		writeJSONAny(writer, http.StatusOK, map[string]any{
 			"ready":                       true,
 			"default_mode":                cfg.EffectiveDefaultMode(),
-			"mode":                        cfg.EffectiveDefaultMode(),
 			"profile":                     cfg.EffectiveProfile(),
 			"anomaly_threshold":           cfg.AnomalyThreshold,
 			"effective_anomaly_threshold": cfg.EffectiveAnomalyThreshold(),
 			"body_inspect_max_bytes":      cfg.EffectiveBodyInspectMaxBytes(),
-			"body_truncated_action":       cfg.EffectiveTruncatedBodyAction(),
+			"body_truncated_action":       cfg.EffectiveBodyTruncatedAction(),
 			"adaptive_ban":                cfg.AdaptiveBan,
 			"block_response":              cfg.BlockResponse,
 			"rule_group_overrides":        cfg.RuleGroupOverrides,
@@ -581,17 +614,9 @@ func (controller *Controller) serveSettings(writer http.ResponseWriter, request 
 			writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("%s: %v", ErrInvalidConfig.Error(), err)})
 			return
 		}
-		if req.BodyTruncatedAction != nil && req.TruncatedBodyAction != nil {
-			writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrInvalidConfig.Error()})
-			return
-		}
 		saved, err := controller.mutateConfig(request.Context(), func(cfg *Configuration) error {
 			if req.DefaultMode != nil {
-				cfg.Mode = strings.TrimSpace(*req.DefaultMode)
-				cfg.DefaultMode = ""
-			} else if req.Mode != nil {
-				cfg.Mode = strings.TrimSpace(*req.Mode)
-				cfg.DefaultMode = ""
+				cfg.DefaultMode = strings.TrimSpace(*req.DefaultMode)
 			}
 			if req.Profile != nil {
 				cfg.Profile = strings.TrimSpace(*req.Profile)
@@ -604,18 +629,18 @@ func (controller *Controller) serveSettings(writer http.ResponseWriter, request 
 			}
 			if req.BodyTruncatedAction != nil {
 				cfg.BodyTruncatedAction = strings.TrimSpace(*req.BodyTruncatedAction)
-				cfg.TruncatedBodyAction = ""
-			} else if req.TruncatedBodyAction != nil {
-				cfg.BodyTruncatedAction = strings.TrimSpace(*req.TruncatedBodyAction)
-				cfg.TruncatedBodyAction = ""
 			}
 			if req.AdaptiveBan != nil {
 				ab := *req.AdaptiveBan
 				cfg.AdaptiveBan = &ab
 			}
 			if req.BlockResponse != nil {
-				br := *req.BlockResponse
-				cfg.BlockResponse = &br
+				if req.BlockResponse.StatusCode == 0 && req.BlockResponse.Message == "" {
+					cfg.BlockResponse = nil
+				} else {
+					br := *req.BlockResponse
+					cfg.BlockResponse = &br
+				}
 			}
 			if req.RuleGroupOverrides != nil {
 				cfg.RuleGroupOverrides = req.RuleGroupOverrides
@@ -632,12 +657,11 @@ func (controller *Controller) serveSettings(writer http.ResponseWriter, request 
 		writeJSONAny(writer, http.StatusOK, map[string]any{
 			"ready":                       true,
 			"default_mode":                saved.EffectiveDefaultMode(),
-			"mode":                        saved.EffectiveDefaultMode(),
 			"profile":                     saved.EffectiveProfile(),
 			"anomaly_threshold":           saved.AnomalyThreshold,
 			"effective_anomaly_threshold": saved.EffectiveAnomalyThreshold(),
 			"body_inspect_max_bytes":      saved.EffectiveBodyInspectMaxBytes(),
-			"body_truncated_action":       saved.EffectiveTruncatedBodyAction(),
+			"body_truncated_action":       saved.EffectiveBodyTruncatedAction(),
 			"adaptive_ban":                saved.AdaptiveBan,
 			"block_response":              saved.BlockResponse,
 		})
@@ -707,7 +731,7 @@ func (controller *Controller) servePresetApply(writer http.ResponseWriter, reque
 				"profile":                next.EffectiveProfile(),
 				"anomaly_threshold":      next.EffectiveAnomalyThreshold(),
 				"body_inspect_max_bytes": next.EffectiveBodyInspectMaxBytes(),
-				"body_truncated_action":  next.EffectiveTruncatedBodyAction(),
+				"body_truncated_action":  next.EffectiveBodyTruncatedAction(),
 				"adaptive_ban":           next.AdaptiveBan,
 				"exclusions_added":       len(next.Exclusions) - len(current.Exclusions),
 			},
@@ -729,7 +753,7 @@ func (controller *Controller) servePresetApply(writer http.ResponseWriter, reque
 		"profile":                saved.EffectiveProfile(),
 		"anomaly_threshold":      saved.EffectiveAnomalyThreshold(),
 		"body_inspect_max_bytes": saved.EffectiveBodyInspectMaxBytes(),
-		"body_truncated_action":  saved.EffectiveTruncatedBodyAction(),
+		"body_truncated_action":  saved.EffectiveBodyTruncatedAction(),
 		"adaptive_ban":           saved.AdaptiveBan,
 		"exclusions_total":       len(saved.Exclusions),
 	})
@@ -771,12 +795,31 @@ func (controller *Controller) serveManagedRules(writer http.ResponseWriter, requ
 	}
 	targetFilter := strings.ToLower(strings.TrimSpace(query.Get("target")))
 	enabledFilter := strings.ToLower(strings.TrimSpace(query.Get("enabled")))
-	overrideFilter := strings.ToLower(strings.TrimSpace(query.Get("override")))
+	overrideFilter := strings.ToLower(strings.TrimSpace(query.Get("overridden")))
+	if overrideFilter == "" {
+		overrideFilter = strings.ToLower(strings.TrimSpace(query.Get("override")))
+	}
 
 	page, pageSize, err := parsePageParams(query, 50, 200)
 	if err != nil {
 		writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": "分页参数无效。"})
 		return
+	}
+
+	catIdx := make(map[string]int, len(canonicalCategoriesList))
+	categories := make([]ManagedCategorySummary, len(canonicalCategoriesList))
+	for i, cat := range canonicalCategoriesList {
+		catIdx[cat] = i
+		grpOv := ""
+		if goItem, ok := cfg.RuleGroupOverrides[cat]; ok {
+			if m := goItem.EffectiveMode(); m != overrideInherit {
+				grpOv = m
+			}
+		}
+		categories[i] = ManagedCategorySummary{
+			ID:            cat,
+			GroupOverride: grpOv,
+		}
 	}
 
 	items := make([]ManagedRuleView, 0, len(cachedManagedRules))
@@ -796,6 +839,16 @@ func (controller *Controller) serveManagedRules(writer http.ResponseWriter, requ
 		if goItem, ok := cfg.RuleGroupOverrides[r.Category]; ok {
 			if m := goItem.EffectiveMode(); m != overrideInherit {
 				grpOv = m
+			}
+		}
+		hasOv := ovMode != "" || ovScore > 0 || grpOv != ""
+		if idx, ok := catIdx[r.Category]; ok {
+			categories[idx].Total++
+			if effEnabled {
+				categories[idx].Enabled++
+			}
+			if hasOv {
+				categories[idx].Overridden++
 			}
 		}
 
@@ -824,7 +877,6 @@ func (controller *Controller) serveManagedRules(writer http.ResponseWriter, requ
 			continue
 		}
 		if overrideFilter != "" {
-			hasOv := ovMode != "" || ovScore > 0 || grpOv != ""
 			switch overrideFilter {
 			case "true":
 				if !hasOv {
@@ -869,7 +921,7 @@ func (controller *Controller) serveManagedRules(writer http.ResponseWriter, requ
 		"total":           total,
 		"page":            clampedPage,
 		"page_size":       pageSize,
-		"categories":      canonicalCategoriesList,
+		"categories":      categories,
 		"group_overrides": cfg.RuleGroupOverrides,
 		"profile":         cfg.EffectiveProfile(),
 	})
@@ -1064,7 +1116,7 @@ func (controller *Controller) serveRulesCollection(writer http.ResponseWriter, r
 			}
 			if q != "" {
 				var parts []string
-				parts = append(parts, r.ID, r.Name, r.Description, r.Target, r.Needle, r.EffectiveAction())
+				parts = append(parts, r.ID, r.Name, r.Description, r.EffectiveAction())
 				for _, c := range r.Conditions {
 					parts = append(parts, c.Field, c.Operator, c.HeaderName, c.Value)
 				}
@@ -1196,7 +1248,7 @@ func (controller *Controller) serveRulesBulk(writer http.ResponseWriter, request
 	}
 	if req.Action == "set_action" {
 		switch strings.ToLower(strings.TrimSpace(req.RuleAction)) {
-		case "deny", "observe", "allow_skip", "allow", "score":
+		case "deny", "observe", "allow_skip", "score":
 		default:
 			writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrInvalidRule.Error()})
 			return
@@ -1842,11 +1894,15 @@ func (controller *Controller) serveEntriesList(writer http.ResponseWriter, reque
 	}
 	entries, err := controller.listEntries(request.Context(), agentID)
 	if err != nil {
-		writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
+		writeJSONAny(writer, wafStatus(err), map[string]any{"ready": false, "error": publicWAFError(err)})
 		return
 	}
+	coverage := computeEntriesCoverage(entries)
 	q := strings.ToLower(strings.TrimSpace(query.Get("q")))
 	modeFilter := strings.TrimSpace(query.Get("mode"))
+	if modeFilter == "unprotected" {
+		modeFilter = "skip"
+	}
 	filtered := make([]HTTPEntry, 0, len(entries))
 	for _, entry := range entries {
 		m := entry.Mode
@@ -1871,14 +1927,26 @@ func (controller *Controller) serveEntriesList(writer http.ResponseWriter, reque
 	}
 	total := len(filtered)
 	start, end, clampedPage := slicePageBounds(total, page, pageSize)
-	writeJSONAny(writer, http.StatusOK, map[string]any{
+	paged := filtered[start:end]
+	notice := ""
+	if len(entries) == 0 {
+		notice = emptyEntriesNotice
+	}
+	resp := map[string]any{
 		"ready":        true,
 		"default_mode": controller.currentMode(),
-		"items":        filtered[start:end],
+		"entries":      paged,
+		"items":        paged,
+		"entries_page": &wafPage{Page: clampedPage, PageSize: pageSize, Total: total},
 		"total":        total,
 		"page":         clampedPage,
 		"page_size":    pageSize,
-	})
+		"coverage":     coverage,
+	}
+	if notice != "" {
+		resp["notice"] = notice
+	}
+	writeJSONAny(writer, http.StatusOK, resp)
 }
 
 func (controller *Controller) serveEntryOverlay(writer http.ResponseWriter, request *http.Request, pathRuleRef string) {
@@ -1899,6 +1967,7 @@ func (controller *Controller) serveEntryOverlay(writer http.ResponseWriter, requ
 	var wrapper struct {
 		AgentID string          `json:"agent_id"`
 		RuleRef string          `json:"rule_ref"`
+		Reset   bool            `json:"reset"`
 		Overlay json.RawMessage `json:"overlay"`
 	}
 	if err := json.Unmarshal(rawBody, &wrapper); err != nil {
@@ -1915,37 +1984,40 @@ func (controller *Controller) serveEntryOverlay(writer http.ResponseWriter, requ
 	}
 
 	var overlay EntryOverlay
-	if len(bytes.TrimSpace(wrapper.Overlay)) > 0 {
-		parsed, err := ParseEntryOverlay(wrapper.Overlay)
-		if err != nil {
-			writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
-			return
-		}
-		if parsed != nil {
-			overlay = *parsed
-		}
-	} else {
-		// Accept flat overlay fields directly in the request body alongside agent_id/rule_ref.
-		var flat map[string]json.RawMessage
-		if err := json.Unmarshal(rawBody, &flat); err != nil {
-			writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrInvalidConfig.Error()})
-			return
-		}
-		delete(flat, "agent_id")
-		delete(flat, "rule_ref")
-		if len(flat) > 0 {
-			reEncoded, err := json.Marshal(flat)
-			if err != nil {
-				writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrInvalidConfig.Error()})
-				return
-			}
-			parsed, err := ParseEntryOverlay(reEncoded)
+	if !wrapper.Reset {
+		if len(bytes.TrimSpace(wrapper.Overlay)) > 0 {
+			parsed, err := ParseEntryOverlay(wrapper.Overlay)
 			if err != nil {
 				writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
 				return
 			}
 			if parsed != nil {
 				overlay = *parsed
+			}
+		} else {
+			// Accept flat overlay fields directly in the request body alongside agent_id/rule_ref/reset.
+			var flat map[string]json.RawMessage
+			if err := json.Unmarshal(rawBody, &flat); err != nil {
+				writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrInvalidConfig.Error()})
+				return
+			}
+			delete(flat, "agent_id")
+			delete(flat, "rule_ref")
+			delete(flat, "reset")
+			if len(flat) > 0 {
+				reEncoded, err := json.Marshal(flat)
+				if err != nil {
+					writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrInvalidConfig.Error()})
+					return
+				}
+				parsed, err := ParseEntryOverlay(reEncoded)
+				if err != nil {
+					writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
+					return
+				}
+				if parsed != nil {
+					overlay = *parsed
+				}
 			}
 		}
 	}
@@ -1954,11 +2026,15 @@ func (controller *Controller) serveEntryOverlay(writer http.ResponseWriter, requ
 		writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
 		return
 	}
+	var respOverlay *EntryOverlay
+	if !overlay.IsEmpty() {
+		respOverlay = &overlay
+	}
 	writeJSONAny(writer, http.StatusOK, map[string]any{
 		"ready":    true,
 		"agent_id": agentID,
 		"rule_ref": ruleRef,
-		"overlay":  overlay,
+		"overlay":  respOverlay,
 	})
 }
 
@@ -1969,8 +2045,7 @@ func (controller *Controller) setEntryOverlay(ctx context.Context, agentID, rule
 	if strings.TrimSpace(ruleRef) == "" {
 		return ErrUnknownEntry
 	}
-	cfg := controller.currentConfig()
-	if err := overlay.Validate(&cfg); err != nil {
+	if err := overlay.Validate(); err != nil {
 		return err
 	}
 	if _, err := overlay.MarshalHostJSON(); err != nil {
@@ -1996,10 +2071,7 @@ func (controller *Controller) setEntryOverlay(ctx context.Context, agentID, rule
 	if writer, ok := controller.overlaysW.(StructuredOverlayWriter); ok {
 		return writer.SetOverlay(ctx, agentID, ruleRef, overlay)
 	}
-	if overlay.Mode != "" && overlay.Profile == "" && overlay.AnomalyThreshold == 0 &&
-		overlay.EffectiveTruncatedBodyAction() == "" && len(overlay.DisabledGroups) == 0 &&
-		len(overlay.DisabledRules) == 0 && len(overlay.RuleOverrides) == 0 &&
-		len(overlay.EffectiveExclusions()) == 0 && len(overlay.RateRules) == 0 && overlay.BlockResponse == nil {
+	if overlay.Mode != "" && !overlay.hasStructuredFields() {
 		return controller.overlaysW.SetMode(ctx, agentID, ruleRef, overlay.Mode)
 	}
 	return ErrUnavailable
@@ -2017,9 +2089,21 @@ func (controller *Controller) serveRateRulesCollection(writer http.ResponseWrite
 	switch request.Method {
 	case http.MethodGet:
 		cfg := controller.currentConfig()
-		items := cfg.RateRules
-		if items == nil {
-			items = []RateRule{}
+		query := request.URL.Query()
+		entryFilter := strings.TrimSpace(query.Get("entry_id"))
+		q := strings.ToLower(strings.TrimSpace(query.Get("q")))
+		items := make([]RateRule, 0, len(cfg.RateRules))
+		for _, rr := range cfg.RateRules {
+			if entryFilter != "" && rr.EntryID != entryFilter {
+				continue
+			}
+			if q != "" {
+				hay := strings.ToLower(strings.Join([]string{rr.ID, rr.PathPrefix, rr.EntryID, rr.Method, strings.Join(rr.Methods, " ")}, " "))
+				if !strings.Contains(hay, q) {
+					continue
+				}
+			}
+			items = append(items, rr)
 		}
 		writeJSONAny(writer, http.StatusOK, map[string]any{
 			"ready":              true,
@@ -2027,7 +2111,7 @@ func (controller *Controller) serveRateRulesCollection(writer http.ResponseWrite
 			"total":              len(items),
 			"adaptive_ban":       cfg.AdaptiveBan,
 			"local_scope_notice": localBanScopeNotice,
-			"quota":              map[string]int{"used": len(items), "limit": MaxRateRules},
+			"quota":              map[string]int{"used": len(cfg.RateRules), "limit": MaxRateRules},
 		})
 	case http.MethodPost:
 		var rr RateRule
@@ -2517,7 +2601,7 @@ func (controller *Controller) serveSimulate(writer http.ResponseWriter, request 
 	}
 	cfg := controller.currentConfig()
 	if req.OverlayOverride != nil {
-		if err := req.OverlayOverride.Validate(&cfg); err != nil {
+		if err := req.OverlayOverride.Validate(); err != nil {
 			writeJSONAny(writer, wafStatus(err), map[string]any{"error": publicWAFError(err)})
 			return
 		}
@@ -2528,7 +2612,7 @@ func (controller *Controller) serveSimulate(writer http.ResponseWriter, request 
 				if e.RuleRef == req.EntryID && !e.OverlayInvalid {
 					if e.Overlay != nil {
 						req.OverlayOverride = cloneEntryOverlay(e.Overlay)
-					} else if validMode(e.Mode) {
+					} else if validConfigMode(e.Mode) {
 						req.OverlayOverride = &EntryOverlay{Mode: e.Mode}
 					}
 					break
