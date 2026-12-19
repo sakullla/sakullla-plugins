@@ -7,7 +7,7 @@ pub mod ratelimit;
 
 pub use config_json::{
     ConfigDecodeError, MAX_OVERLAY_JSON_BYTES, decode_config, decode_config_into,
-    decode_entry_overlay, decode_overlay,
+    decode_entry_overlay,
 };
 pub use engine::{
     AdaptiveBanConfig, BodyWindow, Category, CompiledRateRule, ConfigError, CustomRule,
@@ -390,7 +390,7 @@ mod wasm {
         }
         // SAFETY: the host serializes calls into one policy instance.
         let state = unsafe { &mut *STATE.0.get() };
-        if has_active_rate_policy(&next_config, None) && !has_rate_grants {
+        if has_active_rate_policy(&next_config) && !has_rate_grants {
             if state.initialized {
                 state.config.commit_arena_slot();
             }
@@ -534,7 +534,7 @@ mod wasm {
         dirty: &mut bool,
     ) -> Result<bool, ConfigDecodeError> {
         let trimmed = trim_ascii(payload);
-        if trimmed.is_empty() || trimmed == b"null" {
+        if trimmed.is_empty() || trimmed == b"null" || trimmed == b"{}" {
             out.mode = None;
             return Ok(false);
         }
@@ -569,23 +569,7 @@ mod wasm {
     }
 
     fn reset_overlay_in_place(out: &mut EntryOverlay) {
-        out.mode = None;
-        out.profile = None;
-        out.anomaly_threshold = None;
-        out.body_inspect_max_bytes = None;
-        out.body_truncated_action = None;
-        out.disabled_groups_mask = 0;
-        if out.has_rule_overrides {
-            for slot in out.rule_overrides.iter_mut() {
-                *slot = crate::engine::RuleOverride::INHERIT;
-            }
-            out.has_rule_overrides = false;
-        }
-        out.extra_exclusion_count = 0;
-        out.rate_rule_count = 0;
-        out.block_status_code = None;
-        out.block_message = crate::engine::index::Span::EMPTY;
-        out.strings = crate::engine::OverlayStringPool::EMPTY;
+        *out = EntryOverlay::EMPTY;
     }
 
     fn evaluate_fallback(
@@ -736,10 +720,10 @@ mod wasm {
             return finalize_event(cursor, fields, host_header, host_ready);
         }
 
-        // Resolve `entry_id` on demand ONLY when config/overlay contains entry-scoped rules/exclusions.
+        // Resolve `entry_id` on demand ONLY when config contains entry-scoped rules/exclusions.
         // Stored in dedicated `ENTRY_ID_BUF` so `FALLBACK` is never aliased.
         let mut entry_id_len = 0_usize;
-        if needs_entry_id(&state.config, overlay)
+        if needs_entry_id(&state.config)
             && let Ok(host) = ensure_host(host_ready)
             && let Ok(resp) = host.read_trusted_source()
             && let Some(src) = resp.source
@@ -769,7 +753,7 @@ mod wasm {
         let mut rate_observe: Option<RateDecision> = None;
         let mut pre_now_ns: Option<u64> = None;
 
-        if has_active_rate_policy(&state.config, overlay) {
+        if has_active_rate_policy(&state.config) {
             if !state.has_rate_grants {
                 return error_response(
                     cursor,
@@ -783,10 +767,9 @@ mod wasm {
                     return error_response(cursor, runtime_error(status), "host unavailable");
                 }
             };
-            let pre =
-                state
-                    .rate_limiter
-                    .check_pre_detection(&state.config, overlay, &rate_req, host);
+            let pre = state
+                .rate_limiter
+                .check_pre_detection(&state.config, &rate_req, host);
             pre_now_ns = pre.now_ns;
             if !pre.decision.is_allowed() {
                 if pre.decision.action == PolicyAction::Deny {
@@ -1048,7 +1031,7 @@ mod wasm {
         success_response(cursor, PolicyAction::Allow, &[])
     }
 
-    fn needs_entry_id(config: &PreparedConfig, overlay: Option<&EntryOverlay>) -> bool {
+    fn needs_entry_id(config: &PreparedConfig) -> bool {
         let arena = config.arena();
         for excl in arena.exclusions.iter().take(arena.exclusion_count as usize) {
             if excl.is_enabled() && !excl.entry_id.is_empty() {
@@ -1058,20 +1041,6 @@ mod wasm {
         for rule in config.rate_rules() {
             if rule.enabled && !rule.entry_id.is_empty() {
                 return true;
-            }
-        }
-        if let Some(ov) = overlay {
-            if ov.rate_rule_count > 0 {
-                return true;
-            }
-            for excl in ov
-                .extra_exclusions
-                .iter()
-                .take(ov.extra_exclusion_count as usize)
-            {
-                if excl.is_enabled() && !excl.entry_id.is_empty() {
-                    return true;
-                }
             }
         }
         false

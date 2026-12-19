@@ -5,9 +5,10 @@ use nre_policy_guest::{
     PolicyAction, WireCursor, WireLimits, pack_host_result,
 };
 use sakullla_waf::{
-    AdaptiveBanOutcome, BodyWindow, EvalScratch, EventPayloadFields, MAX_EVENT_PAYLOAD_BYTES,
-    RateLimitEngine, RateReason, RateRequest, RequestContext, TrustedSource, WafEngine, WafMode,
-    compute_source_digest, decode_config, decode_entry_overlay, has_active_rate_policy,
+    AdaptiveBanOutcome, BodyWindow, ConfigDecodeError, EvalScratch, EventPayloadFields,
+    MAX_EVENT_PAYLOAD_BYTES, RateLimitEngine, RateReason, RateRequest, RequestContext,
+    TrustedSource, WafEngine, WafMode, compute_source_digest, decode_config, decode_entry_overlay,
+    has_active_rate_policy,
     ratelimit::{compute_effective_bucket, format_ban_key, parse_ban_record},
     write_event_json,
 };
@@ -208,11 +209,10 @@ fn zero_state_calls_when_no_rate_rules_or_adaptive_ban() {
     let mut limiter = RateLimitEngine::NEW;
 
     // 1. Default config (empty rate_rules, adaptive_ban disabled)
-    let cfg = decode_config(br#"{"mode":"deny"}"#).unwrap();
-    assert!(!has_active_rate_policy(&cfg, None));
+    let cfg = decode_config(br#"{"default_mode":"deny"}"#).unwrap();
+    assert!(!has_active_rate_policy(&cfg));
     let res = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(
             b"GET",
             b"/api/login",
@@ -228,13 +228,12 @@ fn zero_state_calls_when_no_rate_rules_or_adaptive_ban() {
 
     // 2. Disabled rate rule + disabled adaptive_ban -> 0 host calls
     let cfg_disabled = decode_config(
-        br#"{"mode":"deny","rate_rules":[{"id":"r1","path_prefix":"/api","qps":1,"burst":1,"enabled":false}],"adaptive_ban":{"enabled":false}}"#,
+        br#"{"default_mode":"deny","rate_rules":[{"id":"r1","path_prefix":"/api","qps":1,"burst":1,"enabled":false}],"adaptive_ban":{"enabled":false}}"#,
     )
     .unwrap();
-    assert!(!has_active_rate_policy(&cfg_disabled, None));
+    assert!(!has_active_rate_policy(&cfg_disabled));
     let res = limiter.check_pre_detection(
         &cfg_disabled,
-        None,
         &rate_req(b"POST", b"/api/login", b"", b"192.0.2.10", WafMode::Deny),
         &mut host,
     );
@@ -243,12 +242,11 @@ fn zero_state_calls_when_no_rate_rules_or_adaptive_ban() {
 
     // 3. Enabled rule without ban tiers on non-matching path -> 0 host calls
     let cfg_unmatched = decode_config(
-        br#"{"mode":"deny","rate_rules":[{"id":"r1","path_prefix":"/api/login","method":"POST","qps":1,"burst":1}]}"#,
+        br#"{"default_mode":"deny","rate_rules":[{"id":"r1","path_prefix":"/api/login","method":"POST","qps":1,"burst":1}]}"#,
     )
     .unwrap();
     let res = limiter.check_pre_detection(
         &cfg_unmatched,
-        None,
         &rate_req(b"GET", b"/static/app.js", b"", b"192.0.2.10", WafMode::Deny),
         &mut host,
     );
@@ -258,7 +256,6 @@ fn zero_state_calls_when_no_rate_rules_or_adaptive_ban() {
     // 4. Off mode with active rate rules -> 0 host calls
     let res = limiter.check_pre_detection(
         &cfg_unmatched,
-        None,
         &rate_req(b"POST", b"/api/login", b"", b"192.0.2.10", WafMode::Off),
         &mut host,
     );
@@ -269,7 +266,7 @@ fn zero_state_calls_when_no_rate_rules_or_adaptive_ban() {
 #[test]
 fn single_source_and_global_gcra_qps_enforcement() {
     let cfg = decode_config(
-        br#"{"mode":"deny","rate_rules":[
+        br#"{"default_mode":"deny","rate_rules":[
             {"id":"login-src","path_prefix":"/api/login","method":"POST","qps":2,"burst":2},
             {"id":"api-global","path_prefix":"/api/global","global_qps":2,"global_burst":2}
         ]}"#,
@@ -283,7 +280,6 @@ fn single_source_and_global_gcra_qps_enforcement() {
     for i in 0..2 {
         let r = limiter.check_pre_detection(
             &cfg,
-            None,
             &rate_req(b"POST", b"/api/login", b"", b"198.51.100.1", WafMode::Deny),
             &mut host,
         );
@@ -293,7 +289,6 @@ fn single_source_and_global_gcra_qps_enforcement() {
     // Source A: 3rd request at same instant -> 429 + retry_after >= 1
     let denied = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"POST", b"/api/login", b"", b"198.51.100.1", WafMode::Deny),
         &mut host,
     );
@@ -307,7 +302,6 @@ fn single_source_and_global_gcra_qps_enforcement() {
     // Different method (GET) or different path -> unaffected
     let get_ok = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"GET", b"/api/login", b"", b"198.51.100.1", WafMode::Deny),
         &mut host,
     );
@@ -316,7 +310,6 @@ fn single_source_and_global_gcra_qps_enforcement() {
     // Source B -> unaffected by Source A's bucket
     let src_b_ok = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"POST", b"/api/login", b"", b"198.51.100.2", WafMode::Deny),
         &mut host,
     );
@@ -326,7 +319,6 @@ fn single_source_and_global_gcra_qps_enforcement() {
     host.transport_mut().advance_sec(1);
     let recovered = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"POST", b"/api/login", b"", b"198.51.100.1", WafMode::Deny),
         &mut host,
     );
@@ -335,7 +327,6 @@ fn single_source_and_global_gcra_qps_enforcement() {
     // Global bucket across distinct sources: burst=2
     let g1 = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(
             b"GET",
             b"/api/global/items",
@@ -347,7 +338,6 @@ fn single_source_and_global_gcra_qps_enforcement() {
     );
     let g2 = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(
             b"GET",
             b"/api/global/items",
@@ -359,7 +349,6 @@ fn single_source_and_global_gcra_qps_enforcement() {
     );
     let g3 = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(
             b"GET",
             b"/api/global/items",
@@ -391,7 +380,7 @@ fn dynamic_degradation_and_tiered_ban_escalation_and_unban_recovery() {
     assert_eq!((iv3, b3), (500_000_000, 2));
 
     let cfg = decode_config(
-        br#"{"mode":"deny","rate_rules":[{
+        br#"{"default_mode":"deny","rate_rules":[{
             "id":"login-shield",
             "path_prefix":"/api/login",
             "qps":4,
@@ -410,7 +399,6 @@ fn dynamic_degradation_and_tiered_ban_escalation_and_unban_recovery() {
     for _ in 0..4 {
         let r = limiter.check_pre_detection(
             &cfg,
-            None,
             &rate_req(b"POST", b"/api/login", b"", ip, WafMode::Deny),
             &mut host,
         );
@@ -420,7 +408,6 @@ fn dynamic_degradation_and_tiered_ban_escalation_and_unban_recovery() {
     // 5th request breaches -> enters dynamic degradation tier 1 (NOT banned yet!)
     let breach1 = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"POST", b"/api/login", b"", ip, WafMode::Deny),
         &mut host,
     );
@@ -439,7 +426,6 @@ fn dynamic_degradation_and_tiered_ban_escalation_and_unban_recovery() {
         limiter
             .check_pre_detection(
                 &cfg,
-                None,
                 &rate_req(b"POST", b"/api/login", b"", ip, WafMode::Deny),
                 &mut host,
             )
@@ -450,7 +436,6 @@ fn dynamic_degradation_and_tiered_ban_escalation_and_unban_recovery() {
         limiter
             .check_pre_detection(
                 &cfg,
-                None,
                 &rate_req(b"POST", b"/api/login", b"", ip, WafMode::Deny),
                 &mut host,
             )
@@ -460,7 +445,6 @@ fn dynamic_degradation_and_tiered_ban_escalation_and_unban_recovery() {
     // 3rd request under degraded burst=2 breaches -> triggers tier-1 ban (60s)!
     let breach2 = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"POST", b"/api/login", b"", ip, WafMode::Deny),
         &mut host,
     );
@@ -489,7 +473,6 @@ fn dynamic_degradation_and_tiered_ban_escalation_and_unban_recovery() {
     host.transport_mut().advance_sec(10);
     let blocked = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"GET", b"/static/home", b"", ip, WafMode::Deny),
         &mut host,
     );
@@ -504,7 +487,6 @@ fn dynamic_degradation_and_tiered_ban_escalation_and_unban_recovery() {
     assert!(host.transport_mut().delete_key(ban_key));
     let after_unban = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"GET", b"/static/home", b"", ip, WafMode::Deny),
         &mut host,
     );
@@ -517,7 +499,6 @@ fn dynamic_degradation_and_tiered_ban_escalation_and_unban_recovery() {
     for _ in 0..8 {
         let r = limiter.check_pre_detection(
             &cfg,
-            None,
             &rate_req(b"POST", b"/api/login", b"", ip, WafMode::Deny),
             &mut host,
         );
@@ -535,7 +516,6 @@ fn dynamic_degradation_and_tiered_ban_escalation_and_unban_recovery() {
     assert!(host.transport_mut().ban_keys().is_empty());
     let post_expiry = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"GET", b"/static/home", b"", ip, WafMode::Deny),
         &mut host,
     );
@@ -543,12 +523,19 @@ fn dynamic_degradation_and_tiered_ban_escalation_and_unban_recovery() {
 }
 
 #[test]
-fn entry_scoped_overlay_rate_rule_isolates_ban_by_entry() {
-    let cfg = decode_config(br#"{"mode":"deny"}"#).unwrap();
-    let overlay = decode_entry_overlay(
-        br#"{"mode":"deny","rate_rules":[{"id":"entry-qps","path_prefix":"/api","qps":1,"burst":1,"ban_durations_sec":[45]}]}"#,
+fn entry_scoped_rate_rule_isolates_ban_by_entry_and_overlay_rate_rules_rejected() {
+    // Entry overlays no longer accept `rate_rules`; entry-scoped rate rules live in top-level config.
+    assert_eq!(
+        decode_entry_overlay(
+            br#"{"mode":"deny","rate_rules":[{"id":"entry-qps","path_prefix":"/api","qps":1,"burst":1}]}"#,
+        )
+        .err(),
+        Some(ConfigDecodeError::UnknownField)
+    );
+
+    let cfg = decode_config(
+        br#"{"default_mode":"deny","rate_rules":[{"id":"entry-qps","entry_id":"entry-a","path_prefix":"/api","qps":1,"burst":1,"ban_durations_sec":[45]}]}"#,
     )
-    .unwrap()
     .unwrap();
 
     let mut host = new_host_client(50_000_000_000);
@@ -558,7 +545,6 @@ fn entry_scoped_overlay_rate_rule_isolates_ban_by_entry() {
     // Entry A: 1st allowed, 2nd triggers entry-scoped ban (45s)
     let r1 = limiter.check_pre_detection(
         &cfg,
-        Some(&overlay),
         &rate_req(b"GET", b"/api/data", b"entry-a", ip, WafMode::Deny),
         &mut host,
     );
@@ -566,7 +552,6 @@ fn entry_scoped_overlay_rate_rule_isolates_ban_by_entry() {
 
     let r2 = limiter.check_pre_detection(
         &cfg,
-        Some(&overlay),
         &rate_req(b"GET", b"/api/data", b"entry-a", ip, WafMode::Deny),
         &mut host,
     );
@@ -581,7 +566,6 @@ fn entry_scoped_overlay_rate_rule_isolates_ban_by_entry() {
     // Entry A is banned on any path
     let a_blocked = limiter.check_pre_detection(
         &cfg,
-        Some(&overlay),
         &rate_req(b"GET", b"/other", b"entry-a", ip, WafMode::Deny),
         &mut host,
     );
@@ -591,7 +575,6 @@ fn entry_scoped_overlay_rate_rule_isolates_ban_by_entry() {
     // Entry B is NOT banned!
     let b_ok = limiter.check_pre_detection(
         &cfg,
-        Some(&overlay),
         &rate_req(b"GET", b"/other", b"entry-b", ip, WafMode::Deny),
         &mut host,
     );
@@ -601,7 +584,7 @@ fn entry_scoped_overlay_rate_rule_isolates_ban_by_entry() {
 #[test]
 fn post_waf_violation_adaptive_ban_auto_bans_repeat_attackers() {
     let cfg = decode_config(
-        br#"{"mode":"deny","adaptive_ban":{
+        br#"{"default_mode":"deny","adaptive_ban":{
             "enabled":true,
             "window_sec":60,
             "violation_threshold":3,
@@ -617,7 +600,7 @@ fn post_waf_violation_adaptive_ban_auto_bans_repeat_attackers() {
 
     for attempt in 1..=3 {
         let req_rate = rate_req(b"GET", b"/search", b"site-1", attacker, WafMode::Deny);
-        let pre = limiter.check_pre_detection(&cfg, None, &req_rate, &mut host);
+        let pre = limiter.check_pre_detection(&cfg, &req_rate, &mut host);
         assert!(
             pre.decision.is_allowed(),
             "attempt {attempt} not yet banned"
@@ -663,7 +646,6 @@ fn post_waf_violation_adaptive_ban_auto_bans_repeat_attackers() {
     // Subsequent benign request is immediately blocked by Step 1 with 429 + Retry-After=120
     let benign_blocked = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"GET", b"/index.html", b"site-1", attacker, WafMode::Deny),
         &mut host,
     );
@@ -676,7 +658,6 @@ fn post_waf_violation_adaptive_ban_auto_bans_repeat_attackers() {
     // Other clients remain unaffected
     let innocent = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(
             b"GET",
             b"/index.html",
@@ -692,7 +673,6 @@ fn post_waf_violation_adaptive_ban_auto_bans_repeat_attackers() {
     host.transport_mut().advance_sec(121);
     let recovered = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"GET", b"/index.html", b"site-1", attacker, WafMode::Deny),
         &mut host,
     );
@@ -702,7 +682,7 @@ fn post_waf_violation_adaptive_ban_auto_bans_repeat_attackers() {
 #[test]
 fn waf_key_prefix_isolation() {
     let cfg = decode_config(
-        br#"{"mode":"deny","rate_rules":[
+        br#"{"default_mode":"deny","rate_rules":[
             {"id":"r-mix","path_prefix":"/api","qps":1,"burst":1,"global_qps":5,"global_burst":5,"penalty_factor":200,"ban_durations_sec":[30]}
         ],"adaptive_ban":{"enabled":true,"window_sec":60,"violation_threshold":2,"ban_durations_sec":[60]}}"#,
     )
@@ -717,7 +697,6 @@ fn waf_key_prefix_isolation() {
     for _ in 0..3 {
         let _ = limiter.check_pre_detection(
             &cfg,
-            None,
             &rate_req(b"POST", b"/api/test", b"entry-1", ip, WafMode::Deny),
             &mut host,
         );
@@ -768,7 +747,7 @@ fn waf_key_prefix_isolation() {
 #[test]
 fn monotonic_clock_regression_and_capacity_exhaustion_fail_closed() {
     let cfg = decode_config(
-        br#"{"mode":"deny","rate_rules":[{"id":"r1","path_prefix":"/api","qps":10,"burst":10}]}"#,
+        br#"{"default_mode":"deny","rate_rules":[{"id":"r1","path_prefix":"/api","qps":10,"burst":10}]}"#,
     )
     .unwrap();
     let mut host = new_host_client(50_000_000_000);
@@ -777,7 +756,6 @@ fn monotonic_clock_regression_and_capacity_exhaustion_fail_closed() {
     // Seed last_now_ns = 50s
     let ok = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"GET", b"/api/a", b"", b"192.0.2.1", WafMode::Deny),
         &mut host,
     );
@@ -787,7 +765,6 @@ fn monotonic_clock_regression_and_capacity_exhaustion_fail_closed() {
     host.transport_mut().now_ns = 49_000_000_000;
     let regressed_deny = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"GET", b"/api/a", b"", b"192.0.2.1", WafMode::Deny),
         &mut host,
     );
@@ -797,7 +774,6 @@ fn monotonic_clock_regression_and_capacity_exhaustion_fail_closed() {
 
     let regressed_obs = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"GET", b"/api/a", b"", b"192.0.2.1", WafMode::Observe),
         &mut host,
     );
@@ -810,7 +786,6 @@ fn monotonic_clock_regression_and_capacity_exhaustion_fail_closed() {
     host.transport_mut().max_keys = 1;
     let exhausted_deny = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"GET", b"/api/a", b"", b"192.0.2.2", WafMode::Deny),
         &mut host,
     );
@@ -823,7 +798,6 @@ fn monotonic_clock_regression_and_capacity_exhaustion_fail_closed() {
 
     let exhausted_obs = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"GET", b"/api/a", b"", b"192.0.2.2", WafMode::Observe),
         &mut host,
     );
@@ -839,7 +813,6 @@ fn monotonic_clock_regression_and_capacity_exhaustion_fail_closed() {
     host.transport_mut().force_error = Some(AbiStatus::Unavailable);
     let err_deny = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"GET", b"/api/a", b"", b"192.0.2.3", WafMode::Deny),
         &mut host,
     );
@@ -851,7 +824,7 @@ fn monotonic_clock_regression_and_capacity_exhaustion_fail_closed() {
 #[test]
 fn observe_mode_rate_limit_reports_without_blocking() {
     let cfg = decode_config(
-        br#"{"mode":"observe","rate_rules":[
+        br#"{"default_mode":"observe","rate_rules":[
             {"id":"obs-qps","path_prefix":"/api","qps":1,"burst":1,"ban_durations_sec":[60]}
         ],"adaptive_ban":{"enabled":true,"window_sec":60,"violation_threshold":1,"ban_durations_sec":[60]}}"#,
     )
@@ -863,7 +836,6 @@ fn observe_mode_rate_limit_reports_without_blocking() {
     // 1st allowed
     let r1 = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"POST", b"/api/submit", b"", ip, WafMode::Observe),
         &mut host,
     );
@@ -872,7 +844,6 @@ fn observe_mode_rate_limit_reports_without_blocking() {
     // 2nd breaches -> Observe (NOT Deny!), status_code = 0, NO ban installed
     let r2 = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(b"POST", b"/api/submit", b"", ip, WafMode::Observe),
         &mut host,
     );
@@ -884,14 +855,13 @@ fn observe_mode_rate_limit_reports_without_blocking() {
 
     // Per-rule `action: "observe"` on a Deny instance also reports without blocking
     let cfg_rule_obs = decode_config(
-        br#"{"mode":"deny","rate_rules":[{"id":"shadow-rl","path_prefix":"/shadow","qps":1,"burst":1,"action":"observe","ban_durations_sec":[60]}]}"#,
+        br#"{"default_mode":"deny","rate_rules":[{"id":"shadow-rl","path_prefix":"/shadow","qps":1,"burst":1,"action":"observe","ban_durations_sec":[60]}]}"#,
     )
     .unwrap();
     assert!(
         limiter
             .check_pre_detection(
                 &cfg_rule_obs,
-                None,
                 &rate_req(b"GET", b"/shadow/x", b"", ip, WafMode::Deny),
                 &mut host,
             )
@@ -900,7 +870,6 @@ fn observe_mode_rate_limit_reports_without_blocking() {
     );
     let shadow = limiter.check_pre_detection(
         &cfg_rule_obs,
-        None,
         &rate_req(b"GET", b"/shadow/x", b"", ip, WafMode::Deny),
         &mut host,
     );
@@ -1003,12 +972,12 @@ fn structured_event_json_contains_all_expected_keys_and_escapes_safely() {
 fn observe_only_rules_on_deny_instance_never_trigger_adaptive_ban() {
     let cfg = decode_config(
         br#"{
-            "mode":"deny",
+            "default_mode":"deny",
             "rule_overrides":{"managed-sqli-union":{"mode":"observe"}},
             "custom_rules":[{
                 "id":"shadow-probe",
                 "action":"observe",
-                "conditions":[{"field":"path","op":"contains","value":"/shadow-probe"}]
+                "conditions":[{"field":"path","operator":"contains","value":"/shadow-probe"}]
             }],
             "adaptive_ban":{
                 "enabled":true,
@@ -1104,7 +1073,7 @@ fn max_length_rate_and_dyn_keys_never_truncate_or_collide() {
     assert_eq!(src_b.len(), 64);
 
     let cfg_json = format!(
-        r#"{{"mode":"deny","rate_rules":[{{"id":"{max_rule_id}","entry_id":"{max_entry_id}","path_prefix":"/api","qps":1,"burst":1,"penalty_factor":200}}]}}"#
+        r#"{{"default_mode":"deny","rate_rules":[{{"id":"{max_rule_id}","entry_id":"{max_entry_id}","path_prefix":"/api","qps":1,"burst":1,"penalty_factor":200}}]}}"#
     );
     let cfg = decode_config(cfg_json.as_bytes()).unwrap();
     let mut host = new_host_client(10_000_000_000);
@@ -1113,7 +1082,6 @@ fn max_length_rate_and_dyn_keys_never_truncate_or_collide() {
     // Source A: 1st allowed, 2nd breaches and writes 170B `waf:dyn:` key
     let r1 = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(
             b"GET",
             b"/api/x",
@@ -1126,7 +1094,6 @@ fn max_length_rate_and_dyn_keys_never_truncate_or_collide() {
     assert!(r1.decision.is_allowed());
     let r2 = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(
             b"GET",
             b"/api/x",
@@ -1141,7 +1108,6 @@ fn max_length_rate_and_dyn_keys_never_truncate_or_collide() {
     // Source B (differs only at byte 64!) must NOT collide with Source A's bucket!
     let r_b = limiter.check_pre_detection(
         &cfg,
-        None,
         &rate_req(
             b"GET",
             b"/api/x",
@@ -1198,7 +1164,7 @@ fn event_json_escaping_preserves_ascii_after_invalid_utf8_prefix() {
 fn subthreshold_observe_group_override_never_contributes_to_deny_adaptive_ban() {
     let cfg = decode_config(
         br#"{
-            "mode":"deny",
+            "default_mode":"deny",
             "anomaly_threshold":8,
             "rule_group_overrides":{"sensitive_file":"observe"},
             "adaptive_ban":{

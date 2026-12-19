@@ -1,5 +1,5 @@
 {
-  "mode": "observe",
+  "default_mode": "observe",
   "profile": "balanced",
   "body_inspect_max_bytes": 8192,
   "body_truncated_action": "observe_skip"

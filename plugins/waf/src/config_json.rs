@@ -2,8 +2,8 @@ use crate::engine::{
     AdaptiveBanConfig, Category, CompiledCondition, CompiledCustomRule, CompiledExclusion,
     CompiledRateRule, CondField, CondOp, ConfigError, EXCL_FLAG_ALL_RULES, EXCL_FLAG_ENABLED,
     EXCL_FLAG_EXACT_PATH, EntryOverlay, MAX_BODY_INSPECT_MAX_BYTES, MAX_CONDITIONS_PER_RULE,
-    MAX_OVERLAY_EXCLUSIONS, MAX_OVERLAY_RATE_RULES, MIN_BODY_INSPECT_MAX_BYTES, OverrideMode,
-    PreparedConfig, RuleAction, RuleOverride, TruncatedBodyAction, WafMode, WafProfile, ascii_mask,
+    MIN_BODY_INSPECT_MAX_BYTES, OverrideMode, PreparedConfig, RuleAction, RuleOverride,
+    TruncatedBodyAction, WafMode, WafProfile, ascii_mask,
     index::{
         MAX_CONDITIONS, MAX_CUSTOM_RULES, MAX_EXCLUSIONS, MAX_RATE_RULES, METHOD_MASK_ALL,
         RegexPoolError, Span, method_bit,
@@ -62,7 +62,6 @@ fn decode_config_into_staging(
         offset: 0,
     };
 
-    let mut seen_mode = false;
     let mut seen_default_mode = false;
     let mut seen_profile = false;
     let mut seen_threshold = false;
@@ -76,7 +75,6 @@ fn decode_config_into_staging(
     let mut seen_adaptive_ban = false;
     let mut seen_block_response = false;
 
-    let mut mode_val: Option<WafMode> = None;
     let mut default_mode_val: Option<WafMode> = None;
 
     parser.expect(b'{')?;
@@ -86,13 +84,6 @@ fn decode_config_into_staging(
             let key_len = parser.string_ascii_into(&mut key)?;
             parser.expect(b':')?;
             match sub(&key, key_len) {
-                b"mode" => {
-                    if seen_mode {
-                        return Err(ConfigDecodeError::DuplicateField);
-                    }
-                    seen_mode = true;
-                    mode_val = Some(parser.parse_mode()?);
-                }
                 b"default_mode" => {
                     if seen_default_mode {
                         return Err(ConfigDecodeError::DuplicateField);
@@ -129,7 +120,7 @@ fn decode_config_into_staging(
                     }
                     out.body_inspect_max_bytes = val;
                 }
-                b"body_truncated_action" | b"truncated_body_action" => {
+                b"body_truncated_action" => {
                     if seen_trunc_action {
                         return Err(ConfigDecodeError::DuplicateField);
                     }
@@ -206,7 +197,7 @@ fn decode_config_into_staging(
         return Err(ConfigDecodeError::InvalidJson);
     }
 
-    out.mode = default_mode_val.or(mode_val).unwrap_or(WafMode::Observe);
+    out.mode = default_mode_val.unwrap_or(WafMode::Observe);
 
     // Post-parse validation: verify all exclusion rule_id and custom rule skip_rule_id references
     // exist in managed or custom rules.
@@ -250,60 +241,8 @@ fn decode_config_into_staging(
     Ok(())
 }
 
-/// Legacy v0.2.4 mode-only overlay decoder (preserved for `lib.rs` compatibility).
-pub fn decode_overlay(input: &[u8]) -> Result<Option<WafMode>, ConfigDecodeError> {
-    let input = trim_ascii(input);
-    if input.is_empty() || input == b"null" {
-        return Ok(None);
-    }
-    if input == br#"{"mode":"deny"}"# {
-        return Ok(Some(WafMode::Deny));
-    }
-    if input == br#"{"mode":"observe"}"# {
-        return Ok(Some(WafMode::Observe));
-    }
-    let mut parser = Parser { input, offset: 0 };
-    let mut mode = None;
-    parser.expect(b'{')?;
-    if !parser.consume(b'}') {
-        loop {
-            let mut key = [0_u8; 24];
-            let key_len = parser.string_ascii_into(&mut key)?;
-            parser.expect(b':')?;
-            match sub(&key, key_len) {
-                b"mode" => {
-                    if mode.is_some() {
-                        return Err(ConfigDecodeError::DuplicateField);
-                    }
-                    let mut value = [0_u8; 16];
-                    let length = parser.string_ascii_into(&mut value)?;
-                    let value = trim_ascii(sub(&value, length));
-                    mode = Some(match value {
-                        b"deny" => WafMode::Deny,
-                        b"observe" => WafMode::Observe,
-                        _ => return Err(ConfigDecodeError::InvalidValue),
-                    });
-                }
-                _ => return Err(ConfigDecodeError::UnknownField),
-            }
-            if parser.consume(b'}') {
-                break;
-            }
-            parser.expect(b',')?;
-        }
-    }
-    parser.space();
-    if parser.offset != input.len() {
-        return Err(ConfigDecodeError::InvalidJson);
-    }
-    match mode {
-        Some(mode) => Ok(Some(mode)),
-        None => Err(ConfigDecodeError::MissingField),
-    }
-}
-
-/// Decode structured per-entry WAF overlay (up to 32 KiB JSON), backward-compatible with
-/// v0.2.4 `{"mode":"observe"|"deny"}` overlays.
+/// Decode streamlined per-entry WAF overlay (up to 32 KiB JSON), supporting `{}` / `null` /
+/// `{"mode":"observe"|"deny"|"off"}` and canonical structured override fields.
 pub fn decode_entry_overlay(input: &[u8]) -> Result<Option<EntryOverlay>, ConfigDecodeError> {
     let trimmed = trim_ascii(input);
     if trimmed.is_empty() || trimmed == b"null" {
@@ -325,10 +264,6 @@ pub fn decode_entry_overlay(input: &[u8]) -> Result<Option<EntryOverlay>, Config
     let mut seen_body_max = false;
     let mut seen_trunc_action = false;
     let mut seen_disabled_groups = false;
-    let mut seen_disabled_rules = false;
-    let mut seen_rule_overrides = false;
-    let mut seen_exclusions = false;
-    let mut seen_rate_rules = false;
     let mut seen_block_response = false;
 
     parser.expect(b'{')?;
@@ -374,7 +309,7 @@ pub fn decode_entry_overlay(input: &[u8]) -> Result<Option<EntryOverlay>, Config
                     }
                     overlay.body_inspect_max_bytes = Some(val);
                 }
-                b"body_truncated_action" | b"truncated_body_action" => {
+                b"body_truncated_action" => {
                     if seen_trunc_action {
                         return Err(ConfigDecodeError::DuplicateField);
                     }
@@ -387,36 +322,6 @@ pub fn decode_entry_overlay(input: &[u8]) -> Result<Option<EntryOverlay>, Config
                     }
                     seen_disabled_groups = true;
                     overlay.disabled_groups_mask = parser.parse_category_list()?;
-                }
-                b"disabled_rules" => {
-                    if seen_disabled_rules {
-                        return Err(ConfigDecodeError::DuplicateField);
-                    }
-                    seen_disabled_rules = true;
-                    parser.parse_disabled_rules(&mut overlay.rule_overrides)?;
-                    overlay.has_rule_overrides = true;
-                }
-                b"rule_overrides" => {
-                    if seen_rule_overrides {
-                        return Err(ConfigDecodeError::DuplicateField);
-                    }
-                    seen_rule_overrides = true;
-                    parser.parse_rule_overrides(&mut overlay.rule_overrides)?;
-                    overlay.has_rule_overrides = true;
-                }
-                b"extra_exclusions" | b"exclusions" => {
-                    if seen_exclusions {
-                        return Err(ConfigDecodeError::DuplicateField);
-                    }
-                    seen_exclusions = true;
-                    parser.parse_overlay_exclusions(&mut overlay)?;
-                }
-                b"rate_rules" => {
-                    if seen_rate_rules {
-                        return Err(ConfigDecodeError::DuplicateField);
-                    }
-                    seen_rate_rules = true;
-                    parser.parse_overlay_rate_rules(&mut overlay)?;
                 }
                 b"block_response" => {
                     if seen_block_response {
@@ -498,13 +403,18 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_override_mode_str(val: &[u8]) -> Result<OverrideMode, ConfigDecodeError> {
-        if val.eq_ignore_ascii_case(b"deny") || val.eq_ignore_ascii_case(b"enabled") {
+    fn parse_override_mode_str(
+        val: &[u8],
+        allow_inherit: bool,
+    ) -> Result<OverrideMode, ConfigDecodeError> {
+        if val.eq_ignore_ascii_case(b"deny") {
             Ok(OverrideMode::Deny)
         } else if val.eq_ignore_ascii_case(b"observe") {
             Ok(OverrideMode::Observe)
-        } else if val.eq_ignore_ascii_case(b"off") || val.eq_ignore_ascii_case(b"disabled") {
+        } else if val.eq_ignore_ascii_case(b"off") {
             Ok(OverrideMode::Off)
+        } else if allow_inherit && val.eq_ignore_ascii_case(b"inherit") {
+            Ok(OverrideMode::Inherit)
         } else {
             Err(ConfigDecodeError::InvalidValue)
         }
@@ -518,12 +428,11 @@ impl Parser<'_> {
         if self.peek() == Some(b'"') {
             let mut val = [0_u8; 16];
             let len = self.string_ascii_into(&mut val)?;
-            let mode = Self::parse_override_mode_str(sub(&val, len))?;
+            let mode = Self::parse_override_mode_str(sub(&val, len), allow_score)?;
             return Ok(RuleOverride { mode, score: 0 });
         }
         self.expect(b'{')?;
         let mut mode: Option<OverrideMode> = None;
-        let mut enabled: Option<bool> = None;
         let mut score: u8 = 0;
         let mut seen_score = false;
         if !self.consume(b'}') {
@@ -538,13 +447,7 @@ impl Parser<'_> {
                         }
                         let mut val = [0_u8; 16];
                         let len = self.string_ascii_into(&mut val)?;
-                        mode = Some(Self::parse_override_mode_str(sub(&val, len))?);
-                    }
-                    b"enabled" => {
-                        if enabled.is_some() {
-                            return Err(ConfigDecodeError::DuplicateField);
-                        }
-                        enabled = Some(self.parse_bool()?);
+                        mode = Some(Self::parse_override_mode_str(sub(&val, len), allow_score)?);
                     }
                     b"score" if allow_score => {
                         if seen_score {
@@ -565,15 +468,9 @@ impl Parser<'_> {
                 self.expect(b',')?;
             }
         }
-        let resolved_mode = match (mode, enabled) {
-            (Some(m), Some(false)) => {
-                let _ = m;
-                OverrideMode::Off
-            }
-            (Some(m), _) => m,
-            (None, Some(false)) => OverrideMode::Off,
-            (None, Some(true)) => OverrideMode::Deny,
-            (None, None) => {
+        let resolved_mode = match mode {
+            Some(m) => m,
+            None => {
                 if seen_score {
                     OverrideMode::Inherit
                 } else {
@@ -673,31 +570,6 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_disabled_rules(
-        &mut self,
-        overrides: &mut [RuleOverride],
-    ) -> Result<(), ConfigDecodeError> {
-        self.expect(b'[')?;
-        if self.consume(b']') {
-            return Ok(());
-        }
-        loop {
-            let mut id_buf = [0_u8; 48];
-            let len = self.string_ascii_into(&mut id_buf)?;
-            let id_str = core::str::from_utf8(sub(&id_buf, len))
-                .map_err(|_| ConfigDecodeError::InvalidValue)?;
-            let idx = PreparedConfig::managed_rule_index(id_str)
-                .ok_or(ConfigDecodeError::Prepare(ConfigError::UnknownRuleOverride))?;
-            if let Some(slot) = overrides.get_mut(idx) {
-                slot.mode = OverrideMode::Off;
-            }
-            if self.consume(b']') {
-                return Ok(());
-            }
-            self.expect(b',')?;
-        }
-    }
-
     fn parse_custom_rules(&mut self, out: &mut PreparedConfig) -> Result<(), ConfigDecodeError> {
         self.expect(b'[')?;
         if self.consume(b']') {
@@ -727,11 +599,6 @@ impl Parser<'_> {
         let mut id_buf = [0_u8; 48];
         let mut id_len = 0_usize;
         let mut seen_id = false;
-
-        let mut legacy_target: Option<CondField> = None;
-        let mut legacy_needle = [0_u8; 256];
-        let mut legacy_needle_len = 0_usize;
-        let mut seen_legacy_needle = false;
 
         let mut logic_all = true;
         let mut seen_logic = false;
@@ -775,30 +642,13 @@ impl Parser<'_> {
                     let mut tmp = [0_u8; 128];
                     let _ = self.string_utf8_into(&mut tmp)?;
                 }
-                b"description" | b"note" => {
+                b"description" => {
                     if seen_desc {
                         return Err(ConfigDecodeError::DuplicateField);
                     }
                     seen_desc = true;
                     let mut tmp = [0_u8; 256];
                     let _ = self.string_utf8_into(&mut tmp)?;
-                }
-                b"target" => {
-                    if legacy_target.is_some() {
-                        return Err(ConfigDecodeError::DuplicateField);
-                    }
-                    let mut val = [0_u8; 16];
-                    let len = self.string_ascii_into(&mut val)?;
-                    legacy_target = Some(
-                        CondField::parse(sub(&val, len)).ok_or(ConfigDecodeError::InvalidValue)?,
-                    );
-                }
-                b"needle" => {
-                    if seen_legacy_needle {
-                        return Err(ConfigDecodeError::DuplicateField);
-                    }
-                    seen_legacy_needle = true;
-                    legacy_needle_len = self.string_ascii_into(&mut legacy_needle)?;
                 }
                 b"logic" => {
                     if seen_logic {
@@ -808,8 +658,8 @@ impl Parser<'_> {
                     let mut val = [0_u8; 8];
                     let len = self.string_ascii_into(&mut val)?;
                     logic_all = match sub(&val, len) {
-                        b"all" | b"and" => true,
-                        b"any" | b"or" => false,
+                        b"all" => true,
+                        b"any" => false,
                         _ => return Err(ConfigDecodeError::InvalidValue),
                     };
                 }
@@ -892,47 +742,8 @@ impl Parser<'_> {
             return Err(ConfigDecodeError::Prepare(ConfigError::DuplicateRuleId));
         }
 
-        // Convert legacy `{target, needle}` form into a single `Contains` condition.
         if !seen_conditions {
-            let Some(field) = legacy_target else {
-                return Err(ConfigDecodeError::MissingField);
-            };
-            if !seen_legacy_needle {
-                return Err(ConfigDecodeError::MissingField);
-            }
-            let needle = sub(&legacy_needle, legacy_needle_len);
-            if needle.len() < 2 || !needle.is_ascii() {
-                return Err(ConfigDecodeError::Prepare(ConfigError::InvalidNeedle));
-            }
-            let arena = out.arena_mut();
-            let cidx = arena.condition_count as usize;
-            if cidx >= MAX_CONDITIONS {
-                return Err(ConfigDecodeError::Prepare(ConfigError::TooManyConditions));
-            }
-            let val_span = arena
-                .strings
-                .push_ascii_lowercase(needle)
-                .ok_or(ConfigDecodeError::Prepare(ConfigError::PoolExhausted))?;
-            let (mask_lo, mask_hi) = ascii_mask(arena.strings.get(val_span));
-            let cslot = arena
-                .conditions
-                .get_mut(cidx)
-                .ok_or(ConfigDecodeError::Prepare(ConfigError::TooManyConditions))?;
-            *cslot = CompiledCondition {
-                field,
-                op: CondOp::Contains,
-                negate: false,
-                raw_view: false,
-                header_name: Span::EMPTY,
-                value: val_span,
-                aux_idx: u16::MAX,
-                _pad: 0,
-                num_or_mask64: mask_lo | mask_hi,
-            };
-            arena.condition_count += 1;
-            cond_count = 1;
-        } else if legacy_target.is_some() || seen_legacy_needle {
-            return Err(ConfigDecodeError::InvalidValue);
+            return Err(ConfigDecodeError::MissingField);
         }
 
         if cond_count == 0 {
@@ -1050,7 +861,7 @@ impl Parser<'_> {
             let klen = self.string_ascii_into(&mut key)?;
             self.expect(b':')?;
             match sub(&key, klen) {
-                b"field" | b"target" => {
+                b"field" => {
                     if field.is_some() {
                         return Err(ConfigDecodeError::DuplicateField);
                     }
@@ -1060,7 +871,7 @@ impl Parser<'_> {
                         CondField::parse(sub(&tmp, len)).ok_or(ConfigDecodeError::InvalidValue)?,
                     );
                 }
-                b"operator" | b"op" => {
+                b"operator" => {
                     if op.is_some() {
                         return Err(ConfigDecodeError::DuplicateField);
                     }
@@ -1226,33 +1037,6 @@ impl Parser<'_> {
                 .ok_or(ConfigDecodeError::Prepare(ConfigError::TooManyExclusions))?;
             *eslot = compiled;
             arena.exclusion_count += 1;
-            if self.consume(b']') {
-                return Ok(());
-            }
-            self.expect(b',')?;
-        }
-    }
-
-    fn parse_overlay_exclusions(
-        &mut self,
-        overlay: &mut EntryOverlay,
-    ) -> Result<(), ConfigDecodeError> {
-        self.expect(b'[')?;
-        if self.consume(b']') {
-            return Ok(());
-        }
-        loop {
-            if (overlay.extra_exclusion_count as usize) >= MAX_OVERLAY_EXCLUSIONS {
-                return Err(ConfigDecodeError::Prepare(ConfigError::TooManyExclusions));
-            }
-            let raw = self.parse_exclusion_raw()?;
-            let compiled = compile_exclusion_into_overlay(&raw, overlay)?;
-            let eslot = overlay
-                .extra_exclusions
-                .get_mut(overlay.extra_exclusion_count as usize)
-                .ok_or(ConfigDecodeError::Prepare(ConfigError::TooManyExclusions))?;
-            *eslot = compiled;
-            overlay.extra_exclusion_count += 1;
             if self.consume(b']') {
                 return Ok(());
             }
@@ -1436,59 +1220,6 @@ impl Parser<'_> {
                 ban_durations_sec: raw.ban_durations_sec,
             };
             arena.rate_rule_count += 1;
-            if self.consume(b']') {
-                return Ok(());
-            }
-            self.expect(b',')?;
-        }
-    }
-
-    fn parse_overlay_rate_rules(
-        &mut self,
-        overlay: &mut EntryOverlay,
-    ) -> Result<(), ConfigDecodeError> {
-        self.expect(b'[')?;
-        if self.consume(b']') {
-            return Ok(());
-        }
-        loop {
-            if (overlay.rate_rule_count as usize) >= MAX_OVERLAY_RATE_RULES {
-                return Err(ConfigDecodeError::Prepare(ConfigError::TooManyRateRules));
-            }
-            let raw = self.parse_rate_rule_raw()?;
-            let id_span = overlay
-                .strings
-                .push(sub(&raw.id, raw.id_len))
-                .ok_or(ConfigDecodeError::Prepare(ConfigError::PoolExhausted))?;
-            let path_span = overlay
-                .strings
-                .push(sub(&raw.path_prefix, raw.path_prefix_len))
-                .ok_or(ConfigDecodeError::Prepare(ConfigError::PoolExhausted))?;
-            let entry_span = overlay
-                .strings
-                .push(sub(&raw.entry_id, raw.entry_id_len))
-                .ok_or(ConfigDecodeError::Prepare(ConfigError::PoolExhausted))?;
-            let rslot = overlay
-                .rate_rules
-                .get_mut(overlay.rate_rule_count as usize)
-                .ok_or(ConfigDecodeError::Prepare(ConfigError::TooManyRateRules))?;
-            *rslot = CompiledRateRule {
-                id: id_span,
-                path_prefix: path_span,
-                entry_id: entry_span,
-                method_mask: raw.method_mask,
-                enabled: raw.enabled,
-                observe_only: raw.observe_only,
-                qps: raw.qps,
-                burst: raw.burst,
-                global_qps: raw.global_qps,
-                global_burst: raw.global_burst,
-                penalty_factor: raw.penalty_factor,
-                ban_tier_count: raw.ban_tier_count,
-                _pad: 0,
-                ban_durations_sec: raw.ban_durations_sec,
-            };
-            overlay.rate_rule_count += 1;
             if self.consume(b']') {
                 return Ok(());
             }
@@ -2116,55 +1847,6 @@ fn compile_exclusion_into_config(
             .push(sub(&raw.entry_id, raw.entry_id_len))
             .ok_or(ConfigDecodeError::Prepare(ConfigError::PoolExhausted))?,
         host: arena
-            .strings
-            .push_ascii_lowercase(sub(&raw.host, raw.host_len))
-            .ok_or(ConfigDecodeError::Prepare(ConfigError::PoolExhausted))?,
-        group_mask: raw.group_mask,
-        method_mask: raw.method_mask,
-        flags,
-        _pad: [0; 3],
-    })
-}
-
-fn compile_exclusion_into_overlay(
-    raw: &RawExclusion,
-    overlay: &mut EntryOverlay,
-) -> Result<CompiledExclusion, ConfigDecodeError> {
-    let mut flags = 0_u8;
-    if raw.enabled {
-        flags |= EXCL_FLAG_ENABLED;
-    }
-    if raw.is_exact_path {
-        flags |= EXCL_FLAG_EXACT_PATH;
-    }
-    if raw.all_rules {
-        flags |= EXCL_FLAG_ALL_RULES;
-    }
-    let mut norm_path = [0_u8; 256];
-    let norm_path_len = if raw.path_len > 0 {
-        normalize_into(
-            sub(&raw.path, raw.path_len),
-            &mut norm_path,
-            NormalizeOptions::PATH_CANONICAL,
-        )
-        .len
-    } else {
-        0
-    };
-    Ok(CompiledExclusion {
-        rule_id: overlay
-            .strings
-            .push(sub(&raw.rule_id, raw.rule_id_len))
-            .ok_or(ConfigDecodeError::Prepare(ConfigError::PoolExhausted))?,
-        path: overlay
-            .strings
-            .push(sub(&norm_path, norm_path_len))
-            .ok_or(ConfigDecodeError::Prepare(ConfigError::PoolExhausted))?,
-        entry_id: overlay
-            .strings
-            .push(sub(&raw.entry_id, raw.entry_id_len))
-            .ok_or(ConfigDecodeError::Prepare(ConfigError::PoolExhausted))?,
-        host: overlay
             .strings
             .push_ascii_lowercase(sub(&raw.host, raw.host_len))
             .ok_or(ConfigDecodeError::Prepare(ConfigError::PoolExhausted))?,

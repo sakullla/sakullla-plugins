@@ -1,7 +1,8 @@
 use nre_policy_guest::PolicyAction;
 use sakullla_waf::{
-    BodyWindow, ConfigError, CustomRule, DecisionReason, Exclusion, NormalizedRequest, Target,
-    TrustedSource, WafConfig, WafEngine, WafMode, decode_config, decode_overlay, prepare_config,
+    BodyWindow, ConfigDecodeError, ConfigError, CustomRule, DecisionReason, EntryOverlay,
+    Exclusion, NormalizedRequest, Target, TrustedSource, WafConfig, WafEngine, WafMode,
+    decode_config, decode_entry_overlay, prepare_config,
 };
 
 fn request<'a>(path: &'a [u8], query: &'a [u8], body: BodyWindow<'a>) -> NormalizedRequest<'a> {
@@ -31,13 +32,13 @@ fn observe_engine() -> sakullla_waf::PreparedConfig {
 }
 
 fn deny_engine() -> sakullla_waf::PreparedConfig {
-    decode_config(br#"{"mode":"deny"}"#).unwrap()
+    decode_config(br#"{"default_mode":"deny"}"#).unwrap()
 }
 
 #[test]
 fn artifact_config_decoder_is_exact_and_prepares_rules() {
     let config = decode_config(
-        br#"{"mode":"deny","custom_rules":[{"id":"observe-probe","target":"path","needle":"observe"}],"exclusions":[{"rule_id":"observe-probe","path_prefix":"/allowed"}]}"#,
+        br#"{"default_mode":"deny","custom_rules":[{"id":"observe-probe","conditions":[{"field":"path","operator":"contains","value":"observe"}]}],"exclusions":[{"rule_id":"observe-probe","path_prefix":"/allowed"}]}"#,
     )
     .unwrap();
     let engine = WafEngine::new(&config);
@@ -54,10 +55,10 @@ fn artifact_config_decoder_is_exact_and_prepares_rules() {
         PolicyAction::Allow
     );
     for invalid in [
-        br#"{"mode":"deny","unknown":true}"#.as_slice(),
-        br#"{"mode":"deny","mode":"observe"}"#.as_slice(),
-        br#"{"mode":"block"}"#.as_slice(),
-        br#"{"mode":"deny","custom_rules":[{"id":"x","target":"path"}]}"#.as_slice(),
+        br#"{"default_mode":"deny","unknown":true}"#.as_slice(),
+        br#"{"default_mode":"deny","default_mode":"observe"}"#.as_slice(),
+        br#"{"default_mode":"block"}"#.as_slice(),
+        br#"{"default_mode":"deny","custom_rules":[{"id":"x","conditions":[]}]}"#.as_slice(),
     ] {
         assert!(decode_config(invalid).is_err(), "accepted {invalid:?}");
     }
@@ -126,26 +127,49 @@ fn overlay_mode_overrides_instance_default() {
 }
 
 #[test]
-fn overlay_decoder_accepts_observe_deny_and_absent() {
-    assert_eq!(decode_overlay(b"").unwrap(), None);
-    assert_eq!(decode_overlay(b"null").unwrap(), None);
-    assert_eq!(decode_overlay(b"  ").unwrap(), None);
+fn overlay_decoder_accepts_empty_modes_and_rejects_removed_fields() {
+    assert!(decode_entry_overlay(b"").unwrap().is_none());
+    assert!(decode_entry_overlay(b"null").unwrap().is_none());
+    assert!(decode_entry_overlay(b"  ").unwrap().is_none());
+    assert_eq!(decode_entry_overlay(b"{}").unwrap().unwrap().mode, None);
     assert_eq!(
-        decode_overlay(br#"{"mode":"observe"}"#).unwrap(),
+        decode_entry_overlay(br#"{"mode":"observe"}"#)
+            .unwrap()
+            .unwrap()
+            .mode,
         Some(WafMode::Observe)
     );
     assert_eq!(
-        decode_overlay(br#"{"mode":"deny"}"#).unwrap(),
+        decode_entry_overlay(br#"{"mode":"deny"}"#)
+            .unwrap()
+            .unwrap()
+            .mode,
         Some(WafMode::Deny)
     );
+    assert_eq!(
+        decode_entry_overlay(br#"{"mode":"off"}"#)
+            .unwrap()
+            .unwrap()
+            .mode,
+        Some(WafMode::Off)
+    );
     for invalid in [
-        br#"{}"#.as_slice(),
         br#"{"mode":"block"}"#.as_slice(),
         br#"{"mode":"deny","extra":true}"#.as_slice(),
+        br#"{"truncated_body_action":"deny"}"#.as_slice(),
+        br#"{"disabled_rules":["managed-path-etc-passwd"]}"#.as_slice(),
+        br#"{"rule_overrides":{"managed-sqli-union":{"mode":"off"}}}"#.as_slice(),
+        br#"{"exclusions":[{"rule_group":"sqli","path_prefix":"/trusted"}]}"#.as_slice(),
+        br#"{"extra_exclusions":[{"rule_group":"sqli","path_prefix":"/trusted"}]}"#.as_slice(),
+        br#"{"rate_rules":[{"id":"login-qps","path_prefix":"/login","qps":5,"burst":10}]}"#
+            .as_slice(),
         br#"[]"#.as_slice(),
         br#"not-json"#.as_slice(),
     ] {
-        assert!(decode_overlay(invalid).is_err(), "accepted {invalid:?}");
+        assert!(
+            decode_entry_overlay(invalid).is_err(),
+            "accepted {invalid:?}"
+        );
     }
 }
 
@@ -537,7 +561,7 @@ fn split_non_body_and_body_evaluation_matches_full_engine_and_lazy_digest() {
 
     // Excluded body rules skip pass 2 completely.
     let excluded_cfg = decode_config(
-        br#"{"mode":"deny","custom_rules":[{"id":"custom-body-rule","target":"body","needle":"ForbiddenPayload"}],"exclusions":[{"rule_id":"*","path_prefix":"/skip-body"}]}"#,
+        br#"{"default_mode":"deny","custom_rules":[{"id":"custom-body-rule","conditions":[{"field":"body","operator":"contains","value":"ForbiddenPayload"}]}],"exclusions":[{"rule_id":"*","path_prefix":"/skip-body"}]}"#,
     )
     .unwrap();
     let excluded_pass1 = WafEngine::new(&excluded_cfg).evaluate_non_body_with_mode(
@@ -1345,7 +1369,8 @@ fn truncated_body_three_actions_and_structured_entry_overlay() {
     assert_eq!(r3.status_code, 451);
     assert_eq!(r3.block_message(), b"Body too large");
 
-    // 4. Structured entry overlay overrides mode, profile, disabled_groups, extra_exclusions, and `off` bypass.
+    // 4. Streamlined entry overlay overrides mode, profile, threshold, body cap/action,
+    //    disabled_groups, block_response, and `off` bypass.
     let overlay_off = br#"{"mode":"off"}"#;
     let r_off = eval_http_ok(
         &e_silent,
@@ -1369,9 +1394,6 @@ fn truncated_body_three_actions_and_structured_entry_overlay() {
         "body_inspect_max_bytes":4096,
         "body_truncated_action":"deny",
         "disabled_groups":["xss"],
-        "disabled_rules":["managed-path-etc-passwd"],
-        "extra_exclusions":[{"rule_group":"sqli","path_prefix":"/trusted"}],
-        "rate_rules":[{"id":"login-qps","path_prefix":"/login","qps":5,"burst":10}],
         "block_response":{"status_code":406,"message":"Blocked by entry overlay"}
     }"#;
     // Disabled XSS group -> Allow.
@@ -1390,39 +1412,23 @@ fn truncated_body_three_actions_and_structured_entry_overlay() {
         .action,
         PolicyAction::Allow
     );
-    // Disabled specific rule `/etc/passwd` -> Allow.
-    assert_eq!(
-        eval_http_ok(
-            &e_silent,
-            b"GET",
-            b"/etc/passwd",
-            b"",
-            b"",
-            b"",
-            b"e1",
-            BodyWindow::Complete(b""),
-            rich_overlay
-        )
-        .action,
-        PolicyAction::Allow
+    // Truncated body uses overlay's `body_truncated_action: "deny"` + custom 406/message.
+    let r_ov_trunc = eval_http_ok(
+        &e_silent,
+        b"POST",
+        b"/upload",
+        b"",
+        b"",
+        b"",
+        b"e1",
+        BodyWindow::Truncated(b"clean prefix"),
+        rich_overlay,
     );
-    // Extra exclusion for sqli on `/trusted` -> Allow.
-    assert_eq!(
-        eval_http_ok(
-            &e_silent,
-            b"GET",
-            b"/trusted/report",
-            b"q=union+select+1",
-            b"",
-            b"",
-            b"e1",
-            BodyWindow::Complete(b""),
-            rich_overlay
-        )
-        .action,
-        PolicyAction::Allow
-    );
-    // Non-excluded SQLi -> Deny with overlay status 406 and custom message.
+    assert_eq!(r_ov_trunc.action, PolicyAction::Deny);
+    assert_eq!(r_ov_trunc.reason, DecisionReason::BodyTruncatedDenied);
+    assert_eq!(r_ov_trunc.status_code, 406);
+    assert_eq!(r_ov_trunc.block_message(), b"Blocked by entry overlay");
+    // Non-excluded SQLi (threshold=6; union select=6 >= 6) -> Deny with overlay status 406 and custom message.
     let r_ov_deny = eval_http_ok(
         &e_silent,
         b"GET",
@@ -1608,7 +1614,7 @@ fn thousand_rule_scale_loads_evaluates_accurately_and_stays_fast() {
             too_many.push(',');
         }
         too_many.push_str(&format!(
-            r#"{{"id":"r-{i:04}","target":"path","needle":"/a"}}"#
+            r#"{{"id":"r-{i:04}","conditions":[{{"field":"path","operator":"contains","value":"/a"}}]}}"#
         ));
     }
     too_many.push_str(r#"]}"#);
@@ -1968,8 +1974,6 @@ fn duplicate_and_encoded_header_lines_are_all_inspected() {
 
 #[test]
 fn skip_rule_id_validation_duplicate_rule_overrides_and_regex_pool_exhaustion() {
-    use sakullla_waf::ConfigDecodeError;
-
     // 1. Unknown `skip_rule_id` must be rejected with `UnknownExcludedRule`.
     let bad_skip = decode_config(
         br#"{
@@ -2497,4 +2501,115 @@ fn large_header_value_up_to_4kib_and_64kib_body_late_regex_hits_are_detected() {
         );
         assert_eq!(ev_hit.rule_id(), expected_rule);
     }
+}
+
+#[test]
+fn canonical_config_and_streamlined_overlay_reject_all_legacy_aliases() {
+    // 1. Checked-in config.default.json decodes cleanly with canonical fields.
+    let default_json = include_bytes!("../config.default.json");
+    let default_cfg = decode_config(default_json).expect("config.default.json must decode");
+    assert_eq!(default_cfg.mode(), WafMode::Observe);
+
+    // 2. Canonical rule_overrides accepts `mode: "inherit"` with custom score.
+    let inherit_cfg = decode_config(
+        br#"{
+            "default_mode":"deny",
+            "rule_overrides":{"managed-sqli-select-from":{"mode":"inherit","score":6}}
+        }"#,
+    )
+    .expect("rule_overrides inherit + score must decode");
+    let ev_inh = eval_http_ok(
+        &WafEngine::new(&inherit_cfg),
+        b"GET",
+        b"/s",
+        b"q=select+name+from+users",
+        b"",
+        b"",
+        b"",
+        BodyWindow::Complete(b""),
+        b"",
+    );
+    assert_eq!(ev_inh.action, PolicyAction::Deny);
+    assert_eq!(ev_inh.score(), 6);
+
+    // 3. Top-level legacy aliases are rejected cleanly.
+    assert_eq!(
+        decode_config(br#"{"mode":"deny"}"#).err(),
+        Some(ConfigDecodeError::UnknownField)
+    );
+    assert_eq!(
+        decode_config(br#"{"default_mode":"deny","truncated_body_action":"deny"}"#).err(),
+        Some(ConfigDecodeError::UnknownField)
+    );
+    assert_eq!(
+        decode_config(br#"{"rule_group_overrides":{"sqli":{"mode":"inherit"}}}"#).err(),
+        Some(ConfigDecodeError::InvalidValue)
+    );
+
+    // 4. CustomRule legacy fields & aliases are rejected cleanly.
+    for (label, raw, want) in [
+        (
+            "legacy flat target/needle",
+            br#"{"custom_rules":[{"id":"r1","target":"path","needle":"/admin"}]}"#.as_slice(),
+            ConfigDecodeError::UnknownField,
+        ),
+        (
+            "missing conditions",
+            br#"{"custom_rules":[{"id":"r1","action":"deny"}]}"#.as_slice(),
+            ConfigDecodeError::MissingField,
+        ),
+        (
+            "legacy note alias",
+            br#"{"custom_rules":[{"id":"r1","note":"old","conditions":[{"field":"path","operator":"contains","value":"/a"}]}]}"#.as_slice(),
+            ConfigDecodeError::UnknownField,
+        ),
+        (
+            "legacy logic and",
+            br#"{"custom_rules":[{"id":"r1","logic":"and","conditions":[{"field":"path","operator":"contains","value":"/a"}]}]}"#.as_slice(),
+            ConfigDecodeError::InvalidValue,
+        ),
+        (
+            "legacy logic or",
+            br#"{"custom_rules":[{"id":"r1","logic":"or","conditions":[{"field":"path","operator":"contains","value":"/a"}]}]}"#.as_slice(),
+            ConfigDecodeError::InvalidValue,
+        ),
+        (
+            "legacy action allow",
+            br#"{"custom_rules":[{"id":"r1","action":"allow","conditions":[{"field":"path","operator":"contains","value":"/a"}]}]}"#.as_slice(),
+            ConfigDecodeError::InvalidValue,
+        ),
+        (
+            "legacy condition target",
+            br#"{"custom_rules":[{"id":"r1","conditions":[{"target":"path","operator":"contains","value":"/a"}]}]}"#.as_slice(),
+            ConfigDecodeError::UnknownField,
+        ),
+        (
+            "legacy condition op",
+            br#"{"custom_rules":[{"id":"r1","conditions":[{"field":"path","op":"contains","value":"/a"}]}]}"#.as_slice(),
+            ConfigDecodeError::UnknownField,
+        ),
+        (
+            "legacy condition raw_view",
+            br#"{"custom_rules":[{"id":"r1","conditions":[{"field":"path","operator":"contains","value":"/a","raw_view":true}]}]}"#.as_slice(),
+            ConfigDecodeError::UnknownField,
+        ),
+        (
+            "legacy operator exact",
+            br#"{"custom_rules":[{"id":"r1","conditions":[{"field":"path","operator":"exact","value":"/a"}]}]}"#.as_slice(),
+            ConfigDecodeError::InvalidValue,
+        ),
+    ] {
+        assert_eq!(
+            decode_config(raw).err(),
+            Some(want),
+            "{label} must fail with {want:?}"
+        );
+    }
+
+    // 5. Streamlined EntryOverlay footprint stays compact (< 512 B, shrunk from >10 KiB).
+    assert!(
+        core::mem::size_of::<EntryOverlay>() <= 512,
+        "EntryOverlay should stay compact (<= 512 B), got {} B",
+        core::mem::size_of::<EntryOverlay>()
+    );
 }

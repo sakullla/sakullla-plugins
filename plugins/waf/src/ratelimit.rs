@@ -7,8 +7,8 @@ use nre_policy_guest::{
 };
 
 use crate::engine::{
-    AdaptiveBanConfig, CompiledRateRule, DecisionReason, EntryOverlay, Evaluation, PreparedConfig,
-    WafMode, index::method_bit,
+    AdaptiveBanConfig, CompiledRateRule, DecisionReason, Evaluation, PreparedConfig, WafMode,
+    index::method_bit,
 };
 
 const CAS_MAX_ATTEMPTS: usize = 4;
@@ -210,8 +210,8 @@ impl BanRecord {
     }
 }
 
-/// Returns `true` if any enabled rate-limit rule (global or overlay) or adaptive ban is active.
-pub fn has_active_rate_policy(config: &PreparedConfig, overlay: Option<&EntryOverlay>) -> bool {
+/// Returns `true` if any enabled rate-limit rule or adaptive ban is active.
+pub fn has_active_rate_policy(config: &PreparedConfig) -> bool {
     if config.adaptive_ban().enabled {
         return true;
     }
@@ -220,31 +220,17 @@ pub fn has_active_rate_policy(config: &PreparedConfig, overlay: Option<&EntryOve
             return true;
         }
     }
-    if let Some(ov) = overlay {
-        for rule in ov.rate_rules.iter().take(ov.rate_rule_count as usize) {
-            if rule.enabled {
-                return true;
-            }
-        }
-    }
     false
 }
 
 /// Returns `true` if any enabled rate-limit rule can create a temporary ban or adaptive ban is active.
-fn can_produce_bans(config: &PreparedConfig, overlay: Option<&EntryOverlay>) -> bool {
+fn can_produce_bans(config: &PreparedConfig) -> bool {
     if config.adaptive_ban().enabled {
         return true;
     }
     for rule in config.rate_rules() {
         if rule.enabled && rule.ban_tier_count > 0 {
             return true;
-        }
-    }
-    if let Some(ov) = overlay {
-        for rule in ov.rate_rules.iter().take(ov.rate_rule_count as usize) {
-            if rule.enabled && rule.ban_tier_count > 0 {
-                return true;
-            }
         }
     }
     false
@@ -306,20 +292,19 @@ impl RateLimitEngine {
     pub fn check_pre_detection<H: HostTransport, const REQ: usize, const RESP: usize>(
         &mut self,
         config: &PreparedConfig,
-        overlay: Option<&EntryOverlay>,
         req: &RateRequest<'_>,
         host: &mut HostClient<H, REQ, RESP>,
     ) -> PreDetectionResult {
-        if req.effective_mode == WafMode::Off || !has_active_rate_policy(config, overlay) {
+        if req.effective_mode == WafMode::Off || !has_active_rate_policy(config) {
             return PreDetectionResult {
                 decision: RateDecision::allowed(),
                 now_ns: None,
             };
         }
 
-        let check_bans = can_produce_bans(config, overlay);
+        let check_bans = can_produce_bans(config);
         let req_method_bit = method_bit(req.method);
-        let any_matching_rule = has_matching_rate_rule(config, overlay, req, req_method_bit);
+        let any_matching_rule = has_matching_rate_rule(config, req, req_method_bit);
 
         if !check_bans && !any_matching_rule {
             return PreDetectionResult {
@@ -353,7 +338,7 @@ impl RateLimitEngine {
             };
         }
 
-        // Step 2: Evaluate matching global and entry-overlay rate rules.
+        // Step 2: Evaluate matching global rate rules.
         let mut first_observe: Option<RateDecision> = None;
         let ab_slowdown = if config.adaptive_ban().enabled {
             config.adaptive_ban().slowdown_factor
@@ -382,43 +367,6 @@ impl RateLimitEngine {
             }
             if decision.action == PolicyAction::Observe && first_observe.is_none() {
                 first_observe = Some(decision);
-            }
-        }
-
-        if let Some(ov) = overlay {
-            for rule in ov.rate_rules.iter().take(ov.rate_rule_count as usize) {
-                if !rule.enabled {
-                    continue;
-                }
-                let rule_id = ov.strings.get(rule.id);
-                let rule_path = ov.strings.get(rule.path_prefix);
-                let rule_entry = ov.strings.get(rule.entry_id);
-                if !rule_matches(rule, rule_path, rule_entry, req, req_method_bit) {
-                    continue;
-                }
-                let scope_entry = if !rule_entry.is_empty() {
-                    rule_entry
-                } else {
-                    req.entry_id
-                };
-                let decision = evaluate_single_rule(
-                    rule,
-                    rule_id,
-                    scope_entry,
-                    ab_slowdown,
-                    req,
-                    now_ns,
-                    host,
-                );
-                if decision.action == PolicyAction::Deny {
-                    return PreDetectionResult {
-                        decision,
-                        now_ns: Some(now_ns),
-                    };
-                }
-                if decision.action == PolicyAction::Observe && first_observe.is_none() {
-                    first_observe = Some(decision);
-                }
             }
         }
 
@@ -647,7 +595,6 @@ impl RateLimitEngine {
 
 fn has_matching_rate_rule(
     config: &PreparedConfig,
-    overlay: Option<&EntryOverlay>,
     req: &RateRequest<'_>,
     req_method_bit: u16,
 ) -> bool {
@@ -662,21 +609,6 @@ fn has_matching_rate_rule(
             )
         {
             return true;
-        }
-    }
-    if let Some(ov) = overlay {
-        for rule in ov.rate_rules.iter().take(ov.rate_rule_count as usize) {
-            if rule.enabled
-                && rule_matches(
-                    rule,
-                    ov.strings.get(rule.path_prefix),
-                    ov.strings.get(rule.entry_id),
-                    req,
-                    req_method_bit,
-                )
-            {
-                return true;
-            }
         }
     }
     false

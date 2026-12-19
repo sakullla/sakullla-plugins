@@ -3,13 +3,6 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "mode": {
-      "type": "string",
-      "enum": ["deny", "observe", "off"],
-      "default": "observe",
-      "hostInjected": true,
-      "description": "由专用管理页写入，不作为通用配置表单。"
-    },
     "default_mode": {
       "type": "string",
       "enum": ["deny", "observe", "off"],
@@ -46,12 +39,6 @@
       "hostInjected": true,
       "description": "由专用管理页写入，不作为通用配置表单。"
     },
-    "truncated_body_action": {
-      "type": "string",
-      "enum": ["allow_silent", "observe_skip", "deny"],
-      "hostInjected": true,
-      "description": "由专用管理页写入，不作为通用配置表单。"
-    },
     "rule_group_overrides": {
       "type": "object",
       "hostInjected": true,
@@ -73,7 +60,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id"],
+        "required": ["id", "conditions"],
         "properties": {
           "id": {
             "type": "string",
@@ -87,26 +74,13 @@
             "type": "string",
             "maxLength": 256
           },
-          "note": {
-            "type": "string",
-            "maxLength": 256
-          },
-          "target": {
-            "type": "string",
-            "enum": ["path", "query", "uri", "headers", "header", "cookie", "user_agent", "body", "method", "host", "ip"]
-          },
-          "needle": {
-            "type": "string",
-            "minLength": 2,
-            "maxLength": 256
-          },
           "logic": {
             "type": "string",
-            "enum": ["all", "and", "any", "or"]
+            "enum": ["all", "any"]
           },
           "action": {
             "type": "string",
-            "enum": ["deny", "observe", "allow_skip", "allow", "score"]
+            "enum": ["deny", "observe", "allow_skip", "score"]
           },
           "score": {
             "type": "integer",
@@ -139,22 +113,15 @@
             "items": {
               "type": "object",
               "additionalProperties": false,
+              "required": ["field", "operator", "value"],
               "properties": {
                 "field": {
                   "type": "string",
                   "enum": ["path", "query", "uri", "headers", "header", "cookie", "user_agent", "body", "method", "host", "ip"]
                 },
-                "target": {
-                  "type": "string",
-                  "enum": ["path", "query", "uri", "headers", "header", "cookie", "user_agent", "body", "method", "host", "ip"]
-                },
                 "operator": {
                   "type": "string",
-                  "enum": ["contains", "equals", "exact", "prefix", "suffix", "glob", "regex", "cidr", "gt", "lt"]
-                },
-                "op": {
-                  "type": "string",
-                  "enum": ["contains", "equals", "exact", "prefix", "suffix", "glob", "regex", "cidr", "gt", "lt"]
+                  "enum": ["contains", "equals", "prefix", "suffix", "glob", "regex", "cidr", "gt", "lt"]
                 },
                 "header_name": {
                   "type": "string",

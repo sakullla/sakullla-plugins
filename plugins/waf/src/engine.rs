@@ -15,8 +15,6 @@ use self::index::{
 use self::normalize::{NormalizeOptions, normalize_into};
 
 pub const MAX_CONDITIONS_PER_RULE: usize = 8;
-pub const MAX_OVERLAY_EXCLUSIONS: usize = 64;
-pub const MAX_OVERLAY_RATE_RULES: usize = 16;
 pub const MAX_MATCHED_RULE_IDS: usize = 16;
 pub const DEFAULT_BODY_INSPECT_MAX_BYTES: u32 = 8192;
 pub const MIN_BODY_INSPECT_MAX_BYTES: u32 = 4096;
@@ -300,7 +298,7 @@ impl CondOp {
     pub fn parse(raw: &[u8]) -> Option<Self> {
         if raw.eq_ignore_ascii_case(b"contains") {
             Some(Self::Contains)
-        } else if raw.eq_ignore_ascii_case(b"equals") || raw.eq_ignore_ascii_case(b"exact") {
+        } else if raw.eq_ignore_ascii_case(b"equals") {
             Some(Self::Equals)
         } else if raw.eq_ignore_ascii_case(b"prefix") {
             Some(Self::Prefix)
@@ -337,7 +335,7 @@ impl RuleAction {
             Some(Self::Deny)
         } else if raw.eq_ignore_ascii_case(b"observe") {
             Some(Self::Observe)
-        } else if raw.eq_ignore_ascii_case(b"allow_skip") || raw.eq_ignore_ascii_case(b"allow") {
+        } else if raw.eq_ignore_ascii_case(b"allow_skip") {
             Some(Self::AllowSkip)
         } else if raw.eq_ignore_ascii_case(b"score") {
             Some(Self::Score)
@@ -551,8 +549,8 @@ impl AdaptiveBanConfig {
     };
 }
 
-/// Compact 8 KiB string arena for per-request structured entry overlays.
-pub const OVERLAY_POOL_BYTES: usize = 8192;
+/// Compact 256-byte string buffer for per-entry overlay `block_response.message`.
+pub const OVERLAY_POOL_BYTES: usize = 256;
 
 #[derive(Clone, Copy)]
 pub struct OverlayStringPool {
@@ -582,24 +580,6 @@ impl OverlayStringPool {
         Some(span)
     }
 
-    pub fn push_ascii_lowercase(&mut self, bytes: &[u8]) -> Option<Span> {
-        if bytes.is_empty() {
-            return Some(Span::EMPTY);
-        }
-        let start = self.used as usize;
-        let end = start.checked_add(bytes.len())?;
-        if end > OVERLAY_POOL_BYTES {
-            return None;
-        }
-        let span = Span::new(start, bytes.len())?;
-        let dst = self.data.get_mut(start..end)?;
-        for (d, &s) in dst.iter_mut().zip(bytes.iter()) {
-            *d = s.to_ascii_lowercase();
-        }
-        self.used = end as u16;
-        Some(span)
-    }
-
     #[inline]
     pub fn get(&self, span: Span) -> &[u8] {
         if span.is_empty() {
@@ -611,7 +591,7 @@ impl OverlayStringPool {
     }
 }
 
-/// Structured per-entry policy overlay (up to 32 KiB JSON input).
+/// Streamlined per-entry policy overlay (up to 32 KiB JSON input).
 #[derive(Clone, Copy)]
 pub struct EntryOverlay {
     pub mode: Option<WafMode>,
@@ -620,12 +600,6 @@ pub struct EntryOverlay {
     pub body_inspect_max_bytes: Option<u32>,
     pub body_truncated_action: Option<TruncatedBodyAction>,
     pub disabled_groups_mask: u16,
-    pub has_rule_overrides: bool,
-    pub rule_overrides: [RuleOverride; MANAGED_RULE_CAP],
-    pub extra_exclusions: [CompiledExclusion; MAX_OVERLAY_EXCLUSIONS],
-    pub extra_exclusion_count: u8,
-    pub rate_rules: [CompiledRateRule; MAX_OVERLAY_RATE_RULES],
-    pub rate_rule_count: u8,
     pub block_status_code: Option<u16>,
     pub block_message: Span,
     pub strings: OverlayStringPool,
@@ -639,12 +613,6 @@ impl EntryOverlay {
         body_inspect_max_bytes: None,
         body_truncated_action: None,
         disabled_groups_mask: 0,
-        has_rule_overrides: false,
-        rule_overrides: [RuleOverride::INHERIT; MANAGED_RULE_CAP],
-        extra_exclusions: [CompiledExclusion::EMPTY; MAX_OVERLAY_EXCLUSIONS],
-        extra_exclusion_count: 0,
-        rate_rules: [CompiledRateRule::EMPTY; MAX_OVERLAY_RATE_RULES],
-        rate_rule_count: 0,
         block_status_code: None,
         block_message: Span::EMPTY,
         strings: OverlayStringPool::EMPTY,
@@ -2400,7 +2368,6 @@ impl<'a> WafEngine<'a> {
                 method,
                 host,
                 entry_id,
-                policy.overlay,
             ) {
                 return true;
             }
@@ -2434,7 +2401,6 @@ impl<'a> WafEngine<'a> {
                         method,
                         host,
                         entry_id,
-                        policy.overlay,
                     ) {
                         return true;
                     }
@@ -2499,7 +2465,6 @@ impl<'a> WafEngine<'a> {
                     views.method,
                     views.host,
                     views.entry_id,
-                    policy.overlay,
                 ) {
                     continue;
                 }
@@ -2829,12 +2794,11 @@ impl<'a> WafEngine<'a> {
                 views.method,
                 views.host,
                 views.entry_id,
-                policy.overlay,
             ) {
                 continue;
             }
 
-            let score = self.managed_rule_effective_score(rule_idx, rule, policy);
+            let score = self.managed_rule_effective_score(rule_idx, rule);
             let deny_eligible = eff_mode != OverrideMode::Observe;
             acc.record_hit(
                 rule.id.as_bytes(),
@@ -2858,15 +2822,8 @@ impl<'a> WafEngine<'a> {
         rule: &ManagedRule,
         policy: &EffectivePolicy<'_>,
     ) -> OverrideMode {
-        // 1. Entry overlay per-rule override.
+        // 1. Entry overlay disabled category.
         if let Some(ov) = policy.overlay {
-            if ov.has_rule_overrides {
-                if let Some(ro) = ov.rule_overrides.get(rule_idx) {
-                    if ro.mode != OverrideMode::Inherit {
-                        return ro.mode;
-                    }
-                }
-            }
             if (ov.disabled_groups_mask & rule.category.bit()) != 0 {
                 return OverrideMode::Off;
             }
@@ -2895,21 +2852,7 @@ impl<'a> WafEngine<'a> {
     }
 
     #[inline]
-    fn managed_rule_effective_score(
-        &self,
-        rule_idx: usize,
-        rule: &ManagedRule,
-        policy: &EffectivePolicy<'_>,
-    ) -> u16 {
-        if let Some(ov) = policy.overlay {
-            if ov.has_rule_overrides {
-                if let Some(ro) = ov.rule_overrides.get(rule_idx) {
-                    if ro.score > 0 {
-                        return u16::from(ro.score);
-                    }
-                }
-            }
-        }
+    fn managed_rule_effective_score(&self, rule_idx: usize, rule: &ManagedRule) -> u16 {
         if let Some(ro) = self.config.arena().rule_overrides.get(rule_idx) {
             if ro.score > 0 {
                 return u16::from(ro.score);
@@ -2929,11 +2872,10 @@ impl<'a> WafEngine<'a> {
         method: &[u8],
         host: &[u8],
         entry_id: &[u8],
-        overlay: Option<&EntryOverlay>,
     ) -> bool {
         let mb_bit = method_bit(method);
 
-        // 1. Check global exclusions via O(1) hash bucket for exact `rule_id`.
+        // Check global exclusions via O(1) hash bucket for exact `rule_id`.
         let arena = self.config.arena();
         if arena.exclusion_count > 0 {
             let mut head = arena.exclusion_index.head_for_rule(rule_id);
@@ -2965,30 +2907,6 @@ impl<'a> WafEngine<'a> {
                 if exclusion_matches(
                     excl,
                     &arena.strings,
-                    rule_id,
-                    category,
-                    raw_path,
-                    canon_path,
-                    path_canon_truncated,
-                    mb_bit,
-                    host,
-                    entry_id,
-                ) {
-                    return true;
-                }
-            }
-        }
-
-        // 2. Check entry overlay extra exclusions.
-        if let Some(ov) = overlay {
-            let count = ov.extra_exclusion_count as usize;
-            for idx in 0..count {
-                let Some(excl) = ov.extra_exclusions.get(idx) else {
-                    break;
-                };
-                if overlay_exclusion_matches(
-                    excl,
-                    &ov.strings,
                     rule_id,
                     category,
                     raw_path,
@@ -3207,61 +3125,6 @@ fn eval_condition_op(
 fn exclusion_matches(
     excl: &CompiledExclusion,
     pool: &StringPool,
-    rule_id: &[u8],
-    category: Category,
-    _raw_path: &[u8],
-    canon_path: &[u8],
-    path_canon_truncated: bool,
-    method_bit_val: u16,
-    host: &[u8],
-    entry_id: &[u8],
-) -> bool {
-    if !excl.is_enabled() {
-        return false;
-    }
-    if (excl.flags & EXCL_FLAG_ALL_RULES) == 0 {
-        let mut rule_matched = false;
-        if !excl.rule_id.is_empty() && pool.get(excl.rule_id) == rule_id {
-            rule_matched = true;
-        }
-        if excl.group_mask != 0 && (excl.group_mask & category.bit()) != 0 {
-            rule_matched = true;
-        }
-        if !rule_matched {
-            return false;
-        }
-    }
-    if excl.method_mask != 0 && (excl.method_mask & method_bit_val) == 0 {
-        return false;
-    }
-    if !excl.path.is_empty() {
-        if path_canon_truncated {
-            return false;
-        }
-        let p = pool.get(excl.path);
-        let exact = (excl.flags & EXCL_FLAG_EXACT_PATH) != 0;
-        let path_ok = if exact {
-            canon_path == p
-        } else {
-            canon_path.starts_with(p)
-        };
-        if !path_ok {
-            return false;
-        }
-    }
-    if !excl.entry_id.is_empty() && pool.get(excl.entry_id) != entry_id {
-        return false;
-    }
-    if !excl.host.is_empty() && !eq_ignore_ascii_lower(host, pool.get(excl.host)) {
-        return false;
-    }
-    true
-}
-
-#[allow(clippy::too_many_arguments)]
-fn overlay_exclusion_matches(
-    excl: &CompiledExclusion,
-    pool: &OverlayStringPool,
     rule_id: &[u8],
     category: Category,
     _raw_path: &[u8],
