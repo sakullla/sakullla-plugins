@@ -2,14 +2,14 @@
   "schema_version": 1,
   "repository": {
     "url": "https://github.com/sakullla/nginx-reverse-emby.git",
-    "commit": "824ca4ee11ba670b58ee04de74357890a1472614",
-    "tag": "plugin-sdk/v0.16.0"
+    "commit": "e1b0ac8181825369f3dc102c99b3a4f5bcd11f42",
+    "tag": "plugin-sdk/v0.17.0"
   },
   "sdk": {
     "module_path": "github.com/sakullla/nginx-reverse-emby/plugin-sdk",
     "module_directory": "plugin-sdk",
     "package_path": "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go",
-    "contract_tree_oid": "18d2913f2d6a1f7460cb190370c1dbe5d09281f9"
+    "contract_tree_oid": "593c662012abf2d5e294b79d4fa0c17342d388ee"
   },
   "artifacts": {
     "descriptor_set_sha256": "a061bbbb691d0b9f378194afd06a6e5666a875a1a4056d765a8c041a78a4543f",
