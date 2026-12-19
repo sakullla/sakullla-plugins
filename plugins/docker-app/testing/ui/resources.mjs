@@ -13,7 +13,7 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
   await page.send("Page.setInterceptFileChooserDialog",{enabled:true});
   const text = (selector) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent`);
   const value = (selector) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).value`);
-  const idle = () => eventually(() => page.evaluate(`!document.querySelector('.agent-search-select__trigger').disabled`),"controls restored");
+  const idle = () => eventually(() => page.evaluate(`!document.querySelector('[data-scope-busy="true"], [data-app-busy="true"]')`),"controls restored");
   const status = (kind) => eventually(() => page.evaluate(`document.querySelector('#app-status').dataset.state === ${JSON.stringify(kind)}`),`${kind} feedback`);
   const fill = async (selector,content) => {
     await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({ block: "center" })`);

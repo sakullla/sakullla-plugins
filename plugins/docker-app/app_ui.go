@@ -85,6 +85,8 @@ type appView struct {
 	Backups         []backupRecordView  `json:"backups,omitempty"`
 	BackupsError    string              `json:"backups_error,omitempty"`
 	Meta            *AppMeta            `json:"meta,omitempty"`
+	RollbackCompose string              `json:"rollback_compose,omitempty"`
+	RollbackImage   string              `json:"rollback_image,omitempty"`
 }
 
 // appMountView projects one classified Compose volume mount onto appView for
@@ -134,6 +136,7 @@ type backupRecordView struct {
 	Created           string `json:"created"`
 	SizeBytes         int64  `json:"size_bytes"`
 	Note              string `json:"note,omitempty"`
+	ComposePreview    string `json:"compose_preview,omitempty"`
 }
 
 // backupCenterView is the top-level Backup Center snapshot + repository payload.
@@ -815,6 +818,34 @@ func (controller *Controller) recordSyncActivity(ctx context.Context, kind, sour
 	})
 }
 
+var (
+	deployTaskPollMu       sync.RWMutex
+	deployTaskPollInterval = 1500 * time.Millisecond
+)
+
+func currentDeployTaskPollInterval() time.Duration {
+	deployTaskPollMu.RLock()
+	interval := deployTaskPollInterval
+	deployTaskPollMu.RUnlock()
+	if interval <= 0 {
+		return 1500 * time.Millisecond
+	}
+	return interval
+}
+
+func deployProgressPercent(phase string) int {
+	switch phase {
+	case deployPhaseSucceeded:
+		return 100
+	case deployPhaseStarting:
+		return 75
+	case deployPhasePulling:
+		return 45
+	default:
+		return 20
+	}
+}
+
 func (controller *Controller) clearPendingDeploy(appID string) (pendingDeploy, string, bool) {
 	controller.mu.Lock()
 	pending, hasPending := controller.pendingDeploys[appID]
@@ -823,6 +854,115 @@ func (controller *Controller) clearPendingDeploy(appID string) (pendingDeploy, s
 	delete(controller.pendingDeployTasks, appID)
 	controller.mu.Unlock()
 	return pending, taskID, hasPending
+}
+
+func (controller *Controller) clearPendingDeployForTask(appID, taskID string) (pendingDeploy, bool) {
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	pending, hasPending := controller.pendingDeploys[appID]
+	if !hasPending {
+		return pendingDeploy{}, false
+	}
+	if taskID != "" && controller.pendingDeployTasks[appID] != taskID {
+		return pendingDeploy{}, false
+	}
+	delete(controller.pendingDeploys, appID)
+	delete(controller.pendingDeployTasks, appID)
+	return pending, true
+}
+
+func (controller *Controller) finalizePendingDeploy(ctx context.Context, appID string, progress DeployProgress) (string, DeployProgress, bool) {
+	pending, taskID, ok := controller.clearPendingDeploy(appID)
+	if !ok {
+		return "", progress, false
+	}
+	defer controller.allowImageObservation(appID)
+	next, err := DeployComposeAppForAgent(ctx, controller.Apps(), pending.spec, pending.report, AppApplyExecutorFunc(func(context.Context, App) error {
+		return nil
+	}), controller.uiAuditor)
+	if err != nil {
+		progress.Error = publicAppActionError(err, "persist")
+		if controller.asyncJobs != nil && taskID != "" {
+			controller.asyncJobs.FinishExternalWithLog(taskID, ActivityStatusFailed, "部署应用 "+appID+" 失败", progress.Error, progress.Logs)
+		}
+		return pending.report.AgentID, progress, true
+	}
+	if err := controller.persistDeployedApp(ctx, appID, next, pending.existing, pending.autoUpdate); err != nil {
+		progress.Error = publicAppActionError(err, "persist")
+		if controller.asyncJobs != nil && taskID != "" {
+			controller.asyncJobs.FinishExternalWithLog(taskID, ActivityStatusFailed, "部署应用 "+appID+" 失败", progress.Error, progress.Logs)
+		}
+		return pending.report.AgentID, progress, true
+	}
+	if controller.asyncJobs != nil && taskID != "" {
+		controller.asyncJobs.FinishExternalWithLog(taskID, ActivityStatusSucceeded, "部署应用 "+appID+" 完成", "", progress.Logs)
+	}
+	return pending.report.AgentID, progress, true
+}
+
+func (controller *Controller) watchPendingDeployAsync(app App, taskID string) {
+	if controller == nil || controller.uiDeploy == nil || controller.asyncJobs == nil || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	controller.asyncJobs.mu.Lock()
+	baseCtx := controller.asyncJobs.baseCtx
+	controller.asyncJobs.mu.Unlock()
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	go func() {
+		watchCtx, cancel := context.WithTimeout(baseCtx, defaultAsyncJobTimeout)
+		defer cancel()
+		for {
+			interval := currentDeployTaskPollInterval()
+			timer := time.NewTimer(interval)
+			select {
+			case <-watchCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			controller.mu.Lock()
+			activeTask := controller.pendingDeployTasks[app.ID]
+			controller.mu.Unlock()
+			if activeTask != taskID {
+				return
+			}
+			pollCtx, pollCancel := context.WithTimeout(watchCtx, 10*time.Second)
+			progress, err := controller.uiDeploy.DeployStatus(pollCtx, app)
+			pollCancel()
+			if err != nil {
+				continue
+			}
+			progress.AppID = app.ID
+			if progress.Phase == deployPhaseSucceeded {
+				finalizeCtx, finalizeCancel := context.WithTimeout(watchCtx, 30*time.Second)
+				controller.finalizePendingDeploy(finalizeCtx, app.ID, progress)
+				finalizeCancel()
+				return
+			}
+			if deployTerminal(progress.Phase) {
+				if _, cleared := controller.clearPendingDeployForTask(app.ID, taskID); cleared {
+					controller.allowImageObservation(app.ID)
+					status := ActivityStatusFailed
+					summary := "部署应用 " + app.ID + " 失败"
+					errMsg := strings.TrimSpace(progress.Error)
+					if progress.Phase == deployPhaseCancelled {
+						status = ActivityStatusCanceled
+						summary = "部署应用 " + app.ID + " 已取消"
+						if errMsg == "" {
+							errMsg = "任务已取消"
+						}
+					} else if errMsg == "" {
+						errMsg = "部署失败"
+					}
+					controller.asyncJobs.FinishExternalWithLog(taskID, status, summary, errMsg, progress.Logs)
+				}
+				return
+			}
+			controller.asyncJobs.UpdateExternalWithLog(taskID, progress.Phase, deployProgressPercent(progress.Phase), progress.Message, progress.Logs)
+		}
+	}()
 }
 
 func (controller *Controller) serveDeployStart(writer http.ResponseWriter, request *http.Request, body appWriteRequest) {
@@ -867,16 +1007,40 @@ func (controller *Controller) serveDeployStart(writer http.ResponseWriter, reque
 		report: accepted.report, autoUpdate: body.AutoUpdate, existing: accepted.existing,
 	}
 	var deployTask *ActivityRecord
+	var taskID string
 	if controller.asyncJobs != nil {
+		cancelApp := app
+		cancelFn := func() {
+			go func() {
+				cancelCtx, cancelTimeout := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancelTimeout()
+				_ = controller.uiDeploy.CancelDeploy(cancelCtx, cancelApp)
+				_, tID, hadPending := controller.clearPendingDeploy(cancelApp.ID)
+				if hadPending {
+					controller.allowImageObservation(cancelApp.ID)
+				}
+				if controller.asyncJobs != nil && tID != "" {
+					controller.asyncJobs.FinishExternal(tID, ActivityStatusCanceled, "部署应用 "+cancelApp.ID+" 已取消", "任务已取消")
+				}
+			}()
+		}
 		rec := controller.asyncJobs.RegisterExternal(asyncTaskSpec{
-			Kind:    TaskKindAppDeploy,
-			Source:  ActivitySourceManual,
-			AppID:   body.ID,
-			AgentID: accepted.report.AgentID,
-			Summary: "部署应用 " + body.ID,
-		}, nil)
+			Kind:       TaskKindAppDeploy,
+			Source:     ActivitySourceManual,
+			AppID:      body.ID,
+			AgentID:    accepted.report.AgentID,
+			Summary:    "部署应用 " + body.ID,
+			Cancelable: true,
+		}, cancelFn)
 		if rec.ID != "" {
+			taskID = rec.ID
 			controller.pendingDeployTasks[body.ID] = rec.ID
+			if !deployTerminal(progress.Phase) {
+				controller.asyncJobs.UpdateExternalWithLog(rec.ID, progress.Phase, deployProgressPercent(progress.Phase), progress.Message, progress.Logs)
+				if res, found, _ := controller.asyncJobs.GetTask(request.Context(), rec.ID); found {
+					rec = res.Record
+				}
+			}
 			deployTask = &rec
 		}
 	}
@@ -886,9 +1050,9 @@ func (controller *Controller) serveDeployStart(writer http.ResponseWriter, reque
 		return
 	}
 	if deployTerminal(progress.Phase) {
-		_, taskID, _ := controller.clearPendingDeploy(body.ID)
+		_, clearedTaskID, _ := controller.clearPendingDeploy(body.ID)
 		controller.allowImageObservation(body.ID)
-		if controller.asyncJobs != nil && taskID != "" {
+		if controller.asyncJobs != nil && clearedTaskID != "" {
 			status := ActivityStatusFailed
 			summary := "部署应用 " + body.ID + " 失败"
 			errMsg := strings.TrimSpace(progress.Error)
@@ -901,8 +1065,14 @@ func (controller *Controller) serveDeployStart(writer http.ResponseWriter, reque
 			} else if errMsg == "" {
 				errMsg = "部署失败"
 			}
-			controller.asyncJobs.FinishExternal(taskID, status, summary, errMsg)
+			controller.asyncJobs.FinishExternalWithLog(clearedTaskID, status, summary, errMsg, progress.Logs)
+			if res, found, _ := controller.asyncJobs.GetTask(request.Context(), clearedTaskID); found {
+				rec := res.Record
+				deployTask = &rec
+			}
 		}
+	} else if taskID != "" {
+		controller.watchPendingDeployAsync(app, taskID)
 	}
 	writeAppJSON(writer, http.StatusOK, appAPIResponse{Deploy: &progress, Task: deployTask})
 }
@@ -972,7 +1142,7 @@ func (controller *Controller) serveDeployStatus(writer http.ResponseWriter, requ
 				} else if errMsg == "" {
 					errMsg = "部署失败"
 				}
-				controller.asyncJobs.FinishExternal(taskID, status, summary, errMsg)
+				controller.asyncJobs.FinishExternalWithLog(taskID, status, summary, errMsg, progress.Logs)
 			}
 		}
 	} else if controller.asyncJobs != nil {
@@ -980,14 +1150,7 @@ func (controller *Controller) serveDeployStatus(writer http.ResponseWriter, requ
 		taskID := controller.pendingDeployTasks[app.ID]
 		controller.mu.Unlock()
 		if taskID != "" {
-			pct := 25
-			switch progress.Phase {
-			case deployPhasePulling:
-				pct = 45
-			case deployPhaseStarting:
-				pct = 75
-			}
-			controller.asyncJobs.UpdateExternal(taskID, progress.Phase, pct, progress.Message)
+			controller.asyncJobs.UpdateExternalWithLog(taskID, progress.Phase, deployProgressPercent(progress.Phase), progress.Message, progress.Logs)
 		}
 	}
 	writeAppJSON(writer, http.StatusOK, appAPIResponse{Deploy: &progress})
@@ -1017,46 +1180,19 @@ func (controller *Controller) serveDeployCancel(writer http.ResponseWriter, requ
 }
 
 func (controller *Controller) completePendingDeploy(writer http.ResponseWriter, request *http.Request, appID string, progress DeployProgress) {
-	controller.mu.Lock()
-	pending, ok := controller.pendingDeploys[appID]
-	taskID := controller.pendingDeployTasks[appID]
-	controller.mu.Unlock()
-	if !ok {
+	agentID, finalized, hadPending := controller.finalizePendingDeploy(request.Context(), appID, progress)
+	if !hadPending {
 		response := controller.appCollectionResponse(request.Context(), "")
-		response.Deploy = &progress
+		response.Deploy = &finalized
 		writeAppJSON(writer, http.StatusOK, response)
 		return
 	}
-	next, err := DeployComposeAppForAgent(request.Context(), controller.Apps(), pending.spec, pending.report, AppApplyExecutorFunc(func(context.Context, App) error {
-		return nil
-	}), controller.uiAuditor)
-	if err != nil {
-		controller.clearPendingDeploy(appID)
-		controller.allowImageObservation(appID)
-		progress.Error = publicAppActionError(err, "persist")
-		if controller.asyncJobs != nil && taskID != "" {
-			controller.asyncJobs.FinishExternal(taskID, ActivityStatusFailed, "部署应用 "+appID+" 失败", progress.Error)
-		}
-		writeAppJSON(writer, http.StatusOK, appAPIResponse{Deploy: &progress})
+	if finalized.Error != "" {
+		writeAppJSON(writer, http.StatusOK, appAPIResponse{Deploy: &finalized})
 		return
 	}
-	if err := controller.persistDeployedApp(request.Context(), appID, next, pending.existing, pending.autoUpdate); err != nil {
-		controller.clearPendingDeploy(appID)
-		controller.allowImageObservation(appID)
-		progress.Error = publicAppActionError(err, "persist")
-		if controller.asyncJobs != nil && taskID != "" {
-			controller.asyncJobs.FinishExternal(taskID, ActivityStatusFailed, "部署应用 "+appID+" 失败", progress.Error)
-		}
-		writeAppJSON(writer, http.StatusOK, appAPIResponse{Deploy: &progress})
-		return
-	}
-	controller.clearPendingDeploy(appID)
-	if controller.asyncJobs != nil && taskID != "" {
-		controller.asyncJobs.FinishExternal(taskID, ActivityStatusSucceeded, "部署应用 "+appID+" 完成", "")
-	}
-	controller.allowImageObservation(appID)
-	response := controller.appCollectionResponse(request.Context(), pending.report.AgentID)
-	response.Deploy = &progress
+	response := controller.appCollectionResponse(request.Context(), agentID)
+	response.Deploy = &finalized
 	writeAppJSON(writer, http.StatusOK, response)
 }
 
@@ -1536,6 +1672,7 @@ func projectBackupRecordView(record BackupRecord, appExists bool, repoNames map[
 		Created:           record.Created,
 		SizeBytes:         record.SizeBytes,
 		Note:              record.Note,
+		ComposePreview:    record.ComposePreview,
 	}
 }
 
@@ -3553,15 +3690,24 @@ func projectAppView(app App, running bool, deployment Deployment, latestDigest s
 		notice = OpsStatusUpdateAvailable
 	}
 	ports, _ := ListPublishedPorts(app, nil)
+	var rollbackCompose, rollbackImage string
+	if status != OpsStatusPublishing && len(deployment.History) > 0 {
+		rev := deployment.History[len(deployment.History)-1]
+		target := rollbackRepublishApp(app, deployment, rev)
+		rollbackImage = target.Image
+		rollbackCompose = sanitizeBoundedComposePreview(target.Compose, MaxBackupComposePreviewBytes)
+	}
 	return appView{
 		ID: app.ID, AgentID: app.AgentID, Name: name, Status: status, Notice: notice,
-		Version:       displayAppVersion(app, deployment.ImageDigest, hasUpdate),
-		AutoUpdate:    AutoUpdateEnabled(app.AutoUpdate),
-		Ports:         ports,
-		Services:      composeServiceNames(app.Compose),
-		ServiceImages: services,
-		Mounts:        projectAppMounts(app.Compose),
-		Actions:       appViewActions(status, notice, deployment),
+		Version:         displayAppVersion(app, deployment.ImageDigest, hasUpdate),
+		AutoUpdate:      AutoUpdateEnabled(app.AutoUpdate),
+		Ports:           ports,
+		Services:        composeServiceNames(app.Compose),
+		ServiceImages:   services,
+		Mounts:          projectAppMounts(app.Compose),
+		Actions:         appViewActions(status, notice, deployment),
+		RollbackCompose: rollbackCompose,
+		RollbackImage:   rollbackImage,
 	}
 }
 

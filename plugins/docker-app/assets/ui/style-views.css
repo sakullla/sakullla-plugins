@@ -531,36 +531,30 @@
   margin-left: 0;
 }
 
-.overview-meta-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.65rem;
-  padding: 0.5rem 0.85rem;
-  border: 1px solid var(--ui-border-subtle);
-  border-radius: var(--ui-radius-lg);
-  background: var(--ui-sunken);
-  margin-bottom: 0.75rem;
-  flex-wrap: wrap;
-}
-
-.overview-meta-card__body {
+.detail-meta-bar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.35rem 0.6rem;
-  min-width: 0;
-  flex: 1 1 14rem;
+  gap: 0.35rem 0.55rem;
+  margin-top: 0.3rem;
 }
 
-.overview-meta-card__body .app-card-meta-strip {
+.detail-meta-bar__chips {
   margin-top: 0;
+  align-items: center;
 }
 
-.overview-meta-card__note {
-  margin: 0;
+.detail-meta-bar__note {
   font-size: var(--ui-text-xs);
   color: var(--ui-text-secondary);
+  max-width: 32rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail-meta-bar__edit {
+  padding-inline: 0.45rem;
 }
 
 /* ── Scrubbed Container Inspect Drawer ──────────────────────────────────── */
@@ -3604,4 +3598,148 @@
     padding: 0.9rem 0.85rem 1.2rem;
     border-radius: var(--ui-radius-xl);
   }
+}
+
+/* ── R8: Multi-service wizard, template assistant, diff preview, task logs & local busy ── */
+.wizard-services-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+  padding-bottom: 0.6rem;
+  border-bottom: 1px solid var(--ui-border-subtle);
+}
+
+.wizard-service-tabs {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.wizard-services-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+}
+
+.wizard-volume-mode {
+  min-width: 6.2rem;
+  max-width: 7.4rem;
+}
+
+.wizard-command-input {
+  font-family: var(--ui-font-mono);
+  font-size: var(--ui-text-xs);
+  min-height: 2.8rem;
+}
+
+.template-assistant {
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-sunken);
+  padding: 0.75rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-bottom: 0.75rem;
+}
+
+.template-assistant__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.75rem;
+}
+
+.template-assistant__ports,
+.template-assistant__vars {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.template-assistant__port-row,
+.template-assistant__var-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  padding: 0.45rem 0.6rem;
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border-subtle);
+  font-size: var(--ui-text-xs);
+}
+
+.template-assistant__port-row {
+  border-color: var(--ui-warning-border, var(--ui-border-strong));
+  color: var(--ui-text);
+}
+
+.template-assistant__var-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.55rem;
+  min-width: 0;
+}
+
+.template-assistant__var-info code {
+  font-family: var(--ui-font-mono);
+  font-weight: 600;
+  color: var(--ui-text);
+}
+
+.template-assistant__var-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
+}
+
+.restore-diff-box,
+.confirm-diff-box {
+  margin: 0.65rem 0;
+  max-height: 14rem;
+  overflow: auto;
+  border-radius: var(--ui-radius-md);
+}
+
+.task-dock-item__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.task-dock-item__log,
+.activity-active-card__log,
+.activity-log-tail {
+  margin: 0.35rem 0 0;
+  padding: 0.45rem 0.6rem;
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-sunken);
+  border: 1px solid var(--ui-border-subtle);
+  font-family: var(--ui-font-mono);
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: var(--ui-text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: auto;
+  max-height: 8.5rem;
+}
+
+.task-dock-item__log {
+  max-height: 3.4rem;
+  font-size: 0.7rem;
+}
+
+.app-card[data-app-busy="true"],
+tr[data-app-row][data-app-busy="true"] {
+  opacity: 0.78;
 }

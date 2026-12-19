@@ -590,15 +590,16 @@ func (runtime *hostCapabilityRuntime) RunBackupWithOptions(ctx context.Context, 
 		return BackupRecord{}, fmt.Errorf("backup run failed at upload: %w", err)
 	}
 	record := BackupRecord{
-		ID:            packed.Name,
-		AppID:         app.ID,
-		OriginAgentID: app.AgentID,
-		RepositoryID:  repo.ID,
-		ObjectKey:     objectKey,
-		Created:       packed.Created,
-		SizeBytes:     packed.Size,
-		SHA256:        packed.SHA256,
-		Note:          note,
+		ID:             packed.Name,
+		AppID:          app.ID,
+		OriginAgentID:  app.AgentID,
+		RepositoryID:   repo.ID,
+		ObjectKey:      objectKey,
+		Created:        packed.Created,
+		SizeBytes:      packed.Size,
+		SHA256:         packed.SHA256,
+		Note:           note,
+		ComposePreview: sanitizeBoundedComposePreview(app.Compose, MaxBackupComposePreviewBytes),
 	}
 	reportStage("metadata", 82, "正在写入快照元数据")
 	if err := runtime.putBackupSidecar(ctx, app.AgentID, repo, record); err != nil {
@@ -820,15 +821,16 @@ func (runtime *hostCapabilityRuntime) uploadBackupArtifact(ctx context.Context, 
 
 func (runtime *hostCapabilityRuntime) putBackupSidecar(ctx context.Context, agentID string, repo BackupS3Repository, record BackupRecord) error {
 	meta := BackupSidecarMeta{
-		Version:       backupSidecarVersion,
-		ID:            record.ID,
-		AppID:         record.AppID,
-		OriginAgentID: record.OriginAgentID,
-		Created:       record.Created,
-		SizeBytes:     record.SizeBytes,
-		SHA256:        record.SHA256,
-		Note:          record.Note,
-		ObjectKey:     record.ObjectKey,
+		Version:        backupSidecarVersion,
+		ID:             record.ID,
+		AppID:          record.AppID,
+		OriginAgentID:  record.OriginAgentID,
+		Created:        record.Created,
+		SizeBytes:      record.SizeBytes,
+		SHA256:         record.SHA256,
+		Note:           record.Note,
+		ObjectKey:      record.ObjectKey,
+		ComposePreview: sanitizeBoundedComposePreview(record.ComposePreview, MaxBackupComposePreviewBytes),
 	}
 	payload := map[string]any{
 		"action":             backupS3ActionPutMeta,

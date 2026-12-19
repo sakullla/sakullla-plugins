@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 export async function runOperations({page,test,navigate,hold,state,v050,capture,eventually}) {
   const text = (selector) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent`);
-  const idle = () => eventually(() => page.evaluate(`!document.querySelector('.agent-search-select__trigger').disabled`), "operation controls restored");
+  const idle = () => eventually(() => page.evaluate(`!document.querySelector('[data-scope-busy="true"], [data-app-busy="true"]')`), "operation controls restored");
   const status = (expected) => eventually(() => page.evaluate(`document.querySelector('#app-status').dataset.state === ${JSON.stringify(expected)}`), `operation ${expected}`);
   const reset = async (id = "alpha") => {
     state.reset(); await navigate("?agent_id=node-a"); await page.waitVisible(`[data-id="${id}"]`);
@@ -181,6 +181,8 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     for (const mode of ["cancel","escape","confirm"]) {
       await page.click('#detail-overview [data-action="rollback"]'); await dialog();
       assert.match(await text("#confirm-body"),/节点.*alpha.*\n当前镜像：.*\n目标：.*上一部署版本/);
+      assert.equal(await page.visible("#confirm-diff .compose-diff-block"), true, "rollback confirmation renders Compose diff preview");
+      assert.match(await text("#confirm-diff"), /nginx:1\.26/);
       if (mode === "escape") await cancelEsc();
       else await close(mode === "confirm");
       await idle();
@@ -504,6 +506,8 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     // 1) Existing app overwrite restore from App Backup Tab.
     await backupSection();
     await page.click('.backup-list [data-action="backup-restore"]'); await page.waitVisible("#restore-dialog");
+    assert.equal(await page.visible("#restore-diff .compose-diff-block"), true, "restore dialog shows Compose diff preview");
+    assert.match(await text("#restore-diff"), /nginx:1\.26-alpine/);
     const agentValues = await page.evaluate(`Array.from(document.querySelectorAll('#restore-agent option:not([disabled])')).map((option) => option.value)`);
     assert.ok(agentValues.includes("node-a") && agentValues.includes("node-b"), `online ready agents including zero-app node-b: ${JSON.stringify(agentValues)}`);
     assert.equal(await page.evaluate(`document.querySelector('#restore-agent option[value="offline"]')?.disabled`), true, "offline agent is disabled");
@@ -535,6 +539,8 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     await page.waitVisible('#backup-center-snapshots tr[data-record="legacy-20261020T060000Z"]');
     await page.click('#backup-center-snapshots tr[data-record="legacy-20261020T060000Z"] [data-action="backup-restore"]');
     await page.waitVisible("#restore-dialog");
+    assert.equal(await page.visible("#restore-diff .compose-diff-block"), true, "deleted-app restore dialog shows snapshot Compose preview");
+    assert.match(await text("#restore-diff"), /requarks\/wiki:2/);
     assert.match(await text("#restore-summary"), /legacy-wiki.*已删除/);
     assert.equal(await page.visible("#restore-fresh-note"), true, "deleted app shows fresh-restore note");
     assert.equal(await page.visible("#restore-overwrite-box"), false, "deleted app does not require overwrite input");
@@ -555,7 +561,8 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     const oldList = hold("/api/apps?agent_id=node-a&refresh=1");
     await page.click("#workspace-refresh"); await eventually(() => oldList.seen,"old refresh held");
     await page.click('#detail-overview [data-action="delete"]'); await dialog();
-    assert.equal(await page.evaluate(`document.querySelector('.agent-search-select__trigger').disabled`),true);
+    assert.equal(await page.evaluate(`document.querySelector('#app-detail')?.dataset.appBusy`), "true", "target app is locally busy");
+    assert.equal(await page.evaluate(`document.querySelector('.agent-search-select__trigger').disabled`), false, "node picker stays non-blocking");
     oldList.release(); await delay(150);
     assert.match(await text("#confirm-body"),/应用 alpha/);
     const deletion = hold("/api/apps/alpha/delete");

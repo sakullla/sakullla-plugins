@@ -15,10 +15,11 @@ import (
 const (
 	pluginActivitiesStateKey = "activities"
 
-	MaxActivityRecords     = 200
-	MaxActivityItems       = 128
-	MaxActivityTextRunes   = 240
-	MaxActivityStageLength = 64
+	MaxActivityRecords      = 200
+	MaxActivityItems        = 128
+	MaxActivityTextRunes    = 240
+	MaxActivityStageLength  = 64
+	MaxActivityLogTailBytes = 4096
 
 	ActivitySourceManual   = "manual"
 	ActivitySourceSchedule = "schedule"
@@ -102,6 +103,40 @@ func truncateRunes(text string, maxRunes int) string {
 	return strings.TrimSpace(out.String())
 }
 
+// sanitizeBoundedLogTail scrubs secrets and control bytes while preserving line
+// breaks, keeping only the trailing maxBytes bytes on valid UTF-8 boundaries.
+func sanitizeBoundedLogTail(text string, maxBytes int) string {
+	if text == "" || maxBytes <= 0 {
+		return ""
+	}
+	cleaned := redactDeployLog(redactSecretText(normalizeDeployLogChunk(text)))
+	var b strings.Builder
+	b.Grow(len(cleaned))
+	for _, r := range cleaned {
+		switch {
+		case r == '\n' || r == '\t':
+			b.WriteRune(r)
+		case r < 0x20 || r == 0x7f:
+			continue
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := strings.TrimRight(b.String(), " \t\n")
+	if len(out) <= maxBytes {
+		return out
+	}
+	cut := len(out) - maxBytes
+	for cut < len(out) && !utf8.RuneStart(out[cut]) {
+		cut++
+	}
+	tail := out[cut:]
+	if nl := strings.IndexByte(tail, '\n'); nl >= 0 && nl+1 < len(tail) {
+		tail = tail[nl+1:]
+	}
+	return strings.TrimLeft(tail, "\n")
+}
+
 // ActivityItem records one per-app outcome inside a batch activity record.
 type ActivityItem struct {
 	AppID   string `json:"app_id"`
@@ -125,6 +160,7 @@ type ActivityRecord struct {
 	Service    string         `json:"service,omitempty"`
 	Summary    string         `json:"summary,omitempty"`
 	Error      string         `json:"error,omitempty"`
+	LogTail    string         `json:"log_tail,omitempty"`
 	StartedAt  string         `json:"started_at"`
 	UpdatedAt  string         `json:"updated_at,omitempty"`
 	FinishedAt string         `json:"finished_at,omitempty"`
@@ -178,6 +214,7 @@ func (record ActivityRecord) Normalized() ActivityRecord {
 	out.Service = strings.TrimSpace(out.Service)
 	out.Summary = sanitizeBoundedText(out.Summary, MaxActivityTextRunes)
 	out.Error = sanitizeBoundedText(out.Error, MaxActivityTextRunes)
+	out.LogTail = sanitizeBoundedLogTail(out.LogTail, MaxActivityLogTailBytes)
 	out.StartedAt = strings.TrimSpace(out.StartedAt)
 	out.UpdatedAt = strings.TrimSpace(out.UpdatedAt)
 	out.FinishedAt = strings.TrimSpace(out.FinishedAt)
@@ -240,6 +277,9 @@ func (record ActivityRecord) Validate() error {
 	}
 	if record.DurationMS < 0 {
 		return ErrActivityRecordInvalid
+	}
+	if len(record.LogTail) > MaxActivityLogTailBytes {
+		return ErrBoundExceeded
 	}
 	if len(record.Items) > MaxActivityItems {
 		return ErrBoundExceeded

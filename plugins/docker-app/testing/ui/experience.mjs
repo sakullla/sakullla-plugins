@@ -19,6 +19,11 @@ export async function runExperience({page,test,navigate,capture,eventually,origi
     await eventually(()=>page.evaluate(`!document.querySelector('#command-palette-dialog')?.open`),"command palette closes on Escape");
     await page.click('#view-mode-switch [data-view-mode="topology"]');
     await eventually(()=>page.evaluate(`Boolean(document.querySelector('#app-topology-wrap .topology-view') && !document.querySelector('#app-topology-wrap').hidden)`),"ingress topology renders");
+    const topologyBadge = await page.evaluate(`(() => {
+      const badge = document.querySelector('#app-topology-wrap .topology-flow-card .ui-badge');
+      return badge ? { cls: badge.className, key: badge.dataset.statusKey, text: badge.textContent.trim() } : null;
+    })()`);
+    assert.ok(topologyBadge && topologyBadge.cls.includes("ui-badge--success") && topologyBadge.key === "running", `running app in topology must use success badge, got ${JSON.stringify(topologyBadge)}`);
     await capture("ingress-topology",1440);
     await page.click('#view-mode-switch [data-view-mode="cards"]');
     await eventually(()=>page.evaluate(`!document.querySelector('#app-list').hidden`),"cards view restored");

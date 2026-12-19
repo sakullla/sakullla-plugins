@@ -323,12 +323,13 @@ func TestRunBackupSuccessUploadsArtifactAndSidecarThenCleansLocal(t *testing.T) 
 	if stub.putMetaPayloads[0]["object_key"] != backupSidecarObjectKey(wantObjectKey) {
 		t.Fatalf("put-meta object_key = %#v", stub.putMetaPayloads[0]["object_key"])
 	}
-	// The stored record matches the packed artifact, repo, object key, and note.
+	// The stored record matches the packed artifact, repo, object key, note, and sanitized compose preview.
 	want := BackupRecord{
 		ID: wantName, AppID: "media", OriginAgentID: "agent-1",
 		RepositoryID: "primary", ObjectKey: wantObjectKey,
 		Created: record.Created, SizeBytes: 4096, SHA256: backupRunTestSHA256,
-		Note: "升级前快照",
+		Note:           "升级前快照",
+		ComposePreview: sanitizeBoundedComposePreview(backupRunTestCompose, MaxBackupComposePreviewBytes),
 	}
 	if record != want {
 		t.Fatalf("record = %#v want %#v", record, want)

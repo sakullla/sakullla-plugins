@@ -167,7 +167,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     const pending = hold("/api/apps/preview");
     await page.click("#create-submit"); await eventually(() => pending.seen, "preview held");
     assert.equal(await page.evaluate(`document.querySelector('#create-submit').disabled`), true);
-    assert.equal(await page.evaluate(`document.querySelector('.agent-search-select__trigger').disabled`), true);
+    assert.equal(await page.evaluate(`document.querySelector('.agent-search-select__trigger').disabled`), false, "scoped form busy does not lock top bar");
     // Enter in the disabled form cannot submit a second request.
     await page.key("Enter");
     pending.release(); await page.waitVisible("#risk-confirm-dialog");
@@ -411,7 +411,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     state.fileError = false;
     state.fileListError = true;
     await page.click("#files-save"); await eventually(() => state.file === "file draft\n", "file saved");
-    await eventually(() => page.evaluate(`document.querySelector('#detail-back').disabled === false`), "file save controls restored");
+    await eventually(() => page.evaluate(`document.querySelector('#files-save').disabled === false`), "file save controls restored");
     assert.equal(await page.evaluate(`document.querySelector('#app-status').dataset.state`), "partial");
     assert.equal(await page.visible("#files-dirty"), false);
     state.fileListError = false;
@@ -588,11 +588,29 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     assert.equal(state.lastSave.agent_id, "node-b");
   });
 
-  await test("visual form wizard syncs with Compose YAML and guards advanced multi-service YAML", async () => {
+  await test("multi-service visual form wizard & template assistant sync YAML, generate secrets, suggest free ports, and guard advanced YAML", async () => {
     await reset();
     await create();
+
+    // 1. Multi-service template (Immich) & Vaultwarden work seamlessly in Visual Form / Split mode + Template Assistant!
+    await page.click('#create-template-categories [data-template-category="media"]');
+    await page.waitVisible('#create-template-list [data-template="immich"]');
+    await page.click('#create-template-list [data-template="immich"]');
+    await page.waitVisible("#create-template-assistant");
+    // Generate cryptographically random strong secret via template assistant.
+    await page.waitVisible('[data-generate-secret-for="DB_PASSWORD"]');
+    await page.click('[data-generate-secret-for="DB_PASSWORD"]');
+    const generatedEnv = await value('#create-form textarea[name="env"]');
+    assert.match(generatedEnv, /DB_PASSWORD=[A-Za-z0-9]{24}/, "template assistant generates strong 24-char secret");
+
+    // Switch multi-service template to visual form without warning!
     await page.click('#create-mode-switch [data-create-mode="form"]');
     await page.waitVisible("#create-wizard-pane");
+    assert.equal(await page.visible("#create-form-warning"), false, "multi-service template opens cleanly in visual form");
+    assert.equal(await page.evaluate(`document.querySelectorAll('#wizard-service-tabs .wizard-service-tab').length`), 3, "all 3 services loaded as tabs");
+
+    // Add a 4th service and verify round-trip back to YAML.
+    await page.click("#wizard-add-service");
     await fill("#wizard-service-name", "frontend");
     await fill("#wizard-image", "nginx:1.27-alpine");
     await page.click("#wizard-add-port");
@@ -600,7 +618,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
       const rows = document.querySelectorAll('#wizard-ports-list .wizard-pair-row');
       const last = rows[rows.length - 1];
       const inputs = last.querySelectorAll('input');
-      inputs[0].value = '8090'; inputs[0].dispatchEvent(new Event('input', { bubbles: true }));
+      inputs[0].value = '8080'; inputs[0].dispatchEvent(new Event('input', { bubbles: true }));
       inputs[1].value = '80'; inputs[1].dispatchEvent(new Event('input', { bubbles: true }));
     })()`);
     await page.click('#create-mode-switch [data-create-mode="yaml"]');
@@ -608,16 +626,24 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     const generated = await value('#create-form textarea[name="compose"]');
     assert.match(generated, /frontend:/);
     assert.match(generated, /image: nginx:1\.27-alpine/);
-    assert.match(generated, /"8090:80"/);
+    assert.match(generated, /"8080:80"/);
+    assert.match(generated, /immich-server:/);
 
-    // Advanced multi-service YAML triggers protection warning instead of silently dropping config.
-    const multiYaml = 'services:\n  web:\n    image: nginx:1.27\n    depends_on:\n      - db\n  db:\n    image: postgres:16\n';
-    await fill('#create-form textarea[name="compose"]', multiYaml);
+    // Port 8080 conflicts with existing alpha app -> template assistant suggests a free port and applies it in one click!
+    await page.waitVisible('[data-suggest-port-from="8080"]');
+    const suggestedPort = await page.evaluate(`document.querySelector('[data-suggest-port-from="8080"]').dataset.suggestPortTo`);
+    await page.click('[data-suggest-port-from="8080"]');
+    const updatedYaml = await value('#create-form textarea[name="compose"]');
+    assert.match(updatedYaml, new RegExp(`"${suggestedPort}:80"`), "one-click free port suggestion rewrites compose host port");
+
+    // Truly advanced directives (cap_add / deploy) still trigger protection warning instead of silently dropping config.
+    const advancedYaml = 'services:\n  web:\n    image: nginx:1.27\n    cap_add:\n      - NET_ADMIN\n';
+    await fill('#create-form textarea[name="compose"]', advancedYaml);
     await page.click('#create-mode-switch [data-create-mode="form"]');
     await page.waitVisible("#create-form-warning");
     assert.equal(await page.visible("#create-wizard-pane"), false, "advanced YAML stays protected");
     await page.click("#create-form-back-yaml");
-    assert.equal(await value('#create-form textarea[name="compose"]'), multiYaml, "YAML preserved verbatim");
+    assert.equal(await value('#create-form textarea[name="compose"]'), advancedYaml, "YAML preserved verbatim");
     await page.click("#create-cancel");
     await confirm(true);
   });
@@ -717,7 +743,8 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     assert.deepEqual(state.httpRuleCalls[1].body, { domain: "onestop.example.test", port: 8095 });
   });
 
-  await test("non-blocking deploy minimize docks to #task-dock-deploy, reopens modal, and completes via polling", async () => {
+  await test("unified async deploy task center tracks in #task-dock, survives reload, reopens modal, and completes via polling", async () => {
+    v050.reset();
     await reset();
     await detail();
     let allowFinish = false;
@@ -738,32 +765,33 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     assert.match(await text("#deploy-progress-log"), /web Pulling/);
     assert.equal(await page.visible("#deploy-progress-close"), false, "close button stays hidden while deploy is active");
 
-    // Minimize deploy to background: dialog closes, #task-dock-deploy appears, global busy lock releases.
+    // Minimize deploy to background: dialog closes, unified #task-dock-list shows deploy task + log tail, top bar stays unlocked.
     await page.click("#deploy-progress-hide");
     await eventually(async () => !(await page.visible("#deploy-progress")), "deploy progress minimized");
     await page.waitVisible("#task-dock");
-    await page.waitVisible('#task-dock-deploy [data-deploy-dock="alpha"]');
-    const dockText = await text("#task-dock-deploy");
-    assert.match(dockText, /正在部署/);
+    await page.waitVisible('#task-dock-list .task-dock-item[data-task-kind="app.deploy"][data-app-id="alpha"]');
+    const dockText = await text("#task-dock-list");
     assert.match(dockText, /alpha/);
-    assert.equal(await page.evaluate(`document.querySelector('#workspace-refresh').disabled`), false, "minimizing deploy releases global busy lock");
+    assert.match(dockText, /web (Pulling|Downloading)/, "task dock displays deploy log tail");
+    assert.equal(await page.evaluate(`document.querySelector('#workspace-refresh').disabled`), false, "minimizing deploy releases local busy state");
     assert.equal(await page.evaluate(`document.querySelector('.agent-search-select__trigger').disabled`), false, "node picker stays usable while deploy runs in background");
 
     // Unrelated workspace navigation remains interactive while minimized deploy stays docked.
     await page.click('#detail-nav [data-section="overview"]');
     await page.waitVisible('#detail-overview');
-    assert.equal(await page.visible('#task-dock-deploy [data-deploy-dock="alpha"]'), true, "deploy dock stays visible while browsing other sections");
+    assert.equal(await page.visible('#task-dock-list .task-dock-item[data-task-kind="app.deploy"][data-app-id="alpha"]'), true, "deploy task stays visible while browsing other sections");
 
-    // Reopen deploy progress dialog from #task-dock-deploy and allow completion.
-    await page.click('#task-dock-deploy [data-deploy-dock-open="true"]');
+    // Reload browser mid-deploy: unified Activity & Tasks / #task-dock seamlessly reconnects!
+    await navigate("?agent_id=node-a");
+    await page.waitVisible('#task-dock-list .task-dock-item[data-task-kind="app.deploy"][data-app-id="alpha"]');
+    // Reopen deploy progress dialog directly from unified #task-dock and allow completion.
+    await page.click('#task-dock-list [data-open-deploy-task="alpha"]');
     await page.waitVisible("#deploy-progress");
-    assert.equal(await page.evaluate(`document.querySelector('#task-dock-deploy')?.childElementCount || 0`), 0, "reopening dialog clears deploy dock item");
     allowFinish = true;
-    await eventually(() => page.visible("#deploy-progress-close"), "minimized/reopened deploy finishes via polling");
+    await eventually(() => page.visible("#deploy-progress-close"), "reconnected deploy finishes via polling");
     assert.ok(state.deployStatusCalls >= 1, "deploy status polling fetched updates");
     assert.match(await text("#deploy-progress-title"), /部署完成/);
     assert.match(await text("#deploy-progress-log"), /Container web Started/);
-    assert.equal(await page.evaluate(`document.querySelector('#task-dock-deploy')?.childElementCount || 0`), 0, "completed deploy leaves no stale dock item");
     await closeDeployProgress();
     await eventually(() => page.evaluate(`document.querySelector('#app-status').dataset.state === 'succeeded'`), "deploy completion status reported");
   });

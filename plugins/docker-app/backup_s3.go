@@ -159,15 +159,16 @@ func backupSidecarObjectKey(artifactKey string) string {
 // alongside every uploaded .tar.zst artifact (<artifact_key>.meta.json) so S3
 // remote sync can rediscover snapshots independently of control-plane state.
 type BackupSidecarMeta struct {
-	Version       int    `json:"version"`
-	ID            string `json:"id"`
-	AppID         string `json:"app_id"`
-	OriginAgentID string `json:"origin_agent_id"`
-	Created       string `json:"created"`
-	SizeBytes     int64  `json:"size_bytes"`
-	SHA256        string `json:"sha256"`
-	Note          string `json:"note,omitempty"`
-	ObjectKey     string `json:"object_key"`
+	Version        int    `json:"version"`
+	ID             string `json:"id"`
+	AppID          string `json:"app_id"`
+	OriginAgentID  string `json:"origin_agent_id"`
+	Created        string `json:"created"`
+	SizeBytes      int64  `json:"size_bytes"`
+	SHA256         string `json:"sha256"`
+	Note           string `json:"note,omitempty"`
+	ObjectKey      string `json:"object_key"`
+	ComposePreview string `json:"compose_preview,omitempty"`
 }
 
 func (meta BackupSidecarMeta) Validate() error {
@@ -184,6 +185,9 @@ func (meta BackupSidecarMeta) Validate() error {
 		return ErrBackupRecordInvalid
 	}
 	if !validBackupNote(meta.Note) || !safeBackupObjectKey(meta.ObjectKey) {
+		return ErrBackupRecordInvalid
+	}
+	if len(meta.ComposePreview) > MaxBackupComposePreviewBytes {
 		return ErrBackupRecordInvalid
 	}
 	return nil
@@ -683,15 +687,16 @@ func (controller *Controller) backupS3Sync(ctx context.Context, destination back
 				continue
 			}
 			record := BackupRecord{
-				ID:            strings.TrimSpace(meta.ID),
-				AppID:         strings.TrimSpace(meta.AppID),
-				OriginAgentID: strings.TrimSpace(meta.OriginAgentID),
-				RepositoryID:  repoID,
-				ObjectKey:     artifactKey,
-				Created:       strings.TrimSpace(meta.Created),
-				SizeBytes:     meta.SizeBytes,
-				SHA256:        strings.ToLower(strings.TrimSpace(meta.SHA256)),
-				Note:          strings.TrimSpace(meta.Note),
+				ID:             strings.TrimSpace(meta.ID),
+				AppID:          strings.TrimSpace(meta.AppID),
+				OriginAgentID:  strings.TrimSpace(meta.OriginAgentID),
+				RepositoryID:   repoID,
+				ObjectKey:      artifactKey,
+				Created:        strings.TrimSpace(meta.Created),
+				SizeBytes:      meta.SizeBytes,
+				SHA256:         strings.ToLower(strings.TrimSpace(meta.SHA256)),
+				Note:           strings.TrimSpace(meta.Note),
+				ComposePreview: sanitizeBoundedComposePreview(meta.ComposePreview, MaxBackupComposePreviewBytes),
 			}
 			if repoID != "" && record.Validate() != nil {
 				skipped++

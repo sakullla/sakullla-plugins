@@ -421,8 +421,9 @@
         row.className = "topology-flow-card";
         const href = typeof formatRuleUrl === "function" ? formatRuleUrl(rule.domain) : "";
         const appLabel = app.meta?.display_name || app.name || app.id;
-        const statusTone = app.status === "running" ? "success" : (app.status === "degraded" || app.status === "failed" ? "danger" : "neutral");
-        const statusLabel = app.status === "running" ? "运行中" : (app.status === "stopped" ? "已停止" : (app.status || "未知"));
+        const statusInfo = normalizeAppStatus(app.status);
+        const statusTone = statusInfo.tone;
+        const statusLabel = statusInfo.label;
 
         const domainCol = document.createElement("div");
         domainCol.className = "topology-node topology-node--domain";
@@ -453,7 +454,7 @@
         if (window.DockerAppCatalog) window.DockerAppCatalog.applyAppIconNode(iconSpan, app);
         const appInfo = document.createElement("div");
         appInfo.className = "topology-app-copy";
-        appInfo.innerHTML = `<strong>${escapeHtml(appLabel)}</strong><span class="ui-badge ui-badge--${statusTone}">${escapeHtml(tr(statusLabel))}</span>`;
+        appInfo.innerHTML = `<strong>${escapeHtml(appLabel)}</strong><span class="ui-badge ui-badge--${statusTone}" data-status-key="${escapeHtml(statusInfo.key)}">${escapeHtml(tr(statusLabel))}</span>`;
         appCol.append(iconSpan, appInfo);
 
         const actions = document.createElement("div");
@@ -509,12 +510,38 @@
     container.append(wrap);
   };
 
+  const normalizeAppStatus = (rawStatus) => {
+    const raw = String(rawStatus || "").trim();
+    const lower = raw.toLowerCase();
+    if (!raw) return { key: "unknown", tone: "neutral", label: "未知" };
+    if (lower === "running" || lower === "up" || lower === "healthy" || raw === "运行中") {
+      return { key: "running", tone: "success", label: "运行中" };
+    }
+    if (lower === "partial" || lower === "degraded" || raw === "部分异常") {
+      return { key: "degraded", tone: "danger", label: "部分异常" };
+    }
+    if (lower === "unhealthy" || lower === "failed" || lower === "error" || raw === "异常") {
+      return { key: "unhealthy", tone: "danger", label: "异常" };
+    }
+    if (lower === "publishing" || lower === "deploying" || raw === "发布中") {
+      return { key: "publishing", tone: "primary", label: "发布中" };
+    }
+    if (lower === "stopped" || lower === "exited" || raw === "已停止") {
+      return { key: "stopped", tone: "neutral", label: "已停止" };
+    }
+    if (lower === "update" || raw === "有新版本") {
+      return { key: "running", tone: "primary", label: "有新版本" };
+    }
+    return { key: "unknown", tone: "neutral", label: raw };
+  };
+
   window.DockerAppUX = {
     createRafBatcher,
     createConditionalCache,
     createStatsRing,
     renderSparklineSVG,
     createCommandPalette,
+    normalizeAppStatus,
     renderTopologyView,
   };
 })();

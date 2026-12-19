@@ -24,17 +24,91 @@ import (
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 )
 
+var appCoreModularJSFiles = []string{
+	"app-core.js",
+	"app-authoring.js",
+	"app-files.js",
+	"app-detail.js",
+	"app-backup.js",
+	"app-logs.js",
+	"app-catalog.js",
+	"app.js",
+}
+
+var appCoreModularCSSFiles = []string{
+	"style.css",
+	"style-workspace.css",
+	"style-views.css",
+}
+
+func readAppJSBundle(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	for _, name := range append([]string{"editor.js"}, appCoreModularJSFiles...) {
+		b, err := appUIAssets.ReadFile("assets/ui/" + name)
+		if err != nil {
+			t.Fatalf("read assets/ui/%s: %v", name, err)
+		}
+		buf.Write(b)
+		buf.WriteByte('\n')
+	}
+	return buf.Bytes()
+}
+
+func readAppCSSBundle(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	for _, name := range appCoreModularCSSFiles {
+		b, err := appUIAssets.ReadFile("assets/ui/" + name)
+		if err != nil {
+			t.Fatalf("read assets/ui/%s: %v", name, err)
+		}
+		buf.Write(b)
+		buf.WriteByte('\n')
+	}
+	return buf.Bytes()
+}
+
+func serveAppJSBundle(t *testing.T, controller *Controller) string {
+	t.Helper()
+	var buf strings.Builder
+	for _, name := range appCoreModularJSFiles {
+		rec := httptest.NewRecorder()
+		controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/"+name, ""))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /%s status=%d", name, rec.Code)
+		}
+		buf.WriteString(rec.Body.String())
+		buf.WriteByte('\n')
+	}
+	return buf.String()
+}
+
 func TestAppUIShipsModularConsoleAssets(t *testing.T) {
 	t.Parallel()
 	manifest, err := os.ReadFile("plugin.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
+	assetsJS, err := os.ReadFile("testing/ui/assets.mjs")
+	if err != nil {
+		t.Fatal(err)
+	}
 	controller := newUIController(t)
-	for _, name := range []string{"catalog-icons.js", "console-ux.js", "editor.js", "compose-form.js", "views-resources.js", "views-automation.js", "views-activity.js"} {
+	allModular := []string{
+		"catalog-icons.js", "console-ux.js", "editor.js", "compose-form.js",
+		"views-resources.js", "views-automation.js", "views-activity.js",
+		"app-core.js", "app-authoring.js", "app-files.js", "app-detail.js",
+		"app-backup.js", "app-logs.js", "app-catalog.js", "app.js",
+		"style.css", "style-workspace.css", "style-views.css",
+	}
+	for _, name := range allModular {
 		t.Run(name, func(t *testing.T) {
 			if !strings.Contains(string(manifest), "- assets/ui/"+name) {
 				t.Fatalf("asset omitted from package: %s", name)
+			}
+			if !strings.Contains(string(assetsJS), `"`+name+`"`) {
+				t.Fatalf("asset omitted from testing/ui/assets.mjs: %s", name)
 			}
 			want, err := appUIAssets.ReadFile("assets/ui/" + name)
 			if err != nil {
@@ -795,9 +869,7 @@ func TestAppUIPageOffersGroupHTTPIngressOnPublishedPorts(t *testing.T) {
 	page := httptest.NewRecorder()
 	newUIController(t).ServeHTTP(page, uiRequest(http.MethodGet, "/", ""))
 	html := page.Body.String()
-	scriptRec := httptest.NewRecorder()
-	newUIController(t).ServeHTTP(scriptRec, uiRequest(http.MethodGet, "/app.js", ""))
-	script := scriptRec.Body.String()
+	script := serveAppJSBundle(t, newUIController(t))
 	if !strings.Contains(html, "入口域名") {
 		t.Fatalf("page missing group HTTP ingress copy: %s", html)
 	}
@@ -1340,9 +1412,7 @@ func TestAppUIDoesNotConfigurePluginOntoAgentOrOfferRemoteInstall(t *testing.T) 
 	page := httptest.NewRecorder()
 	newUIController(t).ServeHTTP(page, uiRequest(http.MethodGet, "/", ""))
 	html := page.Body.String()
-	scriptRec := httptest.NewRecorder()
-	newUIController(t).ServeHTTP(scriptRec, uiRequest(http.MethodGet, "/app.js", ""))
-	script := scriptRec.Body.String()
+	script := serveAppJSBundle(t, newUIController(t))
 	combined := html + script
 	for _, token := range []string{
 		"/panel-api/plugins/docker-app/configure",
@@ -1890,10 +1960,7 @@ func TestAppUIDeployDoesNotWaitForRegistryObservation(t *testing.T) {
 }
 
 func TestAppUIScriptReportsDeployBeforeRefreshingList(t *testing.T) {
-	script, err := os.ReadFile("assets/ui/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
+	script := readAppJSBundle(t)
 	text := string(script)
 	success := strings.Index(text, `showStatus(updating ? "已更新应用。" : "已部署应用。", false);`)
 	refresh := -1
@@ -3556,9 +3623,7 @@ func TestAppUIPageSeparatesEngineStatusFromAppVersion(t *testing.T) {
 	page := httptest.NewRecorder()
 	newUIController(t).ServeHTTP(page, uiRequest(http.MethodGet, "/", ""))
 	html := page.Body.String()
-	scriptRec := httptest.NewRecorder()
-	newUIController(t).ServeHTTP(scriptRec, uiRequest(http.MethodGet, "/app.js", ""))
-	script := scriptRec.Body.String()
+	script := serveAppJSBundle(t, newUIController(t))
 	if !strings.Contains(html, `id="engine-status"`) || !strings.Contains(html, "应用镜像版本") {
 		t.Fatalf("page missing engine/app version split: %s", html)
 	}
@@ -3594,10 +3659,7 @@ func TestAppUIPageLabelsManagementAndAgentExecutionFaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := appUIAssets.ReadFile("assets/ui/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
+	script := readAppJSBundle(t)
 	page := string(html)
 	js := string(script)
 	if strings.Contains(page, "本地管理面") || strings.Contains(page, `class="face-summary"`) {
@@ -3716,14 +3778,8 @@ func TestAppUIPageUsesSearchableAgentPickerAndViewportBreakpoints(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := appUIAssets.ReadFile("assets/ui/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	css, err := appUIAssets.ReadFile("assets/ui/style.css")
-	if err != nil {
-		t.Fatal(err)
-	}
+	script := readAppJSBundle(t)
+	css := readAppCSSBundle(t)
 	page := string(html)
 	js := string(script)
 	stylesheet := string(css)
@@ -4009,14 +4065,8 @@ func assertFilesManagerPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scriptBytes, err := appUIAssets.ReadFile("assets/ui/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cssBytes, err := appUIAssets.ReadFile("assets/ui/style.css")
-	if err != nil {
-		t.Fatal(err)
-	}
+	scriptBytes := readAppJSBundle(t)
+	cssBytes := readAppCSSBundle(t)
 	html := string(htmlBytes)
 	js := string(scriptBytes)
 	style := string(cssBytes)
@@ -4233,17 +4283,20 @@ func assertFilesManagerPage(t *testing.T) {
 		t.Fatal("downloadWorkspaceFile does not support AbortSignal cancellation cleanly")
 	}
 
-	setBusyStart := strings.Index(js, "const setBusy = (next, statusMessage) => {")
+	setBusyStart := strings.Index(js, "const toggleControlsDisabled = (root, disabled) => {")
 	setBusyEnd := strings.Index(js, "const parseAgentTime = (value) => {")
 	if setBusyStart < 0 || setBusyEnd <= setBusyStart {
-		t.Fatal("setBusy is missing")
+		t.Fatal("scoped busy helpers are missing")
 	}
 	setBusyFn := js[setBusyStart:setBusyEnd]
 	if !strings.Contains(setBusyFn, `node.disabled = node.dataset.beforeBusy === "true"`) {
-		t.Fatal("setBusy(false) must restore controls that were already disabled")
+		t.Fatal("scoped busy release must restore controls that were already disabled")
 	}
 	if !strings.Contains(setBusyFn, "node.disabled = true") {
-		t.Fatal("setBusy no longer toggles workspace controls")
+		t.Fatal("scoped busy helper no longer toggles scoped controls")
+	}
+	if strings.Contains(setBusyFn, "agentPicker.setDisabled") {
+		t.Fatal("scoped busy helper must not lock agentPicker globally")
 	}
 
 	mkdirStart := strings.Index(js, "if (mkdirBtn) {")
@@ -4258,8 +4311,8 @@ func assertFilesManagerPage(t *testing.T) {
 	if !strings.Contains(js, `action: "mkdir"`) {
 		t.Fatal("mkdir does not write a workspace directory")
 	}
-	if !strings.Contains(mkdirFn, "setBusy(true)") || !strings.Contains(mkdirFn, "setBusy(false)") {
-		t.Fatal("mkdir does not go through setBusy")
+	if !strings.Contains(mkdirFn, `setScopeBusy("files", section, true)`) || !strings.Contains(mkdirFn, `setScopeBusy("files", section, false)`) {
+		t.Fatal("mkdir does not go through scoped files busy guard")
 	}
 
 	runStart := strings.Index(js, "const runAppAction = async (app, action) => {")
@@ -4268,8 +4321,8 @@ func assertFilesManagerPage(t *testing.T) {
 		t.Fatal("runAppAction is missing")
 	}
 	runFn := js[runStart:runEnd]
-	if !strings.Contains(runFn, "setBusy(true)") || !strings.Contains(runFn, "setBusy(false)") {
-		t.Fatal("detail start/stop does not go through setBusy")
+	if !strings.Contains(runFn, "setAppBusy(app.id, true)") || !strings.Contains(runFn, "setAppBusy(app.id, false)") {
+		t.Fatal("detail start/stop does not go through per-app busy guard")
 	}
 	if !strings.Contains(js, "runAppAction(detailApp, action)") {
 		t.Fatal("detail start/stop does not call runAppAction")
@@ -4320,9 +4373,7 @@ func TestPageWorkspaceFiles(t *testing.T) {
 	page := httptest.NewRecorder()
 	newUIController(t).ServeHTTP(page, uiRequest(http.MethodGet, "/", ""))
 	html := page.Body.String()
-	scriptRec := httptest.NewRecorder()
-	newUIController(t).ServeHTTP(scriptRec, uiRequest(http.MethodGet, "/app.js", ""))
-	script := scriptRec.Body.String()
+	script := serveAppJSBundle(t, newUIController(t))
 	combined := html + script
 	for _, token := range []string{
 		`id="app-files"`,
@@ -4368,14 +4419,8 @@ func TestAppUIBackupCenterAndS3PoolContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scriptBytes, err := appUIAssets.ReadFile("assets/ui/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cssBytes, err := appUIAssets.ReadFile("assets/ui/style.css")
-	if err != nil {
-		t.Fatal(err)
-	}
+	scriptBytes := readAppJSBundle(t)
+	cssBytes := readAppCSSBundle(t)
 	html := string(htmlBytes)
 	js := string(scriptBytes)
 	css := string(cssBytes)
@@ -4449,10 +4494,7 @@ func assertDetailWorkspacePage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scriptBytes, err := appUIAssets.ReadFile("assets/ui/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
+	scriptBytes := readAppJSBundle(t)
 	html := string(htmlBytes)
 	js := string(scriptBytes)
 
@@ -4628,14 +4670,8 @@ func TestAppUIListDetailFilesLogsAndConfirm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scriptBytes, err := appUIAssets.ReadFile("assets/ui/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cssBytes, err := appUIAssets.ReadFile("assets/ui/style.css")
-	if err != nil {
-		t.Fatal(err)
-	}
+	scriptBytes := readAppJSBundle(t)
+	cssBytes := readAppCSSBundle(t)
 	html := string(htmlBytes)
 	js := string(scriptBytes)
 	style := string(cssBytes)
@@ -6330,14 +6366,8 @@ func TestAppUIPageUsesSharedKitHostThemeAndDeployDrawer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scriptBytes, err := appUIAssets.ReadFile("assets/ui/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cssBytes, err := appUIAssets.ReadFile("assets/ui/style.css")
-	if err != nil {
-		t.Fatal(err)
-	}
+	scriptBytes := readAppJSBundle(t)
+	cssBytes := readAppCSSBundle(t)
 	manifest, err := os.ReadFile("plugin.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -7331,14 +7361,8 @@ func TestAppUILiveRuntimeFleetBatchAndDiskCleanupContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scriptBytes, err := appUIAssets.ReadFile("assets/ui/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cssBytes, err := appUIAssets.ReadFile("assets/ui/style.css")
-	if err != nil {
-		t.Fatal(err)
-	}
+	scriptBytes := readAppJSBundle(t)
+	cssBytes := readAppCSSBundle(t)
 	html := string(htmlBytes)
 	js := string(scriptBytes)
 	css := string(cssBytes)
@@ -7512,14 +7536,8 @@ func TestAppUIComposeAuthoringLogsDiagnosticsAndUIKitContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scriptBytes, err := appUIAssets.ReadFile("assets/ui/app.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cssBytes, err := appUIAssets.ReadFile("assets/ui/style.css")
-	if err != nil {
-		t.Fatal(err)
-	}
+	scriptBytes := readAppJSBundle(t)
+	cssBytes := readAppCSSBundle(t)
 	html := string(htmlBytes)
 	js := string(scriptBytes)
 	css := string(cssBytes)
@@ -9244,13 +9262,23 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 	modularAssets := []string{
 		"index.html",
 		"i18n-dict.js",
+		"catalog-icons.js",
+		"console-ux.js",
 		"editor.js",
 		"compose-form.js",
 		"views-resources.js",
 		"views-automation.js",
 		"views-activity.js",
+		"app-core.js",
+		"app-authoring.js",
+		"app-files.js",
+		"app-detail.js",
+		"app-backup.js",
+		"app-logs.js",
+		"app-catalog.js",
 		"app.js",
 		"style.css",
+		"style-workspace.css",
 		"style-views.css",
 	}
 	controller := newUIController(t)
@@ -9295,7 +9323,7 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 	}
 
 	html := readAsset("index.html")
-	appJS := readAsset("app.js")
+	appJS := string(readAppJSBundle(t))
 	i18nJS := readAsset("i18n-dict.js")
 	editorJS := readAsset("editor.js")
 	formJS := readAsset("compose-form.js")
@@ -9305,6 +9333,7 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 	viewsCSS := readAsset("style-views.css")
 
 	for _, want := range []string{
+		`href="style-workspace.css"`,
 		`href="style-views.css"`,
 		`src="i18n-dict.js"`,
 		`src="editor.js"`,
@@ -9312,6 +9341,14 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 		`src="views-resources.js"`,
 		`src="views-automation.js"`,
 		`src="views-activity.js"`,
+		`src="app-core.js"`,
+		`src="app-authoring.js"`,
+		`src="app-files.js"`,
+		`src="app-detail.js"`,
+		`src="app-backup.js"`,
+		`src="app-logs.js"`,
+		`src="app-catalog.js"`,
+		`src="app.js"`,
 		`id="primary-nav"`,
 		`data-primary-nav="apps"`,
 		`data-primary-nav="resources"`,
@@ -9467,7 +9504,7 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 		t.Fatal("finishDeployWatch marker not found after hideDeployDialog")
 	}
 	hideDeploySnippet := appJS[hideDeployIdx : hideDeployIdx+hideDeployEnd]
-	for _, want := range []string{"deployMinimized = true;", "syncDeployDockItem({ expand: true });", "releaseDeployBusy(deployWatch);"} {
+	for _, want := range []string{"deployMinimized = true;", "activityView.expandDock()", "releaseDeployBusy(deployWatch);"} {
 		if !strings.Contains(hideDeploySnippet, want) {
 			t.Fatalf("hideDeployDialog missing %q: %s", want, hideDeploySnippet)
 		}
@@ -9476,14 +9513,13 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 		t.Fatalf("hideDeployDialog must release busy via releaseDeployBusy, not unconditional setBusy(false): %s", hideDeploySnippet)
 	}
 
-	// Regression checks for T7-A2: ownsBusy single-release guard, #task-dock coordination,
-	// single-watch lifecycle guards, and guarded finishDeployWatch form/draft updates.
+	// Regression checks for unified task center & scoped local busy (R8).
 	releaseBusyIdx := strings.Index(appJS, "const releaseDeployBusy = (watch) => {")
 	if releaseBusyIdx < 0 {
 		t.Fatal("releaseDeployBusy helper not found in app.js")
 	}
-	releaseBusySnippet := appJS[releaseBusyIdx:min(len(appJS), releaseBusyIdx+180)]
-	for _, want := range []string{"watch && watch.ownsBusy", "watch.ownsBusy = false;", "setBusy(false);"} {
+	releaseBusySnippet := appJS[releaseBusyIdx:min(len(appJS), releaseBusyIdx+320)]
+	for _, want := range []string{"watch && watch.ownsBusy", "watch.ownsBusy = false;", "setScopeBusy(", "setAppBusy(watch.id, false)"} {
 		if !strings.Contains(releaseBusySnippet, want) {
 			t.Fatalf("releaseDeployBusy missing %q: %s", want, releaseBusySnippet)
 		}
@@ -9536,28 +9572,17 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 		t.Fatal("pollDeploy must not permanently abandon polling after 3 transient errors")
 	}
 
-	dockCoordIdx := strings.Index(appJS, "const clearStaleActivityDock = (dockRoot) => {")
-	if dockCoordIdx < 0 {
-		t.Fatal("clearStaleActivityDock helper not found in app.js")
+	if strings.Contains(appJS, "ensureDeployDockObserver") || strings.Contains(appJS, "task-dock-deploy") {
+		t.Fatal("legacy MutationObserver #task-dock-deploy hack must remain removed after R8 unification")
 	}
-	dockCoordEnd := strings.Index(appJS[dockCoordIdx:], "const scheduleDeployPoll = ")
-	if dockCoordEnd < 0 {
-		t.Fatal("scheduleDeployPoll marker not found after deploy dock helpers")
-	}
-	dockCoordBody := appJS[dockCoordIdx : dockCoordIdx+dockCoordEnd]
 	for _, want := range []string{
-		`dockRoot?.querySelector("#task-dock-list")`,
-		`dockRoot?.querySelector("#task-dock-clear")`,
-		"dockList.replaceChildren()",
-		"dockClear.hidden = true",
-		"dockBody.hidden = !expanded",
-		`dockToggle.setAttribute("aria-expanded"`,
-		`dockRoot.querySelector("#task-dock-toggle")`,
-		"clearStaleActivityDock(dockRoot);",
-		"syncDeployDockExpanded(dockRoot, true);",
+		"const syncDeployActivityTask = (watch, deploy) => {",
+		"const openDeployTaskModal = (task) => {",
+		"onOpenDeployTask: (task) => openDeployTaskModal(task),",
+		"activityView.updateTask(watch.taskID, patch);",
 	} {
-		if !strings.Contains(dockCoordBody, want) {
-			t.Fatalf("deploy #task-dock coordination missing %q", want)
+		if !strings.Contains(appJS, want) {
+			t.Fatalf("unified deploy task center missing %q", want)
 		}
 	}
 
@@ -9588,7 +9613,6 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 		"const startDeployTick = () => {",
 		"const stopDeployTick = () => {",
 		"clearInterval(deployTickTimer);",
-		"task-dock-deploy",
 		"deployProgressHide.hidden = terminal || !deployWatch?.accepted;",
 		`document.addEventListener("visibilitychange"`,
 	} {
@@ -9754,5 +9778,161 @@ func TestServiceActionLocalizedActivitySummariesAndPayloadCompatibility(t *testi
 		if got := serviceActionLabel(tc.raw); got != tc.want {
 			t.Fatalf("serviceActionLabel(%q) = %q, want %q", tc.raw, got, tc.want)
 		}
+	}
+}
+
+type stubTrackedDeploySupervisor struct {
+	mu          sync.Mutex
+	startPhase  string
+	startLogs   string
+	statusPhase string
+	statusLogs  string
+	cancelCalls int
+}
+
+func (s *stubTrackedDeploySupervisor) StartDeploy(_ context.Context, app App) (DeployProgress, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return DeployProgress{
+		AppID:   app.ID,
+		Phase:   s.startPhase,
+		Message: deployPhaseMessage(s.startPhase),
+		Logs:    s.startLogs,
+	}, nil
+}
+
+func (s *stubTrackedDeploySupervisor) DeployStatus(_ context.Context, app App) (DeployProgress, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return DeployProgress{
+		AppID:   app.ID,
+		Phase:   s.statusPhase,
+		Message: deployPhaseMessage(s.statusPhase),
+		Logs:    s.statusLogs,
+	}, nil
+}
+
+func (s *stubTrackedDeploySupervisor) CancelDeploy(context.Context, App) error {
+	s.mu.Lock()
+	s.cancelCalls++
+	s.statusPhase = deployPhaseCancelled
+	s.mu.Unlock()
+	return nil
+}
+
+func TestUnifiedDeployTaskCenterObserverLogTailAndCancel(t *testing.T) {
+	deployTaskPollMu.Lock()
+	prevInterval := deployTaskPollInterval
+	deployTaskPollInterval = 15 * time.Millisecond
+	deployTaskPollMu.Unlock()
+	t.Cleanup(func() {
+		deployTaskPollMu.Lock()
+		deployTaskPollInterval = prevInterval
+		deployTaskPollMu.Unlock()
+	})
+
+	catalog := NewReportedEngineCatalog()
+	catalog.Replace(AgentEngineReport{AgentID: "agent-1", Online: true, Installed: true, Version: "27.1.1"})
+	deployStub := &stubTrackedDeploySupervisor{
+		startPhase:  deployPhasePulling,
+		startLogs:   "web Pulling\nTOKEN=secret-tok-123\n",
+		statusPhase: deployPhaseStarting,
+		statusLogs:  "web Pulled\nContainer web Starting\n",
+	}
+	appState := &failingAppStateStore{}
+	controller := newSchedulerTestController(t, ControllerConfig{
+		UIEngineSource: catalog,
+		UIApply:        AppApplyExecutorFunc(func(context.Context, App) error { return nil }),
+		UIDeploy:       deployStub,
+		UIAppState:     appState,
+	})
+
+	// 1. Start deploy -> returns cancelable task with redacted log_tail; background observer updates & finishes without client poll.
+	startRec := httptest.NewRecorder()
+	controller.ServeHTTP(startRec, uiJSONRequest(http.MethodPost, "/api/deploy-jobs", `{"id":"demo","agent_id":"agent-1","compose":"services:\n  web:\n    image: nginx:1.27\n"}`))
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("deploy start status=%d body=%s", startRec.Code, startRec.Body.String())
+	}
+	var startPayload appAPIResponse
+	if err := json.Unmarshal(startRec.Body.Bytes(), &startPayload); err != nil || startPayload.Task == nil {
+		t.Fatalf("missing deploy task: %s", startRec.Body.String())
+	}
+	if !startPayload.Task.Cancelable {
+		t.Fatalf("deploy task should be cancelable: %+v", startPayload.Task)
+	}
+	if strings.Contains(startPayload.Task.LogTail, "secret-tok-123") {
+		t.Fatalf("deploy task log_tail leaked secret: %q", startPayload.Task.LogTail)
+	}
+
+	// Wait for background observer to pick up starting stage + updated log_tail.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		res, found, _ := controller.asyncJobs.GetTask(context.Background(), startPayload.Task.ID)
+		if found && res.Record.Stage == deployPhaseStarting && strings.Contains(res.Record.LogTail, "Container web Starting") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	resMid, foundMid, _ := controller.asyncJobs.GetTask(context.Background(), startPayload.Task.ID)
+	if !foundMid || resMid.Record.Stage != deployPhaseStarting || !strings.Contains(resMid.Record.LogTail, "Container web Starting") {
+		t.Fatalf("observer did not update deploy task: %+v found=%v", resMid.Record, foundMid)
+	}
+
+	// Transition supervisor to succeeded -> background observer finalizes app & task without any /api/deploy-jobs status call.
+	deployStub.mu.Lock()
+	deployStub.statusPhase = deployPhaseSucceeded
+	deployStub.statusLogs = "web Pulled\nContainer web Started\n"
+	deployStub.mu.Unlock()
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		res, found, _ := controller.asyncJobs.GetTask(context.Background(), startPayload.Task.ID)
+		if found && res.Record.Status == ActivityStatusSucceeded {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	resDone, foundDone, _ := controller.asyncJobs.GetTask(context.Background(), startPayload.Task.ID)
+	if !foundDone || resDone.Record.Status != ActivityStatusSucceeded || !strings.Contains(resDone.Record.LogTail, "Container web Started") {
+		t.Fatalf("observer did not finalize deploy task: %+v found=%v", resDone.Record, foundDone)
+	}
+	if _, ok := controller.appByID("demo"); !ok {
+		t.Fatal("background deploy observer did not persist deployed app")
+	}
+
+	// 2. Start a second deploy and cancel it via unified POST /api/tasks/{id}/cancel!
+	deployStub.mu.Lock()
+	deployStub.startPhase = deployPhasePulling
+	deployStub.statusPhase = deployPhasePulling
+	deployStub.mu.Unlock()
+	startRec2 := httptest.NewRecorder()
+	controller.ServeHTTP(startRec2, uiJSONRequest(http.MethodPost, "/api/deploy-jobs", `{"id":"demo2","agent_id":"agent-1","compose":"services:\n  web:\n    image: nginx:1.27\n"}`))
+	var startPayload2 appAPIResponse
+	if err := json.Unmarshal(startRec2.Body.Bytes(), &startPayload2); err != nil || startPayload2.Task == nil {
+		t.Fatalf("second deploy task missing: %s", startRec2.Body.String())
+	}
+
+	cancelRec := httptest.NewRecorder()
+	controller.ServeHTTP(cancelRec, uiJSONRequest(http.MethodPost, "/api/tasks/"+startPayload2.Task.ID+"/cancel", `{}`))
+	if cancelRec.Code != http.StatusOK {
+		t.Fatalf("cancel deploy task status=%d body=%s", cancelRec.Code, cancelRec.Body.String())
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		deployStub.mu.Lock()
+		calls := deployStub.cancelCalls
+		deployStub.mu.Unlock()
+		res, found, _ := controller.asyncJobs.GetTask(context.Background(), startPayload2.Task.ID)
+		if calls > 0 && found && res.Record.Status == ActivityStatusCanceled && !controller.isAppBusy("demo2") {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	deployStub.mu.Lock()
+	cancelCalls := deployStub.cancelCalls
+	deployStub.mu.Unlock()
+	resCanceled, _, _ := controller.asyncJobs.GetTask(context.Background(), startPayload2.Task.ID)
+	if cancelCalls == 0 || resCanceled.Record.Status != ActivityStatusCanceled || controller.isAppBusy("demo2") {
+		t.Fatalf("task cancel did not forward to uiDeploy: calls=%d status=%s busy=%v", cancelCalls, resCanceled.Record.Status, controller.isAppBusy("demo2"))
 	}
 }

@@ -8,6 +8,7 @@
   <script src="ui-kit.js"></script>
   <link rel="stylesheet" href="ui-kit.css">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style-workspace.css">
   <link rel="stylesheet" href="style-views.css">
 </head>
 <body>
@@ -552,6 +553,7 @@
                       <p id="detail-context" class="detail-context"></p>
                       <a id="detail-domain" class="detail-domain http-rule-open" hidden target="_blank" rel="noopener noreferrer"></a>
                     </div>
+                    <div id="detail-meta-bar" class="detail-meta-bar"></div>
                   </div>
                 </div>
                 <div class="detail-head-actions" role="group" aria-label="应用操作">
@@ -1222,6 +1224,7 @@
             </div>
           </div>
         </div>
+        <section id="create-template-assistant" class="template-assistant" aria-label="模板安装向导" hidden></section>
         <div class="create-mode-row">
           <div id="create-mode-switch" class="ui-segmented" role="group" aria-label="编辑模式">
             <button type="button" class="ui-segmented__btn" data-create-mode="split" aria-pressed="false">分屏编排</button>
@@ -1233,7 +1236,7 @@
           </button>
         </div>
         <div id="create-form-warning" class="wizard-warning-box" role="alert" hidden>
-          <p>当前 YAML 包含高级字段或多服务配置，表单向导仅覆盖基础单服务项。为避免丢失配置，请保留 YAML 模式编辑。</p>
+          <p>当前 YAML 包含可视化表单暂不支持的高级字段。为避免丢失配置，请保留 YAML 模式编辑。</p>
           <div class="wizard-warning-box__actions">
             <button type="button" id="create-form-back-yaml" class="ui-btn ui-btn--secondary ui-btn--sm">返回 YAML 模式</button>
             <button type="button" id="create-form-force-reset" class="ui-btn ui-btn--danger-soft ui-btn--sm">仍要重置为表单</button>
@@ -1241,6 +1244,13 @@
         </div>
         <div id="create-composer-grid" class="create-composer-grid" data-layout="yaml">
           <div id="create-wizard-pane" class="wizard-form-pane" hidden>
+            <div class="wizard-services-bar">
+              <div id="wizard-service-tabs" class="ui-segmented wizard-service-tabs" role="group" aria-label="编排服务列表"></div>
+              <div class="wizard-services-bar__actions">
+                <button type="button" id="wizard-add-service" class="ui-btn ui-btn--secondary ui-btn--sm">添加服务</button>
+                <button type="button" id="wizard-remove-service" class="ui-btn ui-btn--ghost ui-btn--sm" disabled>删除服务</button>
+              </div>
+            </div>
             <div class="ui-form-grid">
               <label class="ui-field">服务名称
                 <input id="wizard-service-name" class="ui-input" type="text" value="web" placeholder="web" autocomplete="off" spellcheck="false">
@@ -1251,10 +1261,26 @@
                   <option value="always">always</option>
                   <option value="on-failure">on-failure</option>
                   <option value="no">no</option>
+                  <option value="none">不设置</option>
                 </select>
               </label>
               <label class="ui-field ui-field--full">容器镜像
                 <input id="wizard-image" class="ui-input" type="text" placeholder="nginx:1.27" autocomplete="off" spellcheck="false">
+              </label>
+              <label class="ui-field">容器名称（可选）
+                <input id="wizard-container-name" class="ui-input" type="text" placeholder="my-web" autocomplete="off" spellcheck="false">
+              </label>
+              <label class="ui-field">依赖服务（depends_on，逗号分隔）
+                <input id="wizard-depends-on" class="ui-input" type="text" placeholder="redis, database" autocomplete="off" spellcheck="false">
+              </label>
+              <label class="ui-field ui-field--full">启动命令（command，可选，多行按参数数组生成）
+                <textarea id="wizard-command" class="ui-textarea wizard-command-input" rows="2" placeholder="例如：redis-server --appendonly yes" spellcheck="false"></textarea>
+              </label>
+              <label class="ui-field">加入网络（networks，逗号分隔）
+                <input id="wizard-networks" class="ui-input" type="text" placeholder="app-net" autocomplete="off" spellcheck="false">
+              </label>
+              <label class="ui-field">顶层网络声明（networks，逗号分隔）
+                <input id="wizard-top-networks" class="ui-input" type="text" placeholder="app-net" autocomplete="off" spellcheck="false">
               </label>
             </div>
             <div class="wizard-section">
@@ -1270,6 +1296,13 @@
                 <button type="button" id="wizard-add-volume" class="ui-btn ui-btn--secondary ui-btn--sm">添加挂载</button>
               </div>
               <div id="wizard-volumes-list" class="wizard-pair-list"></div>
+            </div>
+            <div class="wizard-section">
+              <div class="wizard-section__head">
+                <strong>服务环境变量（compose environment）</strong>
+                <button type="button" id="wizard-add-service-env" class="ui-btn ui-btn--secondary ui-btn--sm">添加服务变量</button>
+              </div>
+              <div id="wizard-service-env-list" class="wizard-pair-list"></div>
             </div>
             <div class="wizard-section">
               <div class="wizard-section__head">
@@ -1478,6 +1511,7 @@
       <div class="ui-dialog__body">
         <p id="restore-feedback" class="form-feedback" data-form-feedback role="alert" hidden></p>
         <dl id="restore-summary" class="restore-summary"></dl>
+        <div id="restore-diff" class="restore-diff-box" hidden></div>
         <label class="ui-field">目标节点（在线就绪节点，支持空节点跨节点恢复）
           <select class="ui-select" id="restore-agent" name="target_agent_id"></select>
         </label>
@@ -1670,6 +1704,7 @@
         </div>
       </div>
       <p id="confirm-body" class="ui-dialog__desc files-dialog-copy"></p>
+      <div id="confirm-diff" class="confirm-diff-box" hidden></div>
       <div class="ui-dialog__footer dialog-actions">
         <button type="submit" value="cancel" class="ui-btn ui-btn--secondary" id="confirm-cancel">取消</button>
         <button type="submit" value="ok" class="ui-btn" id="confirm-ok">确定</button>
@@ -1833,6 +1868,13 @@
   <script src="views-resources.js" defer></script>
   <script src="views-automation.js" defer></script>
   <script src="views-activity.js" defer></script>
+  <script src="app-core.js" defer></script>
+  <script src="app-authoring.js" defer></script>
+  <script src="app-files.js" defer></script>
+  <script src="app-detail.js" defer></script>
+  <script src="app-backup.js" defer></script>
+  <script src="app-logs.js" defer></script>
+  <script src="app-catalog.js" defer></script>
   <script src="app.js" defer></script>
 </body>
 </html>

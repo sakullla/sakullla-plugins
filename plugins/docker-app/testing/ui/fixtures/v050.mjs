@@ -327,6 +327,7 @@ export function createV050State() {
         app_id: spec.app_id || "",
         agent_id: spec.agent_id || "",
         summary: spec.summary || "Background task",
+        log_tail: spec.log_tail || "",
         cancelable: spec.cancelable !== false,
         started_at: now,
         updated_at: now,
@@ -336,6 +337,26 @@ export function createV050State() {
       this.activeTasks.unshift(task);
       this.taskPollCounts.set(id, 0);
       return { ...task, _onComplete: undefined };
+    },
+    finishTask(id, status = "succeeded", error = "") {
+      const idx = this.activeTasks.findIndex((t) => t.id === id);
+      if (idx < 0) return;
+      const [task] = this.activeTasks.splice(idx, 1);
+      const done = {
+        ...task,
+        status,
+        stage: status === "succeeded" ? "completed" : status,
+        progress: status === "succeeded" ? 100 : (task.progress || 0),
+        error: error || "",
+        cancelable: false,
+        updated_at: new Date().toISOString(),
+        finished_at: new Date().toISOString(),
+        duration_ms: 1400,
+      };
+      delete done._onComplete;
+      delete done._failError;
+      this.activities.unshift(done);
+      this.taskPollCounts.delete(id);
     },
     advanceTasks() {
       if (this.holdTasks) return;

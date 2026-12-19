@@ -14,8 +14,9 @@ import (
 // MaxBackupRecords bounds the persisted backup record set, keeping the state
 // snapshot well below MaxConfigBytes.
 const (
-	MaxBackupRecords    = 256
-	MaxBackupNoteLength = 160
+	MaxBackupRecords             = 256
+	MaxBackupNoteLength          = 160
+	MaxBackupComposePreviewBytes = 3072
 )
 
 var (
@@ -34,15 +35,50 @@ var (
 
 // BackupRecord is one persisted S3 backup entry under the "backups" state key.
 type BackupRecord struct {
-	ID            string `json:"id"`
-	AppID         string `json:"app_id"`
-	OriginAgentID string `json:"origin_agent_id"`
-	RepositoryID  string `json:"repository_id"`
-	ObjectKey     string `json:"object_key"`
-	Created       string `json:"created"`
-	SizeBytes     int64  `json:"size_bytes"`
-	SHA256        string `json:"sha256"`
-	Note          string `json:"note,omitempty"`
+	ID             string `json:"id"`
+	AppID          string `json:"app_id"`
+	OriginAgentID  string `json:"origin_agent_id"`
+	RepositoryID   string `json:"repository_id"`
+	ObjectKey      string `json:"object_key"`
+	Created        string `json:"created"`
+	SizeBytes      int64  `json:"size_bytes"`
+	SHA256         string `json:"sha256"`
+	Note           string `json:"note,omitempty"`
+	ComposePreview string `json:"compose_preview,omitempty"`
+}
+
+// sanitizeBoundedComposePreview redacts secret-like assignments and caps a
+// Compose YAML snapshot to maxBytes on valid UTF-8 line boundaries.
+func sanitizeBoundedComposePreview(text string, maxBytes int) string {
+	if strings.TrimSpace(text) == "" || maxBytes <= 0 {
+		return ""
+	}
+	cleaned := redactDeployLog(redactSecretText(normalizeDeployLogChunk(text)))
+	var b strings.Builder
+	b.Grow(len(cleaned))
+	for _, r := range cleaned {
+		switch {
+		case r == '\n' || r == '\t':
+			b.WriteRune(r)
+		case r < 0x20 || r == 0x7f:
+			continue
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := strings.TrimRight(b.String(), " \t\n")
+	if len(out) <= maxBytes {
+		return out
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(out[cut]) {
+		cut--
+	}
+	head := out[:cut]
+	if nl := strings.LastIndexByte(head, '\n'); nl > 0 {
+		head = head[:nl]
+	}
+	return strings.TrimRight(head, " \t\n")
 }
 
 // BackupSyncResult reports the idempotent outcome of merging remote S3
@@ -100,6 +136,9 @@ func (record BackupRecord) Validate() error {
 		return ErrBackupRecordInvalid
 	}
 	if !validBackupNote(record.Note) {
+		return ErrBackupRecordInvalid
+	}
+	if len(record.ComposePreview) > MaxBackupComposePreviewBytes || !utf8.ValidString(record.ComposePreview) {
 		return ErrBackupRecordInvalid
 	}
 	return nil
@@ -356,7 +395,25 @@ func (runtime *hostCapabilityRuntime) StoreBackups(ctx context.Context, snapshot
 		return ErrTypedHandlesUnavailable
 	}
 	value, err := json.Marshal(cloned)
-	if err != nil || len(value) > MaxConfigBytes {
+	if err != nil {
+		return ErrTypedHandlesUnavailable
+	}
+	if len(value) > MaxConfigBytes {
+		ordered := sortedBackupRecordsNewestFirst(cloned.Records)
+		for i := len(ordered) - 1; i >= 0 && len(value) > MaxConfigBytes; i-- {
+			rec := ordered[i]
+			if rec.ComposePreview == "" {
+				continue
+			}
+			rec.ComposePreview = ""
+			cloned.Records[rec.ID] = rec
+			value, err = json.Marshal(cloned)
+			if err != nil {
+				return ErrTypedHandlesUnavailable
+			}
+		}
+	}
+	if len(value) > MaxConfigBytes {
 		return ErrTypedHandlesUnavailable
 	}
 	var response struct {

@@ -66,16 +66,17 @@ type asyncTaskResult struct {
 }
 
 type asyncTaskEntry struct {
-	mu           sync.Mutex
-	record       ActivityRecord
-	backupRecord *backupRecordView
-	app          *appView
-	cancel       context.CancelFunc
-	cancelReq    bool
-	startedAt    time.Time
-	done         chan struct{}
-	lockAppID    string
-	lockOwner    string
+	mu            sync.Mutex
+	record        ActivityRecord
+	backupRecord  *backupRecordView
+	app           *appView
+	cancel        context.CancelFunc
+	cancelReq     bool
+	startedAt     time.Time
+	lastPersistAt time.Time
+	done          chan struct{}
+	lockAppID     string
+	lockOwner     string
 }
 
 type taskProgressReporter struct {
@@ -367,6 +368,10 @@ func (m *asyncJobManager) markTaskRunning(entry *asyncTaskEntry) {
 }
 
 func (m *asyncJobManager) updateTaskProgress(entry *asyncTaskEntry, stage string, progress int, summary string) {
+	m.updateTaskProgressWithLog(entry, stage, progress, summary, "")
+}
+
+func (m *asyncJobManager) updateTaskProgressWithLog(entry *asyncTaskEntry, stage string, progress int, summary, logTail string) {
 	now := m.currentTime()
 	entry.mu.Lock()
 	if isActivityTerminal(entry.record.Status) {
@@ -374,6 +379,7 @@ func (m *asyncJobManager) updateTaskProgress(entry *asyncTaskEntry, stage string
 		return
 	}
 	stageChanged := false
+	logChanged := false
 	if cleanStage := sanitizeBoundedText(stage, MaxActivityStageLength); cleanStage != "" && cleanStage != entry.record.Stage {
 		entry.record.Stage = cleanStage
 		stageChanged = true
@@ -384,10 +390,21 @@ func (m *asyncJobManager) updateTaskProgress(entry *asyncTaskEntry, stage string
 	if strings.TrimSpace(summary) != "" {
 		entry.record.Summary = sanitizeBoundedText(summary, MaxActivityTextRunes)
 	}
+	if strings.TrimSpace(logTail) != "" {
+		cleanLog := sanitizeBoundedLogTail(logTail, MaxActivityLogTailBytes)
+		if cleanLog != "" && cleanLog != entry.record.LogTail {
+			entry.record.LogTail = cleanLog
+			logChanged = true
+		}
+	}
 	entry.record.UpdatedAt = now.Format(time.RFC3339)
+	shouldPersist := stageChanged || (logChanged && (entry.lastPersistAt.IsZero() || now.Sub(entry.lastPersistAt) >= time.Second))
+	if shouldPersist {
+		entry.lastPersistAt = now
+	}
 	snapshot := cloneActivityRecord(entry.record)
 	entry.mu.Unlock()
-	if stageChanged {
+	if shouldPersist {
 		m.persistBestEffort(snapshot)
 	}
 }
@@ -508,6 +525,10 @@ func (m *asyncJobManager) RegisterExternal(spec asyncTaskSpec, cancel context.Ca
 }
 
 func (m *asyncJobManager) UpdateExternal(taskID, stage string, progress int, summary string) {
+	m.UpdateExternalWithLog(taskID, stage, progress, summary, "")
+}
+
+func (m *asyncJobManager) UpdateExternalWithLog(taskID, stage string, progress int, summary, logTail string) {
 	if m == nil || strings.TrimSpace(taskID) == "" {
 		return
 	}
@@ -517,10 +538,14 @@ func (m *asyncJobManager) UpdateExternal(taskID, stage string, progress int, sum
 	if entry == nil {
 		return
 	}
-	m.updateTaskProgress(entry, stage, progress, summary)
+	m.updateTaskProgressWithLog(entry, stage, progress, summary, logTail)
 }
 
 func (m *asyncJobManager) FinishExternal(taskID, status, summary, errMsg string) {
+	m.FinishExternalWithLog(taskID, status, summary, errMsg, "")
+}
+
+func (m *asyncJobManager) FinishExternalWithLog(taskID, status, summary, errMsg, logTail string) {
 	if m == nil || strings.TrimSpace(taskID) == "" {
 		return
 	}
@@ -552,6 +577,11 @@ func (m *asyncJobManager) FinishExternal(taskID, status, summary, errMsg string)
 		entry.record.Summary = sanitizeBoundedText(summary, MaxActivityTextRunes)
 	}
 	entry.record.Error = sanitizeBoundedText(errMsg, MaxActivityTextRunes)
+	if strings.TrimSpace(logTail) != "" {
+		if cleanLog := sanitizeBoundedLogTail(logTail, MaxActivityLogTailBytes); cleanLog != "" {
+			entry.record.LogTail = cleanLog
+		}
+	}
 	entry.record.Cancelable = false
 	entry.record.UpdatedAt = ts
 	entry.record.FinishedAt = ts

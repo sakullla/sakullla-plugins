@@ -58,6 +58,7 @@ const seedBackups = () => [
     created: "2026-10-22T08:09:10Z",
     size_bytes: 1048576,
     note: "升级前快照",
+    compose_preview: "services:\n  web:\n    image: nginx:1.26-alpine\n    ports:\n      - \"8080:80\"\n",
   }),
   makeBackupRecord("legacy-20261020T060000Z", "legacy-wiki", {
     app_exists: false,
@@ -68,6 +69,7 @@ const seedBackups = () => [
     created: "2026-10-20T06:00:00Z",
     size_bytes: 3145728,
     note: "下线归档",
+    compose_preview: "services:\n  wiki:\n    image: requarks/wiki:2\n    ports:\n      - \"3000:3000\"\n",
   }),
 ];
 
@@ -113,6 +115,8 @@ const seedApps = () => [
     mounts: alphaMounts(),
     backup_scope: alphaBackupScope(),
     actions:actions(),
+    rollback_image: "nginx:1.26",
+    rollback_compose: "services:\n  web:\n    image: nginx:1.26\n    ports:\n      - \"8080:80\"\n",
     rules:[{ref:"entry-alpha",domain:"alpha.example.test",port:8080,enabled:true}],
   }),
   makeApp("single", "node-a", {

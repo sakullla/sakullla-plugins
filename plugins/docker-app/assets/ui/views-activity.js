@@ -49,7 +49,9 @@
     skipped: "已跳过",
     canceled: "已取消",
     cancelled: "已取消",
+    canceling: "正在取消",
     preparing: "准备中",
+    starting: "正在创建并启动容器",
     validating: "校验配置与节点",
     stopping: "暂停应用",
     restarting: "恢复启动应用",
@@ -211,6 +213,7 @@
       getApps,
       resolveAgentName,
       onOpenActivitySection,
+      onOpenDeployTask,
       onFreshness,
     } = deps;
 
@@ -305,19 +308,14 @@
         return String(b.updated_at || b.started_at || "").localeCompare(String(a.updated_at || a.started_at || ""));
       });
 
-      const deploySlot = dockBodyEl?.querySelector("#task-dock-deploy");
-      const hasDeployDock = Boolean(deploySlot && deploySlot.childElementCount > 0);
-
       if (!list.length) {
         dockListEl.replaceChildren();
-        if (!hasDeployDock) {
-          dockRoot.hidden = true;
-        }
+        dockRoot.hidden = true;
         return;
       }
       dockRoot.hidden = false;
       dockRoot.dataset.collapsed = String(dockCollapsed);
-      const runningCount = list.filter((t) => !isTerminal(t.status)).length + (hasDeployDock ? 1 : 0);
+      const runningCount = list.filter((t) => !isTerminal(t.status)).length;
       if (dockTitleEl) {
         dockTitleEl.textContent = runningCount > 0 ? `后台任务 · 进行中 ${runningCount}` : "后台任务";
       }
@@ -335,6 +333,8 @@
         const item = document.createElement("article");
         item.className = "task-dock-item";
         item.dataset.taskId = task.id;
+        item.dataset.taskKind = task.kind || "";
+        if (task.app_id) item.dataset.appId = task.app_id;
         item.dataset.status = task.status || "running";
 
         const top = document.createElement("div");
@@ -366,26 +366,57 @@
         stage.textContent = stageText;
         foot.append(stage);
 
+        const footActions = document.createElement("div");
+        footActions.className = "task-dock-item__actions";
+        if (task.kind === "app.deploy" && typeof onOpenDeployTask === "function") {
+          const openBtn = document.createElement("button");
+          openBtn.type = "button";
+          openBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
+          openBtn.dataset.openDeployTask = task.app_id || task.id;
+          openBtn.textContent = "查看进度";
+          openBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            onOpenDeployTask(task);
+          });
+          footActions.append(openBtn);
+        }
         if (!isTerminal(task.status) && task.cancelable) {
           const cancelBtn = document.createElement("button");
           cancelBtn.type = "button";
           cancelBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
+          cancelBtn.dataset.cancelTask = task.id;
           cancelBtn.textContent = "取消任务";
-          cancelBtn.addEventListener("click", () => cancelTask(task.id));
-          foot.append(cancelBtn);
+          cancelBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            cancelTask(task.id);
+          });
+          footActions.append(cancelBtn);
         } else if (isTerminal(task.status)) {
           const dismissBtn = document.createElement("button");
           dismissBtn.type = "button";
           dismissBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
           dismissBtn.textContent = "关闭";
-          dismissBtn.addEventListener("click", () => {
+          dismissBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
             dockTasks.delete(task.id);
             renderDock();
           });
-          foot.append(dismissBtn);
+          footActions.append(dismissBtn);
         }
+        if (footActions.childElementCount) foot.append(footActions);
 
-        item.append(top, barWrap, foot);
+        item.append(top, barWrap);
+        if (task.log_tail) {
+          const tailLines = String(task.log_tail).trim().split("\n").slice(-2).join("\n");
+          if (tailLines) {
+            const logPreview = document.createElement("pre");
+            logPreview.className = "task-dock-item__log";
+            logPreview.setAttribute("data-i18n-allow", "");
+            logPreview.textContent = tailLines;
+            item.append(logPreview);
+          }
+        }
+        item.append(foot);
         dockListEl.append(item);
       });
     };
@@ -473,6 +504,20 @@
         panel.append(itemsHead, ul);
       }
 
+      if (rec.log_tail) {
+        const logBlock = document.createElement("div");
+        logBlock.className = "activity-detail-log";
+        const logHead = document.createElement("div");
+        logHead.className = "activity-detail-subhead";
+        logHead.textContent = "执行日志尾部（已脱敏）";
+        const pre = document.createElement("pre");
+        pre.className = "activity-log-tail";
+        pre.setAttribute("data-i18n-allow", "");
+        pre.textContent = rec.log_tail;
+        logBlock.append(logHead, pre);
+        panel.append(logBlock);
+      }
+
       const meta = document.createElement("div");
       meta.className = "activity-detail-meta";
       const metaParts = [];
@@ -493,7 +538,7 @@
       if (!sectionRoot) return;
       if (activeListEl) {
         const running = activeTasks.filter((t) => !isTerminal(t.status));
-        const sig = running.map((t) => `${t.id}|${t.status}|${t.progress}|${t.stage}|${t.summary}|${t.cancelable}`).join(";;");
+        const sig = running.map((t) => `${t.id}|${t.status}|${t.progress}|${t.stage}|${t.summary}|${t.cancelable}|${t.log_tail || ""}`).join(";;");
         if (sig !== lastActiveSignature || activeListEl.childElementCount === 0) {
           lastActiveSignature = sig;
           activeListEl.replaceChildren();
@@ -507,6 +552,7 @@
               const card = document.createElement("article");
               card.className = "ui-card activity-active-card";
               card.dataset.taskId = task.id || "";
+              card.dataset.taskKind = task.kind || "";
               const head = document.createElement("div");
               head.className = "activity-active-card__head";
               const title = document.createElement("strong");
@@ -540,9 +586,25 @@
               bar.append(fill);
 
               card.append(head, meta, bar);
+              if (task.log_tail) {
+                const logPre = document.createElement("pre");
+                logPre.className = "activity-active-card__log";
+                logPre.setAttribute("data-i18n-allow", "");
+                logPre.textContent = task.log_tail;
+                card.append(logPre);
+              }
+              const actions = document.createElement("div");
+              actions.className = "activity-active-card__actions";
+              if (task.kind === "app.deploy" && typeof onOpenDeployTask === "function") {
+                const openBtn = document.createElement("button");
+                openBtn.type = "button";
+                openBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+                openBtn.dataset.openDeployTask = task.app_id || task.id;
+                openBtn.textContent = "查看进度";
+                openBtn.addEventListener("click", () => onOpenDeployTask(task));
+                actions.append(openBtn);
+              }
               if (task.cancelable) {
-                const actions = document.createElement("div");
-                actions.className = "activity-active-card__actions";
                 const btn = document.createElement("button");
                 btn.type = "button";
                 btn.className = "ui-btn ui-btn--danger-soft ui-btn--sm";
@@ -550,8 +612,8 @@
                 btn.textContent = "取消任务";
                 btn.addEventListener("click", () => cancelTask(task.id));
                 actions.append(btn);
-                card.append(actions);
               }
+              if (actions.childElementCount) card.append(actions);
               activeListEl.append(card);
             });
           }
@@ -619,7 +681,7 @@
           sumText.textContent = localizeActivitySummary(rec.summary, rec, resolveAppDisplayName);
           sumWrap.append(sumText);
 
-          const hasDetails = Boolean(rec.error || (Array.isArray(rec.items) && rec.items.length));
+          const hasDetails = Boolean(rec.error || rec.log_tail || (Array.isArray(rec.items) && rec.items.length));
           const isExpanded = hasDetails && expandedRecords.has(recKey);
           if (hasDetails) {
             const detBtn = document.createElement("button");
@@ -851,6 +913,25 @@
         fetchActivities({ includeDockPoll: false });
       },
       trackTask,
+      updateTask(taskID, patch = {}) {
+        if (!taskID) return;
+        const prev = dockTasks.get(taskID) || activeTasks.find((t) => t && t.id === taskID);
+        if (!prev) return;
+        const next = { ...prev, ...patch };
+        dockTasks.set(taskID, next);
+        activeTasks = activeTasks.map((t) => (t && t.id === taskID ? next : t));
+        if (isTerminal(next.status)) {
+          activeTasks = activeTasks.filter((t) => t && t.id !== taskID);
+          if (!isTerminal(prev.status)) fireTaskComplete(taskID, next);
+        }
+        syncNavBadge();
+        renderDock();
+        if (sectionActive) renderSection();
+      },
+      expandDock() {
+        if (!isCompactViewport()) dockCollapsed = false;
+        renderDock();
+      },
       refresh() {
         return fetchActivities({ includeDockPoll: true });
       },

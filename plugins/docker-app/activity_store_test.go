@@ -254,3 +254,40 @@ func TestActivityStoreConcurrentAccess(t *testing.T) {
 		t.Fatalf("len(records) = %d err=%v, want 16", len(records), err)
 	}
 }
+
+func TestActivityLogTailRedactsSecretsAndRespects4KiBBudget(t *testing.T) {
+	t.Parallel()
+
+	client, _ := newMockHostStateClient(t)
+	store := newPersistedActivityStore(newHostCapabilityRuntime(client))
+	ctx := context.Background()
+	started := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+
+	longPrefix := strings.Repeat("pulling layer 1234567890abcdef\n", 200) // > 6 KiB
+	secretLine := "env DB_PASSWORD=super-secret-value Bearer topsecret-jwt /var/run/docker.sock\n"
+	tailMarker := "Container web Started\n"
+	saved, err := store.Upsert(ctx, ActivityRecord{
+		ID:        "deploy-log-1",
+		Kind:      TaskKindAppDeploy,
+		Source:    ActivitySourceManual,
+		Status:    ActivityStatusRunning,
+		Stage:     "pulling",
+		Progress:  45,
+		LogTail:   longPrefix + secretLine + tailMarker,
+		StartedAt: started.Format(time.RFC3339),
+	})
+	if err != nil {
+		t.Fatalf("Upsert with LogTail failed: %v", err)
+	}
+	if len(saved.LogTail) == 0 || len(saved.LogTail) > MaxActivityLogTailBytes {
+		t.Fatalf("saved.LogTail len=%d, want (0, %d]", len(saved.LogTail), MaxActivityLogTailBytes)
+	}
+	if !strings.Contains(saved.LogTail, "Container web Started") {
+		t.Fatalf("saved.LogTail missing trailing marker: %q", saved.LogTail)
+	}
+	for _, leaked := range []string{"super-secret-value", "topsecret-jwt", "/var/run/docker.sock"} {
+		if strings.Contains(saved.LogTail, leaked) {
+			t.Fatalf("saved.LogTail leaked %q: %q", leaked, saved.LogTail)
+		}
+	}
+}

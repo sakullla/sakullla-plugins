@@ -71,36 +71,6 @@ files, logs, and HTTP entries. It never connects to Docker or a production host.
 The preview-only controls switch light/night themes and reset sample data.
 Stop the server with Ctrl+C.
 
-The plugin package includes its original AI-generated companion artwork,
-`companion.js`, and neutral/blink/wink WebP frames. Each frame is below the
-1 MiB response budget. The page loads these package-local assets directly
-and only after the assistant is expanded, so the first screen never requests a
-frame image; there is no dependency on `dist/`, a preview server, a model CDN,
-or an image API. The image CSP permits same-origin assets and validated
-in-memory blob images, so loaded expressions continue working through a
-connection outage.
-The companion uses aligned raster expression frames; it is not a completed
-Cubism mesh model. Full Live2D mesh/deformer binding and `.moc3` export remain
-outstanding. Artwork provenance is recorded in `assets/companion-art.json`.
-
-For local art experiments, add `&companion=portrait` to use
-`dist/docker-app-live2d-preview/reference/character.webp` and its optional
-expression metadata. To prepare a reference, run
-`python plugins/docker-app/testing/ui/prepare-portrait.py /path/to/reference.jpg`
-with Pillow, NumPy, and ONNX Runtime installed. The reference stays local;
-the script downloads the Apache-2.0 anime segmentation model from SkyTNT.
-For the separate Live2D runtime evaluation, run
-`node plugins/docker-app/testing/ui/prepare-live2d.mjs` and open the preview
-with `&companion=live2d`. This downloads the official Hiyori Momose sample and
-pinned renderer dependencies into ignored `dist/` storage. These third-party
-sample assets and runtimes are not included in official plugin packages.
-This evaluation uses sample data owned and copyrighted by Live2D Inc.; the
-sample is subject to the [sample terms](https://www.live2d.com/en/learn/sample/model-terms/)
-and [Free Material License](https://www.live2d.com/eula/live2d-free-material-license-agreement_en.html).
-`node plugins/docker-app/testing/ui/run.mjs --suite companion` checks the
-running local preview, actual sample-model idle-frame changes, motion pause,
-mobile placement, and the packaged companion's expression animation.
-
 Docker Hub metadata checks use the Agent Docker daemon's effective
 `RegistryConfig.Mirrors`, including standard Registry tag endpoints and the
 `accelerator-sources` `/api/tags` catalog. Pagination stays on the configured
@@ -136,28 +106,32 @@ plugin checks the actual running service before completing the release record
 or restoring its previous digest. Upgrade the Agent alongside this plugin for
 the scoped Compose pull, start, and inspection commands.
 
-The management page (v0.5.0) is a modern 4-section console workbench built with
-zero-build native modular assets (`index.html`, `i18n-dict.js`, `editor.js`,
-`compose-form.js`, `views-resources.js`, `views-automation.js`,
-`views-activity.js`, `app.js`, `style.css`, `style-views.css`, `ui-kit.css`,
-`ui-kit.js`, and `companion.*`). A sticky command bar carries the brand, the
-searchable target-node picker (with a cross-node **All Nodes** / `全部节点`
-option when two or more deployed nodes exist, live engine badge, and force
-refresh), the top-level **Backup Center** (`备份中心`) shortcut, and the only
-primary deployment button (`#deploy-toggle`). Directly beneath sits the
-4-section `#primary-nav` workspace tablist (with roving `ArrowLeft`/`ArrowRight`
-keyboard focus) and a freshness indicator (`#workspace-freshness`):
+The management page is a modern 4-section console workbench built with
+zero-build native modular assets (`index.html`, `i18n-dict.js`,
+`catalog-icons.js`, `console-ux.js`, `editor.js`, `compose-form.js`,
+`views-resources.js`, `views-automation.js`, `views-activity.js`,
+`app-core.js`, `app-files.js`, `app-backup.js`, `app-logs.js`,
+`app-authoring.js`, `app.js`, `style.css`, `style-workspace.css`,
+`style-views.css`, `ui-kit.css`, and `ui-kit.js`). A sticky command bar carries
+the brand, the searchable target-node picker (with a cross-node **All Nodes** /
+`全部节点` option when two or more deployed nodes exist, live engine badge, and
+force refresh), the `Cmd/Ctrl+K` command palette trigger, and the single primary
+deployment button (`#deploy-toggle`). Directly beneath sits the 4-section
+`#primary-nav` workspace tablist (with roving `ArrowLeft`/`ArrowRight` keyboard
+focus) and a freshness indicator (`#workspace-freshness`):
 
-1. **Apps (`应用`)**: Supports persistent **Card View / Compact Table View**
-   switching (`localStorage`), group/tag filtering, multi-sort (attention
-   first, name, status, CPU, Memory), app alias/group/tag/note/pin editing
-   (`#app-meta-dialog`), inline CPU & Memory micro-bars, and non-blocking async
-   batch operations. Opening an application enters the 6-tab detail workbench
+1. **Apps (`应用`)**: Supports persistent **Card View / Compact Table View /
+   Ingress Topology View** switching (`localStorage`), group/tag filtering,
+   multi-sort (attention first, name, status, CPU, Memory), inline detail-header
+   metadata (alias, group, tags, note, pin via `#app-meta-dialog`), inline CPU &
+   Memory micro-bars, scoped per-app non-blocking busy states, and async batch
+   operations. Opening an application enters the 6-tab detail workbench
    (overview, Compose, files, logs, HTTP ingress, backups) while keeping a
    compact searchable catalog rail on screens 1280px and wider. Each service
    row in Overview includes single-service lifecycle controls (`start`, `stop`,
    `restart`, `recreate`), a host-mediated scrubbed **Container Inspect**
-   drawer (`#inspect-dialog`), and a direct `查看日志` shortcut.
+   drawer (`#inspect-dialog`), and a direct `查看日志` shortcut. Rollback
+   confirmations include a redacted Compose Diff preview.
 2. **Nodes & Resources (`节点与资源`)**: Displays 4-category node disk usage
    metrics, one-click safe disk cleanup, read-only tables for **Images** (with
    non-force removal restricted strictly to unused images), **Named Volumes**,
@@ -169,16 +143,16 @@ keyboard focus) and a freshness indicator (`#workspace-freshness`):
    default + per-app cron overrides, retention rules, and stop-for-consistency),
    and **Background Auto-Update** (maintenance window, `delay_hours` guard,
    pre-update snapshot toggle, per-app overrides, and on-demand Check Updates
-   Now).
+   Now). Snapshot restore dialogs display a redacted Compose Diff preview against
+   the current application configuration.
 4. **Activity & Tasks (`活动与任务`)** & **Non-Blocking `#task-dock`**: Tracks
-   live cancelable background tasks (backups, restores, batch operations,
-   update checks) alongside filterable persistent activity history (status,
-   source, kind). A floating bottom-right `#task-dock` surfaces active task
-   progress across all views without locking unrelated controls. Active
-   deployments also stream real-time plain Compose pull/start logs (via
-   `dockerproxy` NDJSON streaming when supported by the Agent) and can be
-   minimized into `#task-dock` (`#task-dock-deploy`) without blocking other
-   workspace controls, then reopened at any time until completion.
+   live cancelable background tasks (deployments, backups, restores, batch
+   operations, update checks) alongside filterable persistent activity history
+   (status, source, kind). Active deployments register directly in the unified
+   async task center with bounded redacted log tails (`<= 4 KiB`) and real
+   cancellation forwarding, allowing browser reloads to seamlessly reconnect
+   and inspect progress/logs in `#task-dock` or **Activity & Tasks** without
+   locking unrelated workspace controls.
 
 ### Live Container Runtime, Single-Service Ops, Stats & Scrubbed Inspect
 
@@ -272,16 +246,22 @@ reads) remain strictly denied.
   `compose.yaml` and redacted `.env` diffs. Privileged containers, host bind
   mounts, and added capabilities are reviewed in grouped cards inside
   `#risk-confirm-dialog`.
-- **Visual Form Wizard, Custom Templates, One-Stop HTTP Ingress & Editor Tools**:
-  The Deploy drawer supports bidirectional **Visual Form Wizard <-> Compose
-  YAML** editing (protecting advanced or multi-service YAML from accidental
-  loss), a **Custom Template Library** (`GET/POST/DELETE /api/templates`,
-  stripping `.env` secret values down to `env_keys` placeholders), and an
-  optional **One-Stop HTTP Ingress** section that creates the reverse-proxy rule
-  after deploy without rolling back the deployed app on rule failure (offering a
-  one-click retry banner). Both Compose and workspace text editors feature a
-  synchronized **line-number gutter** (highlighting YAML preflight error lines)
-  and an in-editor `Ctrl/Cmd+F` **Find & Replace** toolbar.
+- **Multi-Service Visual Form Wizard, Template Assistant, Custom Templates, One-Stop HTTP Ingress & Editor Tools**:
+  The Deploy drawer supports bidirectional **Multi-Service Visual Form Wizard <->
+  Split Composer <-> Compose YAML** editing (covering services, images,
+  container names, restart policies, commands, ports with IP/`/tcp`/`/udp`,
+  relative volumes with `:ro`/`:rw`, `environment`, `depends_on`, and `networks`,
+  while protecting advanced YAML directives from accidental loss), a structured
+  **Template Setup Assistant** (with `.env` descriptions, cryptographically
+  secure random secret generation, and occupied host port conflict detection
+  with free port suggestions), a **Custom Template Library**
+  (`GET/POST/DELETE /api/templates`, stripping `.env` secret values down to
+  `env_keys` placeholders), and an optional **One-Stop HTTP Ingress** section
+  that creates the reverse-proxy rule after deploy without rolling back the
+  deployed app on rule failure (offering a one-click retry banner). Both Compose
+  and workspace text editors feature a synchronized **line-number gutter**
+  (highlighting YAML preflight error lines) and an in-editor `Ctrl/Cmd+F`
+  **Find & Replace** toolbar.
 - **Offline Templates, Clone & Import/Export**: Built-in offline starter
   templates are organized by category (`常用`, `Web`, `媒体与文件`,
   `数据库与缓存`, `实用工具`, `自定义`) and insert freely editable YAML. Applications can
@@ -337,15 +317,14 @@ reads) remain strictly denied.
   structured per-step cleanup results.
 
 Every capability from the earlier layout stays reachable: node selection and
-engine state in the command bar, the top-level Backup Center for global S3
-repositories and cross-app snapshots, deployment from the command bar or the
+engine state in the command bar, the **Automation & Backups** section for global
+S3 repositories and cross-app snapshots, deployment from the command bar or the
 empty inventory, start/stop/restart in the identity header, image update and
 rollback from the overview's service-image block, version policy from each
 service row, Compose and workspace files from their sections, logs from the log
 section, HTTP ingress from its section, per-app backup scope/runs/restore/delete
 from the backup section, and disk cleanup from the inventory header. Drafts keep
-their navigation and unload protection, and the companion assistant stays on its
-own floating control.
+their navigation and unload protection.
 
 ### Backup Center & S3 Repository Pool
 
@@ -436,14 +415,14 @@ node testing/ui/capture.mjs --plugin docker-app --theme light,dark --size 1440,7
 node testing/ui/capture.mjs --plugin docker-app --theme host --size 1440,768,390 --out dist/ui-capture-host
 ```
 
-Its twelve scenes cover the Apps card inventory (`apps`), compact table view
-(`apps-table`), cross-node fleet overview (`fleet`), deployment drawer with
-wizard/templates (`deploy`), Nodes & Resources (`resources`), Unmanaged
-Container discovery (`unmanaged`), Automation & Scheduled Backups
-(`automation`), Activity & Tasks with non-blocking `#task-dock` (`activity`),
-detail overview with single-service controls (`detail`), scrubbed Container
-Inspect drawer (`inspect`), workspace files (`files`), and upgraded service
-logs (`logs`). Each scene waits for an anchor of the current interface before
+Its thirteen scenes cover the Apps card inventory (`apps`), compact table view
+(`apps-table`), ingress & port topology view (`topology`), cross-node fleet
+overview (`fleet`), deployment drawer with multi-service wizard/templates
+(`deploy`), Nodes & Resources (`resources`), Unmanaged Container discovery
+(`unmanaged`), Automation & Scheduled Backups (`automation`), Activity & Tasks
+with non-blocking `#task-dock` (`activity`), detail overview with single-service
+controls (`detail`), scrubbed Container Inspect drawer (`inspect`), workspace
+files (`files`), and upgraded service logs (`logs`). Each scene waits for an anchor of the current interface before
 the capture, so a page that fails to render records a failing gallery entry
 instead of a stale image, and the requested theme must match the page root or
 the run fails.

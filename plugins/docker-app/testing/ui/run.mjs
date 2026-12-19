@@ -189,6 +189,18 @@ const server = createServer(async (request, response) => {
           const next = typeof composeState.deployStatusHandler === "function"
             ? composeState.deployStatusHandler(body)
             : { phase: "succeeded", message: "部署完成。", logs: "Compose 已应用。\n" };
+          if (composeState.activeDeployTaskId) {
+            const task = v050State.activeTasks.find((t) => t.id === composeState.activeDeployTaskId);
+            if (task) {
+              task.stage = next.phase || task.stage;
+              task.progress = next.phase === "succeeded" ? 100 : next.phase === "starting" ? 75 : 45;
+              if (next.logs) task.log_tail = next.logs;
+              if (["succeeded", "failed", "cancelled"].includes(next.phase)) {
+                v050State.finishTask(task.id, next.phase === "succeeded" ? "succeeded" : next.phase === "cancelled" ? "canceled" : "failed", next.error || "");
+                composeState.activeDeployTaskId = "";
+              }
+            }
+          }
           if (next.phase === "succeeded" && composeState.pendingDeployApp) {
             const pending = composeState.pendingDeployApp;
             composeState.pendingDeployApp = null;
@@ -198,6 +210,10 @@ const server = createServer(async (request, response) => {
         }
         if (url.pathname === "/api/deploy-jobs" && body.action === "cancel") {
           composeState.pendingDeployApp = null;
+          if (composeState.activeDeployTaskId) {
+            v050State.finishTask(composeState.activeDeployTaskId, "canceled", "任务已取消");
+            composeState.activeDeployTaskId = "";
+          }
           return json({ deploy: { app_id: body.id, phase: "cancelled", message: "已停止这次部署。", logs: "" } });
         }
         composeState.saveCount += 1;
@@ -210,7 +226,20 @@ const server = createServer(async (request, response) => {
         });
         if (url.pathname === "/api/deploy-jobs" && composeState.asyncDeploy) {
           composeState.pendingDeployApp = app;
-          return json({ deploy: { app_id: app.id, ...composeState.asyncDeploy } });
+          v050State.holdTasks = true;
+          const task = v050State.createTask({
+            kind: "app.deploy",
+            source: "manual",
+            app_id: app.id,
+            agent_id: app.agent_id,
+            summary: `部署应用 ${app.id}`,
+            stage: composeState.asyncDeploy.phase || "pulling",
+            progress: 45,
+            log_tail: composeState.asyncDeploy.logs || "",
+            cancelable: true,
+          });
+          composeState.activeDeployTaskId = task.id;
+          return json({ deploy: { app_id: app.id, ...composeState.asyncDeploy }, task });
         }
         apps = [...apps.filter((item) => item.id !== body.id), app];
         return json({apps:[appSummary(app)], deploy:{app_id:app.id, phase:"succeeded", message:"部署完成。", logs:"Compose 已应用。\n"}});
@@ -859,19 +888,24 @@ try {
     assert.equal(requests.filter((r) => r.method !== "GET").length, 0, "workspace navigation and cancelled dialogs issue zero mutations");
   });
 
-  await test("busy locks node identity and reopening after success resets confirmation", async () => {
+  await test("scoped per-app busy isolates target app while keeping nav/search/other apps interactive", async () => {
     const deletion = hold("/api/apps/alpha/delete");
     await page.click('#detail-overview [data-action="delete"]'); await page.waitVisible("#confirm-dialog");
     await page.click("#confirm-ok"); await eventually(() => deletion.seen, "confirmed deletion");
-    assert.equal(await page.evaluate(`document.querySelector('.agent-search-select__trigger').disabled`), true);
+    assert.equal(await page.evaluate(`document.querySelector('#app-detail')?.dataset.appBusy`), "true", "target app detail is locally busy");
+    assert.equal(await page.evaluate(`document.querySelector('#detail-overview [data-action="delete"]')?.disabled`), true, "target app action is disabled while in flight");
+    assert.equal(await page.evaluate(`document.querySelector('.agent-search-select__trigger').disabled`), false, "node picker stays interactive");
+    assert.equal(await page.evaluate(`document.querySelector('#app-search').disabled`), false, "search input stays interactive");
+    assert.equal(await page.evaluate(`document.querySelector('#nav-tab-resources').disabled`), false, "top navigation stays interactive");
+    assert.equal(await page.evaluate(`document.querySelector('#app-list .app-card[data-id="beta"] button')?.disabled`), false, "other app cards stay interactive");
     assert.equal(await page.evaluate(`document.querySelector('#app-status').dataset.state`), "running");
     deletion.release(); await page.waitVisible('[data-id="beta"]');
     await eventually(() => page.evaluate(`document.querySelector('#app-status').dataset.state === 'succeeded'`), "success feedback");
-    assert.equal(await page.evaluate(`document.querySelector('.agent-search-select__trigger').disabled`), false);
+    assert.equal(await page.evaluate(`Boolean(document.querySelector('#app-detail')?.dataset.appBusy)`), false);
     await page.click('[data-id="beta"] [data-action="detail"]'); await page.waitVisible("#app-detail");
     await page.click('#detail-overview [data-action="delete"]'); await page.waitVisible("#confirm-dialog");
     await page.key("Escape"); await eventually(async () => !(await page.visible("#confirm-dialog")), "reopened dialog cancelled");
-    await eventually(() => page.evaluate(`!document.querySelector('.agent-search-select__trigger').disabled`), "cancelled operation controls restored");
+    await eventually(() => page.evaluate(`!document.querySelector('#app-detail')?.dataset.appBusy`), "cancelled operation controls restored");
     assert.equal(requests.filter((r) => r.method === "POST").length, 1);
     await page.click('#detail-overview [data-action="delete"]'); await page.waitVisible("#confirm-dialog"); await page.click("#confirm-ok");
     await eventually(() => page.evaluate(`document.querySelector('#app-status').dataset.state === 'failed'`), "failure feedback");
@@ -1328,7 +1362,8 @@ try {
       await eventually(async () => !(await page.visible("#app-meta-dialog")), "app meta dialog closed");
       assert.ok(v050State.calls.some((c) => c.action === "meta" && c.id === "alpha" && c.body.group === "infra" && c.body.pinned === true));
       assert.equal(await page.evaluate(`document.querySelector('#detail-title')?.textContent?.trim() || ''`), "Alpha Edge", "detail title displays custom display_name");
-      assert.match(await page.evaluate(`document.querySelector('.overview-meta-card')?.textContent || ''`), /已置顶.*分组：infra.*#core/);
+      assert.equal(await page.evaluate(`document.querySelector('.overview-meta-card')`), null, "redundant overview meta card removed");
+      assert.match(await page.evaluate(`document.querySelector('#detail-meta-bar')?.textContent || ''`), /已置顶.*分组：infra.*#core/);
       await page.click("#detail-back");
       await page.waitVisible("#app-list");
     } finally {
