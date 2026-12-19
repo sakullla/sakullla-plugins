@@ -322,7 +322,7 @@ test("legacy events without rule_id keep path exclusion enabled and avoid contra
   assert.equal(state.reason, "检测原因未上报（旧版节点 Agent）");
 });
 
-test("buildOverlayPayload never emits body_inspect_max_bytes for host entry overlays", () => {
+test("buildOverlayPayload emits canonical streamlined EntryOverlay fields only", () => {
   const context = createContext({
     URLSearchParams,
     document: {
@@ -338,22 +338,70 @@ test("buildOverlayPayload never emits body_inspect_max_bytes for host entry over
   const payload = JSON.parse(
     runInContext(
       `JSON.stringify(buildOverlayPayload({
-        mode: "deny",
+        mode: "off",
         profile: "strict",
         anomaly_threshold: 3,
         body_inspect_max_bytes: 32768,
-        truncated_body_action: "deny",
-        disabled_groups: ["xss"],
+        body_truncated_action: "deny",
+        truncated_body_action: "observe_skip",
+        disabled_groups: ["xss", "sqli", "invalid_group"],
+        exclusions: [{ id: "legacy" }],
+        rate_rules: [{ id: "legacy" }],
+        rule_overrides: { x: { mode: "off" } },
         block_response: { status_code: 403, message: "Blocked" },
       }))`,
       context,
     ),
   );
-  assert.equal("body_inspect_max_bytes" in payload, false);
-  assert.equal(payload.mode, "deny");
+  assert.equal(payload.mode, "off");
   assert.equal(payload.profile, "strict");
   assert.equal(payload.anomaly_threshold, 3);
-  assert.equal(payload.truncated_body_action, "deny");
-  assert.deepEqual(payload.disabled_groups, ["xss"]);
+  assert.equal(payload.body_inspect_max_bytes, 32768);
+  assert.equal(payload.body_truncated_action, "deny");
+  assert.deepEqual(payload.disabled_groups, ["xss", "sqli"]);
   assert.deepEqual(payload.block_response, { status_code: 403, message: "Blocked" });
+  assert.equal("truncated_body_action" in payload, false);
+  assert.equal("exclusions" in payload, false);
+  assert.equal("rate_rules" in payload, false);
+  assert.equal("rule_overrides" in payload, false);
+});
+
+test("parseCurlOrHttp parses cURL commands and raw HTTP requests cleanly", () => {
+  const context = createContext({
+    URL,
+    URLSearchParams,
+    document: {
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      documentElement: { getAttribute: () => "zh-CN", setAttribute() {} },
+    },
+    window: { location: { search: "" } },
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+  });
+  runInContext(script.replace(/start\(\);\s*$/, ""), context);
+
+  const curlRes = JSON.parse(
+    runInContext(
+      `JSON.stringify(parseCurlOrHttp("curl -X POST 'https://api.example.com/v1/login?ref=1' -H 'User-Agent: sqlmap' -d 'user=admin'"))`,
+      context,
+    ),
+  );
+  assert.equal(curlRes.method, "POST");
+  assert.equal(curlRes.host, "api.example.com");
+  assert.equal(curlRes.path, "/v1/login");
+  assert.equal(curlRes.query, "ref=1");
+  assert.equal(curlRes.headers, "User-Agent: sqlmap");
+  assert.equal(curlRes.body, "user=admin");
+
+  const rawHttpRes = JSON.parse(
+    runInContext(
+      `JSON.stringify(parseCurlOrHttp("GET /search?q=1 HTTP/1.1\\nHost: web.example.com\\nUser-Agent: test\\n\\n"))`,
+      context,
+    ),
+  );
+  assert.equal(rawHttpRes.method, "GET");
+  assert.equal(rawHttpRes.host, "web.example.com");
+  assert.equal(rawHttpRes.path, "/search");
+  assert.equal(rawHttpRes.query, "q=1");
+  assert.equal(rawHttpRes.headers, "User-Agent: test");
 });
