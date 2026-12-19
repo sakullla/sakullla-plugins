@@ -153,6 +153,10 @@ if (i18n && typeof i18n.register === "function") {
       "Scan with your phone camera or DNS app. Generated locally in your browser."
     ],
     qr_img_label: ["DoH 端点二维码", "DoH endpoint QR code"],
+    qr_too_long: [
+      "当前 DoH 地址过长，无法生成二维码，请直接点击下方按钮复制地址。",
+      "This DoH URL is too long to encode as a QR code. Copy the URL directly using the button below."
+    ],
     close: ["关闭", "Close"]
   });
 }
@@ -626,7 +630,7 @@ const QR = (() => {
     if (align.length > 0) {
       for (const ar of align) {
         for (const ac of align) {
-          if (isFunc[ar][ac]) continue;
+          if ((ar <= 8 && ac <= 8) || (ar <= 8 && ac >= size - 8) || (ar >= size - 8 && ac <= 8)) continue;
           for (let dr = -2; dr <= 2; dr += 1) {
             for (let dc = -2; dc <= 2; dc += 1) {
               const dist = Math.max(Math.abs(dr), Math.abs(dc));
@@ -798,7 +802,14 @@ const renderQRCode = (url) => {
   qrBox.replaceChildren();
   const svg = QR.toSVG(url);
   if (svg) {
+    qrBox.classList.remove("doh-qr-box--fallback");
     qrBox.appendChild(svg);
+  } else {
+    qrBox.classList.add("doh-qr-box--fallback");
+    const msg = document.createElement("p");
+    msg.className = "doh-qr-fallback";
+    msg.textContent = t("qr_too_long");
+    qrBox.appendChild(msg);
   }
   if (qrUrlCaption) {
     qrUrlCaption.textContent = url;

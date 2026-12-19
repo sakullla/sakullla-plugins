@@ -5,7 +5,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"time"
 )
 
 type httpUpstreamResolver struct {
@@ -13,7 +12,7 @@ type httpUpstreamResolver struct {
 }
 
 func newHTTPClientResolver() *httpUpstreamResolver {
-	return &httpUpstreamResolver{client: &http.Client{Timeout: 5 * time.Second}}
+	return &httpUpstreamResolver{client: &http.Client{Timeout: defaultHTTPClientTimeout}}
 }
 
 func (resolver *httpUpstreamResolver) Resolve(ctx context.Context, request ResolveRequest) ([]byte, error) {

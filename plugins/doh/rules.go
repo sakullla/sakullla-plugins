@@ -87,6 +87,9 @@ func compileStaticRules(hosts map[string][]string, rewrites map[string]string, b
 		}
 		var entry staticHostEntry
 		for _, rawIP := range rawIPs {
+			if len(rawIP) == 0 || len(rawIP) > 64 {
+				return nil, ErrInvalidRequest
+			}
 			ip := net.ParseIP(strings.TrimSpace(rawIP))
 			if ip == nil {
 				return nil, ErrInvalidRequest

@@ -73,7 +73,14 @@ func TestHomepageServesChineseGuideWithoutDNS(t *testing.T) {
 			t.Fatalf("homepage missing %q", want)
 		}
 	}
-	for _, banned := range []string{"私人 DNS", `<style`, "onclick=", `src="http`, `href="http`} {
+	for _, want := range []string{
+		"仅支持 DoT",
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("homepage missing %q", want)
+		}
+	}
+	for _, banned := range []string{`<style`, "onclick=", `src="http`, `href="http`} {
 		if strings.Contains(page, banned) {
 			t.Fatalf("homepage must not contain %q", banned)
 		}

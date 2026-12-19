@@ -40,12 +40,13 @@ const (
 )
 
 const (
-	dnsCryptMinPad        = 256
-	dnsCryptPadAlign      = 64
-	dnsCryptCertMagic     = 0x444e5343
-	dnsCryptResolverMagic = "r6fnvWj8"
-	maxIdleStreamConns    = 8
-	streamIdleTTL         = 30 * time.Second
+	dnsCryptMinPad           = 256
+	dnsCryptPadAlign         = 64
+	dnsCryptCertMagic        = 0x444e5343
+	dnsCryptResolverMagic    = "r6fnvWj8"
+	maxIdleStreamConns       = 8
+	streamIdleTTL            = 30 * time.Second
+	defaultHTTPClientTimeout = 15 * time.Second
 )
 
 type transportSpec struct {
@@ -131,11 +132,17 @@ type h3PooledClient struct {
 	resolver  *httpUpstreamResolver
 }
 
-type doqPooledSlot struct {
-	mu            sync.Mutex
+type doqPooledConn struct {
 	conn          *quic.Conn
 	activeStreams int
-	dialing       chan struct{}
+	retired       bool
+}
+
+type doqPooledSlot struct {
+	mu      sync.Mutex
+	current *doqPooledConn
+	retired map[*doqPooledConn]struct{}
+	dialing chan struct{}
 }
 
 type certFlightCall struct {
@@ -209,12 +216,22 @@ func (resolver *upstreamResolver) Close() error {
 		}
 	}
 	for _, slot := range doqSlots {
+		var toClose []*quic.Conn
 		slot.mu.Lock()
-		conn := slot.conn
-		slot.conn = nil
+		if slot.current != nil {
+			slot.current.retired = true
+			toClose = append(toClose, slot.current.conn)
+			slot.current = nil
+		}
+		for entry := range slot.retired {
+			toClose = append(toClose, entry.conn)
+			delete(slot.retired, entry)
+		}
 		slot.mu.Unlock()
-		if conn != nil {
-			_ = conn.CloseWithError(0, "")
+		for _, conn := range toClose {
+			if conn != nil {
+				_ = conn.CloseWithError(0, "")
+			}
 		}
 	}
 	return nil
@@ -344,7 +361,7 @@ func (resolver *upstreamResolver) getOrCreateHTTPSClient(key string, spec transp
 	tr.TLSClientConfig = resolver.clientTLSWithHashes(spec.sni, nil, spec.certHashes)
 	if len(spec.bootstrapAddrs) > 0 {
 		targets := append([]string(nil), spec.bootstrapAddrs...)
-		dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+		dialer := &net.Dialer{Timeout: defaultHTTPClientTimeout, KeepAlive: 30 * time.Second}
 		tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			_, port, err := net.SplitHostPort(addr)
 			if err != nil || port == "" {
@@ -370,7 +387,7 @@ func (resolver *upstreamResolver) getOrCreateHTTPSClient(key string, spec transp
 	}
 	created := &httpUpstreamResolver{client: &http.Client{
 		Transport: tr,
-		Timeout:   5 * time.Second,
+		Timeout:   defaultHTTPClientTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -450,7 +467,7 @@ func exchangeOnConn(ctx context.Context, conn net.Conn, query []byte, limit int)
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	} else {
-		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		_ = conn.SetDeadline(time.Now().Add(defaultHTTPClientTimeout))
 	}
 	if err := writeDNSMessage(conn, query); err != nil {
 		return nil, err
@@ -535,23 +552,35 @@ func (resolver *upstreamResolver) getDoQSlot(key string) *doqPooledSlot {
 	return slot
 }
 
-func (resolver *upstreamResolver) acquireDoQConn(ctx context.Context, slot *doqPooledSlot, spec transportSpec) (*quic.Conn, bool, error) {
+func (resolver *upstreamResolver) acquireDoQConn(ctx context.Context, slot *doqPooledSlot, spec transportSpec) (*doqPooledConn, bool, error) {
 	for {
+		var staleToClose *quic.Conn
 		slot.mu.Lock()
-		if slot.conn != nil && slot.conn.Context().Err() == nil {
-			conn := slot.conn
-			slot.activeStreams++
+		if slot.current != nil && !slot.current.retired && slot.current.conn.Context().Err() == nil {
+			entry := slot.current
+			entry.activeStreams++
 			slot.mu.Unlock()
-			return conn, true, nil
+			return entry, true, nil
 		}
-		if slot.conn != nil {
-			stale := slot.conn
-			slot.conn = nil
-			_ = stale.CloseWithError(0, "")
+		if slot.current != nil {
+			stale := slot.current
+			slot.current = nil
+			stale.retired = true
+			if stale.activeStreams == 0 {
+				staleToClose = stale.conn
+			} else {
+				if slot.retired == nil {
+					slot.retired = make(map[*doqPooledConn]struct{})
+				}
+				slot.retired[stale] = struct{}{}
+			}
 		}
 		if slot.dialing != nil {
 			wait := slot.dialing
 			slot.mu.Unlock()
+			if staleToClose != nil {
+				_ = staleToClose.CloseWithError(0, "")
+			}
 			select {
 			case <-wait:
 				continue
@@ -562,6 +591,9 @@ func (resolver *upstreamResolver) acquireDoQConn(ctx context.Context, slot *doqP
 		wait := make(chan struct{})
 		slot.dialing = wait
 		slot.mu.Unlock()
+		if staleToClose != nil {
+			_ = staleToClose.CloseWithError(0, "")
+		}
 
 		tlsConfig := resolver.clientTLSWithHashes(spec.sni, []string{"doq"}, spec.certHashes)
 		conn, err := dialDNSQUIC(ctx, spec.address, tlsConfig, &quic.Config{InitialPacketSize: quicInitialPacketSize, MaxIdleTimeout: streamIdleTTL})
@@ -581,27 +613,40 @@ func (resolver *upstreamResolver) acquireDoQConn(ctx context.Context, slot *doqP
 			_ = conn.CloseWithError(0, "")
 			return nil, false, ErrRevoked
 		}
-		slot.conn = conn
-		slot.activeStreams++
+		entry := &doqPooledConn{conn: conn, activeStreams: 1}
+		slot.current = entry
 		slot.mu.Unlock()
-		return conn, false, nil
+		return entry, false, nil
 	}
 }
 
-func (resolver *upstreamResolver) releaseDoQConn(slot *doqPooledSlot, conn *quic.Conn, evict bool) {
+func (resolver *upstreamResolver) releaseDoQConn(slot *doqPooledSlot, entry *doqPooledConn, evict bool) {
+	if entry == nil {
+		return
+	}
 	var toClose *quic.Conn
 	slot.mu.Lock()
-	if slot.conn == conn {
-		if slot.activeStreams > 0 {
-			slot.activeStreams--
+	if entry.activeStreams > 0 {
+		entry.activeStreams--
+	}
+	if evict {
+		entry.retired = true
+		if slot.current == entry {
+			slot.current = nil
+			if entry.activeStreams > 0 {
+				if slot.retired == nil {
+					slot.retired = make(map[*doqPooledConn]struct{})
+				}
+				slot.retired[entry] = struct{}{}
+			}
 		}
-		if evict && slot.activeStreams == 0 {
-			toClose = slot.conn
-			slot.conn = nil
-		} else if evict {
-			slot.conn = nil
-			toClose = conn
+	}
+	if entry.retired && entry.activeStreams == 0 {
+		if slot.current == entry {
+			slot.current = nil
 		}
+		delete(slot.retired, entry)
+		toClose = entry.conn
 	}
 	slot.mu.Unlock()
 	if toClose != nil {
@@ -616,17 +661,21 @@ func (resolver *upstreamResolver) resolveDoQ(ctx context.Context, spec transport
 	key := "doq|" + spec.address + "|" + spec.sni + "|" + certHashesKey(spec.certHashes)
 	slot := resolver.getDoQSlot(key)
 	for attempt := 0; attempt < 2; attempt++ {
-		conn, reused, err := resolver.acquireDoQConn(ctx, slot, spec)
+		entry, reused, err := resolver.acquireDoQConn(ctx, slot, spec)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrUpstreamFailed, err)
 		}
-		resp, err := exchangeDoQOnConn(ctx, conn, query, limit)
+		resp, err := exchangeDoQOnConn(ctx, entry.conn, query, limit)
 		if err == nil {
-			resolver.releaseDoQConn(slot, conn, false)
+			resolver.releaseDoQConn(slot, entry, false)
 			return resp, nil
 		}
-		shouldEvict := ctx.Err() != nil || !errors.Is(err, ErrResponseTooLarge)
-		resolver.releaseDoQConn(slot, conn, shouldEvict)
+		// Only evict on connection-level failure; caller-side context cancellation
+		// cancels only the individual RFC 9250 stream and leaves healthy pooled
+		// connections usable for concurrent and future queries.
+		shouldEvict := entry.conn.Context().Err() != nil ||
+			(ctx.Err() == nil && !errors.Is(err, ErrResponseTooLarge) && !errors.Is(err, ErrRequestTooLarge))
+		resolver.releaseDoQConn(slot, entry, shouldEvict)
 		if !reused || attempt == 1 || ctx.Err() != nil || errors.Is(err, ErrResponseTooLarge) || errors.Is(err, ErrRequestTooLarge) {
 			return nil, err
 		}
@@ -768,7 +817,11 @@ func specFromStamp(stamp dnsStamp) (transportSpec, error) {
 		if port != "" && port != "443" {
 			httpsURL = "https://" + net.JoinHostPort(sni, port) + path
 		} else {
-			httpsURL = "https://" + sni + path
+			hostPart := sni
+			if strings.Contains(hostPart, ":") {
+				hostPart = "[" + hostPart + "]"
+			}
+			httpsURL = "https://" + hostPart + path
 		}
 		var bootstraps []string
 		if stamp.address != "" {
@@ -817,6 +870,12 @@ func splitOptionalHostPort(value string) (string, string) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return "", ""
+	}
+	if strings.HasPrefix(value, "[") && strings.HasSuffix(value, "]") {
+		unwrapped := value[1 : len(value)-1]
+		if ip := net.ParseIP(unwrapped); ip != nil {
+			return ip.String(), ""
+		}
 	}
 	if ip := net.ParseIP(value); ip != nil {
 		return ip.String(), ""
@@ -1168,10 +1227,12 @@ func exchangeDoQOnConn(ctx context.Context, conn *quic.Conn, query []byte, limit
 	}
 	response, err := readDNSMessage(stream, limit)
 	if err != nil {
+		stream.CancelRead(requestCancelled)
 		return nil, err
 	}
 	var trailing [1]byte
 	if n, err := stream.Read(trailing[:]); n != 0 || err != io.EOF {
+		stream.CancelRead(requestCancelled)
 		return nil, ErrUpstreamFailed
 	}
 	if len(response) >= 2 && len(query) >= 2 {
@@ -1292,19 +1353,22 @@ func exchangeDNSCryptWithCert(ctx context.Context, spec transportSpec, cert dnsC
 	}
 	buffer := make([]byte, max(limit+64, 4096))
 	read, err := conn.Read(buffer)
-	if err != nil || read < 8+12+16 {
+	if err != nil || read < 8+24+16 {
 		return nil, ErrUpstreamFailed
 	}
 	if string(buffer[:8]) != dnsCryptResolverMagic {
 		return nil, ErrUpstreamFailed
 	}
-	copy(nonce[12:], buffer[8:20])
+	if !bytes.Equal(buffer[8:20], nonce[:12]) {
+		return nil, ErrUpstreamFailed
+	}
+	copy(nonce[12:], buffer[20:32])
 	var plain []byte
 	var ok bool
 	if cert.esVersion == 2 {
-		plain, ok = xchachaSecretboxOpen(boxKey, nonce, buffer[20:read])
+		plain, ok = xchachaSecretboxOpen(boxKey, nonce, buffer[32:read])
 	} else {
-		plain, ok = secretboxOpen(boxKey, nonce, buffer[20:read])
+		plain, ok = secretboxOpen(boxKey, nonce, buffer[32:read])
 	}
 	if !ok {
 		return nil, ErrUpstreamFailed

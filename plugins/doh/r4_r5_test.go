@@ -257,7 +257,7 @@ func TestDNSCryptCertCacheAndXChaCha20V2(t *testing.T) {
 					} else {
 						boxed = secretboxSeal(boxKey, nonce, padDNSCryptQuery(plain))
 					}
-					reply := append(append([]byte(dnsCryptResolverMagic), nonce[12:]...), boxed...)
+					reply := append(append([]byte(dnsCryptResolverMagic), nonce...), boxed...)
 					_, _ = conn.WriteTo(reply, addr)
 				}
 			}()
@@ -677,8 +677,16 @@ func TestConfigValidationRejectsCyclesAndInvalidFields(t *testing.T) {
 
 	invalidConfigs := []string{
 		`{"upstream_mode":"bogus"}`,
+		`{"request_timeout_ms":0}`,
 		`{"request_timeout_ms":50}`,
+		`{"upstream_timeout_ms":0}`,
 		`{"request_timeout_ms":500,"upstream_timeout_ms":1000}`,
+		`{"max_concurrency":0}`,
+		`{"max_concurrency":257}`,
+		`{"cache_entries":0}`,
+		`{"cache_entries":4097}`,
+		`{"cache_bytes":0}`,
+		`{"cache_bytes":65534}`,
 		`{"ecs_ipv4_prefix":33}`,
 		`{"ecs_ipv6_prefix":129}`,
 		`{"hosts":{"bad host":["1.2.3.4"]}}`,
@@ -687,6 +695,7 @@ func TestConfigValidationRejectsCyclesAndInvalidFields(t *testing.T) {
 		`{"rewrites":{"loop.example":"loop.example"}}`,
 		`{"block_mode":"drop"}`,
 		`{"upstreams":"sdns://AA=="}`,
+		`{"upstreams":"` + strings.Repeat("a", MaxUpstreamsConfigBytes+1) + `"}`,
 	}
 	for _, raw := range invalidConfigs {
 		if resp := controller.Prepare(context.Background(), pluginsdk.LifecycleRequest{Generation: "g1", Config: []byte(raw)}); resp.Error == nil {
@@ -748,6 +757,276 @@ func TestDNSStampCertHashPinningAndBootstrapIP(t *testing.T) {
 	}
 	if _, err := resolver.Resolve(context.Background(), ResolveRequest{Endpoint: badStamp, DNSMessage: q, MaxBytes: MaxDNSResponseBytes}); err == nil {
 		t.Fatal("mismatched cert hash stamp was accepted")
+	}
+}
+
+func TestDoQConcurrentStreamCancelPreservesPooledConn(t *testing.T) {
+	serverTLS := testTLSConfig(t)
+	cert, err := x509.ParseCertificate(serverTLS.Certificates[0].Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(cert)
+	listener, _ := listenBoundedQUIC(t, serverTLS, "doq")
+
+	var quicConns atomic.Int32
+	slowStarted := make(chan struct{})
+	cancelStarted := make(chan struct{})
+	releaseSlow := make(chan struct{})
+	var slowOnce, cancelOnce sync.Once
+
+	go func() {
+		for {
+			conn, err := listener.Accept(t.Context())
+			if err != nil {
+				return
+			}
+			quicConns.Add(1)
+			go func(c *quic.Conn) {
+				for {
+					stream, err := c.AcceptStream(t.Context())
+					if err != nil {
+						return
+					}
+					go func(s *quic.Stream) {
+						defer s.Close()
+						wire, err := readDNSMessage(s, MaxDNSResponseBytes)
+						if err != nil {
+							return
+						}
+						name := questionName(wire[12:])
+						switch name {
+						case "slow.doq.example":
+							slowOnce.Do(func() { close(slowStarted) })
+							select {
+							case <-releaseSlow:
+							case <-t.Context().Done():
+								return
+							}
+						case "cancel.doq.example":
+							cancelOnce.Do(func() { close(cancelStarted) })
+							<-s.Context().Done()
+							return
+						}
+						_ = writeDNSMessage(s, wire)
+					}(stream)
+				}
+			}(conn)
+		}
+	}()
+
+	resolver := newUpstreamResolver()
+	resolver.tls = &tls.Config{RootCAs: roots}
+	t.Cleanup(func() { _ = resolver.Close() })
+	endpoint := encodeTestStamp(0x04, listener.Addr().String(), nil, "localhost", "")
+
+	// Warm up pooled DoQ connection.
+	warmQ := testDNSQuery(1, "warm.doq.example")
+	if got, err := resolver.Resolve(context.Background(), ResolveRequest{Endpoint: endpoint, DNSMessage: warmQ, MaxBytes: MaxDNSResponseBytes}); err != nil || !bytes.Equal(got, warmQ) {
+		t.Fatalf("warm DoQ err=%v", err)
+	}
+
+	// Start concurrent slow query (healthy sibling) and cancelled query.
+	slowQ := testDNSQuery(2, "slow.doq.example")
+	slowDone := make(chan error, 1)
+	go func() {
+		got, err := resolver.Resolve(context.Background(), ResolveRequest{Endpoint: endpoint, DNSMessage: slowQ, MaxBytes: MaxDNSResponseBytes})
+		if err != nil {
+			slowDone <- err
+			return
+		}
+		if !bytes.Equal(got, slowQ) {
+			slowDone <- errors.New("slow response mismatch")
+			return
+		}
+		slowDone <- nil
+	}()
+
+	<-slowStarted
+
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancelDone := make(chan error, 1)
+	go func() {
+		_, err := resolver.Resolve(cancelCtx, ResolveRequest{Endpoint: endpoint, DNSMessage: testDNSQuery(3, "cancel.doq.example"), MaxBytes: MaxDNSResponseBytes})
+		cancelDone <- err
+	}()
+
+	<-cancelStarted
+	cancel()
+
+	if err := <-cancelDone; err == nil {
+		t.Fatal("expected cancelled DoQ query to fail")
+	}
+
+	// Release slow sibling and verify it completes cleanly on the same QUIC conn.
+	close(releaseSlow)
+	if err := <-slowDone; err != nil {
+		t.Fatalf("sibling DoQ query aborted by cancelled stream: %v", err)
+	}
+
+	// Subsequent query should still reuse the same pooled QUIC connection.
+	afterQ := testDNSQuery(4, "after.doq.example")
+	if got, err := resolver.Resolve(context.Background(), ResolveRequest{Endpoint: endpoint, DNSMessage: afterQ, MaxBytes: MaxDNSResponseBytes}); err != nil || !bytes.Equal(got, afterQ) {
+		t.Fatalf("post-cancel DoQ query err=%v", err)
+	}
+	if got := quicConns.Load(); got != 1 {
+		t.Fatalf("DoQ accepted %d QUIC connections across concurrent cancel, want 1", got)
+	}
+}
+
+func TestDoQEvictDefersCloseUntilActiveStreamsDrain(t *testing.T) {
+	serverTLS := testTLSConfig(t)
+	cert, err := x509.ParseCertificate(serverTLS.Certificates[0].Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(cert)
+	listener, _ := listenBoundedQUIC(t, serverTLS, "doq")
+
+	slowStarted := make(chan struct{})
+	releaseSlow := make(chan struct{})
+	var slowOnce sync.Once
+
+	go func() {
+		for {
+			conn, err := listener.Accept(t.Context())
+			if err != nil {
+				return
+			}
+			go func(c *quic.Conn) {
+				for {
+					stream, err := c.AcceptStream(t.Context())
+					if err != nil {
+						return
+					}
+					go func(s *quic.Stream) {
+						defer s.Close()
+						wire, err := readDNSMessage(s, MaxDNSResponseBytes)
+						if err != nil {
+							return
+						}
+						if questionName(wire[12:]) == "sibling.doq.example" {
+							slowOnce.Do(func() { close(slowStarted) })
+							<-releaseSlow
+						}
+						_ = writeDNSMessage(s, wire)
+					}(stream)
+				}
+			}(conn)
+		}
+	}()
+
+	resolver := newUpstreamResolver()
+	resolver.tls = &tls.Config{RootCAs: roots}
+	t.Cleanup(func() { _ = resolver.Close() })
+	spec, err := parseTransportSpec(encodeTestStamp(0x04, listener.Addr().String(), nil, "localhost", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot := resolver.getDoQSlot("doq-evict-test")
+	entry1, _, err := resolver.acquireDoQConn(context.Background(), slot, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry2, reused, err := resolver.acquireDoQConn(context.Background(), slot, spec)
+	if err != nil || !reused || entry2 != entry1 {
+		t.Fatalf("expected shared entry reused=%v err=%v", reused, err)
+	}
+
+	// Simulate stream 1 evicting while stream 2 is still in flight.
+	done := make(chan error, 1)
+	go func() {
+		q := testDNSQuery(9, "sibling.doq.example")
+		got, err := exchangeDoQOnConn(context.Background(), entry2.conn, q, MaxDNSResponseBytes)
+		resolver.releaseDoQConn(slot, entry2, false)
+		if err != nil {
+			done <- err
+			return
+		}
+		if !bytes.Equal(got, q) {
+			done <- errors.New("mismatch")
+			return
+		}
+		done <- nil
+	}()
+	<-slowStarted
+
+	resolver.releaseDoQConn(slot, entry1, true)
+	if entry1.conn.Context().Err() != nil {
+		t.Fatal("evicting with active sibling stream closed QUIC connection prematurely")
+	}
+
+	close(releaseSlow)
+	if err := <-done; err != nil {
+		t.Fatalf("in-flight sibling stream failed after evict: %v", err)
+	}
+	if entry1.conn.Context().Err() == nil {
+		t.Fatal("retired QUIC connection was not closed after last active stream drained")
+	}
+}
+
+func TestHTTPSClientTimeoutSupportsMaxSchemaUpstreamTimeout(t *testing.T) {
+	resolver := newUpstreamResolver()
+	t.Cleanup(func() { _ = resolver.Close() })
+	if resolver.https.client.Timeout < 10*time.Second {
+		t.Fatalf("default https client Timeout=%v caps 10s schema max upstream_timeout_ms", resolver.https.client.Timeout)
+	}
+	spec := transportSpec{kind: transportHTTPS, httpsURL: "https://dns.example/dns-query", sni: "dns.example", bootstrapAddrs: []string{"127.0.0.1:443"}}
+	pooled := resolver.getOrCreateHTTPSClient("test-key", spec)
+	if pooled.client.Timeout < 10*time.Second {
+		t.Fatalf("pooled https client Timeout=%v caps 10s schema max upstream_timeout_ms", pooled.client.Timeout)
+	}
+}
+
+func TestDNSCryptRejectsMismatchedEchoedClientNonce(t *testing.T) {
+	providerPub, providerPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolverKey, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	magic := []byte("01234567")
+	now := uint32(time.Now().Unix())
+	cert := buildDNSCryptCertV(2, providerPriv, resolverKey.PublicKey().Bytes(), magic, now-60, now+3600)
+
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	providerName := "2.dnscrypt-cert.badnonce"
+	go func() {
+		buf := make([]byte, 65535)
+		for {
+			n, addr, readErr := conn.ReadFrom(buf)
+			if readErr != nil {
+				return
+			}
+			pkt := buf[:n]
+			if len(pkt) >= 12 && binary.BigEndian.Uint16(pkt[4:6]) == 1 && questionName(pkt[12:]) == providerName {
+				_, _ = conn.WriteTo(txtAnswer(pkt, cert), addr)
+				continue
+			}
+			// Send a response with corrupted echoed client nonce.
+			badReply := append([]byte(dnsCryptResolverMagic), make([]byte, 24+32)...)
+			_, _ = conn.WriteTo(badReply, addr)
+		}
+	}()
+
+	stamp := encodeStandardDNSCryptStamp(conn.LocalAddr().String(), providerPub, providerName)
+	resolver := newUpstreamResolver()
+	t.Cleanup(func() { _ = resolver.Close() })
+	_, err = resolver.Resolve(context.Background(), ResolveRequest{
+		Endpoint:   stamp,
+		DNSMessage: testDNSQuery(19, "badnonce.example"),
+		MaxBytes:   MaxDNSResponseBytes,
+	})
+	if err == nil {
+		t.Fatal("accepted DNSCrypt response with mismatched client nonce")
 	}
 }
 

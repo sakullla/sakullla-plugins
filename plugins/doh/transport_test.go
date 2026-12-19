@@ -107,6 +107,16 @@ func TestParseDNSStampKinds(t *testing.T) {
 	if err != nil || spec.kind != transportQUIC {
 		t.Fatalf("doq stamp spec=%#v err=%v", spec, err)
 	}
+	ipv6Portless := encodeTestStamp(0x02, "[2606:4700:4700::1111]", nil, "cloudflare-dns.com", "/dns-query")
+	spec, err = parseTransportSpec(ipv6Portless)
+	if err != nil || spec.kind != transportHTTPS || spec.httpsURL != "https://cloudflare-dns.com/dns-query" || len(spec.bootstrapAddrs) != 1 || spec.bootstrapAddrs[0] != "[2606:4700:4700::1111]:443" {
+		t.Fatalf("ipv6 portless doh stamp spec=%#v err=%v", spec, err)
+	}
+	ipv6DirectDoH := encodeTestStamp(0x02, "[2606:4700:4700::1111]", nil, "", "/dns-query")
+	spec, err = parseTransportSpec(ipv6DirectDoH)
+	if err != nil || spec.kind != transportHTTPS || spec.httpsURL != "https://[2606:4700:4700::1111]/dns-query" {
+		t.Fatalf("ipv6 direct doh stamp spec=%#v err=%v", spec, err)
+	}
 }
 
 func TestUpstreamResolverDNSCrypt(t *testing.T) {
@@ -338,7 +348,7 @@ func startDNSCryptServer(t *testing.T, providerPub ed25519.PublicKey, resolverKe
 				continue
 			}
 			boxed := secretboxSeal(boxKey, nonce, padDNSCryptQuery(plain))
-			reply := append(append([]byte(dnsCryptResolverMagic), nonce[12:]...), boxed...)
+			reply := append(append([]byte(dnsCryptResolverMagic), nonce...), boxed...)
 			_, _ = conn.WriteTo(reply, addr)
 		}
 	}()

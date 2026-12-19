@@ -197,12 +197,12 @@ func TestQUICDNSCancelsInFlightRequest(t *testing.T) {
 			if protocol == "quic" {
 				listener, _ := listenBoundedQUIC(t, serverTLS, "doq")
 				endpoint = "quic://" + listener.Addr().String()
-				go serveDoQ(t, listener, func(connCtx context.Context, stream *quic.Stream) {
+				go serveDoQ(t, listener, func(_ context.Context, stream *quic.Stream) {
 					if _, err := readDNSMessage(stream, MaxDNSResponseBytes); err != nil {
 						return
 					}
 					cancel()
-					<-connCtx.Done()
+					<-stream.Context().Done()
 					close(cancelled)
 				})
 			} else {

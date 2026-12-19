@@ -203,10 +203,22 @@ func parsePluginConfig(wire []byte) (PluginConfig, error) {
 }
 
 func validatePluginConfig(config PluginConfig) error {
+	if len(config.Upstreams) > MaxUpstreamsConfigBytes {
+		return ErrInvalidRequest
+	}
 	if config.RequestTimeoutMS != nil && (*config.RequestTimeoutMS < 100 || *config.RequestTimeoutMS > 10000) {
 		return ErrInvalidRequest
 	}
 	if config.UpstreamTimeoutMS != nil && (*config.UpstreamTimeoutMS < 50 || *config.UpstreamTimeoutMS > 10000) {
+		return ErrInvalidRequest
+	}
+	if config.MaxConcurrency != nil && (*config.MaxConcurrency < 1 || *config.MaxConcurrency > 256) {
+		return ErrInvalidRequest
+	}
+	if config.CacheEntries != nil && (*config.CacheEntries < 1 || *config.CacheEntries > 4096) {
+		return ErrInvalidRequest
+	}
+	if config.CacheBytes != nil && (*config.CacheBytes < MaxDNSResponseBytes || *config.CacheBytes > 64<<20) {
 		return ErrInvalidRequest
 	}
 	_, err := configurationFromPluginErr(config)

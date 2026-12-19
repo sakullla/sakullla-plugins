@@ -24,6 +24,7 @@ const (
 	BlockModeZeroIP          = "zero_ip"
 	MaxConfigBytes           = 1 << 20
 	MaxPluginConfigBytes     = 256 * 1024
+	MaxUpstreamsConfigBytes  = 16384
 	MaxUpstreams             = 32
 	MaxUpstreamLines         = 64
 	MaxUpstreamLineBytes     = 512
@@ -127,6 +128,24 @@ func ConfigurationFromPlugin(config PluginConfig) Configuration {
 }
 
 func configurationFromPluginErr(config PluginConfig) (Configuration, error) {
+	if len(config.Upstreams) > MaxUpstreamsConfigBytes {
+		return Configuration{}, ErrInvalidRequest
+	}
+	if config.RequestTimeoutMS != nil && (*config.RequestTimeoutMS < 100 || *config.RequestTimeoutMS > 10000) {
+		return Configuration{}, ErrInvalidRequest
+	}
+	if config.UpstreamTimeoutMS != nil && (*config.UpstreamTimeoutMS < 50 || *config.UpstreamTimeoutMS > 10000) {
+		return Configuration{}, ErrInvalidRequest
+	}
+	if config.MaxConcurrency != nil && (*config.MaxConcurrency < 1 || *config.MaxConcurrency > 256) {
+		return Configuration{}, ErrInvalidRequest
+	}
+	if config.CacheEntries != nil && (*config.CacheEntries < 1 || *config.CacheEntries > 4096) {
+		return Configuration{}, ErrInvalidRequest
+	}
+	if config.CacheBytes != nil && (*config.CacheBytes < MaxDNSResponseBytes || *config.CacheBytes > 64<<20) {
+		return Configuration{}, ErrInvalidRequest
+	}
 	upstreams, err := parseUpstreamText(config.Upstreams)
 	if err != nil {
 		return Configuration{}, err
