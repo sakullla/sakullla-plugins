@@ -121,8 +121,160 @@ func TestAdvancedFeaturesPersistAndDispatchToHost(t *testing.T) {
 	if ruleUpdate.SNIHosts == nil || len(*ruleUpdate.SNIHosts) != 0 || ruleUpdate.SNIDefault == nil || *ruleUpdate.SNIDefault {
 		t.Fatalf("expected explicit SNI clear, got %#v %#v", ruleUpdate.SNIHosts, ruleUpdate.SNIDefault)
 	}
+	if ruleUpdate.ListenMode != "tcp" {
+		t.Fatalf("expected ListenMode=tcp when clearing SNI, got %q", ruleUpdate.ListenMode)
+	}
 	if ruleUpdate.AccessLogEnabled == nil || *ruleUpdate.AccessLogEnabled {
 		t.Fatalf("expected explicit access_log clear, got %#v", ruleUpdate.AccessLogEnabled)
+	}
+	if host.ruleCount() != 1 || host.executions(pluginsdk.HostRuntimeL4Rule, pluginsdk.L4RuleActionCreate) != 0 {
+		t.Fatalf("clearing SNI must update in place without leaking/recreating L4 rules: ruleCount=%d creates=%d",
+			host.ruleCount(), host.executions(pluginsdk.HostRuntimeL4Rule, pluginsdk.L4RuleActionCreate))
+	}
+	clearedRule := host.rule("1")
+	if clearedRule == nil || clearedRule.listenMode != "tcp" || clearedRule.sniHosts != nil || clearedRule.sniDefault != nil {
+		t.Fatalf("host rule after SNI clear = %#v", clearedRule)
+	}
+}
+
+func TestActiveSNIToUDPUpdateClearsListenModeInPlace(t *testing.T) {
+	t.Parallel()
+	controller, host := newManagementController(t)
+
+	createBody := `{
+		"id":"sni-to-udp",
+		"name":"TLS Service",
+		"entry_agent_id":"entry-agent",
+		"exit_agent_id":"exit-agent",
+		"protocol":"tcp",
+		"listen_host":"0.0.0.0",
+		"listen_port":443,
+		"backend_host":"10.0.0.10",
+		"backend_port":8443,
+		"sni_hosts":["tls.example.com"],
+		"sni_default":true
+	}`
+	if resp := serveManagement(controller, managementJSONRequest(http.MethodPost, "/api/mappings", createBody)); resp.Code != http.StatusOK {
+		t.Fatalf("create status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	host.resetCalls()
+
+	// Switch active TCP+SNI mapping to UDP (no SNI). Must update existing rule with ListenMode="tcp".
+	udpBody := `{
+		"name":"UDP Service",
+		"entry_agent_id":"entry-agent",
+		"exit_agent_id":"exit-agent",
+		"protocol":"udp",
+		"listen_host":"0.0.0.0",
+		"listen_port":443,
+		"backend_host":"10.0.0.10",
+		"backend_port":5353
+	}`
+	updated := serveManagement(controller, managementJSONRequest(http.MethodPost, "/api/mappings/sni-to-udp/update", udpBody))
+	if updated.Code != http.StatusOK {
+		t.Fatalf("switch to udp status=%d body=%s", updated.Code, updated.Body.String())
+	}
+	if host.ruleCount() != 1 || host.executions(pluginsdk.HostRuntimeL4Rule, pluginsdk.L4RuleActionCreate) != 0 {
+		t.Fatalf("switching TCP+SNI to UDP must update in place without fallback create: ruleCount=%d creates=%d",
+			host.ruleCount(), host.executions(pluginsdk.HostRuntimeL4Rule, pluginsdk.L4RuleActionCreate))
+	}
+	rule := host.rule("1")
+	if rule == nil || rule.protocol != ProtocolUDP || rule.listenMode != "tcp" || rule.sniHosts != nil || rule.sniDefault != nil {
+		t.Fatalf("host rule after TCP+SNI->UDP = %#v", rule)
+	}
+}
+
+func TestDisableClearAdvancedFieldsAndReenableSynchronizesHostRule(t *testing.T) {
+	t.Parallel()
+	controller, host := newManagementController(t)
+
+	// Create mapping with all optional L4 fields populated.
+	createBody := `{
+		"id":"dis-clear",
+		"name":"Edge Guarded",
+		"entry_agent_id":"entry-agent",
+		"exit_agent_id":"exit-agent",
+		"protocol":"tcp",
+		"listen_host":"0.0.0.0",
+		"listen_port":8443,
+		"backend_host":"10.0.0.10",
+		"backend_port":9443,
+		"proxy_protocol":{"decode":true,"send":true,"trusted_peers":["10.0.0.0/8"]},
+		"ip_acl":{"allow_cidrs":["203.0.113.0/24"],"deny_cidrs":["203.0.113.9/32"]},
+		"sni_hosts":["app.example.com"],
+		"sni_default":true,
+		"access_log_enabled":true,
+		"limits":{"max_connections":300,"idle_timeout_seconds":60}
+	}`
+	if resp := serveManagement(controller, managementJSONRequest(http.MethodPost, "/api/mappings", createBody)); resp.Code != http.StatusOK {
+		t.Fatalf("create status=%d body=%s", resp.Code, resp.Body.String())
+	}
+
+	// Disable the mapping.
+	if resp := serveManagement(controller, managementJSONRequest(http.MethodPost, "/api/mappings/dis-clear/disable", `{}`)); resp.Code != http.StatusOK {
+		t.Fatalf("disable status=%d body=%s", resp.Code, resp.Body.String())
+	}
+
+	// Clear all optional L4 fields while disabled.
+	clearBody := `{
+		"name":"Edge Plain",
+		"entry_agent_id":"entry-agent",
+		"exit_agent_id":"exit-agent",
+		"protocol":"tcp",
+		"listen_host":"0.0.0.0",
+		"listen_port":8443,
+		"backend_host":"10.0.0.10",
+		"backend_port":9443
+	}`
+	if resp := serveManagement(controller, managementJSONRequest(http.MethodPost, "/api/mappings/dis-clear/update", clearBody)); resp.Code != http.StatusOK {
+		t.Fatalf("disabled update status=%d body=%s", resp.Code, resp.Body.String())
+	}
+
+	// Re-enable must dispatch explicit zero clears and ListenMode="tcp" on l4.rule update.
+	host.resetCalls()
+	if resp := serveManagement(controller, managementJSONRequest(http.MethodPost, "/api/mappings/dis-clear/enable", `{}`)); resp.Code != http.StatusOK {
+		t.Fatalf("re-enable status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	updateCall := host.onlyCall(t, pluginsdk.HostRuntimeL4Rule, pluginsdk.L4RuleActionUpdate)
+	var req pluginsdk.L4RuleRequest
+	if err := json.Unmarshal([]byte(updateCall.Payload), &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.Tuning == nil || req.Tuning.ProxyProtocol.Decode || req.Tuning.ProxyProtocol.Send || len(req.Tuning.ProxyProtocol.TrustedPeers) != 0 {
+		t.Fatalf("expected explicit empty Tuning clear on re-enable, got %#v", req.Tuning)
+	}
+	if req.IPACL == nil || len(req.IPACL.AllowCIDRs) != 0 || len(req.IPACL.DenyCIDRs) != 0 {
+		t.Fatalf("expected explicit empty IPACL clear on re-enable, got %#v", req.IPACL)
+	}
+	if req.SNIHosts == nil || len(*req.SNIHosts) != 0 || req.SNIDefault == nil || *req.SNIDefault || req.ListenMode != "tcp" {
+		t.Fatalf("expected explicit SNI clear + ListenMode=tcp on re-enable, got hosts=%#v default=%#v mode=%q", req.SNIHosts, req.SNIDefault, req.ListenMode)
+	}
+	if req.AccessLogEnabled == nil || *req.AccessLogEnabled {
+		t.Fatalf("expected explicit AccessLog clear on re-enable, got %#v", req.AccessLogEnabled)
+	}
+	if req.Limits == nil || req.Limits.MaxConnections != 0 || req.Limits.IdleTimeoutSeconds != 0 {
+		t.Fatalf("expected explicit empty Limits clear on re-enable, got %#v", req.Limits)
+	}
+	if host.ruleCount() != 1 || host.executions(pluginsdk.HostRuntimeL4Rule, pluginsdk.L4RuleActionCreate) != 0 {
+		t.Fatalf("re-enable should update existing rule without creating a new one: ruleCount=%d creates=%d",
+			host.ruleCount(), host.executions(pluginsdk.HostRuntimeL4Rule, pluginsdk.L4RuleActionCreate))
+	}
+
+	// Verify subsequent disable -> enable on the now-basic mapping omits optional v0.17+ clear pointers (legacy-host compatibility).
+	if resp := serveManagement(controller, managementJSONRequest(http.MethodPost, "/api/mappings/dis-clear/disable", `{}`)); resp.Code != http.StatusOK {
+		t.Fatalf("second disable status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	host.resetCalls()
+	if resp := serveManagement(controller, managementJSONRequest(http.MethodPost, "/api/mappings/dis-clear/enable", `{}`)); resp.Code != http.StatusOK {
+		t.Fatalf("second enable status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	secondCall := host.onlyCall(t, pluginsdk.HostRuntimeL4Rule, pluginsdk.L4RuleActionUpdate)
+	var secondReq pluginsdk.L4RuleRequest
+	if err := json.Unmarshal([]byte(secondCall.Payload), &secondReq); err != nil {
+		t.Fatal(err)
+	}
+	if secondReq.Tuning != nil || secondReq.IPACL != nil || secondReq.SNIHosts != nil || secondReq.SNIDefault != nil || secondReq.AccessLogEnabled != nil || secondReq.Limits != nil || secondReq.ListenMode != "" {
+		t.Fatalf("basic mapping re-enable must omit optional v0.17+ fields, got %#v", secondReq)
 	}
 }
 
@@ -436,5 +588,61 @@ func TestNotFoundResponsesUseStandardEnglish(t *testing.T) {
 	page404 := serveManagement(controller, managementRequest(http.MethodGet, "/does-not-exist", ""))
 	if page404.Code != http.StatusNotFound || strings.Contains(page404.Body.String(), "未找到") {
 		t.Fatalf("page 404 = %d %s", page404.Code, page404.Body.String())
+	}
+}
+
+func TestLegacyV016HostGenericInvalidRequestDegradesStatusAndProbe(t *testing.T) {
+	t.Parallel()
+	controller, host := newManagementController(t)
+	if resp := serveManagement(controller, managementJSONRequest(http.MethodPost, "/api/mappings", `{"id":"v16-map","entry_agent_id":"entry-agent","exit_agent_id":"exit-agent","protocol":"tcp","listen_port":8443,"backend_host":"127.0.0.1","backend_port":9443}`)); resp.Code != http.StatusOK {
+		t.Fatalf("create status=%d body=%s", resp.Code, resp.Body.String())
+	}
+
+	// Real v0.16 hosts return the generic error "plugin host resource request is invalid"
+	// for both status(include_telemetry=true) and action="probe".
+	host.mu.Lock()
+	host.legacyV016Host = true
+	host.mu.Unlock()
+
+	listed := serveManagement(controller, managementRequest(http.MethodGet, "/api/mappings", ""))
+	if listed.Code != http.StatusOK {
+		t.Fatalf("v0.16 list status=%d body=%s", listed.Code, listed.Body.String())
+	}
+	listPayload := decodeManagement(t, listed)
+	if len(listPayload.Mappings) != 1 || listPayload.Mappings[0].ChannelState != ChannelOnline || listPayload.Mappings[0].LastError != "" || listPayload.Mappings[0].Telemetry != nil {
+		t.Fatalf("v0.16 list should retry without include_telemetry and report online, got %#v", listPayload.Mappings)
+	}
+
+	probed := serveManagement(controller, managementJSONRequest(http.MethodPost, "/api/mappings/v16-map/probe", `{}`))
+	if probed.Code != http.StatusOK {
+		t.Fatalf("v0.16 probe status=%d body=%s", probed.Code, probed.Body.String())
+	}
+	probePayload := decodeManagement(t, probed)
+	if probePayload.Probe == nil || probePayload.Probe.Supported || probePayload.Probe.Reachable || probePayload.Probe.ChannelState != ChannelOnline {
+		t.Fatalf("v0.16 probe should degrade to Supported=false with observed ChannelOnline, got %#v", probePayload.Probe)
+	}
+}
+
+func TestHostCapabilityRejectionReturns400WithCapabilityMessage(t *testing.T) {
+	t.Parallel()
+	controller, host := newManagementController(t)
+
+	host.mu.Lock()
+	host.rejectRuleCreateMessage = "plugin host resource request is invalid: target agent does not support l4.rule.acl.v1"
+	host.mu.Unlock()
+	aclResp := serveManagement(controller, managementJSONRequest(http.MethodPost, "/api/mappings",
+		`{"id":"acl-legacy","entry_agent_id":"entry-agent","exit_agent_id":"exit-agent","protocol":"tcp","listen_port":8443,"backend_host":"127.0.0.1","backend_port":9443,"ip_acl":{"allow_cidrs":["203.0.113.0/24"]}}`))
+	if aclResp.Code != http.StatusBadRequest || !strings.Contains(aclResp.Body.String(), "l4.rule.acl.v1") {
+		t.Fatalf("l4.rule.acl.v1 rejection status=%d body=%s, want 400 with capability message", aclResp.Code, aclResp.Body.String())
+	}
+
+	host.mu.Lock()
+	host.rejectRuleCreateMessage = ""
+	host.rejectChannelEnsureMessage = "plugin host resource request is invalid: exit agent does not support channel.reverse.v2"
+	host.mu.Unlock()
+	mbResp := serveManagement(controller, managementJSONRequest(http.MethodPost, "/api/mappings",
+		`{"id":"mb-legacy","entry_agent_id":"entry-agent","exit_agent_id":"exit-agent","protocol":"tcp","listen_port":8444,"backend_host":"127.0.0.1","backend_port":9443,"backends":[{"host":"127.0.0.1","port":9443},{"host":"127.0.0.2","port":9443}]}`))
+	if mbResp.Code != http.StatusBadRequest || !strings.Contains(mbResp.Body.String(), "channel.reverse.v2") {
+		t.Fatalf("channel.reverse.v2 rejection status=%d body=%s, want 400 with capability message", mbResp.Code, mbResp.Body.String())
 	}
 }

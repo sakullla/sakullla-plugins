@@ -170,6 +170,29 @@ func (cfg *LimitsConfig) equal(other *LimitsConfig) bool {
 		cfg.IdleTimeoutSeconds == other.IdleTimeoutSeconds
 }
 
+// ruleClearFlags tracks optional host L4 rule fields cleared while a mapping
+// was disabled so the next re-enable explicitly zeroes them on the existing
+// host rule without sending spurious optional pointers for basic mappings.
+type ruleClearFlags struct {
+	ProxyProtocol bool `json:"proxy_protocol,omitempty"`
+	IPACL         bool `json:"ip_acl,omitempty"`
+	SNI           bool `json:"sni,omitempty"`
+	AccessLog     bool `json:"access_log,omitempty"`
+	Limits        bool `json:"limits,omitempty"`
+}
+
+func (flags *ruleClearFlags) clone() *ruleClearFlags {
+	if flags == nil {
+		return nil
+	}
+	cloned := *flags
+	return &cloned
+}
+
+func (flags *ruleClearFlags) isEmpty() bool {
+	return flags == nil || (!flags.ProxyProtocol && !flags.IPACL && !flags.SNI && !flags.AccessLog && !flags.Limits)
+}
+
 // Mapping is one user-created tunnel mapping. EntryAgentID is the publicly
 // reachable agent whose host L4 rule listens; ExitAgentID is the
 // outbound-only agent that dials the reverse channel and forwards to
@@ -207,6 +230,9 @@ type Mapping struct {
 	// recovery host operation ids. Zero is compatible with older snapshots
 	// and is not part of the user-facing mapping specification.
 	RecoveryGeneration uint64 `json:"recovery_generation,omitempty"`
+	// PendingRuleClears records optional host L4 rule fields cleared during
+	// disabled Update(s) so SetEnabled(true) flushes explicit zero clears.
+	PendingRuleClears *ruleClearFlags `json:"pending_rule_clears,omitempty"`
 }
 
 // MappingStatus is the management-page projection of one mapping: the record
@@ -532,6 +558,7 @@ func (mapping Mapping) Clone() Mapping {
 		mapping.SNIHosts = append([]string(nil), mapping.SNIHosts...)
 	}
 	mapping.Limits = mapping.Limits.clone()
+	mapping.PendingRuleClears = mapping.PendingRuleClears.clone()
 	if len(mapping.Tags) > 0 {
 		mapping.Tags = append([]string(nil), mapping.Tags...)
 	}

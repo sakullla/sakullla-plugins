@@ -448,7 +448,7 @@ func mappingHTTPStatus(err error) int {
 	switch {
 	case errors.Is(err, ErrUnauthorized):
 		return http.StatusForbidden
-	case errors.Is(err, ErrInvalidMapping), errors.Is(err, ErrBoundExceeded), errors.Is(err, ErrDeleteUnconfirmed):
+	case errors.Is(err, ErrInvalidMapping), errors.Is(err, ErrBoundExceeded), errors.Is(err, ErrDeleteUnconfirmed), errors.Is(err, ErrHostRejectedRequest):
 		return http.StatusBadRequest
 	case errors.Is(err, ErrMappingNotFound):
 		return http.StatusNotFound

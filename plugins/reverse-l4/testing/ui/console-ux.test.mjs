@@ -208,3 +208,150 @@ test("wizard keyboard nav, Enter step advance, trigger error ring, aria-describe
   })`);
   assert.deepEqual(roState, { createHidden: true, readonlyVisible: true, editDisabled: true });
 });
+
+test("SNI port sharing wizard flow, TCP+SNI to UDP edit, capability rejection copy, and refresh recovery", async (t) => {
+  const preview = await startPreview({});
+  t.after(preview.close);
+  const browser = await launch({});
+  t.after(browser.close);
+  const page = await browser.openPage();
+  const run = page.evaluate;
+
+  await setViewport(page, 1440, 900);
+  await page.send("Page.navigate", { url: preview.url });
+  await until(() => run("document.querySelectorAll('#map-list .map-card').length === 2"), "mappings loaded");
+
+  // Intercept POST /api/mappings and /update to inspect payloads and test capability error handling
+  await run(`(() => {
+    const origFetch = window.fetch;
+    window.__submitted = [];
+    window.__nextPostError = null;
+    window.fetch = async (url, opts) => {
+      const urlStr = String(url);
+      if (opts && opts.method === 'POST' && (urlStr.endsWith('api/mappings') || urlStr.includes('/update'))) {
+        const body = JSON.parse(opts.body || '{}');
+        window.__submitted.push({ url: urlStr, body });
+        if (window.__nextPostError) {
+          const err = window.__nextPostError;
+          window.__nextPostError = null;
+          return new Response(JSON.stringify({ error: err.message }), {
+            status: err.status,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        const current = await origFetch('api/mappings');
+        const payload = await current.json();
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return origFetch(url, opts);
+    };
+  })()`);
+
+  // 1. Create a second TCP SNI mapping on port 8443 (already occupied by map-web with sni_hosts=["web.example.com"])
+  await run("document.querySelector('#create-toggle').click()");
+  await until(() => run("document.querySelector('#mapping-dialog').open && !document.querySelector('#wizard-next').disabled"), "create dialog ready");
+  await run(`(() => {
+    // Select edge-hk (same entry as map-web) explicitly
+    document.querySelector('[data-agent-picker="entry"] .agent-search-select__trigger').click();
+    const entryOpt = Array.from(document.querySelectorAll('[data-agent-picker="entry"] .agent-search-select__option'))
+      .find((el) => el.textContent.includes('edge-hk') || el.textContent.includes('香港入口'));
+    entryOpt.click();
+    document.querySelector('#map-listen-port').value = '8443';
+    document.querySelector('#wizard-next').click();
+  })()`);
+  assert.equal(await run("document.querySelector('input[name=\"entry_agent_id\"]').value"), "edge-hk");
+  // Step 1 MUST advance to Step 2 because existing port-8443 mapping uses SNI
+  await until(() => run("!document.querySelector('#wizard-step-2').hidden"), "step 1 should advance to step 2 on SNI-occupied TCP port");
+
+  // Select exit node (home) and advance to Step 3
+  await run(`(() => {
+    document.querySelector('[data-agent-picker="exit"] .agent-search-select__trigger').click();
+    const exitOpt = Array.from(document.querySelectorAll('[data-agent-picker="exit"] .agent-search-select__option'))
+      .find((el) => el.textContent.includes('home') || el.textContent.includes('家庭出口'));
+    exitOpt.click();
+    document.querySelector('#wizard-next').click();
+  })()`);
+  assert.equal(await run("document.querySelector('input[name=\"exit_agent_id\"]').value"), "home");
+  await until(() => run("!document.querySelector('#wizard-step-3').hidden"), "step 2 should advance to step 3");
+
+  // Fill backend but leave SNI empty -> submit blocked at Step 3 with SNI field marked invalid
+  await run(`(() => {
+    document.querySelector('#map-backend-host').value = '10.0.0.20';
+    document.querySelector('#map-backend-port').value = '8443';
+    document.querySelector('#form-submit').click();
+  })()`);
+  assert.equal(await run("!document.querySelector('#wizard-step-3').hidden"), true, "empty SNI conflict should stay on Step 3");
+  assert.equal(await run("document.querySelector('#map-sni-hosts').getAttribute('aria-invalid')"), "true");
+  assert.equal(await run("window.__submitted.length"), 0);
+
+  // Overlapping SNI host (web.example.com) -> blocked at Step 3
+  await run(`(() => {
+    document.querySelector('#map-sni-hosts').value = 'web.example.com';
+    document.querySelector('#form-submit').click();
+  })()`);
+  assert.equal(await run("document.querySelector('#map-sni-hosts').getAttribute('aria-invalid')"), "true");
+  assert.equal(await run("window.__submitted.length"), 0);
+
+  // Simulate host capability rejection (HTTP 400 with l4.rule.acl.v1) when submitting a disjoint SNI host
+  await run(`(() => {
+    window.__nextPostError = {
+      status: 400,
+      message: 'host runtime rejected the request: host rejected the l4.rule operation: plugin host resource request is invalid: target agent does not support l4.rule.acl.v1',
+    };
+    document.querySelector('#map-sni-hosts').value = 'api.example.com';
+    document.querySelector('#form-submit').click();
+  })()`);
+  await until(() => run("!document.querySelector('#wizard-error').hidden"), "capability rejection error shown");
+  const capErr = await run("document.querySelector('#wizard-error').textContent.trim()");
+  assert.match(capErr, /l4\.rule\.acl\.v1|节点版本暂不支持/);
+  assert.doesNotMatch(capErr, /宿主反向通道暂时不可用/);
+
+  // Now submit cleanly without injected error -> succeeds with disjoint SNI host
+  await run("document.querySelector('#form-submit').click()");
+  await until(() => run("!document.querySelector('#mapping-dialog').open"), "disjoint SNI mapping submitted");
+  const lastSubmitted = await run("window.__submitted[window.__submitted.length - 1].body");
+  assert.deepEqual(lastSubmitted.sni_hosts, ["api.example.com"]);
+
+  // 2. Edit existing TCP+SNI mapping (map-web) and convert to UDP -> must not deadlock on disabled SNI fields
+  await run("document.querySelectorAll('#map-list .map-card')[0].querySelector('.map-actions button').click()");
+  await until(() => run("document.querySelector('#mapping-dialog').open && !document.querySelector('#wizard-next').disabled"), "edit dialog ready");
+  await run(`(() => {
+    const proto = document.querySelector('#map-protocol');
+    proto.value = 'udp';
+    proto.dispatchEvent(new Event('change', { bubbles: true }));
+    document.querySelector('#wizard-steps [data-step-jump="3"]').click();
+  })()`);
+  await until(() => run("!document.querySelector('#wizard-step-3').hidden"), "jumped to step 3");
+  assert.equal(await run("document.querySelector('#map-sni-hosts').disabled"), true, "SNI input must be disabled for UDP");
+  await run("document.querySelector('#form-submit').click()");
+  await until(() => run("!document.querySelector('#mapping-dialog').open"), "TCP+SNI -> UDP edit submitted without deadlock");
+  const udpSubmitted = await run("window.__submitted[window.__submitted.length - 1].body");
+  assert.equal(udpSubmitted.protocol, "udp");
+  assert.equal(udpSubmitted.sni_hosts, undefined, "UDP payload must omit sni_hosts");
+  assert.equal(udpSubmitted.sni_default, undefined, "UDP payload must omit sni_default");
+
+  // 3. Top-bar Refresh button recovers workspace after initial load failure
+  await page.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `(() => {
+      const origFetch = window.fetch;
+      let failOnce = true;
+      window.fetch = async (url, opts) => {
+        if (failOnce && String(url).endsWith('api/mappings') && (!opts || !opts.method || opts.method === 'GET')) {
+          failOnce = false;
+          return new Response(JSON.stringify({ error: 'mapping state store is unavailable' }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return origFetch(url, opts);
+      };
+    })()`,
+  });
+  await page.send("Page.navigate", { url: preview.url });
+  await until(() => run("Boolean(document.querySelector('#map-unavailable')) && !document.querySelector('#map-unavailable').hidden && document.querySelector('#map-workspace').hidden"), "initial load error visible");
+  await run("document.querySelector('#refresh-btn').click()");
+  await until(() => run("document.querySelector('#map-unavailable')?.hidden === true && document.querySelector('#map-workspace')?.hidden === false && document.querySelectorAll('#map-list .map-card').length === 2"), "refresh button restored workspace");
+});

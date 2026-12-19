@@ -454,6 +454,24 @@ const pluginJSON = (path, options = {}) => {
 const chineseText = (value) => /[\u4e00-\u9fff]/.test(String(value || ""));
 
 const invalidMappingCopy = (raw) => {
+  if (/l4\.rule\.acl\.v1/i.test(raw)) {
+    return pick(
+      "当前入口节点版本暂不支持入口 IP 访问控制或连接限额（需支持 l4.rule.acl.v1）。请升级节点版本或清空相关配置后重试。",
+      "The entry node version does not support IP ACL or connection limits (requires l4.rule.acl.v1). Upgrade the node or clear those settings and retry.",
+    );
+  }
+  if (/channel\.reverse\.v2/i.test(raw)) {
+    return pick(
+      "当前出口节点版本暂不支持多后端容灾或高级通道特性（需支持 channel.reverse.v2）。请升级节点版本或改用单后端后重试。",
+      "The exit node version does not support multi-backend failover or v2 channel features (requires channel.reverse.v2). Upgrade the node or use a single backend and retry.",
+    );
+  }
+  if (/does not support|not supported|unsupported/i.test(raw)) {
+    return pick(
+      "当前节点版本暂不支持该特性。请升级对应节点版本，或调整高级配置后重试。",
+      "The target node version does not support this feature. Upgrade the node or adjust the settings and retry.",
+    );
+  }
   if (/entry and exit agents must differ/i.test(raw)) return pick("入口与出口节点不能相同。请重新选择出口节点。", "Entry and exit nodes must be different. Please select another exit node.");
   if (/listen port/i.test(raw)) return pick("监听端口无效。请填写 1–65535 之间的整数。", "Invalid listen port. Enter an integer between 1 and 65535.");
   if (/backend port/i.test(raw)) return pick("内网服务端口无效。请填写 1–65535 之间的整数。", "Invalid backend port. Enter an integer between 1 and 65535.");
@@ -497,7 +515,7 @@ const errorCopy = (error) => {
       ? (raw && !chineseText(raw) ? `${raw}. Please try again later.` : "Service temporarily unavailable. Please try again later.")
       : (chineseText(raw) ? `${raw}请稍后重试；若持续失败，请联系管理员。` : "服务暂时不可用。请稍后重试；若持续失败，请联系管理员。");
   }
-  if (status === 400) {
+  if (status === 400 || status === 422) {
     return invalidMappingCopy(raw) || (isEn()
       ? (raw && !chineseText(raw) ? raw : "Incomplete or invalid mapping configuration. Check entry, exit, ports, and backend host.")
       : (chineseText(raw) ? raw : "映射配置不完整或格式不正确。请检查入口、出口、端口和内网服务地址后重试。"));
@@ -655,7 +673,7 @@ const listenHostsOverlap = (left, right) => {
   return false;
 };
 
-const findLocalPortConflict = (candidate, excludeID) => {
+const findLocalPortConflict = (candidate, excludeID, options = {}) => {
   const entry = String(candidate.entry_agent_id || "").trim();
   const proto = String(candidate.protocol || "tcp").trim().toLowerCase();
   const host = String(candidate.listen_host || "0.0.0.0").trim() || "0.0.0.0";
@@ -669,10 +687,13 @@ const findLocalPortConflict = (candidate, excludeID) => {
     if (!listenHostsOverlap(host, other.listen_host || "0.0.0.0")) continue;
     const otherSni = Array.isArray(other.sni_hosts) ? other.sni_hosts.map((s) => s.toLowerCase()) : [];
     const otherHasSni = otherSni.length > 0 || Boolean(other.sni_default);
-    if (proto === "tcp" && candHasSni && otherHasSni) {
-      if (candidate.sni_default && other.sni_default) return other;
-      if (candSni.some((h) => otherSni.includes(h))) return other;
-      continue;
+    if (proto === "tcp" && otherHasSni) {
+      if (options.deferSNI) continue;
+      if (candHasSni) {
+        if (candidate.sni_default && other.sni_default) return other;
+        if (candSni.some((h) => otherSni.includes(h))) return other;
+        continue;
+      }
     }
     return other;
   }
@@ -1897,7 +1918,7 @@ const checkStep = (step) => {
       listen_port: port,
       sni_hosts: proto === "tcp" ? sniList : [],
       sni_default: proto === "tcp" && Boolean(fieldNodes.sniDefault && fieldNodes.sniDefault.checked),
-    }, editingID);
+    }, editingID, { deferSNI: proto === "tcp" });
     if (conflict) {
       const msg = pick(
         `该入口节点的 ${proto.toUpperCase()} ${formatListenAddr(listenHost || "0.0.0.0", port)} 已被映射“${mappingTitle(conflict)}”占用。`,
@@ -1984,19 +2005,52 @@ const checkStep = (step) => {
       }
     }
     const proto = String((fieldNodes.protocol && fieldNodes.protocol.value) || "tcp").trim().toLowerCase();
-    const sniHosts = splitTokens(fieldNodes.sniHosts && fieldNodes.sniHosts.value);
-    const sniDefault = Boolean(fieldNodes.sniDefault && fieldNodes.sniDefault.checked);
-    if (proto === "udp" && (sniHosts.length > 0 || sniDefault)) {
-      const msg = pick("TLS SNI 路由仅支持 TCP 协议。", "TLS SNI routing requires TCP protocol.");
-      if (advancedConfigDetails) advancedConfigDetails.open = true;
-      markFieldError(fieldNodes.sniHosts, msg);
-      return msg;
-    }
-    for (const host of sniHosts) {
-      if (!isValidSNIHost(host)) {
-        const msg = pick(`SNI 域名无效：${host}`, `Invalid SNI hostname: ${host}`);
-        if (advancedConfigDetails) advancedConfigDetails.open = true;
-        markFieldError(fieldNodes.sniHosts, msg);
+    if (proto !== "udp") {
+      const sniHosts = splitTokens(fieldNodes.sniHosts && fieldNodes.sniHosts.value);
+      const sniDefault = Boolean(fieldNodes.sniDefault && fieldNodes.sniDefault.checked);
+      for (const host of sniHosts) {
+        if (!isValidSNIHost(host)) {
+          const msg = pick(`SNI 域名无效：${host}`, `Invalid SNI hostname: ${host}`);
+          if (advancedConfigDetails) advancedConfigDetails.open = true;
+          markFieldError(fieldNodes.sniHosts, msg);
+          return msg;
+        }
+      }
+      const listenHost = String((fieldNodes.listenHost && fieldNodes.listenHost.value) || "").trim() || "0.0.0.0";
+      const listenPort = portNumber(fieldNodes.listenPort);
+      const conflict = findLocalPortConflict({
+        entry_agent_id: entryInput ? entryInput.value : "",
+        protocol: proto,
+        listen_host: listenHost,
+        listen_port: listenPort,
+        sni_hosts: sniHosts,
+        sni_default: sniDefault,
+      }, editingID, { deferSNI: false });
+      if (conflict) {
+        const otherHasSni = (Array.isArray(conflict.sni_hosts) && conflict.sni_hosts.length > 0) || Boolean(conflict.sni_default);
+        const endpoint = formatListenAddr(listenHost, listenPort);
+        let msg;
+        if (otherHasSni && sniHosts.length === 0 && !sniDefault) {
+          msg = pick(
+            `入口 TCP ${endpoint} 已被 SNI 映射“${mappingTitle(conflict)}”占用。请填写不冲突的 SNI 域名，或返回第 1 步更换监听端口。`,
+            `TCP ${endpoint} is already used by SNI mapping "${mappingTitle(conflict)}". Enter distinct SNI hostnames or change the listen port in Step 1.`,
+          );
+          if (advancedConfigDetails) advancedConfigDetails.open = true;
+          markFieldError(fieldNodes.sniHosts, msg);
+        } else if (otherHasSni) {
+          msg = pick(
+            `入口 TCP ${endpoint} 的 SNI 域名或默认路由与映射“${mappingTitle(conflict)}”冲突。`,
+            `SNI hostnames or default route on TCP ${endpoint} conflict with "${mappingTitle(conflict)}".`,
+          );
+          if (advancedConfigDetails) advancedConfigDetails.open = true;
+          markFieldError(fieldNodes.sniHosts, msg);
+        } else {
+          msg = pick(
+            `该入口节点的 TCP ${endpoint} 已被映射“${mappingTitle(conflict)}”占用。`,
+            `TCP ${endpoint} on this entry node is already used by "${mappingTitle(conflict)}".`,
+          );
+          markFieldError(fieldNodes.listenPort, msg);
+        }
         return msg;
       }
     }
@@ -3210,10 +3264,34 @@ if (refreshBtn) {
     refreshBtn.disabled = true;
     refreshBtn.setAttribute("aria-busy", "true");
     refreshBtn.textContent = pick("刷新中…", "Refreshing...");
+    const recovering = Boolean(workspaceNode && workspaceNode.hidden);
+    if (recovering) {
+      if (unavailableNode) unavailableNode.hidden = true;
+      if (deniedNode) deniedNode.hidden = true;
+      if (loadingNode) loadingNode.hidden = false;
+    }
     try {
       await refresh(true);
+      if (loadingNode) loadingNode.hidden = true;
+      if (unavailableNode) unavailableNode.hidden = true;
+      if (deniedNode) deniedNode.hidden = true;
+      if (workspaceNode) workspaceNode.hidden = false;
+      if (recovering) startPolling();
       showStatus(pick("映射列表已刷新。", "Mappings refreshed."), false);
     } catch (error) {
+      if (loadingNode) loadingNode.hidden = true;
+      if (recovering) {
+        if (error && error.denied) {
+          setWriteAllowed(false);
+          if (deniedNode) deniedNode.hidden = false;
+          const deniedDesc = deniedNode && deniedNode.querySelector(".ui-denied__desc");
+          if (deniedDesc) deniedDesc.textContent = `${errorCopy(error)} ${pick("新建和编辑入口已隐藏。", "Create and edit controls are hidden.")}`;
+        } else if (unavailableNode) {
+          unavailableNode.hidden = false;
+          const desc = document.querySelector("#map-unavailable-desc");
+          if (desc) desc.textContent = errorCopy(error);
+        }
+      }
       showStatus(errorCopy(error), true);
     } finally {
       manualRefreshing = false;

@@ -103,8 +103,9 @@ func (runtime *hostRuntime) ensureChannel(ctx context.Context, operationID strin
 
 // channelStatus is a live read-only lookup. It never sends an operation id,
 // so the host cannot pin the result to a cached mutation outcome. It requests
-// sanitized telemetry and falls back cleanly if an older host rejects the
-// include_telemetry negotiation field.
+// sanitized telemetry and retries once without include_telemetry if an older
+// host rejects the request (real v0.16 hosts return a generic invalid-request
+// error on unknown fields).
 func (runtime *hostRuntime) channelStatus(ctx context.Context, sessionRef string) (channelSession, error) {
 	request := pluginsdk.ChannelReverseRequest{
 		Action:           pluginsdk.ChannelReverseActionStatus,
@@ -113,7 +114,7 @@ func (runtime *hostRuntime) channelStatus(ctx context.Context, sessionRef string
 	}
 	var result channelSession
 	err := runtime.call(ctx, "", pluginsdk.HostRuntimeChannelReverse, request, &result)
-	if err != nil && isLegacyUnknownFieldError(err) {
+	if err != nil && errors.Is(err, ErrHostRejectedRequest) {
 		request.IncludeTelemetry = false
 		result = channelSession{}
 		err = runtime.call(ctx, "", pluginsdk.HostRuntimeChannelReverse, request, &result)
@@ -135,14 +136,6 @@ func (runtime *hostRuntime) probeChannel(ctx context.Context, request pluginsdk.
 		return channelSession{}, err
 	}
 	return result, nil
-}
-
-func isLegacyUnknownFieldError(err error) bool {
-	if !errors.Is(err, ErrHostRejectedRequest) {
-		return false
-	}
-	lower := strings.ToLower(err.Error())
-	return strings.Contains(lower, "unknown field") || strings.Contains(lower, "include_telemetry")
 }
 
 func isUnsupportedProbeError(err error) bool {
@@ -336,6 +329,15 @@ func mutationOperationKey(ctx context.Context, action string, mapping Mapping, r
 	}
 	if mapping.Limits != nil && !mapping.Limits.isEmpty() {
 		fields = append(fields, fmt.Sprintf("limits-%d-%d", mapping.Limits.MaxConnections, mapping.Limits.IdleTimeoutSeconds))
+	}
+	if mapping.PendingRuleClears != nil && !mapping.PendingRuleClears.isEmpty() {
+		fields = append(fields, fmt.Sprintf("clears-%t-%t-%t-%t-%t",
+			mapping.PendingRuleClears.ProxyProtocol,
+			mapping.PendingRuleClears.IPACL,
+			mapping.PendingRuleClears.SNI,
+			mapping.PendingRuleClears.AccessLog,
+			mapping.PendingRuleClears.Limits,
+		))
 	}
 	fields = append(fields,
 		fmt.Sprintf("enabled-%t", mapping.Enabled), mapping.RuleRef, mapping.SessionRef,

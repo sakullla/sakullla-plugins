@@ -33,16 +33,19 @@ type fakeHostRuntime struct {
 	nextRuleID     int
 	nextBridgePort int
 
-	failRuleCreateAttempts    int
-	failRuleUpdateAttempts    int
-	failChannelEnsureAttempts int
-	rejectRuleCreateMessage   string
+	failRuleCreateAttempts     int
+	failRuleUpdateAttempts     int
+	failChannelEnsureAttempts  int
+	rejectRuleCreateMessage    string
+	rejectRuleUpdateMessage    string
+	rejectChannelEnsureMessage string
 
 	telemetryBySession map[string]*pluginsdk.ChannelReverseTelemetry
 	healthBySession    map[string]*pluginsdk.ChannelReverseBackendHealth
 	capsBySession      map[string]*pluginsdk.ChannelReverseCapabilities
 	legacyHostNoProbe  bool
 	legacyHostNoTelem  bool
+	legacyV016Host     bool
 
 	statusDelay         time.Duration
 	inFlightStatuses    int
@@ -236,6 +239,9 @@ func (host *fakeHostRuntime) dispatch(call pluginsdk.HostRuntimeCall) (string, e
 func (host *fakeHostRuntime) dispatchChannel(request pluginsdk.ChannelReverseRequest) (string, error) {
 	switch request.Action {
 	case pluginsdk.ChannelReverseActionEnsure:
+		if host.rejectChannelEnsureMessage != "" {
+			return "", &pluginsdk.RuntimeError{Code: pluginsdk.ErrorInvalidArgument, Message: host.rejectChannelEnsureMessage}
+		}
 		if host.failChannelEnsureAttempts > 0 {
 			host.failChannelEnsureAttempts--
 			return "", &pluginsdk.RuntimeError{Code: pluginsdk.ErrorUnavailable, Message: "injected channel failure", Retryable: true}
@@ -263,6 +269,9 @@ func (host *fakeHostRuntime) dispatchChannel(request pluginsdk.ChannelReverseReq
 		session.relayChain = append([]int(nil), request.RelayChain...)
 		return fmt.Sprintf(`{"session_ref":%q,"state":"online","bridge_host":%q,"bridge_port":%d}`, sessionRef, session.bridgeHost, session.bridgePort), nil
 	case pluginsdk.ChannelReverseActionStatus:
+		if host.legacyV016Host && request.IncludeTelemetry {
+			return "", &pluginsdk.RuntimeError{Code: pluginsdk.ErrorInvalidArgument, Message: "plugin host resource request is invalid"}
+		}
 		if host.legacyHostNoTelem && request.IncludeTelemetry {
 			return "", &pluginsdk.RuntimeError{Code: pluginsdk.ErrorInvalidArgument, Message: `unknown field "include_telemetry"`}
 		}
@@ -300,6 +309,9 @@ func (host *fakeHostRuntime) dispatchChannel(request pluginsdk.ChannelReverseReq
 		}
 		return string(encoded), nil
 	case pluginsdk.ChannelReverseActionProbe:
+		if host.legacyV016Host {
+			return "", &pluginsdk.RuntimeError{Code: pluginsdk.ErrorInvalidArgument, Message: "plugin host resource request is invalid"}
+		}
 		if host.legacyHostNoProbe {
 			return "", &pluginsdk.RuntimeError{Code: pluginsdk.ErrorInvalidArgument, Message: `channel.reverse action "probe" is unsupported`}
 		}
@@ -361,16 +373,36 @@ func (host *fakeHostRuntime) dispatchRule(request pluginsdk.L4RuleRequest) (stri
 			host.failRuleCreateAttempts--
 			return "", &pluginsdk.RuntimeError{Code: pluginsdk.ErrorUnavailable, Message: "injected rule failure", Retryable: true}
 		}
+		listenMode := strings.TrimSpace(request.ListenMode)
+		hasActiveSNI := (request.SNIHosts != nil && len(*request.SNIHosts) > 0) || (request.SNIDefault != nil && *request.SNIDefault)
+		if hasActiveSNI && listenMode == "" {
+			listenMode = "tls_sni"
+		}
+		if listenMode == "" {
+			listenMode = "tcp"
+		}
+		if listenMode == "tls_sni" {
+			if request.Protocol != pluginsdk.L4RuleProtocolTCP {
+				return "", invalidRequest(errors.New("listen_mode=tls_sni requires protocol tcp"))
+			}
+			if !hasActiveSNI {
+				return "", invalidRequest(errors.New("listen_mode=tls_sni requires at least one sni_hosts entry or sni_default"))
+			}
+		}
 		host.nextRuleID++
 		rule := &fakeRule{
 			id: strconv.Itoa(host.nextRuleID), agentID: request.AgentID, name: request.Name,
 			protocol: request.Protocol, listenHost: request.ListenHost, listenPort: request.ListenPort,
-			listenMode: request.ListenMode,
+			listenMode: listenMode,
 			backends:   append([]pluginsdk.L4RuleBackend(nil), request.Backends...),
 			tuning:     request.Tuning, ipACL: request.IPACL,
 			sniHosts: request.SNIHosts, sniDefault: request.SNIDefault,
 			accessLogEnabled: request.AccessLogEnabled, limits: request.Limits,
 			tags: append([]string(nil), request.Tags...), enabled: true,
+		}
+		if listenMode != "tls_sni" {
+			rule.sniHosts = nil
+			rule.sniDefault = nil
 		}
 		if request.Enabled != nil {
 			rule.enabled = *request.Enabled
@@ -378,6 +410,9 @@ func (host *fakeHostRuntime) dispatchRule(request pluginsdk.L4RuleRequest) (stri
 		host.rules[rule.id] = rule
 		return ruleResult(rule), nil
 	case pluginsdk.L4RuleActionUpdate, pluginsdk.L4RuleActionEnable, pluginsdk.L4RuleActionDisable:
+		if request.Action == pluginsdk.L4RuleActionUpdate && host.rejectRuleUpdateMessage != "" {
+			return "", &pluginsdk.RuntimeError{Code: pluginsdk.ErrorInvalidArgument, Message: host.rejectRuleUpdateMessage}
+		}
 		if host.failRuleUpdateAttempts > 0 {
 			host.failRuleUpdateAttempts--
 			return "", &pluginsdk.RuntimeError{Code: pluginsdk.ErrorUnavailable, Message: "injected rule failure", Retryable: true}
@@ -386,21 +421,47 @@ func (host *fakeHostRuntime) dispatchRule(request pluginsdk.L4RuleRequest) (stri
 		if !ok || rule.agentID != request.AgentID {
 			return "", invalidRequest(errors.New("rule not found"))
 		}
+		nextProtocol := rule.protocol
+		if request.Protocol != "" {
+			nextProtocol = request.Protocol
+		}
+		nextSNIHosts := rule.sniHosts
+		if request.SNIHosts != nil {
+			nextSNIHosts = request.SNIHosts
+		}
+		nextSNIDefault := rule.sniDefault
+		if request.SNIDefault != nil {
+			nextSNIDefault = request.SNIDefault
+		}
+		hasActiveSNI := (nextSNIHosts != nil && len(*nextSNIHosts) > 0) || (nextSNIDefault != nil && *nextSNIDefault)
+		nextListenMode := rule.listenMode
+		if strings.TrimSpace(request.ListenMode) != "" {
+			nextListenMode = strings.TrimSpace(request.ListenMode)
+		} else if (request.SNIHosts != nil && len(*request.SNIHosts) > 0) || (request.SNIDefault != nil && *request.SNIDefault) {
+			nextListenMode = "tls_sni"
+		}
+		if nextListenMode == "" {
+			nextListenMode = "tcp"
+		}
+		if nextListenMode == "tls_sni" {
+			if nextProtocol != pluginsdk.L4RuleProtocolTCP {
+				return "", invalidRequest(errors.New("listen_mode=tls_sni requires protocol tcp"))
+			}
+			if !hasActiveSNI {
+				return "", invalidRequest(errors.New("listen_mode=tls_sni requires at least one sni_hosts entry or sni_default"))
+			}
+		}
 		if request.Name != "" {
 			rule.name = request.Name
 		}
-		if request.Protocol != "" {
-			rule.protocol = request.Protocol
-		}
+		rule.protocol = nextProtocol
 		if request.ListenHost != "" {
 			rule.listenHost = request.ListenHost
 		}
 		if request.ListenPort > 0 {
 			rule.listenPort = request.ListenPort
 		}
-		if request.ListenMode != "" {
-			rule.listenMode = request.ListenMode
-		}
+		rule.listenMode = nextListenMode
 		if request.Backends != nil {
 			rule.backends = append([]pluginsdk.L4RuleBackend(nil), request.Backends...)
 		}
@@ -410,11 +471,12 @@ func (host *fakeHostRuntime) dispatchRule(request pluginsdk.L4RuleRequest) (stri
 		if request.IPACL != nil {
 			rule.ipACL = request.IPACL
 		}
-		if request.SNIHosts != nil {
-			rule.sniHosts = request.SNIHosts
-		}
-		if request.SNIDefault != nil {
-			rule.sniDefault = request.SNIDefault
+		if nextListenMode == "tls_sni" {
+			rule.sniHosts = nextSNIHosts
+			rule.sniDefault = nextSNIDefault
+		} else {
+			rule.sniHosts = nil
+			rule.sniDefault = nil
 		}
 		if request.AccessLogEnabled != nil {
 			rule.accessLogEnabled = request.AccessLogEnabled

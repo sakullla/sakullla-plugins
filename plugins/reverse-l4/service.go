@@ -166,16 +166,32 @@ func (service *Service) Probe(ctx context.Context, id string) (ProbeResult, erro
 
 	session, err := service.runtime.probeChannel(probeCtx, req)
 	if err != nil {
-		if isUnsupportedProbeError(err) {
-			return ProbeResult{
-				MappingID:    mapping.ID,
-				ChannelState: ChannelUnknown,
-				Reachable:    false,
-				Supported:    false,
-				Error:        "node does not support active backend probe",
-			}, nil
-		}
 		if errors.Is(err, ErrHostRejectedRequest) {
+			// A legacy v0.16 host rejects action="probe" or include_telemetry
+			// with a generic "plugin host resource request is invalid" error.
+			// Verify session existence/state via channelStatus (which retries
+			// without include_telemetry) and degrade cleanly to Supported=false.
+			statusSession, statusErr := service.runtime.channelStatus(probeCtx, mapping.SessionRef)
+			if statusErr == nil {
+				return ProbeResult{
+					MappingID:    mapping.ID,
+					ChannelState: channelStateNormalize(statusSession.State),
+					Reachable:    false,
+					Supported:    false,
+					Error:        "node does not support active backend probe",
+					Telemetry:    statusSession.Telemetry,
+					Capabilities: statusSession.Capabilities,
+				}, nil
+			}
+			if isUnsupportedProbeError(err) {
+				return ProbeResult{
+					MappingID:    mapping.ID,
+					ChannelState: ChannelUnknown,
+					Reachable:    false,
+					Supported:    false,
+					Error:        "node does not support active backend probe",
+				}, nil
+			}
 			return ProbeResult{
 				MappingID:    mapping.ID,
 				ChannelState: ChannelOffline,
@@ -391,6 +407,7 @@ func (service *Service) Create(ctx context.Context, mapping Mapping) (Mapping, e
 	mapping.Enabled = true
 	mapping.Revision = 0
 	mapping.RecoveryGeneration = 0
+	mapping.PendingRuleClears = nil
 	mapping.ListenHost = mapping.effectiveListenHost()
 	now := nowRFC3339()
 	mapping.CreatedAt = now
@@ -430,7 +447,7 @@ func (service *Service) Create(ctx context.Context, mapping Mapping) (Mapping, e
 	if err != nil {
 		return Mapping{}, err
 	}
-	rule, err := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", mapping, revision), ruleRequestFor(mapping, nil, session))
+	rule, err := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", mapping, revision), ruleRequestForCreate(mapping, session))
 	if err != nil {
 		if errors.Is(err, ErrHostRejectedRequest) && !sessionReferencedBySnapshot(snapshot, session.SessionRef, "") {
 			service.cleanupOrphanChannel(ctx, mapping, session.SessionRef, revision)
@@ -495,6 +512,7 @@ func (service *Service) Update(ctx context.Context, spec Mapping) (Mapping, erro
 	updated.BridgeHost, updated.BridgePort = existing.BridgeHost, existing.BridgePort
 	updated.Revision = existing.Revision
 	updated.RecoveryGeneration = existing.RecoveryGeneration
+	updated.PendingRuleClears = existing.PendingRuleClears.clone()
 	updated.CreatedAt = existing.CreatedAt
 	updated.UpdatedAt = existing.UpdatedAt
 	if err := updated.Validate(); err != nil {
@@ -528,6 +546,9 @@ func (service *Service) Update(ctx context.Context, spec Mapping) (Mapping, erro
 		}
 		if entryMoved {
 			updated.RuleRef, updated.BridgeHost, updated.BridgePort = "", "", 0
+			updated.PendingRuleClears = nil
+		} else if existing.RuleRef != "" {
+			updated.PendingRuleClears = mergePendingRuleClears(existing.PendingRuleClears, existing, updated)
 		}
 		return updated, service.commit(ctx, snapshot, updated, nil)
 	}
@@ -554,7 +575,7 @@ func (service *Service) Update(ctx context.Context, spec Mapping) (Mapping, erro
 				return Mapping{}, err
 			}
 		}
-		rule, err := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequestFor(updated, nil, session))
+		rule, err := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequestForCreate(updated, session))
 		if err != nil {
 			if errors.Is(err, ErrHostRejectedRequest) && ownersMoved && !sessionReferencedBySnapshot(snapshot, session.SessionRef, existing.ID) {
 				service.cleanupOrphanChannel(ctx, updated, session.SessionRef, revision)
@@ -563,7 +584,7 @@ func (service *Service) Update(ctx context.Context, spec Mapping) (Mapping, erro
 		}
 		updated.RuleRef = rule.RuleRef
 	case existing.RuleRef == "":
-		rule, err := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequestFor(updated, nil, session))
+		rule, err := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequestForCreate(updated, session))
 		if err != nil {
 			return Mapping{}, err
 		}
@@ -575,7 +596,7 @@ func (service *Service) Update(ctx context.Context, spec Mapping) (Mapping, erro
 		request.Enabled = &enabled
 		if _, err := service.runtime.updateRule(ctx, mutationOperationKey(ctx, "rule.update", updated, revision), request); err != nil {
 			if errors.Is(err, ErrHostRejectedRequest) {
-				rule, createErr := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequestFor(updated, nil, session))
+				rule, createErr := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequestForCreate(updated, session))
 				if createErr != nil {
 					return Mapping{}, createErr
 				}
@@ -585,6 +606,7 @@ func (service *Service) Update(ctx context.Context, spec Mapping) (Mapping, erro
 			return Mapping{}, err
 		}
 	}
+	updated.PendingRuleClears = nil
 	return updated, service.commit(ctx, snapshot, updated, nil)
 }
 
@@ -636,7 +658,7 @@ func (service *Service) SetEnabled(ctx context.Context, id string, enabled bool)
 	updated.SessionRef = session.SessionRef
 	updated.BridgeHost, updated.BridgePort = session.BridgeHost, session.BridgePort
 	if existing.RuleRef == "" {
-		rule, err := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequestFor(updated, nil, session))
+		rule, err := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequestForCreate(updated, session))
 		if err != nil {
 			return Mapping{}, err
 		}
@@ -650,7 +672,7 @@ func (service *Service) SetEnabled(ctx context.Context, id string, enabled bool)
 			if !errors.Is(err, ErrHostRejectedRequest) {
 				return Mapping{}, err
 			}
-			rule, createErr := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequestFor(updated, nil, session))
+			rule, createErr := service.runtime.createRule(ctx, mutationOperationKey(ctx, "rule.create", updated, revision), ruleRequestForCreate(updated, session))
 			if createErr != nil {
 				return Mapping{}, createErr
 			}
@@ -658,6 +680,7 @@ func (service *Service) SetEnabled(ctx context.Context, id string, enabled bool)
 		}
 	}
 	updated.Enabled = true
+	updated.PendingRuleClears = nil
 	return updated, service.commit(ctx, snapshot, updated, nil)
 }
 
@@ -1097,11 +1120,12 @@ func (service *Service) alignRecoveredRule(ctx context.Context, mapping *Mapping
 		return recoveryOperationKey(action, mapping.ID, mapping.Revision, mapping.RecoveryGeneration)
 	}
 	if mapping.RuleRef == "" {
-		rule, err := service.runtime.createRule(ctx, operation("rule.create"), ruleRequestFor(*mapping, nil, session))
+		rule, err := service.runtime.createRule(ctx, operation("rule.create"), ruleRequestForCreate(*mapping, session))
 		if err != nil {
 			return err
 		}
 		mapping.RuleRef = rule.RuleRef
+		mapping.PendingRuleClears = nil
 		return nil
 	}
 	request := ruleRequestFor(*mapping, nil, session)
@@ -1112,12 +1136,13 @@ func (service *Service) alignRecoveredRule(ctx context.Context, mapping *Mapping
 		if !errors.Is(err, ErrHostRejectedRequest) {
 			return err
 		}
-		rule, createErr := service.runtime.createRule(ctx, operation("rule.create"), ruleRequestFor(*mapping, nil, session))
+		rule, createErr := service.runtime.createRule(ctx, operation("rule.create"), ruleRequestForCreate(*mapping, session))
 		if createErr != nil {
 			return createErr
 		}
 		mapping.RuleRef = rule.RuleRef
 	}
+	mapping.PendingRuleClears = nil
 	return nil
 }
 
@@ -1130,15 +1155,59 @@ func (service *Service) ensureChannelFor(ctx context.Context, mapping Mapping, s
 	return service.runtime.ensureChannel(ctx, operation, request)
 }
 
+func mergePendingRuleClears(prior *ruleClearFlags, existing, updated Mapping) *ruleClearFlags {
+	var next ruleClearFlags
+	if prior != nil {
+		next = *prior
+	}
+	if updated.ProxyProtocol != nil && !updated.ProxyProtocol.isEmpty() {
+		next.ProxyProtocol = false
+	} else if existing.ProxyProtocol != nil && !existing.ProxyProtocol.isEmpty() {
+		next.ProxyProtocol = true
+	}
+	if updated.IPACL != nil && !updated.IPACL.isEmpty() {
+		next.IPACL = false
+	} else if existing.IPACL != nil && !existing.IPACL.isEmpty() {
+		next.IPACL = true
+	}
+	if updated.hasSNI() {
+		next.SNI = false
+	} else if existing.hasSNI() {
+		next.SNI = true
+	}
+	if updated.AccessLogEnabled {
+		next.AccessLog = false
+	} else if existing.AccessLogEnabled {
+		next.AccessLog = true
+	}
+	if updated.Limits != nil && !updated.Limits.isEmpty() {
+		next.Limits = false
+	} else if existing.Limits != nil && !existing.Limits.isEmpty() {
+		next.Limits = true
+	}
+	if next.isEmpty() {
+		return nil
+	}
+	return &next
+}
+
 // ruleRequest projects a mapping onto the entry-side host L4 rule.
 func ruleRequest(mapping Mapping, session channelSession) pluginsdk.L4RuleRequest {
+	return ruleRequestForCreate(mapping, session)
+}
+
+// ruleRequestForCreate builds a fresh create payload without update-only clear
+// pointers, keeping basic mappings wire-compatible with legacy hosts.
+func ruleRequestForCreate(mapping Mapping, session channelSession) pluginsdk.L4RuleRequest {
+	mapping.PendingRuleClears = nil
 	return ruleRequestFor(mapping, nil, session)
 }
 
 // ruleRequestFor projects a mapping onto the entry-side host L4 rule. Optional
 // v0.17+ pointer fields stay nil when unused on both previous and current specs
 // so legacy hosts/agents never receive unnecessary extended fields, while
-// explicit clears emit zero-value pointers to clear prior host settings.
+// explicit clears emit zero-value pointers (and ListenMode="tcp" for SNI) to
+// clear prior host settings.
 func ruleRequestFor(mapping Mapping, previous *Mapping, session channelSession) pluginsdk.L4RuleRequest {
 	name := mapping.Name
 	if name == "" {
@@ -1157,6 +1226,13 @@ func ruleRequestFor(mapping Mapping, previous *Mapping, session channelSession) 
 		Tags: []string{"reverse-l4", "mapping/" + mapping.ID},
 	}
 
+	clears := mapping.PendingRuleClears
+	clearProxyProtocol := (previous != nil && previous.ProxyProtocol != nil && !previous.ProxyProtocol.isEmpty()) || (clears != nil && clears.ProxyProtocol)
+	clearIPACL := (previous != nil && previous.IPACL != nil && !previous.IPACL.isEmpty()) || (clears != nil && clears.IPACL)
+	clearSNI := (previous != nil && previous.hasSNI()) || (clears != nil && clears.SNI)
+	clearAccessLog := (previous != nil && previous.AccessLogEnabled) || (clears != nil && clears.AccessLog)
+	clearLimits := (previous != nil && previous.Limits != nil && !previous.Limits.isEmpty()) || (clears != nil && clears.Limits)
+
 	if mapping.ProxyProtocol != nil && !mapping.ProxyProtocol.isEmpty() {
 		req.Tuning = &pluginsdk.L4RuleTuning{
 			ProxyProtocol: pluginsdk.L4RuleProxyProtocolTuning{
@@ -1165,7 +1241,7 @@ func ruleRequestFor(mapping Mapping, previous *Mapping, session channelSession) 
 				TrustedPeers: append([]string(nil), mapping.ProxyProtocol.TrustedPeers...),
 			},
 		}
-	} else if previous != nil && previous.ProxyProtocol != nil && !previous.ProxyProtocol.isEmpty() {
+	} else if clearProxyProtocol {
 		req.Tuning = &pluginsdk.L4RuleTuning{}
 	}
 
@@ -1174,7 +1250,7 @@ func ruleRequestFor(mapping Mapping, previous *Mapping, session channelSession) 
 			AllowCIDRs: append([]string(nil), mapping.IPACL.AllowCIDRs...),
 			DenyCIDRs:  append([]string(nil), mapping.IPACL.DenyCIDRs...),
 		}
-	} else if previous != nil && previous.IPACL != nil && !previous.IPACL.isEmpty() {
+	} else if clearIPACL {
 		req.IPACL = &pluginsdk.L4RuleIPACL{}
 	}
 
@@ -1184,17 +1260,18 @@ func ruleRequestFor(mapping Mapping, previous *Mapping, session channelSession) 
 		req.SNIHosts = &hosts
 		req.SNIDefault = &sniDefault
 		req.ListenMode = "tls_sni"
-	} else if previous != nil && previous.hasSNI() {
+	} else if clearSNI {
 		empty := []string{}
 		f := false
 		req.SNIHosts = &empty
 		req.SNIDefault = &f
+		req.ListenMode = "tcp"
 	}
 
 	if mapping.AccessLogEnabled {
 		t := true
 		req.AccessLogEnabled = &t
-	} else if previous != nil && previous.AccessLogEnabled {
+	} else if clearAccessLog {
 		f := false
 		req.AccessLogEnabled = &f
 	}
@@ -1204,7 +1281,7 @@ func ruleRequestFor(mapping Mapping, previous *Mapping, session channelSession) 
 			MaxConnections:     mapping.Limits.MaxConnections,
 			IdleTimeoutSeconds: mapping.Limits.IdleTimeoutSeconds,
 		}
-	} else if previous != nil && previous.Limits != nil && !previous.Limits.isEmpty() {
+	} else if clearLimits {
 		req.Limits = &pluginsdk.L4RuleLimits{}
 	}
 
