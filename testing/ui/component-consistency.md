@@ -72,11 +72,11 @@
 | shadowsocks-server | listens | 徽章 | span#listen-count.ui-badge.ui-badge--plain.tab-badge | 是 | 是 | 已消除（布局类：tab-badge） |
 | shadowsocks-server | listens | 对话框 | dialog#listen-detail.ui-dialog.ui-dialog--drawer | 是 | 是 | 已消除 |
 | shadowsocks-server | listens | 空状态 | div#app-empty.ui-empty（测量时临时解除 hidden） | 是 | 是 | 已消除 |
-| waf | overview | 主按钮 | button.ui-btn | 是 | 是 | 已消除 |
+| waf | overview | 主按钮 | button#hero-open-settings.ui-btn | 是 | 是 | 已消除 |
 | waf | events | 输入 | input#event-query.ui-input | 是 | 是 | 已消除 |
-| waf | events | 表格 | table.ui-table.waf-events-table | 是 | 是 | 已消除（布局类：waf-events-table） |
-| waf | events | 徽章 | span#header-posture.ui-badge.ui-badge--warning | 是 | 是 | 已消除 |
-| waf | events | 对话框 | dialog#rule-dialog.ui-dialog.waf-dialog.waf-dialog--wide | 是 | 是 | 已消除（布局类：waf-dialog、waf-dialog--wide） |
+| waf | events | 表格 | table.ui-table | 是 | 是 | 已消除 |
+| waf | events | 徽章 | span#header-posture.ui-badge.ui-badge--info | 是 | 是 | 已消除 |
+| waf | events | 对话框 | dialog#confirm-dialog.ui-dialog | 是 | 是 | 已消除 |
 | waf | events | 空状态 | div#event-empty.ui-empty（测量时临时解除 hidden） | 是 | 是 | 已消除 |
 | webdav | login | 主按钮 | button.ui-btn.ui-btn--block | 是 | 是 | 已消除 |
 | webdav | login | 输入 | input#login-username.ui-input | 是 | 是 | 已消除 |
@@ -89,9 +89,9 @@
 
 - 主按钮：10/10 页存在；类名与 token 检查全部通过；kit 变体：ui-btn--block、ui-btn--lg；页面布局类：doh-copy、ip-rule-submit、topbar__deploy。
 - 输入：9/10 页存在；类名与 token 检查全部通过；token 变体：大尺寸变体（--ui-control-height-lg、--ui-text-base）；不适用：doh。
-- 表格：7/10 页存在；类名与 token 检查全部通过；页面布局类：app-table、ip-rule-table、listing、routing-table、routing-table--rules、waf-events-table；不适用：accelerator-sources、doh、reverse-l4。
+- 表格：7/10 页存在；类名与 token 检查全部通过；页面布局类：app-table、ip-rule-table、listing、routing-table、routing-table--rules；不适用：accelerator-sources、doh、reverse-l4。
 - 徽章：10/10 页存在；类名与 token 检查全部通过；kit 变体：ui-badge--info、ui-badge--plain、ui-badge--success、ui-badge--warning；页面布局类：app-card-status、tab-badge。
-- 对话框：8/10 页存在；类名与 token 检查全部通过；kit 变体：ui-dialog--drawer；页面布局类：files-dialog、waf-dialog、waf-dialog--wide；不适用：accelerator-sources、doh。
+- 对话框：8/10 页存在；类名与 token 检查全部通过；kit 变体：ui-dialog--drawer；页面布局类：files-dialog；不适用：accelerator-sources、doh。
 - 空状态：9/10 页存在；类名与 token 检查全部通过；页面布局类：app-empty、ip-province-empty、rl-table-gap；不适用：doh。
 
 ## 结论
