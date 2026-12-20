@@ -22,6 +22,7 @@ const detailPanel = document.querySelector("#app-detail");
 const detailIdle = document.querySelector("#detail-idle");
 const detailTitle = document.querySelector("#detail-title");
 const detailStatus = document.querySelector("#detail-status");
+const detailUpdateBadge = document.querySelector("#detail-update-badge");
 const detailOpen = document.querySelector("#detail-open");
 const detailDomain = document.querySelector("#detail-domain");
 const detailStart = document.querySelector("#detail-start");
@@ -135,6 +136,7 @@ const logsFilterBanner = document.querySelector("#logs-filter-banner");
 const logsFilterSummary = document.querySelector("#logs-filter-summary");
 const logsFilterClear = document.querySelector("#logs-filter-clear");
 const logsShell = document.querySelector(".logs-terminal-shell");
+const logsJumpLatestBtn = document.querySelector("#logs-jump-latest");
 const logsStatus = document.querySelector("#logs-status");
 const logsView = document.querySelector("#logs-view");
 const logsEmpty = document.querySelector("#logs-empty");
@@ -212,7 +214,11 @@ const detailAutoUpdateInput = composeForm ? composeForm.querySelector('input[nam
 const confirmDialog = document.querySelector("#confirm-dialog");
 const confirmTitle = document.querySelector("#confirm-title");
 const confirmBody = document.querySelector("#confirm-body");
+const confirmImpact = document.querySelector("#confirm-impact");
 const confirmDiff = document.querySelector("#confirm-diff");
+const confirmTokenBox = document.querySelector("#confirm-token-box");
+const confirmTokenLabel = document.querySelector("#confirm-token-label");
+const confirmTokenInput = document.querySelector("#confirm-token-input");
 const confirmOk = document.querySelector("#confirm-ok");
 const confirmCancel = document.querySelector("#confirm-cancel");
 const riskConfirmDialog = document.querySelector("#risk-confirm-dialog");
@@ -270,7 +276,18 @@ const openDialog = (dialog, initialFocus) => {
   return true;
 };
 
-const askConfirm = async ({ title, body, diff = null, confirm = "确定", cancel = "取消", danger = false, hideConfirm = false } = {}) => {
+const askConfirm = async ({
+  title,
+  body,
+  impact = null,
+  diff = null,
+  requireToken = "",
+  tokenLabel = "",
+  confirm = "确定",
+  cancel = "取消",
+  danger = false,
+  hideConfirm = false,
+} = {}) => {
   if (!confirmDialog || typeof confirmDialog.showModal !== "function") {
     const text = [title, body].filter(Boolean).join("\n");
     if (hideConfirm) {
@@ -286,6 +303,29 @@ const askConfirm = async ({ title, body, diff = null, confirm = "确定", cancel
     confirmBody.textContent = body || "";
     confirmBody.hidden = !body;
   }
+  if (confirmImpact) {
+    confirmImpact.replaceChildren();
+    const items = Array.isArray(impact) ? impact.filter((entry) => entry && (entry.label || entry.detail)) : [];
+    items.forEach((entry) => {
+      const li = document.createElement("li");
+      li.className = "confirm-impact-item";
+      li.dataset.tone = entry.tone || "info";
+      if (entry.label) {
+        const lbl = document.createElement("span");
+        lbl.className = "confirm-impact-item__label";
+        lbl.textContent = entry.label;
+        li.append(lbl);
+      }
+      if (entry.detail) {
+        const det = document.createElement("span");
+        det.className = "confirm-impact-item__detail";
+        det.textContent = entry.detail;
+        li.append(det);
+      }
+      confirmImpact.append(li);
+    });
+    confirmImpact.hidden = confirmImpact.childElementCount === 0;
+  }
   if (confirmDiff) {
     confirmDiff.replaceChildren();
     if (diff) {
@@ -296,10 +336,28 @@ const askConfirm = async ({ title, body, diff = null, confirm = "确定", cancel
       confirmDiff.hidden = true;
     }
   }
+  const expectedToken = String(requireToken || "").trim();
+  let onTokenInput = null;
+  if (confirmTokenBox && confirmTokenInput) {
+    if (expectedToken && !hideConfirm) {
+      confirmTokenBox.hidden = false;
+      if (confirmTokenLabel) confirmTokenLabel.textContent = tokenLabel || `输入 ${expectedToken} 以确认操作`;
+      confirmTokenInput.value = "";
+      confirmTokenInput.placeholder = expectedToken;
+      onTokenInput = () => {
+        if (confirmOk) confirmOk.disabled = confirmTokenInput.value.trim() !== expectedToken;
+      };
+      confirmTokenInput.addEventListener("input", onTokenInput);
+    } else {
+      confirmTokenBox.hidden = true;
+      confirmTokenInput.value = "";
+    }
+  }
   if (confirmOk) {
     confirmOk.textContent = confirm;
     confirmOk.dataset.danger = danger ? "true" : "false";
     confirmOk.hidden = !!hideConfirm;
+    confirmOk.disabled = Boolean(expectedToken && !hideConfirm);
   }
   if (confirmCancel) {
     confirmCancel.textContent = cancel;
@@ -310,7 +368,12 @@ const askConfirm = async ({ title, body, diff = null, confirm = "确定", cancel
     const previousState = statusNode?.dataset.state;
     showStatus("等待确认操作。", false, "confirming");
     const onClose = () => {
+      if (onTokenInput && confirmTokenInput) confirmTokenInput.removeEventListener("input", onTokenInput);
+      if (confirmImpact) { confirmImpact.replaceChildren(); confirmImpact.hidden = true; }
       if (confirmDiff) { confirmDiff.replaceChildren(); confirmDiff.hidden = true; }
+      if (confirmTokenBox) confirmTokenBox.hidden = true;
+      if (confirmTokenInput) confirmTokenInput.value = "";
+      if (confirmOk) confirmOk.disabled = false;
       showStatus(previous, previousState === "failed", previousState);
       resolve(confirmDialog.returnValue === "ok");
     };

@@ -642,14 +642,14 @@
           const kindTd = document.createElement("td");
           kindTd.className = "resources-col-nowrap";
           const kindBadge = document.createElement("span");
-          kindBadge.className = "ui-badge";
+          kindBadge.className = "ui-badge ui-badge--plain";
           kindBadge.textContent = KIND_LABELS[rec.kind] || rec.kind || "—";
           kindTd.append(kindBadge);
 
           const sourceTd = document.createElement("td");
           sourceTd.className = "resources-col-nowrap";
           const srcBadge = document.createElement("span");
-          srcBadge.className = rec.source === "schedule" ? "ui-badge ui-badge--primary" : "ui-badge";
+          srcBadge.className = rec.source === "schedule" ? "ui-badge ui-badge--info ui-badge--plain" : "ui-badge ui-badge--plain";
           srcBadge.textContent = SOURCE_LABELS[rec.source] || rec.source || "—";
           sourceTd.append(srcBadge);
 
@@ -660,7 +660,26 @@
             ? (typeof resolveAgentName === "function" ? resolveAgentName(rec.agent_id) : rec.agent_id)
             : "";
           const targetParts = [resolvedApp, rec.service, resolvedAgent].filter(Boolean);
-          targetTd.textContent = targetParts.join(" / ") || "—";
+          if (targetParts.length) {
+            const targetWrap = document.createElement("span");
+            targetWrap.className = "activity-target-inline";
+            targetParts.forEach((part, partIdx) => {
+              if (partIdx > 0) {
+                const sep = document.createElement("span");
+                sep.className = "activity-target-sep";
+                sep.setAttribute("aria-hidden", "true");
+                sep.textContent = " / ";
+                targetWrap.append(sep);
+              }
+              const span = document.createElement("span");
+              span.className = "activity-target-part";
+              span.textContent = part;
+              targetWrap.append(span);
+            });
+            targetTd.append(targetWrap);
+          } else {
+            targetTd.textContent = "—";
+          }
           const titleTips = [];
           if (rec.app_id && resolvedApp && resolvedApp !== rec.app_id) titleTips.push(`应用 ID: ${rec.app_id}`);
           if (rec.agent_id && resolvedAgent && resolvedAgent !== rec.agent_id) titleTips.push(`节点 ID: ${rec.agent_id}`);

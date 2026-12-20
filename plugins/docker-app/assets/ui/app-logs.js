@@ -59,10 +59,71 @@ const setLogsState = (text, isError) => {
 
 // R7: following the newest line is explicit. The toggle and the scroll
 // position agree, so reading back through the buffer never jumps.
+let logsUnreadCount = 0;
+let logsSelectionPaused = false;
+let logsPendingRawText = null;
+let logsPendingTruncated = false;
+
+const countLogLines = (text) => {
+  const norm = String(text || "").replace(/\n$/, "");
+  return norm ? norm.split("\n").length : 0;
+};
+
+const hasLogsSelection = () => {
+  if (!logsView || typeof window.getSelection !== "function") return false;
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+  const anchor = sel.anchorNode;
+  const focus = sel.focusNode;
+  return Boolean((anchor && logsView.contains(anchor)) || (focus && logsView.contains(focus)));
+};
+
+const isLogsScrolledUp = () => {
+  if (!logsShell) return false;
+  return (logsShell.scrollHeight - logsShell.scrollTop - logsShell.clientHeight) > 48;
+};
+
+const syncLogsJumpLatest = () => {
+  if (!logsJumpLatestBtn) return;
+  const shouldShow = Boolean(
+    logsContextCurrent()
+    && logsLoaded
+    && (logsRawText || logsPendingRawText)
+    && (!logsFollowing || logsUnreadCount > 0 || logsSelectionPaused)
+    && (isLogsScrolledUp() || logsUnreadCount > 0 || logsSelectionPaused),
+  );
+  logsJumpLatestBtn.hidden = !shouldShow;
+  if (!shouldShow) return;
+  logsJumpLatestBtn.textContent = logsUnreadCount > 0
+    ? `↓ 跳转最新（+${logsUnreadCount} 行）`
+    : "↓ 跳转最新";
+};
+
+const flushPendingLogsSnapshot = () => {
+  if (logsPendingRawText === null) return false;
+  logsRawText = logsPendingRawText;
+  logsTruncated = logsPendingTruncated;
+  logsPendingRawText = null;
+  logsPendingTruncated = false;
+  if (logsView) {
+    logsView.textContent = logsRawText;
+    logsView.dataset.error = "false";
+  }
+  paintLogsView();
+  return true;
+};
+
 const syncLogsFollow = () => {
-  if (!logsFollow) return;
-  logsFollow.setAttribute("aria-pressed", String(logsFollowing));
-  logsFollow.textContent = logsFollowing ? "跟随最新" : "已暂停跟随";
+  if (logsFollowing) {
+    logsSelectionPaused = false;
+    logsUnreadCount = 0;
+    flushPendingLogsSnapshot();
+  }
+  if (logsFollow) {
+    logsFollow.setAttribute("aria-pressed", String(logsFollowing));
+    logsFollow.textContent = logsFollowing ? "跟随最新" : "已暂停跟随";
+  }
+  syncLogsJumpLatest();
 };
 
 const syncLogsWrap = () => {
@@ -504,6 +565,10 @@ const resetLogsTerminal = () => {
   logsSnapshotKey = "";
   logsRawText = "";
   logsTruncated = false;
+  logsUnreadCount = 0;
+  logsSelectionPaused = false;
+  logsPendingRawText = null;
+  logsPendingTruncated = false;
   logsMatchedRows = [];
   logsActiveMatchIndex = -1;
   logsFollowing = true;
@@ -512,6 +577,7 @@ const resetLogsTerminal = () => {
   if (logsEmpty) logsEmpty.hidden = true;
   if (logsTruncatedBanner) logsTruncatedBanner.hidden = true;
   if (logsFilterBanner) logsFilterBanner.hidden = true;
+  if (logsJumpLatestBtn) logsJumpLatestBtn.hidden = true;
   if (logsShell) logsShell.scrollTop = 0;
   updateLogsLevelCounts({ all: 0, error: 0, warn: 0 });
   syncLogsMatchNav();
@@ -562,15 +628,39 @@ const fetchLogs = async () => {
     const payload = await sendPluginJSON(`api/apps/${encodeURIComponent(appID)}/logs`, reqBody, { signal: logsAbortController.signal });
     if (!current()) return;
     logsFailures = 0;
-    logsRawText = payload.logs || "";
-    logsTruncated = Boolean(payload.logs_truncated);
+    const nextRaw = payload.logs || "";
+    const nextTruncated = Boolean(payload.logs_truncated);
     if (logsLegacyBanner) logsLegacyBanner.hidden = !payload.logs_legacy_fallback;
+    const prevRaw = logsPendingRawText !== null ? logsPendingRawText : logsRawText;
+    const lineDelta = Math.max(0, countLogLines(nextRaw) - countLogLines(prevRaw));
+    const changed = nextRaw !== prevRaw;
+    if (logsLoaded && hasLogsSelection()) {
+      logsSelectionPaused = true;
+      logsFollowing = false;
+      logsPendingRawText = nextRaw;
+      logsPendingTruncated = nextTruncated;
+      if (changed) logsUnreadCount += lineDelta || 1;
+      syncLogsFollow();
+      setLogsState("已选中文本，暂停自动滚动", false);
+      return;
+    }
+    if (logsLoaded && !logsFollowing && changed) {
+      logsUnreadCount += lineDelta || 1;
+    }
+    logsPendingRawText = null;
+    logsPendingTruncated = false;
+    logsRawText = payload.logs || "";
+    logsTruncated = nextTruncated;
     logsView.textContent = payload.logs || "";
     logsView.dataset.error = "false";
     logsLoaded = true;
     paintLogsView();
     // A fresh snapshot keeps following the reader who was at the end.
-    if (logsFollowing) scrollLogsToEnd();
+    if (logsFollowing) {
+      logsUnreadCount = 0;
+      scrollLogsToEnd();
+    }
+    syncLogsJumpLatest();
     setLogsState(`${logsPaused ? "已暂停自动刷新" : "自动刷新"} · 最近读取 ${formatCompactTime(new Date(), { timeOnly: true, seconds: true })}`, false);
   } catch (error) {
     if (isAbortError(error) || !current()) return;
@@ -609,6 +699,52 @@ logsColorBtn?.addEventListener("click", () => {
   logsColor = !logsColor;
   logsColorBtn.setAttribute("aria-pressed", String(logsColor));
   if (logsContextCurrent()) startLogPolling();
+});
+
+if (logsJumpLatestBtn) {
+  logsJumpLatestBtn.addEventListener("click", () => {
+    if (!logsContextCurrent()) return;
+    if (hasLogsSelection()) window.getSelection()?.removeAllRanges();
+    logsSelectionPaused = false;
+    logsUnreadCount = 0;
+    logsScrollingByReader = false;
+    logsFollowing = true;
+    syncLogsFollow();
+    scrollLogsToEnd({ smooth: true });
+    setLogsState("正在跟随最新日志", false);
+  });
+}
+
+if (logsShell) {
+  logsShell.addEventListener("scroll", () => {
+    if (!logsContextCurrent()) return;
+    if (logsFollowing && !isLogsScrolledUp()) {
+      logsUnreadCount = 0;
+    }
+    syncLogsJumpLatest();
+  }, { passive: true });
+}
+
+document.addEventListener("selectionchange", () => {
+  if (!logsContextCurrent() || !logsLoaded) return;
+  if (hasLogsSelection()) {
+    if (!logsSelectionPaused || logsFollowing) {
+      logsSelectionPaused = true;
+      logsFollowing = false;
+      syncLogsFollow();
+      setLogsState("已选中文本，暂停自动滚动", false);
+    }
+    return;
+  }
+  if (logsSelectionPaused) {
+    logsSelectionPaused = false;
+    if (logsPendingRawText !== null) {
+      const prevTop = logsShell ? logsShell.scrollTop : 0;
+      flushPendingLogsSnapshot();
+      if (logsShell && !logsFollowing) logsShell.scrollTop = prevTop;
+    }
+    syncLogsJumpLatest();
+  }
 });
 
 // R4: one visual primary in the detail header; stopping stays a soft danger

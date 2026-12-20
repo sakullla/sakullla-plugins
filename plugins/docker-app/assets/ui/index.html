@@ -198,11 +198,6 @@
       </div>
 
       <div class="console-sidebar__footer">
-        <button id="sidebar-cmdk" class="sidebar-cmdk" type="button" aria-label="打开命令面板">
-          <svg class="ui-icon" aria-hidden="true"><use href="#i-command"></use></svg>
-          <span>快速命令</span>
-          <kbd>⌘K</kbd>
-        </button>
         <span id="workspace-freshness" class="freshness-pill" role="status" hidden></span>
       </div>
     </aside>
@@ -534,20 +529,27 @@
 
           <section id="app-detail" class="ui-card panel" aria-labelledby="detail-title" hidden>
             <header class="detail-head">
+              <div class="detail-nav-row">
+                <button id="detail-back" class="ui-btn ui-btn--ghost ui-btn--sm back-link" type="button" aria-label="返回应用列表" title="返回应用列表">
+                  <svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-left"></use></svg><span>返回列表</span>
+                </button>
+                <label class="detail-switcher-wrap" id="detail-switcher-wrap" hidden>
+                  <span class="detail-nav-sep" aria-hidden="true">/</span>
+                  <span class="ui-sr-only">快速切换应用</span>
+                  <select id="detail-app-switcher" class="ui-select detail-app-switcher" aria-label="快速切换应用"></select>
+                </label>
+              </div>
               <div class="detail-head-bar">
                 <div class="detail-title-row">
-                  <button id="detail-back" class="ui-btn ui-btn--ghost ui-btn--sm back-link" type="button" aria-label="返回应用列表" title="返回应用列表">
-                    <svg class="ui-icon" aria-hidden="true"><use href="#i-arrow-left"></use></svg><span>返回列表</span>
-                  </button>
-                  <label class="detail-switcher-wrap" id="detail-switcher-wrap" hidden>
-                    <span class="ui-sr-only">快速切换应用</span>
-                    <select id="detail-app-switcher" class="ui-select detail-app-switcher" aria-label="快速切换应用"></select>
-                  </label>
                   <span id="detail-mark" class="detail-mark" aria-hidden="true"></span>
                   <div class="detail-title-copy">
                     <div class="detail-title-line">
                       <h2 id="detail-title" class="ui-title" tabindex="-1">应用详情</h2>
                       <p id="detail-status" class="app-card-status ui-badge" data-detail-status></p>
+                      <button type="button" id="detail-update-badge" class="ui-badge ui-badge--warning ui-badge--plain detail-update-badge" data-action="detail-update" hidden>
+                        <svg class="ui-icon" aria-hidden="true"><use href="#i-download"></use></svg>
+                        <span data-update-badge-label>可更新</span>
+                      </button>
                     </div>
                     <div class="detail-context-line">
                       <p id="detail-context" class="detail-context"></p>
@@ -591,7 +593,7 @@
                   <p class="section-copy">修改后会重新部署当前应用。留空 .env 会复用节点上的已有文件。</p>
                 </div>
                 <div class="compose-section-actions">
-                  <p id="compose-dirty" class="draft-marker" hidden><span aria-hidden="true"></span>有未保存的输入</p>
+                  <p id="compose-dirty" class="draft-marker" hidden><span aria-hidden="true"></span>未保存更改</p>
                   <button id="compose-save-template" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
                     <svg class="ui-icon" aria-hidden="true"><use href="#i-tag"></use></svg><span>保存为模板</span>
                   </button>
@@ -677,16 +679,15 @@
             <section id="detail-files" class="detail-section" data-section-panel="files" role="tabpanel" aria-labelledby="tab-files" hidden></section>
 
             <section id="detail-logs" class="detail-section" data-section-panel="logs" role="tabpanel" aria-labelledby="tab-logs" hidden>
-              <div class="section-head">
-                <div>
-                  <p class="section-kicker">RUNTIME OUTPUT</p>
+              <div class="section-head logs-section-head">
+                <div class="logs-section-head__title">
                   <h3>服务日志</h3>
+                  <p id="logs-context" class="resource-context"></p>
                 </div>
-                <p id="logs-context" class="resource-context"></p>
               </div>
               <div id="logs-panel" class="logs-panel">
                 <div class="logs-chrome">
-                  <span class="logs-chrome__title">容器日志</span>
+                  <span class="logs-chrome__title"><svg class="ui-icon" aria-hidden="true"><use href="#i-terminal"></use></svg><span>容器日志</span></span>
                   <span class="logs-chrome__live"><i></i>实时</span>
                   <div class="logs-chrome__actions">
                     <button id="logs-copy" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">复制</button>
@@ -762,7 +763,10 @@
                   <button id="logs-filter-clear" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">清除筛选</button>
                 </div>
                 <p id="logs-empty" class="logs-empty" hidden>当前服务的快照没有日志。</p>
-                <div class="logs-terminal-shell"><pre id="logs-view" class="logs-terminal"></pre></div>
+                <div class="logs-viewport-wrap">
+                  <div class="logs-terminal-shell"><pre id="logs-view" class="logs-terminal"></pre></div>
+                  <button id="logs-jump-latest" class="ui-btn ui-btn--sm logs-jump-latest" type="button" hidden>↓ 跳转最新</button>
+                </div>
               </div>
             </section>
 
@@ -1070,7 +1074,7 @@
           <div class="files-editor-head">
             <svg class="ui-icon" aria-hidden="true"><use href="#i-file"></use></svg>
             <strong id="files-editor-name"></strong>
-            <span id="files-dirty" class="files-dirty" hidden>未保存</span>
+            <span id="files-dirty" class="files-dirty" hidden>未保存更改</span>
             <div class="files-editor-head-actions">
               <button id="files-editor-expand" type="button" class="ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm" aria-pressed="false" aria-label="展开或收起编辑区" title="展开/收起编辑区">
                 <svg class="ui-icon" aria-hidden="true"><use href="#i-maximize"></use></svg>
@@ -1155,7 +1159,7 @@
         </button>
       </div>
       <div class="ui-dialog__body create-body">
-        <p id="create-dirty" class="draft-marker" hidden><span aria-hidden="true"></span>有未保存的输入</p>
+        <p id="create-dirty" class="draft-marker" hidden><span aria-hidden="true"></span>未保存更改</p>
         <p id="create-feedback" class="form-feedback" data-form-feedback role="alert" hidden></p>
         <div id="create-unmanaged-banner" class="unmanaged-import-banner" role="status" hidden>
           <strong id="create-unmanaged-title">未纳管容器导入提示</strong>
@@ -1189,9 +1193,9 @@
         </details>
         <div class="create-templates" id="create-templates">
           <div class="create-templates-head">
-            <div>
+            <div class="create-templates-head__copy">
               <span class="create-templates-label">精选应用模板库</span>
-              <p class="hint">内置 24 款自托管应用模板，点选自动填充可编辑 Compose 与 .env 引导。</p>
+              <span class="hint create-templates-sub">点选自动填充 Compose 与 .env</span>
             </div>
             <div class="create-templates-head-actions">
               <input id="create-template-search" class="ui-input create-template-search" type="search" placeholder="搜索模板（如 Emby、Redis、OpenList）…" aria-label="搜索应用模板" autocomplete="off">
@@ -1317,7 +1321,7 @@
               <div class="editor-card__bar">
                 <span class="editor-card__dot" aria-hidden="true"></span>
                 <span class="editor-card__name">compose.yaml</span>
-                <span class="editor-card__hint">YAML</span>
+                <span class="editor-card__hint">Ctrl / ⌘ + S 保存</span>
                 <button id="create-find-btn" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" title="查找与替换">
                   <svg class="ui-icon" aria-hidden="true"><use href="#i-search"></use></svg><span>查找</span>
                 </button>
@@ -1523,6 +1527,20 @@
             <strong>覆盖现有同名应用</strong>
           </div>
           <p id="restore-overwrite-desc" class="restore-overwrite-box__desc"></p>
+          <ul class="confirm-impact-list confirm-impact-list--compact" aria-label="覆盖恢复影响清单">
+            <li class="confirm-impact-item" data-tone="warning">
+              <span class="confirm-impact-item__label">服务与容器</span>
+              <span class="confirm-impact-item__detail">停止并重新创建现有应用容器，期间服务将短暂中断</span>
+            </li>
+            <li class="confirm-impact-item" data-tone="danger">
+              <span class="confirm-impact-item__label">工作区与命名卷</span>
+              <span class="confirm-impact-item__detail">覆盖现有工作区文件与命名卷持久化数据，无法撤销</span>
+            </li>
+            <li class="confirm-impact-item" data-tone="info">
+              <span class="confirm-impact-item__label">HTTP 入口</span>
+              <span class="confirm-impact-item__detail">保留宿主机上已绑定的 HTTP 规则配置</span>
+            </li>
+          </ul>
           <label class="ui-field">输入应用 ID 确认覆盖
             <input class="ui-input" id="restore-confirm-input" name="confirm" autocomplete="off" spellcheck="false" placeholder="输入应用 ID">
           </label>
@@ -1704,7 +1722,14 @@
         </div>
       </div>
       <p id="confirm-body" class="ui-dialog__desc files-dialog-copy"></p>
+      <ul id="confirm-impact" class="confirm-impact-list" aria-label="操作影响清单" hidden></ul>
       <div id="confirm-diff" class="confirm-diff-box" hidden></div>
+      <div id="confirm-token-box" class="confirm-token-box" hidden>
+        <label class="ui-field">
+          <span id="confirm-token-label">输入应用 ID 以确认</span>
+          <input class="ui-input" id="confirm-token-input" name="confirm_token" autocomplete="off" spellcheck="false" placeholder="输入应用 ID">
+        </label>
+      </div>
       <div class="ui-dialog__footer dialog-actions">
         <button type="submit" value="cancel" class="ui-btn ui-btn--secondary" id="confirm-cancel">取消</button>
         <button type="submit" value="ok" class="ui-btn" id="confirm-ok">确定</button>
@@ -1723,6 +1748,7 @@
         <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
       </button>
     </div>
+    <nav id="inspect-jump-nav" class="inspect-jump-nav" aria-label="容器详情分区导航" hidden></nav>
     <div id="inspect-body" class="ui-dialog__body inspect-body"></div>
     <div class="ui-dialog__footer dialog-actions">
       <button type="button" class="ui-btn ui-btn--secondary" id="inspect-done">关闭</button>

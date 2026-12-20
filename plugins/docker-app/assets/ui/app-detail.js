@@ -27,10 +27,63 @@ const runAppAction = async (app, action) => {
   try {
     if (action.id === "delete") {
       const rules = Array.isArray(app.rules) ? app.rules : [];
+      const svcViews = serviceImages(app);
+      const svcNames = svcViews.length
+        ? svcViews.map((item) => item.name)
+        : (Array.isArray(app.services) && app.services.length ? app.services.filter(Boolean) : [app.id]);
+      const mounts = Array.isArray(app.mounts) && app.mounts.length
+        ? app.mounts
+        : parseComposeVolumes(app.compose).map((v) => ({
+          source: v.source,
+          target: v.target,
+          kind: v.source.startsWith("./") || v.source.startsWith("../") ? "relative" : v.source.startsWith("/") ? "host" : "named",
+        }));
+      const relativeMounts = mounts.filter((m) => m.kind === "relative");
+      const namedMounts = mounts.filter((m) => m.kind === "named");
+      const impact = [
+        {
+          tone: "warning",
+          label: "服务与容器",
+          detail: `停止并移除 ${svcNames.length} 个服务（${svcNames.slice(0, 4).join("、")}${svcNames.length > 4 ? ` 等 ${svcNames.length} 个` : ""}）`,
+        },
+        rules.length
+          ? {
+            tone: "danger",
+            label: "HTTP 入口",
+            detail: `先删除宿主上的 ${rules.length} 条入口规则（${rules.map((rule) => rule.domain || rule.ref).join("、")}），删除后无法恢复`,
+          }
+          : {
+            tone: "info",
+            label: "HTTP 入口",
+            detail: "无关联 HTTP 入口",
+          },
+        relativeMounts.length
+          ? {
+            tone: "danger",
+            label: "工作区数据",
+            detail: `删除应用工作区及 ${relativeMounts.length} 个相对挂载目录（${relativeMounts.slice(0, 3).map((m) => m.source).join("、")}），无法撤销`,
+          }
+          : {
+            tone: "danger",
+            label: "工作区数据",
+            detail: "删除应用工作区与 Compose 编排文件，无法撤销",
+          },
+      ];
+      if (namedMounts.length) {
+        impact.push({
+          tone: "info",
+          label: "命名卷",
+          detail: `保留 ${namedMounts.length} 个 Docker 命名卷（${namedMounts.slice(0, 3).map((m) => m.source).join("、")}），不会被自动清除`,
+        });
+      }
       const entries = rules.length ? `\n当前显示的入口：${rules.map((rule) => rule.domain || rule.ref).join("、")}` : "";
+      const removeVolumes = Boolean(action.removeVolumes);
       if (!(await askConfirm({
         title: "删除应用",
         body: `${target}\n先删除宿主上的关联 HTTP 规则，再停止容器并删除应用工作区。规则清理失败会中止应用删除；规则删除后若应用删除失败，已删除的入口不会恢复。${entries}`,
+        impact,
+        requireToken: removeVolumes ? app.id : "",
+        tokenLabel: removeVolumes ? `输入应用 ID「${app.id}」以确认删除持久化数据` : "",
         confirm: "删除", cancel: "取消", danger: true,
       }))) { showStatus("已取消，应用未更改。", false); return; }
       reportActionResult(await postAppAction(app, "delete", { confirm: app.id }), `${target}：已删除应用。`);
@@ -879,10 +932,585 @@ const fillCompose = (app, revision = composeDraft.revision) => {
   updateDraftIndicators();
 };
 
+// Detail header interactive update badge trigger.
+if (detailUpdateBadge) {
+  detailUpdateBadge.addEventListener("click", () => {
+    if (!detailApp || busy || isAppBusyLocal(detailApp.id)) return;
+    if (isFleetMode() && !isAppNodeReady(detailApp)) return;
+    runAppAction(detailApp, { id: "update" });
+  });
+}
+
+const syncDetailUpdateBadge = (app) => {
+  if (!detailUpdateBadge) return;
+  const hasUpdate = Boolean(app && appHasUpdate(app));
+  const canUpdate = Boolean(app && (app.actions || []).some((item) => item.id === "update"));
+  detailUpdateBadge.hidden = !(hasUpdate && canUpdate);
+  if (detailUpdateBadge.hidden) return;
+  const operable = isAppNodeReady(app);
+  detailUpdateBadge.disabled = isFleetMode() && !operable;
+  detailUpdateBadge.title = isFleetMode() && !operable
+    ? "目标节点离线或未就绪，写操作已禁用"
+    : "服务镜像有可用更新，点击打开更新弹窗";
+  detailUpdateBadge.setAttribute("aria-label", detailUpdateBadge.title);
+};
+
+const formatInspectDigest = (raw) => {
+  const value = String(raw || "").trim();
+  if (!value) return "";
+  if (value.startsWith("sha256:") && value.length > 19) {
+    return `${value.slice(0, 19)}…`;
+  }
+  return value.length > 22 ? `${value.slice(0, 22)}…` : value;
+};
+
+async function openDetailInspectDrawer(app, serviceName) {
+  const dialog = document.querySelector("#inspect-dialog");
+  const body = document.querySelector("#inspect-body");
+  const context = document.querySelector("#inspect-context");
+  const jumpNav = document.querySelector("#inspect-jump-nav");
+  const closeBtn = document.querySelector("#inspect-close");
+  const doneBtn = document.querySelector("#inspect-done");
+  if (!dialog || !body || !app) return;
+  if (context) context.textContent = `${app.meta?.display_name || app.id} / ${serviceName}`;
+  if (jumpNav) {
+    jumpNav.replaceChildren();
+    jumpNav.hidden = true;
+  }
+  body.replaceChildren();
+  const loading = document.createElement("p");
+  loading.className = "hint";
+  loading.textContent = "加载中…";
+  body.append(loading);
+  dialog.hidden = false;
+  openDialog(dialog, closeBtn || doneBtn);
+
+  const makeCopyBtn = (label, value) => {
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm inspect-copy-btn";
+    copyBtn.setAttribute("aria-label", `复制${label}`);
+    copyBtn.title = `复制${label}`;
+    copyBtn.append(iconNode("copy"));
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await copyText(value);
+        showStatus(`已复制${label}`, false);
+      } catch (err) {
+        showStatus(err.message || "当前环境无法复制", true);
+      }
+    });
+    return copyBtn;
+  };
+
+  const makeCopyChip = (label, displayValue, copyValue) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "inspect-copy-chip";
+    btn.title = `复制${label}：${copyValue}`;
+    btn.setAttribute("aria-label", `复制${label}`);
+    const tag = document.createElement("span");
+    tag.className = "inspect-copy-chip__label";
+    tag.textContent = label;
+    const val = document.createElement("code");
+    val.className = "inspect-copy-chip__val";
+    val.textContent = displayValue;
+    btn.append(tag, val, iconNode("copy"));
+    btn.addEventListener("click", async () => {
+      try {
+        await copyText(copyValue);
+        showStatus(`已复制${label}`, false);
+      } catch (err) {
+        showStatus(err.message || "当前环境无法复制", true);
+      }
+    });
+    return btn;
+  };
+
+  try {
+    const payload = await panelJSON(`api/apps/${encodeURIComponent(app.id)}/inspect?service=${encodeURIComponent(serviceName)}`);
+    const res = payload.inspect || { supported: false, containers: [] };
+    body.replaceChildren();
+
+    const secBanner = document.createElement("div");
+    secBanner.className = "inspect-security-banner";
+    secBanner.append(iconNode("shield"), document.createTextNode("环境变量键名仅展示，明文值已由 Agent 代理层剥离，绝不回传控制面或浏览器。"));
+    body.append(secBanner);
+
+    if (res.supported === false) {
+      const hint = document.createElement("p");
+      hint.className = "overview-runtime-notice";
+      hint.dataset.tone = "warning";
+      hint.textContent = "目标节点暂不支持容器详情（Inspect），请升级 Agent。";
+      body.append(hint);
+      return;
+    }
+
+    const containers = Array.isArray(res.containers) ? res.containers : [];
+    if (!containers.length) {
+      const empty = document.createElement("p");
+      empty.className = "hint";
+      empty.textContent = "没有找到该服务的运行容器。";
+      body.append(empty);
+      return;
+    }
+
+    const sectionAnchors = {};
+    const registerAnchor = (key, node) => {
+      if (!sectionAnchors[key] && node) sectionAnchors[key] = node;
+    };
+
+    const composeCmd = `docker compose -p ${app.id} ps`;
+
+    containers.forEach((c, idx) => {
+      const card = document.createElement("section");
+      card.className = "inspect-container-card";
+      if (idx === 0) registerAnchor("overview", card);
+
+      const head = document.createElement("div");
+      head.className = "inspect-container-head";
+      const title = document.createElement("strong");
+      title.textContent = c.name || c.id;
+      const badges = document.createElement("div");
+      badges.className = "inspect-container-badges";
+      const stBadge = document.createElement("span");
+      stBadge.className = c.state === "running" ? "ui-badge ui-badge--success" : "ui-badge ui-badge--warning";
+      stBadge.textContent = c.status || c.state || "unknown";
+      badges.append(stBadge);
+      if (c.oom_killed) {
+        const oom = document.createElement("span");
+        oom.className = "ui-badge ui-badge--danger";
+        oom.textContent = "OOMKilled";
+        badges.append(oom);
+      }
+      if (c.health) {
+        const hb = document.createElement("span");
+        hb.className = c.health === "healthy" ? "ui-badge ui-badge--success" : "ui-badge ui-badge--warning";
+        hb.textContent = c.health;
+        badges.append(hb);
+      }
+      head.append(title, badges);
+      card.append(head);
+
+      // Quick 1-click copy chips (Container ID, Image ref, first Mount path)
+      const chipsRow = document.createElement("div");
+      chipsRow.className = "inspect-quick-chips";
+      if (c.id) chipsRow.append(makeCopyChip("容器 ID", String(c.id).slice(0, 12), String(c.id)));
+      if (c.image) chipsRow.append(makeCopyChip("镜像", String(c.image), String(c.image)));
+      const firstMount = Array.isArray(c.mounts) && c.mounts.length ? c.mounts[0] : null;
+      if (firstMount && (firstMount.destination || firstMount.source)) {
+        const mountText = `${firstMount.source || firstMount.name || ""}:${firstMount.destination || ""}`;
+        chipsRow.append(makeCopyChip("挂载路径", firstMount.destination || firstMount.source, mountText));
+      }
+      if (chipsRow.childElementCount) card.append(chipsRow);
+
+      // Equivalent docker compose troubleshooting command bar
+      if (idx === 0) {
+        const cliBar = document.createElement("div");
+        cliBar.className = "inspect-cli-bar";
+        const cliLabel = document.createElement("span");
+        cliLabel.className = "inspect-cli-bar__label";
+        cliLabel.textContent = "排查命令";
+        const cliCode = document.createElement("code");
+        cliCode.className = "inspect-cli-bar__code";
+        cliCode.textContent = composeCmd;
+        cliCode.title = composeCmd;
+        cliBar.append(cliLabel, cliCode, makeCopyBtn("排查命令", composeCmd));
+        card.append(cliBar);
+      }
+
+      const kv = document.createElement("dl");
+      kv.className = "inspect-kv-grid";
+      const addKV = (k, v, { mono = false, copyValue = "", wide = false, fullTitle = "" } = {}) => {
+        if (v === undefined || v === null || v === "") return;
+        const item = document.createElement("div");
+        item.className = wide ? "inspect-kv-item inspect-kv-item--wide" : "inspect-kv-item";
+        const dt = document.createElement("dt");
+        dt.textContent = k;
+        const dd = document.createElement("dd");
+        if (mono) dd.className = "inspect-kv-mono";
+        const valSpan = document.createElement("span");
+        valSpan.className = wide ? "inspect-kv-val inspect-kv-val--wrap" : "inspect-kv-val";
+        valSpan.textContent = String(v);
+        if (fullTitle || copyValue) valSpan.title = fullTitle || copyValue;
+        dd.append(valSpan);
+        if (copyValue) dd.append(makeCopyBtn(k, copyValue));
+        item.append(dt, dd);
+        kv.append(item);
+      };
+      addKV("容器 ID", String(c.id || "").slice(0, 12), { mono: true, copyValue: String(c.id || "") });
+      addKV("镜像", c.image, { mono: true, copyValue: String(c.image || "") });
+      addKV("镜像摘要", formatInspectDigest(c.image_id), { mono: true, copyValue: String(c.image_id || ""), fullTitle: String(c.image_id || "") });
+      addKV("启动时间", c.started_at ? formatCompactTime(c.started_at, { seconds: true }) : "");
+      addKV("重启策略", c.restart_policy);
+      addKV("重启次数", String(c.restart_count ?? 0));
+      addKV("退出码", String(c.exit_code ?? 0));
+      addKV("工作目录", c.working_dir, { mono: true, copyValue: String(c.working_dir || "") });
+      addKV("运行用户", c.user, { mono: true });
+      const cmdText = [...(c.entrypoint || []), ...(c.cmd || [])].join(" ").trim();
+      addKV("启动命令", cmdText, { mono: true, wide: true, copyValue: cmdText });
+      if (c.memory_limit > 0) addKV("内存上限", formatFileSize(c.memory_limit));
+      if (c.nano_cpus > 0) addKV("CPU 配额", `${(c.nano_cpus / 1e9).toFixed(2)} CPU`);
+      card.append(kv);
+
+      // Port Mappings
+      if (Array.isArray(c.ports) && c.ports.length) {
+        const sec = document.createElement("div");
+        sec.className = "inspect-section";
+        registerAnchor("ports", sec);
+        const h = document.createElement("h4");
+        h.className = "inspect-subhead";
+        h.textContent = "端口映射";
+        sec.append(h);
+        const ul = document.createElement("ul");
+        ul.className = "inspect-struct-list";
+        c.ports.forEach((p) => {
+          const li = document.createElement("li");
+          li.className = "inspect-struct-row";
+          const main = document.createElement("div");
+          main.className = "inspect-struct-main";
+          const protoTag = document.createElement("span");
+          protoTag.className = "inspect-struct-tag";
+          protoTag.textContent = String(p.protocol || "tcp").toLowerCase();
+          const containerVal = document.createElement("span");
+          containerVal.className = "inspect-struct-val";
+          containerVal.textContent = String(p.container_port || "—");
+          const arrow = document.createElement("span");
+          arrow.className = "inspect-struct-arrow";
+          arrow.textContent = "→";
+          const hostStr = p.host_port ? `${p.host_ip ? `${p.host_ip}:` : ""}${p.host_port}` : "未发布";
+          const hostVal = document.createElement("span");
+          hostVal.className = "inspect-struct-val";
+          hostVal.textContent = hostStr;
+          main.append(protoTag, containerVal, arrow, hostVal);
+          li.append(main);
+          if (p.host_port) li.append(makeCopyBtn("端口映射", `${hostStr}:${p.container_port || ""}`));
+          ul.append(li);
+        });
+        sec.append(ul);
+        card.append(sec);
+      }
+
+      // Mounts
+      if (Array.isArray(c.mounts) && c.mounts.length) {
+        const sec = document.createElement("div");
+        sec.className = "inspect-section";
+        registerAnchor("mounts", sec);
+        const h = document.createElement("h4");
+        h.className = "inspect-subhead";
+        h.textContent = "挂载点";
+        sec.append(h);
+        const ul = document.createElement("ul");
+        ul.className = "inspect-struct-list";
+        c.mounts.forEach((m) => {
+          const li = document.createElement("li");
+          li.className = "inspect-struct-row";
+          const main = document.createElement("div");
+          main.className = "inspect-struct-main";
+          const typeTag = document.createElement("span");
+          typeTag.className = "inspect-struct-tag";
+          typeTag.textContent = m.type || "bind";
+          const rwTag = document.createElement("span");
+          rwTag.className = "inspect-struct-tag inspect-struct-rw";
+          rwTag.dataset.rw = String(Boolean(m.rw));
+          rwTag.textContent = m.rw ? "rw" : "ro";
+          const srcVal = document.createElement("span");
+          srcVal.className = "inspect-struct-val";
+          srcVal.textContent = m.source || m.name || "—";
+          const arrow = document.createElement("span");
+          arrow.className = "inspect-struct-arrow";
+          arrow.textContent = "→";
+          const dstVal = document.createElement("span");
+          dstVal.className = "inspect-struct-val";
+          dstVal.textContent = m.destination || "—";
+          main.append(typeTag, rwTag, srcVal, arrow, dstVal);
+          li.append(main);
+          const mountCopy = m.destination || m.source || m.name || "";
+          if (mountCopy) li.append(makeCopyBtn("挂载路径", `${m.source || m.name || ""}:${m.destination || ""}`));
+          ul.append(li);
+        });
+        sec.append(ul);
+        card.append(sec);
+      }
+
+      // Networks
+      if (Array.isArray(c.networks) && c.networks.length) {
+        const sec = document.createElement("div");
+        sec.className = "inspect-section";
+        registerAnchor("networks", sec);
+        const h = document.createElement("h4");
+        h.className = "inspect-subhead";
+        h.textContent = "网络配置";
+        sec.append(h);
+        const ul = document.createElement("ul");
+        ul.className = "inspect-struct-list";
+        c.networks.forEach((n) => {
+          const li = document.createElement("li");
+          li.className = "inspect-struct-row";
+          const main = document.createElement("div");
+          main.className = "inspect-struct-main";
+          const nameTag = document.createElement("span");
+          nameTag.className = "inspect-struct-tag";
+          nameTag.textContent = n.name || "network";
+          const ipVal = document.createElement("span");
+          ipVal.className = "inspect-struct-val";
+          ipVal.textContent = n.ip_address || "—";
+          main.append(nameTag, ipVal);
+          if (n.gateway) {
+            const gwTag = document.createElement("span");
+            gwTag.className = "inspect-struct-tag";
+            gwTag.textContent = `网关 ${n.gateway}`;
+            main.append(gwTag);
+          }
+          li.append(main);
+          if (n.ip_address) li.append(makeCopyBtn(`网络 ${n.name || ""} IP`, n.ip_address));
+          ul.append(li);
+        });
+        sec.append(ul);
+        card.append(sec);
+      }
+
+      // Environment keys only
+      const envSec = document.createElement("div");
+      envSec.className = "inspect-section";
+      registerAnchor("env", envSec);
+      const keys = Array.isArray(c.env_keys) ? c.env_keys : [];
+      const envHeadRow = document.createElement("div");
+      envHeadRow.className = "inspect-env-head";
+      const envHead = document.createElement("h4");
+      envHead.className = "inspect-subhead";
+      envHead.textContent = "环境变量";
+      const envMeta = document.createElement("span");
+      envMeta.className = "inspect-env-meta";
+      envMeta.textContent = `共 ${keys.length} 项 · 仅键名，已脱敏`;
+      envHeadRow.append(envHead, envMeta);
+      envSec.append(envHeadRow);
+
+      let envSearchInput = null;
+      if (keys.length > 0) {
+        envSearchInput = document.createElement("input");
+        envSearchInput.type = "search";
+        envSearchInput.className = "ui-input inspect-env-search";
+        envSearchInput.placeholder = "筛选环境变量键名…";
+        envSearchInput.setAttribute("aria-label", "筛选环境变量键名");
+        envSearchInput.autocomplete = "off";
+        envSec.append(envSearchInput);
+      }
+      const envWrap = document.createElement("div");
+      envWrap.className = "inspect-env-keys";
+      const renderEnvKeys = (filterText = "") => {
+        envWrap.replaceChildren();
+        const q = String(filterText || "").trim().toLowerCase();
+        const matched = q ? keys.filter((k) => String(k).toLowerCase().includes(q)) : keys;
+        if (!keys.length) {
+          const none = document.createElement("span");
+          none.className = "hint";
+          none.textContent = "—";
+          envWrap.append(none);
+          return;
+        }
+        if (!matched.length) {
+          const none = document.createElement("span");
+          none.className = "hint";
+          none.textContent = "没有匹配的环境变量键名";
+          envWrap.append(none);
+          return;
+        }
+        matched.forEach((key) => {
+          const pill = document.createElement("span");
+          pill.className = "inspect-env-key";
+          pill.textContent = key;
+          envWrap.append(pill);
+        });
+      };
+      renderEnvKeys("");
+      if (envSearchInput) {
+        envSearchInput.addEventListener("input", () => renderEnvKeys(envSearchInput.value));
+      }
+      envSec.append(envWrap);
+      card.append(envSec);
+
+      // Healthcheck Log
+      if (Array.isArray(c.health_log) && c.health_log.length) {
+        const sec = document.createElement("div");
+        sec.className = "inspect-section";
+        registerAnchor("health", sec);
+        const h = document.createElement("h4");
+        h.className = "inspect-subhead";
+        h.textContent = "健康检查记录";
+        sec.append(h);
+        const ul = document.createElement("ul");
+        ul.className = "unmanaged-container-list inspect-health-log";
+        c.health_log.forEach((entry) => {
+          const li = document.createElement("li");
+          const headLine = document.createElement("div");
+          headLine.className = "inspect-health-log__head";
+          const timeSpan = document.createElement("span");
+          const startStr = entry.start ? formatCompactTime(entry.start, { seconds: true }) : "";
+          const endStr = entry.end ? formatCompactTime(entry.end, { timeOnly: true, seconds: true }) : "";
+          timeSpan.textContent = startStr && endStr ? `${startStr} – ${endStr}` : (startStr || endStr || "—");
+          const codeBadge = document.createElement("span");
+          const code = Number(entry.exit_code ?? 0);
+          codeBadge.className = code === 0 ? "ui-badge ui-badge--success" : "ui-badge ui-badge--danger";
+          codeBadge.textContent = `Exit ${code}`;
+          headLine.append(timeSpan, " ", codeBadge);
+          li.append(headLine);
+          if (entry.output) {
+            const out = document.createElement("pre");
+            out.className = "inspect-health-log__output";
+            out.textContent = String(entry.output).trim();
+            li.append(out);
+          }
+          ul.append(li);
+        });
+        sec.append(ul);
+        card.append(sec);
+      }
+
+      body.append(card);
+    });
+
+    // Populate sticky quick-jump section pills
+    if (jumpNav) {
+      const jumpItems = [
+        { key: "overview", label: "概览" },
+        { key: "ports", label: "端口" },
+        { key: "mounts", label: "挂载" },
+        { key: "networks", label: "网络" },
+        { key: "env", label: "环境变量" },
+        { key: "health", label: "健康检查" },
+      ];
+      const pillButtons = [];
+      jumpItems.forEach(({ key, label }, i) => {
+        const target = sectionAnchors[key] || null;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "inspect-jump-pill";
+        btn.dataset.inspectJump = key;
+        btn.textContent = label;
+        btn.disabled = !target;
+        if (i === 0 && target) btn.setAttribute("aria-current", "true");
+        if (target) {
+          btn.addEventListener("click", () => {
+            pillButtons.forEach((other) => other.removeAttribute("aria-current"));
+            btn.setAttribute("aria-current", "true");
+            const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            target.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+          });
+        }
+        pillButtons.push(btn);
+        jumpNav.append(btn);
+      });
+      jumpNav.hidden = false;
+    }
+  } catch (err) {
+    body.replaceChildren();
+    const errP = document.createElement("p");
+    errP.className = "form-feedback";
+    errP.textContent = err.message || "读取容器详情失败";
+    body.append(errP);
+  }
+}
+
+const renderDetailServiceActionBar = (app, service, nodeOperable, handlers = {}) => {
+  const actionBar = document.createElement("div");
+  actionBar.className = "overview-service-bar";
+  const disabled = isFleetMode() && !nodeOperable;
+  const rawState = String(service?.runtime_state || "").trim().toLowerCase();
+  const probeUnavailable = appRuntimeUnavailable(app);
+
+  const primaryCluster = document.createElement("div");
+  primaryCluster.className = "overview-service-ops-primary";
+
+  // Keep .overview-service-lifecycle intact for capture-plugin.mjs and lifecycle semantics.
+  const lifecycle = document.createElement("div");
+  lifecycle.className = "overview-service-lifecycle";
+
+  const makeLifecycleBtn = ({ action, label, icon, cls }) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = cls;
+    btn.dataset.serviceAction = action;
+    btn.dataset.serviceName = service.name;
+    btn.append(iconNode(icon), document.createTextNode(label));
+    btn.disabled = disabled;
+    if (disabled) btn.title = "目标节点离线或未就绪，写操作已禁用";
+    btn.addEventListener("click", () => {
+      if (typeof runSingleServiceAction === "function") runSingleServiceAction(app, service.name, action);
+    });
+    return btn;
+  };
+
+  const isRunningLike = !probeUnavailable && (rawState === "running" || rawState === "starting" || rawState === "restarting" || rawState === "unhealthy");
+  const isStoppedLike = !probeUnavailable && (rawState === "exited" || rawState === "dead" || rawState === "created" || rawState === "missing" || rawState === "paused");
+
+  if (isRunningLike) {
+    lifecycle.append(makeLifecycleBtn({ action: "restart", label: "重启", icon: "refresh", cls: "ui-btn ui-btn--secondary ui-btn--sm" }));
+  } else if (isStoppedLike) {
+    lifecycle.append(makeLifecycleBtn({ action: "start", label: "启动", icon: "play", cls: "ui-btn ui-btn--secondary ui-btn--sm overview-service-btn--start" }));
+  } else {
+    lifecycle.append(
+      makeLifecycleBtn({ action: "start", label: "启动", icon: "play", cls: "ui-btn ui-btn--secondary ui-btn--sm" }),
+      makeLifecycleBtn({ action: "restart", label: "重启", icon: "refresh", cls: "ui-btn ui-btn--secondary ui-btn--sm" }),
+    );
+  }
+  primaryCluster.append(lifecycle);
+
+  const logsJump = actionButton({ id: "service-logs" }, "ui-btn ui-btn--secondary ui-btn--sm", "查看日志");
+  logsJump.dataset.service = service.name;
+  logsJump.prepend(iconNode("terminal"));
+  logsJump.addEventListener("click", () => { if (!busy) openServiceLogs(service.name); });
+  primaryCluster.append(logsJump);
+
+  const inspectBtn = document.createElement("button");
+  inspectBtn.type = "button";
+  inspectBtn.className = "ui-btn ui-btn--secondary ui-btn--sm overview-service-inspect-btn";
+  inspectBtn.dataset.serviceInspect = service.name;
+  inspectBtn.append(iconNode("search"), document.createTextNode("容器详情"));
+  inspectBtn.addEventListener("click", () => openDetailInspectDrawer(app, service.name));
+  primaryCluster.append(inspectBtn);
+
+  if (service.update && (service.candidates || []).length && (app.actions || []).some((action) => action.id === "update")) {
+    const updateBtn = actionButton({ id: "service-update" }, "ui-btn ui-btn--secondary ui-btn--sm overview-service-btn--update", "更新此服务");
+    updateBtn.dataset.service = service.name;
+    updateBtn.prepend(iconNode("download"));
+    if (disabled) {
+      updateBtn.disabled = true;
+      updateBtn.title = "目标节点离线或未就绪，写操作已禁用";
+    }
+    updateBtn.addEventListener("click", () => runAppAction(app, { id: "update", service: service.name }));
+    primaryCluster.append(updateBtn);
+  }
+
+  const secondaryCluster = document.createElement("div");
+  secondaryCluster.className = "overview-service-actions overview-service-ops-secondary";
+
+  if (isRunningLike || (!isStoppedLike && probeUnavailable)) {
+    secondaryCluster.append(makeLifecycleBtn({ action: "stop", label: "停止", icon: "stop", cls: "ui-btn ui-btn--danger-soft ui-btn--sm" }));
+  }
+  secondaryCluster.append(makeLifecycleBtn({ action: "recreate", label: "重建", icon: "layers", cls: "ui-btn ui-btn--ghost ui-btn--sm" }));
+
+  const manage = actionButton({ id: "service-policy" }, "ui-btn ui-btn--ghost ui-btn--sm", "版本策略");
+  manage.dataset.service = service.name;
+  if (disabled) {
+    manage.disabled = true;
+    manage.title = "目标节点离线或未就绪，写操作已禁用";
+  }
+  manage.addEventListener("click", () => {
+    if (typeof handlers.onPolicy === "function") handlers.onPolicy();
+    else saveServicePolicy(app, service.name);
+  });
+  secondaryCluster.append(manage);
+
+  actionBar.append(primaryCluster, secondaryCluster);
+  return actionBar;
+};
+
 // R4: the overview is a fact band, the service images (the only place image
 // updates and version policies live), compact entry/storage/backup blocks and a
 // separate danger area. Destructive operations never sit beside the everyday ones.
 const renderOverview = (app) => {
+  syncDetailUpdateBadge(app);
   if (!overviewPanel) return;
   overviewPanel.replaceChildren();
   const serviceViews = serviceImages(app);
@@ -1248,48 +1876,67 @@ const renderOverview = (app) => {
       }
       item.append(head);
 
+      // Inline diagnostic callout for unhealthy / exited / failing services
+      const rawRtState = String(service.runtime_state || "").trim().toLowerCase();
+      const rawHealth = String(service.health || "").trim().toLowerCase();
+      const exitCode = Number(service.exit_code || 0);
+      const isAttentionService = !appRuntimeUnavailable(app) && (
+        rawRtState === "exited"
+        || rawRtState === "dead"
+        || rawRtState === "unhealthy"
+        || rawRtState === "restarting"
+        || rawHealth === "unhealthy"
+        || exitCode !== 0
+      );
+      if (isAttentionService) {
+        item.dataset.serviceHealth = "attention";
+        const diag = document.createElement("div");
+        diag.className = "overview-service-diag";
+        diag.dataset.tone = (rawRtState === "restarting") ? "warning" : "danger";
+        diag.setAttribute("role", "status");
+        const diagCopy = document.createElement("div");
+        diagCopy.className = "overview-service-diag__copy";
+        diagCopy.append(iconNode("alert"));
+        const diagText = document.createElement("div");
+        const diagTitle = document.createElement("strong");
+        if (rawHealth === "unhealthy" || rawRtState === "unhealthy") {
+          diagTitle.textContent = "健康检查未通过";
+        } else if (rawRtState === "restarting") {
+          diagTitle.textContent = "容器正在重启循环";
+        } else if (exitCode !== 0) {
+          diagTitle.textContent = `容器异常退出（退出码 ${exitCode}）`;
+        } else if (rawRtState === "dead") {
+          diagTitle.textContent = "容器处于故障状态";
+        } else {
+          diagTitle.textContent = "容器已退出运行";
+        }
+        diagText.append(diagTitle);
+        if (summaryText) {
+          const detailLine = document.createElement("span");
+          detailLine.className = "overview-service-diag__detail";
+          detailLine.textContent = summaryText;
+          diagText.append(detailLine);
+        }
+        diagCopy.append(diagText);
+        const diagLogs = document.createElement("button");
+        diagLogs.type = "button";
+        diagLogs.className = "ui-btn ui-btn--danger-soft ui-btn--sm overview-service-diag__cta";
+        diagLogs.append(iconNode("terminal"), document.createTextNode("查看日志"));
+        diagLogs.addEventListener("click", () => { if (!busy) openServiceLogs(service.name); });
+        diag.append(diagCopy, diagLogs);
+        item.append(diag);
+      }
+
       // Tier 2: aligned CPU / MEM / Net / Block / PIDs metrics strip
       if (typeof renderServiceStatsRow === "function") {
         const statsBar = renderServiceStatsRow(app, service.name);
         if (statsBar) item.append(statsBar);
       }
 
-      // Tier 3: unified action bar (state-aware lifecycle on left, logs/inspect/policy/update on right)
-      const actionBar = document.createElement("div");
-      actionBar.className = "overview-service-bar";
-      if (typeof renderServiceLifecycleBar === "function") {
-        actionBar.append(renderServiceLifecycleBar(app, service, nodeOperable));
-      }
-      const serviceActions = document.createElement("div");
-      serviceActions.className = "overview-service-actions";
-      const logsJump = actionButton({ id: "service-logs" }, "ui-btn ui-btn--ghost ui-btn--sm", "查看日志");
-      logsJump.dataset.service = service.name;
-      logsJump.prepend(iconNode("terminal"));
-      logsJump.addEventListener("click", () => { if (!busy) openServiceLogs(service.name); });
-      serviceActions.append(logsJump);
-      if (typeof openInspectDrawer === "function") {
-        const inspectBtn = document.createElement("button");
-        inspectBtn.type = "button";
-        inspectBtn.className = "ui-btn ui-btn--ghost ui-btn--sm overview-service-inspect-btn";
-        inspectBtn.dataset.serviceInspect = service.name;
-        inspectBtn.append(iconNode("search"), document.createTextNode("容器详情"));
-        inspectBtn.addEventListener("click", () => openInspectDrawer(app, service.name));
-        serviceActions.append(inspectBtn);
-      }
-      const manage = actionButton({ id: "service-policy" }, "ui-btn ui-btn--secondary ui-btn--sm", "管理版本策略");
-      manage.dataset.service = service.name;
-      if (isFleetMode() && !nodeOperable) manage.disabled = true;
-      manage.addEventListener("click", () => saveServicePolicy(app, service.name));
-      serviceActions.append(manage);
-      if (service.update && (service.candidates || []).length && (app.actions || []).some((action) => action.id === "update")) {
-        const update = actionButton({id:"service-update"}, "ui-btn ui-btn--secondary ui-btn--sm", "更新此服务");
-        update.dataset.service = service.name;
-        if (isFleetMode() && !nodeOperable) update.disabled = true;
-        update.addEventListener("click", () => runAppAction(app, {id:"update", service:service.name}));
-        serviceActions.append(update);
-      }
-      actionBar.append(serviceActions);
-      item.append(actionBar);
+      // Tier 3: cleanly separated primary operational actions vs secondary/destructive actions
+      item.append(renderDetailServiceActionBar(app, service, nodeOperable, {
+        onPolicy: () => saveServicePolicy(app, service.name),
+      }));
       list.append(item);
     });
     servicesBlock.append(list);

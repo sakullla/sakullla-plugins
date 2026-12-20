@@ -292,7 +292,8 @@
         const sub = document.createElement("span");
         sub.className = "ui-metric__sub";
         if (cat) {
-          const reclaim = cat.reclaimable || (cat.reclaimable_bytes ? formatFileSize(cat.reclaimable_bytes) : "");
+          const rawReclaim = cat.reclaimable || (cat.reclaimable_bytes ? formatFileSize(cat.reclaimable_bytes) : "");
+          const reclaim = String(rawReclaim || "").replace(/\s*\(\s*\d+(?:\.\d+)?%\s*\)\s*$/, "").trim();
           sub.textContent = reclaim
             ? `共 ${cat.total || 0} 项（活跃 ${cat.active || 0}）· 可回收 ${reclaim}`
             : `共 ${cat.total || 0} 项（活跃 ${cat.active || 0}）`;
@@ -763,6 +764,7 @@
         const nameTd = document.createElement("td");
         nameTd.className = "resources-mono resources-col-name";
         nameTd.textContent = vol.name || "—";
+        if (vol.name) nameTd.title = vol.name;
 
         const drvTd = document.createElement("td");
         drvTd.className = "resources-col-nowrap";
@@ -776,7 +778,7 @@
         appTd.className = "resources-col-nowrap";
         if (vol.managed_app) {
           const b = document.createElement("span");
-          b.className = "ui-badge ui-badge--primary";
+          b.className = "ui-badge ui-badge--info ui-badge--plain";
           const label = appDisplayLabel(vol.managed_app);
           b.textContent = label;
           if (label !== vol.managed_app) b.title = `应用 ID: ${vol.managed_app}`;
@@ -840,6 +842,7 @@
         const nameTd = document.createElement("td");
         nameTd.className = "resources-mono resources-col-name";
         nameTd.textContent = net.name || "—";
+        if (net.name) nameTd.title = net.name;
 
         const idTd = document.createElement("td");
         idTd.className = "resources-mono resources-col-id";
@@ -864,7 +867,7 @@
         appTd.className = "resources-col-nowrap";
         if (net.managed_app) {
           const b = document.createElement("span");
-          b.className = "ui-badge ui-badge--primary";
+          b.className = "ui-badge ui-badge--info ui-badge--plain";
           const label = appDisplayLabel(net.managed_app);
           b.textContent = label;
           if (label !== net.managed_app) b.title = `应用 ID: ${net.managed_app}`;
@@ -1065,7 +1068,7 @@
         const badgeRow = document.createElement("div");
         badgeRow.className = "unmanaged-card__badges";
         const kindBadge = document.createElement("span");
-        kindBadge.className = group.kind === "compose" ? "ui-badge ui-badge--primary" : "ui-badge";
+        kindBadge.className = group.kind === "compose" ? "ui-badge ui-badge--info ui-badge--plain" : "ui-badge ui-badge--plain";
         kindBadge.textContent = group.kind === "compose" ? "外部 Compose 栈" : "独立容器";
         badgeRow.append(kindBadge);
 

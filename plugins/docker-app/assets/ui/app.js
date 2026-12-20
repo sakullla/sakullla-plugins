@@ -760,18 +760,24 @@ function renderAppMicroStats(host, app) {
   const memBar = buildMicroBar("MEM", agg.memPct, agg.memBytes > 0 ? formatFileSize(agg.memBytes) : `${agg.memPct.toFixed(1)}%`);
   if (statsRing && window.DockerAppUX) {
     const cpuSamples = statsRing.get(`${keyPrefix}:cpu`);
-    if (cpuSamples.length) {
-      const sp = document.createElement("span");
-      sp.className = "micro-stat__spark";
-      sp.innerHTML = window.DockerAppUX.renderSparklineSVG(cpuSamples, { width: 44, height: 14, tone: agg.cpu >= 80 ? "danger" : (agg.cpu >= 50 ? "warning" : "primary"), minPeak: 15 });
-      cpuBar.append(sp);
+    if (cpuSamples.length >= 2) {
+      const cpuSvg = window.DockerAppUX.renderSparklineSVG(cpuSamples, { width: 44, height: 14, tone: agg.cpu >= 80 ? "danger" : (agg.cpu >= 50 ? "warning" : "primary"), minPeak: 15 });
+      if (cpuSvg) {
+        const sp = document.createElement("span");
+        sp.className = "micro-stat__spark";
+        sp.innerHTML = cpuSvg;
+        cpuBar.append(sp);
+      }
     }
     const memSamples = statsRing.get(`${keyPrefix}:mem`);
-    if (memSamples.length) {
-      const sp = document.createElement("span");
-      sp.className = "micro-stat__spark";
-      sp.innerHTML = window.DockerAppUX.renderSparklineSVG(memSamples, { width: 44, height: 14, tone: agg.memPct >= 80 ? "danger" : (agg.memPct >= 50 ? "warning" : "accent"), minPeak: 64 });
-      memBar.append(sp);
+    if (memSamples.length >= 2) {
+      const memSvg = window.DockerAppUX.renderSparklineSVG(memSamples, { width: 44, height: 14, tone: agg.memPct >= 80 ? "danger" : (agg.memPct >= 50 ? "warning" : "accent"), minPeak: 64 });
+      if (memSvg) {
+        const sp = document.createElement("span");
+        sp.className = "micro-stat__spark";
+        sp.innerHTML = memSvg;
+        memBar.append(sp);
+      }
     }
   }
   host.append(cpuBar, memBar);
@@ -1521,18 +1527,21 @@ function renderAppsTable(apps) {
   (apps || []).forEach((app) => {
     const tr = document.createElement("tr");
     const nodeOperable = isAppNodeReady(app);
+    const displayName = app.meta?.display_name || app.name || app.id;
     tr.dataset.appRow = app.id;
     tr.dataset.selected = String(selectedAppID === app.id);
+    tr.tabIndex = 0;
     if (isFleetMode() && !nodeOperable) tr.dataset.nodeOffline = "true";
 
     const checkTd = document.createElement("td");
     checkTd.className = "resources-col-check";
+    checkTd.dataset.col = "select";
     const cb = document.createElement("input");
     cb.type = "checkbox";
     cb.dataset.tableBatchCheckbox = "true";
     cb.checked = batchSelected.has(app.id);
     cb.disabled = !nodeOperable;
-    cb.setAttribute("aria-label", `选择 ${app.meta?.display_name || app.name || app.id}`);
+    cb.setAttribute("aria-label", `选择 ${displayName}`);
     cb.addEventListener("click", (e) => e.stopPropagation());
     cb.addEventListener("change", (e) => {
       e.stopPropagation();
@@ -1542,12 +1551,15 @@ function renderAppsTable(apps) {
     checkTd.append(cb);
 
     const idTd = document.createElement("td");
+    idTd.dataset.col = "app";
     const ident = document.createElement("div");
     ident.className = "app-table__identity";
     const title = document.createElement("div");
     title.className = "app-table__title";
     const nameSpan = document.createElement("span");
-    nameSpan.textContent = app.meta?.display_name || app.name || app.id;
+    nameSpan.className = "app-table__name";
+    nameSpan.textContent = displayName;
+    nameSpan.title = displayName;
     title.append(nameSpan);
     if (app.meta?.pinned) {
       const pb = document.createElement("span");
@@ -1570,31 +1582,70 @@ function renderAppsTable(apps) {
     const sub = document.createElement("span");
     sub.className = "app-table__sub";
     const nodeName = agentDisplayName(agentByID(app.agent_id)) || app.agent_id || "";
-    const svcCount = serviceImages(app).length || (Array.isArray(app.services) ? app.services.filter(Boolean).length : 0);
+    const svcList = serviceImages(app);
+    const svcCount = svcList.length || (Array.isArray(app.services) ? app.services.filter(Boolean).length : 0);
     const nodeLabel = isFleetMode() ? (nodeOperable ? nodeName : `${nodeName}（离线）`) : "";
+    const primaryImage = svcList[0]?.image || (appVersion(app) !== "未解析镜像" ? appVersion(app) : "");
     const svcLabel = app.runtime_summary && app.status === "运行中"
       ? app.runtime_summary
       : (svcCount > 0 ? `${svcCount} 个服务` : "");
-    sub.textContent = [app.id, nodeLabel, svcLabel, app.meta?.note || ""].filter(Boolean).join(" · ");
+    const subText = [app.id, primaryImage, nodeLabel, svcLabel, app.meta?.note || ""].filter(Boolean).join(" · ");
+    sub.textContent = subText;
+    sub.title = subText;
     ident.append(title, sub);
+
+    const failure = typeof appFailureContext === "function" ? appFailureContext(app) : null;
+    if (failure && typeof buildInlineFailureElement === "function") {
+      ident.append(buildInlineFailureElement(app, failure, { compact: true }));
+    }
     idTd.append(ident);
 
     const stTd = document.createElement("td");
+    stTd.dataset.col = "status";
+    const stWrap = document.createElement("div");
+    stWrap.className = "app-table__status-wrap";
     const stBadge = document.createElement("span");
     const st = app.status || "已停止";
     stBadge.className = st === "运行中" ? "ui-badge ui-badge--success"
       : st === "异常" ? "ui-badge ui-badge--danger"
         : (st === "部分异常" || st === "有新版本") ? "ui-badge ui-badge--warning" : "ui-badge";
     stBadge.textContent = st;
-    stTd.append(stBadge);
+    stWrap.append(stBadge);
     if (appHasUpdate(app)) {
-      const ub = document.createElement("span");
-      ub.className = "ui-badge ui-badge--warning";
-      ub.textContent = "可更新";
-      stTd.append(" ", ub);
+      const deltaInfo = typeof appUpdateDeltaInfo === "function" ? appUpdateDeltaInfo(app) : { shortDelta: "", tooltip: "" };
+      const ub = document.createElement("button");
+      ub.type = "button";
+      ub.className = "ui-badge ui-badge--warning ui-badge--plain app-update-trigger";
+      ub.dataset.action = "update-badge";
+      const lbl = document.createElement("span");
+      lbl.className = "app-update-trigger__label";
+      lbl.textContent = "可更新";
+      ub.append(lbl);
+      if (deltaInfo.shortDelta) {
+        const deltaSpan = document.createElement("span");
+        deltaSpan.className = "app-update-trigger__delta";
+        deltaSpan.textContent = deltaInfo.shortDelta;
+        ub.append(deltaSpan);
+      }
+      ub.setAttribute("aria-label", `更新 ${displayName}`);
+      if (!nodeOperable) {
+        ub.disabled = true;
+        ub.title = "目标节点离线或未就绪，写操作已禁用";
+      } else if (deltaInfo.tooltip) {
+        ub.title = `${displayName} · ${deltaInfo.tooltip}`;
+      } else {
+        ub.title = `更新 ${displayName}`;
+      }
+      ub.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (typeof triggerAppUpdate === "function") triggerAppUpdate(app);
+      });
+      stWrap.append(ub);
     }
+    stTd.append(stWrap);
 
     const resTd = document.createElement("td");
+    resTd.dataset.col = "stats";
     const statsSlot = document.createElement("div");
     statsSlot.className = "micro-stats";
     renderAppMicroStats(statsSlot, app);
@@ -1608,25 +1659,47 @@ function renderAppsTable(apps) {
     resTd.append(statsSlot);
 
     const portTd = document.createElement("td");
+    portTd.dataset.col = "endpoints";
     const portWrap = document.createElement("div");
     portWrap.className = "app-table__endpoints";
-    const ports = appPorts(app).slice(0, 3);
+    const allPorts = appPorts(app);
+    const ports = allPorts.slice(0, 3);
     if (ports.length) {
-      const pSpan = document.createElement("span");
-      pSpan.className = "resources-mono";
-      pSpan.textContent = ports.map((p) => `:${p}`).join(" ");
-      portWrap.append(pSpan);
+      const pRow = document.createElement("span");
+      pRow.className = "app-table__ports resources-mono";
+      pRow.textContent = ports.map((p) => `:${p}`).join(" ") + (allPorts.length > 3 ? ` +${allPorts.length - 3}` : "");
+      if (allPorts.length > 3) pRow.title = allPorts.map((p) => `:${p}`).join(" ");
+      portWrap.append(pRow);
     }
     const primaryURL = firstEnabledRuleURL(app);
     if (primaryURL) {
+      const domainRow = document.createElement("div");
+      domainRow.className = "app-table__domain-row";
       const link = document.createElement("a");
       link.className = "app-table__domain";
       link.href = primaryURL;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
       link.textContent = primaryURL.replace(/^https?:\/\//, "");
+      link.title = primaryURL;
       link.addEventListener("click", (e) => e.stopPropagation());
-      portWrap.append(link);
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm app-table__domain-copy";
+      copyBtn.dataset.action = "copy-url";
+      copyBtn.setAttribute("aria-label", "复制入口域名");
+      copyBtn.title = "复制入口域名";
+      copyBtn.append(iconNode("copy"));
+      copyBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        try {
+          await copyText(primaryURL);
+        } catch (err) {
+          showStatus(err.message || "复制失败", true);
+        }
+      });
+      domainRow.append(link, copyBtn);
+      portWrap.append(domainRow);
     }
     if (!portWrap.childElementCount) {
       const none = document.createElement("span");
@@ -1637,6 +1710,7 @@ function renderAppsTable(apps) {
     portTd.append(portWrap);
 
     const actTd = document.createElement("td");
+    actTd.dataset.col = "actions";
     const acts = document.createElement("div");
     acts.className = "app-table__actions";
     const offered = new Map((Array.isArray(app.actions) ? app.actions : []).map((item) => [item.id, item]));
@@ -1649,7 +1723,7 @@ function renderAppsTable(apps) {
       linkBtn.target = "_blank";
       linkBtn.rel = "noopener noreferrer";
       linkBtn.title = "打开";
-      linkBtn.setAttribute("aria-label", `打开 ${app.meta?.display_name || app.id}`);
+      linkBtn.setAttribute("aria-label", `打开 ${displayName}`);
       linkBtn.append(iconNode("external"));
       linkBtn.addEventListener("click", (e) => e.stopPropagation());
       acts.append(linkBtn);
@@ -1682,6 +1756,20 @@ function renderAppsTable(apps) {
       });
       acts.append(startBtn);
     }
+    const logsBtn = document.createElement("button");
+    logsBtn.type = "button";
+    logsBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm app-table__logs-btn";
+    logsBtn.dataset.action = "logs";
+    logsBtn.title = "查看日志";
+    logsBtn.setAttribute("aria-label", `查看 ${displayName} 日志`);
+    logsBtn.append(iconNode("terminal"));
+    logsBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (typeof openAppLogs === "function") openAppLogs(app);
+      else if (!busy) showDetail(app.id, "logs");
+    });
+    acts.append(logsBtn);
+
     const restartAction = offered.get("restart");
     if (restartAction) {
       const restartBtn = document.createElement("button");
@@ -1689,7 +1777,7 @@ function renderAppsTable(apps) {
       restartBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm";
       restartBtn.dataset.action = "restart";
       restartBtn.title = nodeOperable ? (restartAction.label || "重启") : offlineTitle;
-      restartBtn.setAttribute("aria-label", `${restartAction.label || "重启"} ${app.meta?.display_name || app.id}`);
+      restartBtn.setAttribute("aria-label", `${restartAction.label || "重启"} ${displayName}`);
       restartBtn.append(iconNode("refresh"));
       if (!nodeOperable) restartBtn.disabled = true;
       restartBtn.addEventListener("click", (e) => {
@@ -1705,7 +1793,7 @@ function renderAppsTable(apps) {
       stopBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm app-table__stop-btn";
       stopBtn.dataset.action = "stop";
       stopBtn.title = nodeOperable ? (stopAction.label || "停止") : offlineTitle;
-      stopBtn.setAttribute("aria-label", `${stopAction.label || "停止"} ${app.meta?.display_name || app.id}`);
+      stopBtn.setAttribute("aria-label", `${stopAction.label || "停止"} ${displayName}`);
       stopBtn.append(iconNode("stop"));
       if (!nodeOperable) stopBtn.disabled = true;
       stopBtn.addEventListener("click", (e) => {
@@ -1719,7 +1807,7 @@ function renderAppsTable(apps) {
     metaBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm";
     metaBtn.dataset.action = "edit-meta";
     metaBtn.title = "编辑元信息";
-    metaBtn.setAttribute("aria-label", `编辑 ${app.meta?.display_name || app.id} 元信息`);
+    metaBtn.setAttribute("aria-label", `编辑 ${displayName} 元信息`);
     metaBtn.append(iconNode("edit"));
     metaBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -1741,6 +1829,13 @@ function renderAppsTable(apps) {
     tr.addEventListener("click", () => {
       if (!busy) showDetail(app.id, view === "detail" ? detailSection : "overview");
     });
+    tr.addEventListener("keydown", (event) => {
+      if (event.target !== tr) return;
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        if (!busy) showDetail(app.id, view === "detail" ? detailSection : "overview");
+      }
+    });
     tr.append(checkTd, idTd, stTd, resTd, portTd, actTd);
     appTableBody.append(tr);
   });
@@ -1753,7 +1848,7 @@ const nodeHealthStrip = document.querySelector("#node-health-strip");
 function renderNodeHealthStrip(apps) {
   if (!nodeHealthStrip) return;
   const list = Array.isArray(apps) ? apps : [];
-  if (!list.length || isFleetMode() || view === "detail") {
+  if (!list.length || isFleetMode() || view === "detail" || appViewMode === "topology") {
     nodeHealthStrip.hidden = true;
     nodeHealthStrip.replaceChildren();
     return;
@@ -1774,11 +1869,11 @@ function renderNodeHealthStrip(apps) {
   const targetKey = `agent:${selectedAgentID || ""}`;
   const cpuSeries = statsRing ? statsRing.get(`node:${targetKey}:cpu`) : [];
   const memSeries = statsRing ? statsRing.get(`node:${targetKey}:mem`) : [];
-  const cpuSpark = hasStats && window.DockerAppUX
-    ? window.DockerAppUX.renderSparklineSVG(cpuSeries.length ? cpuSeries : [totalCpu], { width: 64, height: 20, tone: totalCpu >= 80 ? "danger" : "primary", minPeak: 20 })
+  const cpuSpark = hasStats && window.DockerAppUX && cpuSeries.length >= 2
+    ? window.DockerAppUX.renderSparklineSVG(cpuSeries, { width: 64, height: 20, tone: totalCpu >= 80 ? "danger" : "primary", minPeak: 20 })
     : "";
-  const memSpark = hasStats && window.DockerAppUX
-    ? window.DockerAppUX.renderSparklineSVG(memSeries.length ? memSeries : [totalMemBytes / (1024 * 1024)], { width: 64, height: 20, tone: "accent", minPeak: 128 })
+  const memSpark = hasStats && window.DockerAppUX && memSeries.length >= 2
+    ? window.DockerAppUX.renderSparklineSVG(memSeries, { width: 64, height: 20, tone: "accent", minPeak: 128 })
     : "";
 
   nodeHealthStrip.innerHTML = `
@@ -1801,14 +1896,14 @@ function renderNodeHealthStrip(apps) {
         <span class="health-tile__label">容器聚合 CPU</span>
         <strong class="health-tile__value">${hasStats ? `${totalCpu.toFixed(1)}%` : "—"}</strong>
       </div>
-      <div class="health-tile__spark">${cpuSpark}</div>
+      ${cpuSpark ? `<div class="health-tile__spark">${cpuSpark}</div>` : ""}
     </div>
     <div class="health-tile health-tile--metric">
       <div class="health-tile__copy">
         <span class="health-tile__label">容器聚合内存</span>
         <strong class="health-tile__value">${hasStats ? formatFileSize(totalMemBytes) : "—"}</strong>
       </div>
-      <div class="health-tile__spark">${memSpark}</div>
+      ${memSpark ? `<div class="health-tile__spark">${memSpark}</div>` : ""}
     </div>
   `;
   nodeHealthStrip.querySelectorAll("[data-health-filter]").forEach((tile) => {
@@ -1866,6 +1961,13 @@ function syncAppsViewMode(hasVisible = true) {
     if (showTopology) renderAppsTopology(lastApps);
   }
   if (listNode) listNode.hidden = showTable || showTopology;
+  if (nodeHealthStrip) {
+    if (showTopology || appViewMode === "topology") {
+      nodeHealthStrip.hidden = true;
+    } else if (lastApps.length && !isFleetMode() && view !== "detail") {
+      renderNodeHealthStrip(lastApps);
+    }
+  }
 }
 
 viewModeSwitch?.addEventListener("click", (event) => {
@@ -2850,6 +2952,16 @@ const commandPalette = window.DockerAppUX
           run: () => document.querySelector("#workspace-refresh")?.click(),
         },
         {
+          group: "快捷操作",
+          title: "键盘快捷键",
+          subtitle: "查看导航、搜索与编辑快捷键列表",
+          keywords: "shortcuts keyboard help 快捷键 帮助",
+          icon: "i-command",
+          shortcut: "?",
+          priority: 26,
+          run: () => shortcutHelpModal?.open(),
+        },
+        {
           group: "工作区",
           title: "应用总览",
           subtitle: "管理节点上的 Compose 应用与状态",
@@ -2946,6 +3058,20 @@ const commandPalette = window.DockerAppUX
   })
   : null;
 
+const shortcutHelpModal = window.DockerAppUX && typeof window.DockerAppUX.createShortcutHelpModal === "function"
+  ? window.DockerAppUX.createShortcutHelpModal({
+    shortcuts: [
+      { keys: ["⌘K", "Ctrl+K"], label: "打开全局命令面板" },
+      { keys: ["/"], label: "聚焦应用搜索框" },
+      { keys: ["j", "k"], label: "在应用列表中上下切换" },
+      { keys: ["Enter"], label: "打开当前选中的应用" },
+      { keys: ["⌘S", "Ctrl+S"], label: "保存 Compose 或文件编辑" },
+      { keys: ["Esc"], label: "关闭当前弹窗或返回列表" },
+      { keys: ["?"], label: "打开或关闭快捷键帮助" },
+    ],
+  })
+  : null;
+
 document.querySelector("#cmdk-trigger")?.addEventListener("click", () => commandPalette?.open());
 document.querySelector("#sidebar-cmdk")?.addEventListener("click", () => commandPalette?.open());
 document.addEventListener("keydown", (event) => {
@@ -2953,6 +3079,21 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     if (commandPalette?.isOpen()) commandPalette.close();
     else commandPalette?.open();
+    return;
+  }
+  if (event.key === "?" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing) {
+    const target = event.target;
+    const editable = target instanceof HTMLElement
+      && (target.matches("input, textarea, select") || target.isContentEditable);
+    if (editable) return;
+    if (shortcutHelpModal?.isOpen()) {
+      event.preventDefault();
+      shortcutHelpModal.close(true);
+      return;
+    }
+    if (document.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    shortcutHelpModal?.open();
   }
 });
 

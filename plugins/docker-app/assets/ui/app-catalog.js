@@ -465,26 +465,38 @@ searchClear?.addEventListener("click", () => {
 document.querySelector("#app-filter")?.addEventListener("change", applyInventoryFilter);
 document.querySelector("#empty-deploy")?.addEventListener("click", () => { if (!busy) deployToggle?.click(); });
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  const isDown = event.key === "ArrowDown" || event.key === "j";
+  const isUp = event.key === "ArrowUp" || event.key === "k";
+  if (!isDown && !isUp) return;
   if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+  if (document.querySelector("dialog[open]")) return;
+  if (typeof primarySection !== "undefined" && primarySection !== "apps") return;
   const target = event.target;
   if (!(target instanceof HTMLElement) || target.matches("input, textarea, select") || target.isContentEditable) return;
-  // The detail view only moves between cards while focus is in the rail.
-  if (view !== "list" && !target.closest("#app-list")) return;
-  const cards = [...listNode.querySelectorAll(".app-card")].filter((row) => !row.hidden);
-  if (!cards.length) return;
-  const owner = target.closest(".app-card");
-  const current = owner ? cards.indexOf(owner) : -1;
-  if (current < 0 && !target.closest("#app-list")) return;
+  const isJK = event.key === "j" || event.key === "k";
+  // In detail view, only Arrow keys move between cards while focus is inside #app-list.
+  if (view !== "list") {
+    if (isJK || !target.closest("#app-list")) return;
+  }
+  const inTable = typeof appViewMode !== "undefined" && appViewMode === "table";
+  const items = inTable
+    ? [...document.querySelectorAll("#app-table-body tr[data-app-row]")].filter((row) => !row.hidden)
+    : [...listNode.querySelectorAll(".app-card")].filter((row) => !row.hidden);
+  if (!items.length) return;
+  const owner = inTable ? target.closest("tr[data-app-row]") : target.closest(".app-card");
+  const current = owner ? items.indexOf(owner) : -1;
+  if (!isJK && current < 0 && !target.closest(inTable ? "#app-table-body" : "#app-list")) return;
   event.preventDefault();
   const next = current < 0
-    ? cards[event.key === "ArrowDown" ? 0 : cards.length - 1]
-    : cards[Math.min(cards.length - 1, Math.max(0, current + (event.key === "ArrowDown" ? 1 : -1)))];
+    ? items[isDown ? 0 : items.length - 1]
+    : items[Math.min(items.length - 1, Math.max(0, current + (isDown ? 1 : -1)))];
   next.focus();
   next.scrollIntoView({ block: "nearest" });
 });
 document.addEventListener("keydown", (event) => {
   if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+  if (document.querySelector("dialog[open]")) return;
+  if (typeof primarySection !== "undefined" && primarySection !== "apps") return;
   const target = event.target;
   const editable = target instanceof HTMLElement
     && (target.matches("input, textarea, select") || target.isContentEditable);
@@ -913,7 +925,7 @@ const exitBatchMode = () => {
   syncBatchUI();
 };
 
-const renderBatchResult = ({ title, items = [], tone = "info", running = false } = {}) => {
+const renderBatchResult = ({ title, items = [], tone = "info", running = false, retryAction = null } = {}) => {
   if (!batchResult) return;
   if (!title && !items.length) {
     batchResult.hidden = true;
@@ -929,12 +941,27 @@ const renderBatchResult = ({ title, items = [], tone = "info", running = false }
   heading.textContent = title || "";
   head.append(heading);
   if (!running) {
+    const headActions = document.createElement("div");
+    headActions.className = "batch-result__actions";
+    const failedItems = items.filter((entry) => entry && entry.status === "failed");
+    if (failedItems.length > 0 && typeof retryAction === "function") {
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "ui-btn ui-btn--secondary ui-btn--sm batch-result__retry";
+      retryBtn.dataset.action = "batch-retry-failed";
+      retryBtn.append(iconNode("refresh"), document.createTextNode("仅重试失败项"));
+      retryBtn.addEventListener("click", () => {
+        if (!busy) retryAction(failedItems);
+      });
+      headActions.append(retryBtn);
+    }
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
     closeBtn.textContent = "关闭结果";
     closeBtn.addEventListener("click", () => renderBatchResult());
-    head.append(closeBtn);
+    headActions.append(closeBtn);
+    head.append(headActions);
   }
   batchResult.append(head);
   if (items.length) {
@@ -943,23 +970,28 @@ const renderBatchResult = ({ title, items = [], tone = "info", running = false }
     items.forEach((entry) => {
       const li = document.createElement("li");
       li.className = "batch-result__item";
+      li.dataset.status = entry.status || "failed";
+      const main = document.createElement("div");
+      main.className = "batch-result__item-main";
       const name = document.createElement("strong");
       name.textContent = entry.name || entry.id;
       const badge = document.createElement("span");
       badge.className = "service-runtime-badge ui-badge";
       badge.dataset.tone = entry.status === "succeeded" ? "success" : entry.status === "skipped" ? "warning" : entry.status === "running" ? "muted" : "danger";
       badge.textContent = entry.status === "succeeded" ? "成功" : entry.status === "skipped" ? "跳过" : entry.status === "running" ? "执行中…" : "失败";
-      li.append(name, badge);
+      main.append(name, badge);
       if (isFleetMode() && entry.nodeName) {
         const nodeTag = document.createElement("span");
         nodeTag.className = "app-card-node";
         nodeTag.textContent = entry.nodeName;
-        li.append(nodeTag);
+        main.append(nodeTag);
       }
+      li.append(main);
       if (entry.reason) {
         const reason = document.createElement("span");
         reason.className = "batch-result__reason";
         reason.textContent = entry.reason;
+        reason.title = entry.reason;
         li.append(reason);
       }
       list.append(li);
@@ -969,11 +1001,13 @@ const renderBatchResult = ({ title, items = [], tone = "info", running = false }
   batchResult.hidden = false;
 };
 
-const runBatchLifecycle = async (action) => {
-  if (busy || !batchSelected.size) return;
+const runBatchLifecycle = async (action, explicitAppIDs = null) => {
+  const isRetry = Array.isArray(explicitAppIDs) && explicitAppIDs.length > 0;
+  if (busy || (!isRetry && !batchSelected.size)) return;
   const labels = { start: "启动", stop: "停止", restart: "重启" };
   const label = labels[action] || action;
-  const picked = lastApps.filter((app) => batchSelected.has(app.id));
+  const targetIDs = isRetry ? new Set(explicitAppIDs) : batchSelected;
+  const picked = lastApps.filter((app) => targetIDs.has(app.id));
   if (!picked.length) return;
   const operable = picked.filter((app) => isAppNodeReady(app));
   const skipped = picked.filter((app) => !isAppNodeReady(app));
@@ -981,24 +1015,26 @@ const runBatchLifecycle = async (action) => {
     showStatus("所选应用所属节点均离线或未就绪，无法执行批量操作。", true);
     return;
   }
-  const names = operable.slice(0, 8).map((app) => app.name || app.id).join("、") + (operable.length > 8 ? ` 等 ${operable.length} 个` : "");
   const danger = action === "stop";
-  const detailHint = action === "stop"
-    ? "停止后所选应用将暂停提供服务。"
-    : action === "restart"
-      ? "重启期间应用可能短暂不可用。"
-      : "将启动所选应用的所有服务。";
-  const skipLine = skipped.length ? `\n另外 ${skipped.length} 个应用所属节点不可用，将自动跳过。` : "";
-  const ok = await askConfirm({
-    title: `确认批量${label}`,
-    body: `将对 ${operable.length} 个应用执行${label}：${names}\n${detailHint}${skipLine}\n单个应用失败不会中断其余应用，取消不会更改应用。`,
-    confirm: `批量${label}`,
-    cancel: "取消",
-    danger,
-  });
-  if (!ok) {
-    showStatus("已取消批量操作。", false, "cancelled");
-    return;
+  if (!isRetry || danger) {
+    const names = operable.slice(0, 8).map((app) => app.name || app.id).join("、") + (operable.length > 8 ? ` 等 ${operable.length} 个` : "");
+    const detailHint = action === "stop"
+      ? "停止后所选应用将暂停提供服务。"
+      : action === "restart"
+        ? "重启期间应用可能短暂不可用。"
+        : "将启动所选应用的所有服务。";
+    const skipLine = skipped.length ? `\n另外 ${skipped.length} 个应用所属节点不可用，将自动跳过。` : "";
+    const ok = await askConfirm({
+      title: `确认批量${label}`,
+      body: `将对 ${operable.length} 个应用执行${label}：${names}\n${detailHint}${skipLine}\n单个应用失败不会中断其余应用，取消不会更改应用。`,
+      confirm: `批量${label}`,
+      cancel: "取消",
+      danger,
+    });
+    if (!ok) {
+      showStatus("已取消批量操作。", false, "cancelled");
+      return;
+    }
   }
   try {
     const batchPayload = await sendPluginJSON("api/apps/batch", {
@@ -1011,6 +1047,30 @@ const runBatchLifecycle = async (action) => {
         onComplete: async (done) => {
           pendingForceRefresh = true;
           await renderWorkspace().catch(() => {});
+          const rawItems = Array.isArray(done.items) ? done.items : [];
+          const mappedItems = rawItems.map((it) => {
+            const found = lastApps.find((a) => a && a.id === it.app_id);
+            const nodeName = found ? (agentDisplayName(agentByID(found.agent_id)) || found.agent_id || "") : "";
+            return {
+              id: it.app_id || "",
+              name: found?.meta?.display_name || found?.name || it.app_id || "",
+              nodeName,
+              status: it.status === "succeeded" ? "succeeded" : it.status === "skipped" ? "skipped" : "failed",
+              reason: it.error || "",
+            };
+          });
+          const failedCount = mappedItems.filter((r) => r.status === "failed").length;
+          if (mappedItems.length && (failedCount > 0 || done.status !== "succeeded")) {
+            const succeededCount = mappedItems.filter((r) => r.status === "succeeded").length;
+            const skippedCount = mappedItems.filter((r) => r.status === "skipped").length;
+            const summaryText = `批量${label}完成：成功 ${succeededCount}，失败 ${failedCount}${skippedCount ? `，跳过 ${skippedCount}` : ""}`;
+            renderBatchResult({
+              title: summaryText,
+              items: mappedItems,
+              tone: failedCount > 0 ? (succeededCount > 0 ? "warning" : "danger") : "success",
+              retryAction: failedCount > 0 ? (failed) => runBatchLifecycle(action, failed.map((f) => f.id)) : null,
+            });
+          }
           if (done.status === "succeeded") {
             showStatus(done.summary || `批量${label}完成。`, false);
           } else {
@@ -1064,7 +1124,12 @@ const runBatchLifecycle = async (action) => {
     } catch (_refreshError) {
       // Keep per-app batch results visible even if workspace refresh fails.
     }
-    renderBatchResult({ title: summaryText, items: results, tone });
+    renderBatchResult({
+      title: summaryText,
+      items: results,
+      tone,
+      retryAction: failedCount > 0 ? (failed) => runBatchLifecycle(action, failed.map((f) => f.id)) : null,
+    });
     showStatus(summaryText, failedCount > 0, failedCount > 0 ? (succeededCount > 0 ? "partial" : "failed") : "succeeded");
   } finally {
     setScopeBusy("batch", document.querySelector("#batch-bar"), false);
@@ -1446,6 +1511,7 @@ const runBatchUpdate = async () => {
       title: summaryText,
       items: summaryItems,
       tone: failedCount > 0 ? "danger" : skippedCount > 0 ? "warning" : "success",
+      retryAction: failedCount > 0 ? (failed) => retryFailedBatchUpdates(failed.map((f) => f.id)) : null,
     });
     showStatus(summaryText, failedCount > 0, failedCount > 0 ? (succeededCount > 0 ? "partial" : "failed") : "succeeded");
   } finally {
@@ -1457,6 +1523,52 @@ const runBatchUpdate = async () => {
       batchUpdateCancel.disabled = false;
     }
     if (batchUpdateClose) batchUpdateClose.disabled = false;
+  }
+};
+
+const retryFailedBatchUpdates = async (failedIDs) => {
+  if (busy || batchUpdateRunning || !Array.isArray(failedIDs) || !failedIDs.length) return;
+  const idSet = new Set(failedIDs);
+  const items = batchUpdatePlan.safe.filter((entry) => entry && entry.app && idSet.has(entry.app.id));
+  if (!items.length) return;
+  batchUpdateRunning = true;
+  setScopeBusy("batch", batchResult, true, `正在批量更新 ${items.length} 个应用…`);
+  const results = [];
+  try {
+    for (let index = 0; index < items.length; index += 1) {
+      const item = items[index];
+      renderBatchResult({
+        title: `正在批量更新（${index + 1}/${items.length}）：${item.app.name || item.app.id}…`,
+        items: [...results, { id: item.app.id, name: item.app.name || item.app.id, nodeName: item.nodeName, status: "running", reason: "" }],
+        tone: "info",
+        running: true,
+      });
+      try {
+        await pollAsyncAppUpdate(item.app, item.services.map((s) => ({ name: s.name, tag: s.tag })), {});
+        results.push({ id: item.app.id, name: item.app.name || item.app.id, nodeName: item.nodeName, status: "succeeded", reason: "" });
+      } catch (error) {
+        results.push({ id: item.app.id, name: item.app.name || item.app.id, nodeName: item.nodeName, status: "failed", reason: error.message || "更新失败" });
+      }
+    }
+    const succeededCount = results.filter((r) => r.status === "succeeded").length;
+    const failedCount = results.filter((r) => r.status === "failed").length;
+    const summaryText = `批量更新完成：成功 ${succeededCount}，跳过 0，失败 ${failedCount}`;
+    try {
+      pendingForceRefresh = true;
+      await renderWorkspace();
+    } catch (_refreshError) {
+      // Keep result summary visible even if refresh fails.
+    }
+    renderBatchResult({
+      title: summaryText,
+      items: results,
+      tone: failedCount > 0 ? "danger" : "success",
+      retryAction: failedCount > 0 ? (failed) => retryFailedBatchUpdates(failed.map((f) => f.id)) : null,
+    });
+    showStatus(summaryText, failedCount > 0, failedCount > 0 ? (succeededCount > 0 ? "partial" : "failed") : "succeeded");
+  } finally {
+    batchUpdateRunning = false;
+    setScopeBusy("batch", batchResult, false);
   }
 };
 
@@ -1516,6 +1628,285 @@ if (runtimeProbeRetry) {
   });
 }
 
+const appUpdateDeltaInfo = (app) => {
+  const updatable = serviceImages(app).filter((svc) => svc.update);
+  const parts = [];
+  let singleDelta = "";
+  updatable.forEach((svc) => {
+    const candidates = Array.isArray(svc.candidates) ? svc.candidates : [];
+    const digestCandidate = candidates.find((c) => c && c.digest);
+    const toTag = String(svc.default_tag || (candidates[0] && candidates[0].tag) || svc.latest || "").trim();
+    const rawImg = String(svc.image || "").trim();
+    const imgTag = rawImg.includes(":") ? rawImg.slice(rawImg.lastIndexOf(":") + 1) : "";
+    const fromTag = String(svc.tag || imgTag || "").trim();
+    let delta = "";
+    if (digestCandidate) {
+      delta = "digest";
+    } else if (fromTag && toTag && fromTag !== toTag) {
+      delta = `${fromTag} → ${toTag}`;
+    } else if (toTag) {
+      delta = `→ ${toTag}`;
+    }
+    if (delta) {
+      parts.push(svc.name ? `${svc.name}: ${delta}` : delta);
+      if (updatable.length === 1) singleDelta = delta;
+    }
+  });
+  const offered = Array.isArray(app?.actions) ? app.actions : [];
+  const updateAction = offered.find((a) => a && a.id === "update") || null;
+  return {
+    hasUpdate: appHasUpdate(app),
+    shortDelta: singleDelta && singleDelta.length <= 16 ? singleDelta : "",
+    tooltip: parts.join(" · "),
+    action: updateAction,
+  };
+};
+
+const triggerAppUpdate = (app) => {
+  if (!app || busy || isAppBusyLocal(app.id)) return;
+  if (!isAppNodeReady(app)) {
+    showStatus("目标节点离线或未就绪，写操作已禁用。", true);
+    return;
+  }
+  const offered = Array.isArray(app.actions) ? app.actions : [];
+  const updateAction = offered.find((a) => a && a.id === "update");
+  if (updateAction) {
+    runAppAction(app, updateAction);
+  } else {
+    showDetail(app.id, "overview");
+  }
+};
+
+const appFailureContext = (app) => {
+  if (!app || (app.status !== "异常" && app.status !== "部分异常") || appRuntimeUnavailable(app)) return null;
+  const services = serviceImages(app);
+  const failing = services.find((svc) => {
+    const st = String(svc.runtime_state || "").trim().toLowerCase();
+    const hl = String(svc.health || "").trim().toLowerCase();
+    return ["exited", "dead", "failed", "unhealthy", "missing", "restarting"].includes(st)
+      || hl === "unhealthy"
+      || Number(svc.exit_code || 0) > 0;
+  }) || null;
+  return {
+    serviceName: failing?.name || "",
+    exitCode: Number(failing?.exit_code || 0),
+    health: String(failing?.health || "").trim().toLowerCase(),
+    runtimeText: String(failing?.runtime_text || "").trim(),
+    summary: String(app.runtime_summary || app.runtime_error || "").trim(),
+  };
+};
+
+const openAppLogs = (app, serviceName = "") => {
+  if (!app || busy) return;
+  pendingLogService = serviceName || "";
+  showDetail(app.id, "logs");
+};
+
+const buildInlineFailureElement = (app, failure, { compact = false } = {}) => {
+  const displayName = app.meta?.display_name || app.name || app.id;
+  const wrap = document.createElement("div");
+  wrap.className = compact ? "app-failure-inline app-failure-inline--table" : "app-failure-inline";
+  wrap.dataset.tone = app.status === "异常" ? "danger" : "warning";
+
+  const body = document.createElement("span");
+  body.className = "app-failure-inline__body";
+  body.append(iconNode("alert"));
+  const tipParts = [];
+  if (failure.summary) {
+    const sumSpan = document.createElement("span");
+    sumSpan.className = "app-failure-inline__text";
+    sumSpan.textContent = failure.summary;
+    body.append(sumSpan);
+    tipParts.push(failure.summary);
+  } else if (failure.serviceName) {
+    const svc = document.createElement("code");
+    svc.className = "app-failure-inline__svc";
+    svc.textContent = failure.serviceName;
+    body.append(svc);
+    tipParts.push(failure.serviceName);
+  }
+  if (failure.exitCode > 0) {
+    const codeSpan = document.createElement("span");
+    codeSpan.className = "app-failure-inline__reason";
+    codeSpan.textContent = `异常退出(${failure.exitCode})`;
+    body.append(codeSpan);
+    tipParts.push(`Exit ${failure.exitCode}`);
+  } else if (failure.health === "unhealthy") {
+    const healthSpan = document.createElement("span");
+    healthSpan.className = "app-failure-inline__reason";
+    healthSpan.textContent = "健康检查异常";
+    body.append(healthSpan);
+    tipParts.push("unhealthy");
+  }
+  if (failure.runtimeText) {
+    if (!failure.summary) {
+      const rtSpan = document.createElement("span");
+      rtSpan.className = "app-failure-inline__text";
+      rtSpan.textContent = failure.runtimeText;
+      body.append(rtSpan);
+    }
+    tipParts.push(failure.runtimeText);
+  }
+  if (tipParts.length) body.title = tipParts.join(" · ");
+
+  const logsBtn = document.createElement("button");
+  logsBtn.type = "button";
+  logsBtn.className = "ui-btn ui-btn--ghost ui-btn--sm app-failure-logs-btn";
+  logsBtn.dataset.action = "failure-logs";
+  logsBtn.textContent = "查看日志";
+  logsBtn.setAttribute("aria-label", `查看 ${displayName} 日志`);
+  logsBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openAppLogs(app, failure.serviceName);
+  });
+
+  wrap.append(body, logsBtn);
+  return wrap;
+};
+
+const enhanceAppCard = (card, app) => {
+  if (!card || !app) return card;
+  const displayName = app.meta?.display_name || app.name || app.id;
+  const nodeOperable = isAppNodeReady(app);
+
+  // 1. Ensure long app names carry hover tooltip.
+  const nameNode = card.querySelector("[data-app-name]");
+  if (nameNode) nameNode.title = displayName;
+
+  // 2. Make the "可更新" badge an interactive trigger opening #update-dialog.
+  const updateHint = card.querySelector("[data-update-hint]");
+  if (updateHint && updateHint.parentNode) {
+    const deltaInfo = appUpdateDeltaInfo(app);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "app-card-status app-update-trigger ui-badge ui-badge--warning ui-badge--plain";
+    btn.dataset.status = "有新版本";
+    btn.dataset.updateHint = "";
+    btn.dataset.action = "update-badge";
+    const lbl = document.createElement("span");
+    lbl.className = "app-update-trigger__label";
+    lbl.textContent = "可更新";
+    btn.append(lbl);
+    if (deltaInfo.shortDelta) {
+      const deltaSpan = document.createElement("span");
+      deltaSpan.className = "app-update-trigger__delta";
+      deltaSpan.textContent = deltaInfo.shortDelta;
+      btn.append(deltaSpan);
+    }
+    btn.setAttribute("aria-label", `更新 ${displayName}`);
+    if (isFleetMode() && !nodeOperable) {
+      btn.disabled = true;
+      btn.title = "目标节点离线或未就绪，写操作已禁用";
+    } else if (deltaInfo.tooltip) {
+      btn.title = `${displayName} · ${deltaInfo.tooltip}`;
+    } else {
+      btn.title = `更新 ${displayName}`;
+    }
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      triggerAppUpdate(app);
+    });
+    updateHint.replaceWith(btn);
+  }
+
+  // 3. Actionable inline failure context with direct log jump.
+  const failure = appFailureContext(app);
+  const runtimeNode = card.querySelector("[data-app-runtime]");
+  if (runtimeNode && failure) {
+    runtimeNode.replaceChildren(buildInlineFailureElement(app, failure));
+    runtimeNode.classList.add("app-card-runtime--actionable");
+    runtimeNode.dataset.tone = app.status === "异常" ? "danger" : "warning";
+    runtimeNode.hidden = false;
+  }
+
+  // 4. Clickable & copyable exposed domain/URL pill.
+  const urlNode = card.querySelector("[data-app-url]");
+  if (urlNode && !app.rules_error) {
+    const urls = [];
+    (Array.isArray(app.rules) ? app.rules : []).forEach((rule) => {
+      if (!rule || rule.enabled === false) return;
+      const href = publicURLFromRule(rule);
+      if (href && !urls.includes(href)) urls.push(href);
+    });
+    if (urls.length) {
+      urlNode.replaceChildren();
+      urlNode.classList.add("app-card-url--interactive");
+      const primaryURL = urls[0];
+      const pill = document.createElement("a");
+      pill.className = "app-card-url-pill";
+      pill.href = primaryURL;
+      pill.target = "_blank";
+      pill.rel = "noopener noreferrer";
+      pill.title = primaryURL;
+      const iconWrap = document.createElement("span");
+      iconWrap.className = "app-card-url-icon";
+      iconWrap.setAttribute("aria-hidden", "true");
+      iconWrap.append(iconNode("globe"));
+      const hostText = document.createElement("span");
+      hostText.className = "app-card-url-text";
+      hostText.textContent = displayHost(primaryURL);
+      const ext = iconNode("external");
+      ext.classList.add("app-card-url-ext");
+      pill.append(iconWrap, hostText, ext);
+      pill.addEventListener("click", (event) => event.stopPropagation());
+      urlNode.append(pill);
+
+      if (urls.length > 1) {
+        const more = document.createElement("span");
+        more.className = "app-card-url-more";
+        more.textContent = `+${urls.length - 1}`;
+        more.title = urls.map(displayHost).join("\n");
+        urlNode.append(more);
+      }
+
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm app-card-url-copy";
+      copyBtn.dataset.action = "copy-url";
+      copyBtn.setAttribute("aria-label", "复制入口域名");
+      copyBtn.title = "复制入口域名";
+      copyBtn.append(iconNode("copy"));
+      copyBtn.addEventListener("click", async (event) => {
+        event.stopPropagation();
+        try {
+          await copyText(primaryURL);
+        } catch (err) {
+          showStatus(err.message || "复制失败", true);
+        }
+      });
+      urlNode.append(copyBtn);
+      urlNode.hidden = false;
+    }
+  }
+
+  // 5. Add 1-click "日志" quick action cleanly alongside .app-card-actions in a unified footer.
+  const actionsHost = card.querySelector(".app-card-actions");
+  if (actionsHost && !card.querySelector(".app-card-footer")) {
+    const footer = document.createElement("div");
+    footer.className = "app-card-footer";
+    const quickOps = document.createElement("div");
+    quickOps.className = "app-card-quick-ops";
+    const logsBtn = document.createElement("button");
+    logsBtn.type = "button";
+    logsBtn.className = "ui-btn ui-btn--ghost ui-btn--sm app-card-logs-btn";
+    logsBtn.dataset.action = "logs";
+    logsBtn.title = "查看日志";
+    logsBtn.setAttribute("aria-label", `查看 ${displayName} 日志`);
+    const logsLabel = document.createElement("span");
+    logsLabel.textContent = "日志";
+    logsBtn.append(iconNode("terminal"), logsLabel);
+    logsBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openAppLogs(app);
+    });
+    quickOps.append(logsBtn);
+    actionsHost.parentNode.insertBefore(footer, actionsHost);
+    footer.append(quickOps, actionsHost);
+  }
+
+  return card;
+};
+
 const renderApps = (apps) => {
   const sorted = typeof sortAppsByPreference === "function"
     ? sortAppsByPreference(Array.isArray(apps) ? apps : [])
@@ -1526,9 +1917,9 @@ const renderApps = (apps) => {
   const running = list.filter((app) => fleetRank(app) === 3);
   const nodes = [];
   if (attention.length && running.length) nodes.push(fleetGroup("attention", "需要关注", attention.length));
-  nodes.push(...attention.map(renderApp));
+  nodes.push(...attention.map((app) => enhanceAppCard(renderApp(app), app)));
   if (attention.length && running.length) nodes.push(fleetGroup("running", "运行中", running.length));
-  nodes.push(...running.map(renderApp));
+  nodes.push(...running.map((app) => enhanceAppCard(renderApp(app), app)));
   listNode.replaceChildren(...nodes);
   if (typeof syncAppGroupFilterOptions === "function") syncAppGroupFilterOptions(list);
   if (typeof renderAppsTable === "function") renderAppsTable(list);

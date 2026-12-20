@@ -51,8 +51,12 @@ const activeDrafts = () => [
   { id: "file", label: "文件", draft: fileDraft, active: filesEditorOpen },
 ];
 const updateDraftIndicators = () => {
-  document.querySelector("#create-dirty").hidden = !createDraft.dirty;
-  document.querySelector("#compose-dirty").hidden = !composeDraft.dirty;
+  const createDirtyEl = document.querySelector("#create-dirty");
+  const composeDirtyEl = document.querySelector("#compose-dirty");
+  if (createDirtyEl) createDirtyEl.hidden = !createDraft.dirty;
+  if (composeDirtyEl) composeDirtyEl.hidden = !composeDraft.dirty;
+  if (createForm) createForm.dataset.dirty = String(createDraft.dirty);
+  if (composeForm) composeForm.dataset.dirty = String(composeDraft.dirty);
 };
 const confirmDiscardDrafts = async (ids = ["create", "compose", "file"], { discard = true } = {}) => {
   const dirty = activeDrafts().filter((item) => ids.includes(item.id) && item.active && item.draft?.dirty);
@@ -630,18 +634,27 @@ const renderCreateTemplates = (category = activeTemplateCategory) => {
     createTemplateList.append(button);
   });
 };
-createTemplateSearch?.addEventListener("input", () => renderCreateTemplates(activeTemplateCategory));
+createTemplateSearch?.addEventListener("input", () => {
+  if (createTemplatesBody?.hidden && createTemplateSearch.value.trim()) {
+    syncCreateTemplatesCollapsed(false);
+  }
+  renderCreateTemplates(activeTemplateCategory);
+});
 
 const createTemplatesToggle = document.querySelector("#create-templates-toggle");
 const createTemplatesBody = document.querySelector("#create-templates-body");
+let createTemplatesManualToggle = false;
 const syncCreateTemplatesCollapsed = (collapsed) => {
   if (!createTemplatesBody || !createTemplatesToggle) return;
-  createTemplatesBody.hidden = Boolean(collapsed);
-  createTemplatesToggle.setAttribute("aria-expanded", String(!collapsed));
-  createTemplatesToggle.textContent = collapsed ? "展开模板" : "收起模板";
+  const isCollapsed = Boolean(collapsed);
+  createTemplatesBody.hidden = isCollapsed;
+  if (createTemplates) createTemplates.dataset.collapsed = String(isCollapsed);
+  createTemplatesToggle.setAttribute("aria-expanded", String(!isCollapsed));
+  createTemplatesToggle.textContent = isCollapsed ? "展开模板" : "收起模板";
 };
 if (createTemplatesToggle && createTemplatesBody) {
   createTemplatesToggle.addEventListener("click", () => {
+    createTemplatesManualToggle = true;
     syncCreateTemplatesCollapsed(!createTemplatesBody.hidden);
   });
 }
@@ -888,7 +901,8 @@ const openCreate = async (options = {}) => {
     }
   }
   resetDockerRunPanel();
-  syncCreateTemplatesCollapsed(false);
+  createTemplatesManualToggle = false;
+  syncCreateTemplatesCollapsed(Boolean(cloneSource));
   renderCreateTemplates("all");
   markCreateTemplate("blank");
   envEditors.create.setMode("raw");

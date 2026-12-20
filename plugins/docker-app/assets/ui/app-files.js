@@ -104,6 +104,7 @@ const mountAppFiles = () => {
   const setDirty = (next) => {
     filesDirty = Boolean(next);
     if (dirtyMark) dirtyMark.hidden = !filesDirty;
+    if (editor) editor.dataset.dirty = String(filesDirty);
   };
 
   const setExpanded = (next) => {
