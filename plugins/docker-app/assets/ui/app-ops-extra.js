@@ -1555,3 +1555,850 @@ document.querySelector("#compose-quick-config")?.addEventListener("click", () =>
 document.querySelector("#compose-revisions-btn")?.addEventListener("click", () => {
   if (detailApp && !busy) openRevisionsDrawer(detailApp);
 });
+document.querySelector("#compose-export-bundle")?.addEventListener("click", () => {
+  if (detailApp && !busy) openBundleExportDialog(detailApp);
+});
+
+// ── 9. Cross-Node Migration 3-Step Wizard (R6) ────────────────────────────
+const migrateDialog = document.querySelector("#migrate-dialog");
+const migrateContext = document.querySelector("#migrate-dialog-context");
+const migrateClose = document.querySelector("#migrate-dialog-close");
+const migrateFeedback = document.querySelector("#migrate-feedback");
+const migrateStepsEl = document.querySelector("#migrate-steps");
+const migratePane1 = document.querySelector("#migrate-pane-1");
+const migratePane2 = document.querySelector("#migrate-pane-2");
+const migratePane3 = document.querySelector("#migrate-pane-3");
+const migrateSourceSummary = document.querySelector("#migrate-source-summary");
+const migrateTargetAgent = document.querySelector("#migrate-target-agent");
+const migrateRepo = document.querySelector("#migrate-repo");
+const migrateRepoEmpty = document.querySelector("#migrate-repo-empty");
+const migrateOpenReposBtn = document.querySelector("#migrate-open-repos");
+const migrateTargetAppId = document.querySelector("#migrate-target-app-id");
+const migrateTargetIdHint = document.querySelector("#migrate-target-id-hint");
+const migrateNote = document.querySelector("#migrate-note");
+const migrateStopConsistency = document.querySelector("#migrate-stop-consistency");
+const migrateSwitchIngress = document.querySelector("#migrate-switch-ingress");
+const migrateStopSource = document.querySelector("#migrate-stop-source");
+const migratePreviewBody = document.querySelector("#migrate-preview-body");
+const migrateProgressBody = document.querySelector("#migrate-progress-body");
+const migratePrevBtn = document.querySelector("#migrate-prev");
+const migrateCancelBtn = document.querySelector("#migrate-cancel");
+const migrateNextPreviewBtn = document.querySelector("#migrate-next-preview");
+const migrateStartBtn = document.querySelector("#migrate-start");
+const migrateOpenActivityBtn = document.querySelector("#migrate-open-activity");
+const migrateOpenTargetBtn = document.querySelector("#migrate-open-target");
+
+const MIGRATE_STAGE_META = [
+  { key: "preflight", label: "迁移前预检" },
+  { key: "backup", label: "创建源节点快照并上传 S3" },
+  { key: "restore", label: "目标节点恢复并启动" },
+  { key: "switch_ingress", label: "切换关联 HTTP 入口" },
+  { key: "stop_source", label: "按需停止源节点旧应用" },
+];
+
+const migrateWizardState = {
+  app: null,
+  step: 1,
+  preview: null,
+  task: null,
+  pollTimer: null,
+  pollSeq: 0,
+  submitting: false,
+  targetAgentID: "",
+  targetAppID: "",
+};
+
+const getMigrationAvailability = (app) => {
+  const all = Array.isArray(agentsCache) ? agentsCache : [];
+  if (all.length < 2) {
+    return {
+      available: false,
+      reason: "当前仅部署了单个节点，需要至少 2 台部署节点才可执行跨节点迁移。",
+      candidates: [],
+    };
+  }
+  const sourceID = String(app?.agent_id || "");
+  const otherOnline = all.filter((item) => item && item.id !== sourceID && isAgentOnline(item));
+  if (!otherOnline.length) {
+    return {
+      available: false,
+      reason: "当前没有可用的其他在线节点，无法执行跨节点迁移。",
+      candidates: [],
+    };
+  }
+  return { available: true, reason: "", candidates: otherOnline };
+};
+
+const stopMigratePolling = () => {
+  migrateWizardState.pollSeq += 1;
+  if (migrateWizardState.pollTimer) {
+    clearTimeout(migrateWizardState.pollTimer);
+    migrateWizardState.pollTimer = null;
+  }
+};
+
+const setMigrateFeedback = (msg = "") => {
+  if (!migrateFeedback) return;
+  migrateFeedback.textContent = msg;
+  migrateFeedback.hidden = !msg;
+};
+
+const syncMigrateTargetIdHint = () => {
+  if (!migrateTargetIdHint || !migrateWizardState.app) return;
+  const raw = String(migrateTargetAppId?.value || "").trim() || migrateWizardState.app.id;
+  if (raw === migrateWizardState.app.id) {
+    migrateTargetIdHint.textContent = "同名迁移：完成后托管归属切换至目标节点，源节点旧容器保留在未纳管容器中，绝不删除源数据。";
+  } else {
+    migrateTargetIdHint.textContent = `改名迁移：将在目标节点创建新应用「${raw}」，源应用「${migrateWizardState.app.id}」完整保留。`;
+  }
+};
+
+const syncMigrateStepUI = () => {
+  const step = migrateWizardState.step;
+  if (migrateStepsEl) {
+    migrateStepsEl.querySelectorAll("[data-migrate-step]").forEach((li) => {
+      const n = Number(li.dataset.migrateStep || 0);
+      li.dataset.state = n < step ? "done" : (n === step ? "active" : "pending");
+      if (n === step) li.setAttribute("aria-current", "step");
+      else li.removeAttribute("aria-current");
+    });
+  }
+  if (migratePane1) migratePane1.hidden = step !== 1;
+  if (migratePane2) migratePane2.hidden = step !== 2;
+  if (migratePane3) migratePane3.hidden = step !== 3;
+
+  const taskStatus = String(migrateWizardState.task?.status || "");
+  const isTerminal = ["succeeded", "failed", "canceled", "skipped"].includes(taskStatus);
+
+  if (migratePrevBtn) migratePrevBtn.hidden = step !== 2 || migrateWizardState.submitting;
+  if (migrateNextPreviewBtn) {
+    migrateNextPreviewBtn.hidden = step !== 1;
+    const hasAgent = Boolean(migrateTargetAgent?.value);
+    const hasRepo = Boolean(migrateRepo?.value);
+    migrateNextPreviewBtn.disabled = migrateWizardState.submitting || !hasAgent || !hasRepo;
+  }
+  if (migrateStartBtn) {
+    migrateStartBtn.hidden = step !== 2;
+    migrateStartBtn.disabled = migrateWizardState.submitting || !migrateWizardState.preview?.can_migrate;
+  }
+  if (migrateCancelBtn) {
+    migrateCancelBtn.textContent = step === 3 ? (isTerminal ? "关闭" : "后台运行并关闭") : "取消";
+    migrateCancelBtn.disabled = false;
+  }
+  if (migrateOpenActivityBtn) migrateOpenActivityBtn.hidden = step !== 3;
+  if (migrateOpenTargetBtn) migrateOpenTargetBtn.hidden = !(step === 3 && taskStatus === "succeeded");
+};
+
+const buildMigratePayload = () => ({
+  target_agent_id: String(migrateTargetAgent?.value || "").trim(),
+  target_app_id: String(migrateTargetAppId?.value || "").trim() || (migrateWizardState.app?.id || ""),
+  repository_id: String(migrateRepo?.value || "").trim(),
+  stop_for_consistency: Boolean(migrateStopConsistency?.checked),
+  switch_ingress: Boolean(migrateSwitchIngress?.checked),
+  stop_source: Boolean(migrateStopSource?.checked),
+  note: String(migrateNote?.value || "").trim(),
+});
+
+const renderMigratePreview = (preview) => {
+  if (!migratePreviewBody) return;
+  migratePreviewBody.replaceChildren();
+  if (!preview) return;
+
+  const summary = document.createElement("dl");
+  summary.className = "restore-summary";
+  const addRow = (k, v) => {
+    const dt = document.createElement("dt");
+    dt.textContent = k;
+    const dd = document.createElement("dd");
+    dd.textContent = v;
+    summary.append(dt, dd);
+  };
+  const srcNode = agentDisplayName(agentByID(preview.source_agent_id)) || preview.source_agent_id;
+  const dstNode = agentDisplayName(agentByID(preview.target_agent_id)) || preview.target_agent_id;
+  addRow("源应用 / 节点", `${preview.source_app_id} · ${srcNode}`);
+  addRow("目标应用 / 节点", `${preview.target_app_id} · ${dstNode}${preview.same_app_id ? "（同名迁移）" : "（改名迁移）"}`);
+  addRow("中转 S3 仓库", preview.repository_name || preview.repository_id || "未配置");
+  addRow("目标节点状态", preview.target_agent_ready ? "在线 · Docker 已就绪" : (preview.target_agent_online ? "在线 · Docker 未就绪" : "离线"));
+  migratePreviewBody.append(summary);
+
+  const blocking = Array.isArray(preview.blocking_reasons) ? preview.blocking_reasons.filter(Boolean) : [];
+  if (blocking.length) {
+    const box = document.createElement("div");
+    box.className = "migrate-callout migrate-callout--danger";
+    box.setAttribute("role", "alert");
+    const h = document.createElement("strong");
+    h.textContent = "存在阻塞项，暂时无法开始迁移";
+    const ul = document.createElement("ul");
+    blocking.forEach((reason) => {
+      const li = document.createElement("li");
+      li.textContent = reason;
+      ul.append(li);
+    });
+    box.append(h, ul);
+    migratePreviewBody.append(box);
+  }
+
+  const warnings = Array.isArray(preview.warnings) ? preview.warnings.filter(Boolean) : [];
+  if (warnings.length) {
+    const box = document.createElement("div");
+    box.className = "migrate-callout migrate-callout--warning";
+    const h = document.createElement("strong");
+    h.textContent = "迁移注意事项";
+    const ul = document.createElement("ul");
+    warnings.forEach((w) => {
+      const li = document.createElement("li");
+      li.textContent = w;
+      ul.append(li);
+    });
+    box.append(h, ul);
+    migratePreviewBody.append(box);
+  }
+
+  // Backup scope card
+  const scope = preview.backup_scope || {};
+  const scopeBox = document.createElement("section");
+  scopeBox.className = "migrate-section-card";
+  const scopeTitle = document.createElement("h4");
+  scopeTitle.textContent = "迁移包含范围";
+  const scopeTags = document.createElement("div");
+  scopeTags.className = "notify-event-tags";
+  const addChip = (text, cls = "app-meta-chip") => {
+    const chip = document.createElement("span");
+    chip.className = cls;
+    chip.textContent = text;
+    scopeTags.append(chip);
+  };
+  addChip("compose.yaml");
+  if (preview.has_env) addChip(".env");
+  (scope.relative_mounts || []).forEach((m) => addChip(`相对挂载：${m}`));
+  (scope.named_volumes || []).forEach((v) => addChip(`命名卷：${v}`, "app-meta-chip app-meta-chip--group"));
+  scopeBox.append(scopeTitle, scopeTags);
+
+  const skippedBinds = Array.isArray(scope.skipped_host_binds) ? scope.skipped_host_binds : [];
+  if (skippedBinds.length) {
+    const skipNote = document.createElement("p");
+    skipNote.className = "hint";
+    skipNote.textContent = `以下宿主机绝对路径挂载将被跳过，迁移后需在目标节点人工同步：${skippedBinds.join("、")}`;
+    scopeBox.append(skipNote);
+  }
+  migratePreviewBody.append(scopeBox);
+
+  // Port conflicts
+  const conflicts = Array.isArray(preview.port_conflicts) ? preview.port_conflicts : [];
+  if (conflicts.length) {
+    const portBox = document.createElement("section");
+    portBox.className = "migrate-section-card";
+    const h = document.createElement("h4");
+    h.textContent = `目标节点端口冲突（${conflicts.length}）`;
+    const ul = document.createElement("ul");
+    ul.className = "migrate-plain-list";
+    conflicts.forEach((c) => {
+      const li = document.createElement("li");
+      li.textContent = c.message || `端口 :${c.port} 已被 ${c.app_id || c.container || "其他服务"} 占用`;
+      ul.append(li);
+    });
+    portBox.append(h, ul);
+    migratePreviewBody.append(portBox);
+  }
+
+  // HTTP ingress rules
+  const rulesBox = document.createElement("section");
+  rulesBox.className = "migrate-section-card";
+  const rulesHead = document.createElement("h4");
+  rulesHead.textContent = "关联 HTTP 入口清单";
+  rulesBox.append(rulesHead);
+  const rules = Array.isArray(preview.http_rules) ? preview.http_rules : [];
+  if (preview.http_rules_error) {
+    const err = document.createElement("p");
+    err.className = "hint";
+    err.textContent = preview.http_rules_error;
+    rulesBox.append(err);
+  } else if (!rules.length) {
+    const empty = document.createElement("p");
+    empty.className = "hint";
+    empty.textContent = "该应用暂无关联 HTTP 入口，无需切换入口。";
+    rulesBox.append(empty);
+  } else {
+    const ul = document.createElement("ul");
+    ul.className = "migrate-plain-list";
+    rules.forEach((r) => {
+      const li = document.createElement("li");
+      li.textContent = `${r.domain || r.ref} → 端口 ${r.port || "—"}`;
+      ul.append(li);
+    });
+    rulesBox.append(ul);
+  }
+  migratePreviewBody.append(rulesBox);
+};
+
+const renderMigrateProgress = (task) => {
+  if (!migrateProgressBody) return;
+  migrateProgressBody.replaceChildren();
+  if (!task) return;
+
+  const statusMap = {
+    queued: { label: "排队中", cls: "ui-badge ui-badge--primary" },
+    running: { label: "进行中", cls: "ui-badge ui-badge--primary" },
+    succeeded: { label: "已完成", cls: "ui-badge ui-badge--success" },
+    failed: { label: "失败", cls: "ui-badge ui-badge--danger" },
+    skipped: { label: "已跳过", cls: "ui-badge ui-badge--warning" },
+    canceled: { label: "已取消", cls: "ui-badge ui-badge--warning" },
+  };
+  const topMeta = statusMap[task.status] || { label: task.status || "进行中", cls: "ui-badge" };
+
+  const head = document.createElement("div");
+  head.className = "migrate-progress-head";
+  const badge = document.createElement("span");
+  badge.className = topMeta.cls;
+  badge.textContent = topMeta.label;
+  const summary = document.createElement("strong");
+  summary.textContent = task.summary || "跨节点迁移任务";
+  head.append(badge, summary);
+  migrateProgressBody.append(head);
+
+  const progress = Math.max(0, Math.min(100, Number(task.progress || (task.status === "succeeded" ? 100 : 10))));
+  const bar = document.createElement("div");
+  bar.className = "activity-progress";
+  bar.setAttribute("role", "progressbar");
+  bar.setAttribute("aria-valuenow", String(progress));
+  bar.setAttribute("aria-valuemin", "0");
+  bar.setAttribute("aria-valuemax", "100");
+  const fill = document.createElement("span");
+  fill.style.width = `${progress}%`;
+  bar.append(fill);
+  migrateProgressBody.append(bar);
+
+  const itemsByKey = new Map();
+  (Array.isArray(task.items) ? task.items : []).forEach((it) => {
+    if (it?.app_id) itemsByKey.set(it.app_id, it);
+  });
+
+  const list = document.createElement("ol");
+  list.className = "migrate-stage-list";
+  MIGRATE_STAGE_META.forEach((stage) => {
+    const it = itemsByKey.get(stage.key);
+    const st = it?.status || (task.status === "succeeded" ? "succeeded" : "queued");
+    const stInfo = statusMap[st] || { label: st, cls: "ui-badge" };
+    const li = document.createElement("li");
+    li.className = "migrate-stage-item";
+    li.dataset.stage = stage.key;
+    li.dataset.status = st;
+
+    const row = document.createElement("div");
+    row.className = "migrate-stage-item__row";
+    const name = document.createElement("strong");
+    name.textContent = stage.label;
+    const stBadge = document.createElement("span");
+    stBadge.className = stInfo.cls;
+    stBadge.textContent = stInfo.label;
+    row.append(name, stBadge);
+    li.append(row);
+
+    if (it?.summary) {
+      const desc = document.createElement("p");
+      desc.className = "hint";
+      desc.textContent = it.summary;
+      li.append(desc);
+    }
+    if (it?.error) {
+      const err = document.createElement("p");
+      err.className = "migrate-stage-error";
+      err.textContent = it.error;
+      li.append(err);
+    }
+    list.append(li);
+  });
+  migrateProgressBody.append(list);
+
+  if (task.status === "failed" && task.error) {
+    const errBox = document.createElement("div");
+    errBox.className = "migrate-callout migrate-callout--danger";
+    errBox.setAttribute("role", "alert");
+    const p1 = document.createElement("strong");
+    p1.textContent = "迁移未完成（源节点数据未被删除）";
+    const p2 = document.createElement("p");
+    p2.textContent = task.error;
+    errBox.append(p1, p2);
+    migrateProgressBody.append(errBox);
+  } else if (task.status === "succeeded") {
+    const okBox = document.createElement("div");
+    okBox.className = "migrate-callout migrate-callout--success";
+    const p1 = document.createElement("strong");
+    p1.textContent = "跨节点迁移已完成";
+    const p2 = document.createElement("p");
+    p2.textContent = `目标应用 ${migrateWizardState.targetAppID} 已在节点 ${agentDisplayName(agentByID(migrateWizardState.targetAgentID)) || migrateWizardState.targetAgentID} 启动就绪；源节点数据完整保留。`;
+    okBox.append(p1, p2);
+    migrateProgressBody.append(okBox);
+  } else {
+    const hint = document.createElement("p");
+    hint.className = "hint";
+    hint.textContent = "任务已同步至右下角后台任务浮层与活动历史，关闭此窗口不会中断迁移。";
+    migrateProgressBody.append(hint);
+  }
+};
+
+const pollMigrateTask = async (taskID) => {
+  if (!taskID || !migrateDialog?.open) return;
+  const seq = ++migrateWizardState.pollSeq;
+  try {
+    const res = await panelJSON(`api/tasks/${encodeURIComponent(taskID)}`);
+    if (seq !== migrateWizardState.pollSeq || !migrateDialog?.open) return;
+    if (res?.task) {
+      migrateWizardState.task = res.task;
+      renderMigrateProgress(res.task);
+      syncMigrateStepUI();
+      if (["succeeded", "failed", "canceled", "skipped"].includes(res.task.status)) {
+        return;
+      }
+    }
+  } catch (_) {
+    // Keep polling softly; #task-dock also tracks the task.
+  }
+  if (seq === migrateWizardState.pollSeq && migrateDialog?.open) {
+    migrateWizardState.pollTimer = setTimeout(() => pollMigrateTask(taskID), 1200);
+  }
+};
+
+const closeMigrateWizard = () => {
+  stopMigratePolling();
+  migrateWizardState.app = null;
+  migrateWizardState.preview = null;
+  if (migrateDialog?.open) migrateDialog.close();
+  if (migrateDialog) migrateDialog.hidden = true;
+};
+
+const openMigrateWizard = async (app) => {
+  if (!app || !migrateDialog) return;
+  const avail = getMigrationAvailability(app);
+  if (!avail.available) {
+    showStatus(avail.reason, true);
+    return;
+  }
+  stopMigratePolling();
+  migrateWizardState.app = app;
+  migrateWizardState.step = 1;
+  migrateWizardState.preview = null;
+  migrateWizardState.task = null;
+  migrateWizardState.submitting = false;
+  migrateWizardState.targetAgentID = avail.candidates[0]?.id || "";
+  migrateWizardState.targetAppID = app.id;
+  setMigrateFeedback("");
+
+  if (migrateContext) {
+    const srcName = agentDisplayName(agentByID(app.agent_id)) || app.agent_id;
+    migrateContext.textContent = `源应用：${app.meta?.display_name || app.id}（${srcName}）`;
+  }
+  if (migrateSourceSummary) {
+    migrateSourceSummary.replaceChildren();
+    const add = (k, v) => {
+      const dt = document.createElement("dt");
+      dt.textContent = k;
+      const dd = document.createElement("dd");
+      dd.textContent = v;
+      migrateSourceSummary.append(dt, dd);
+    };
+    add("源应用 ID", app.id);
+    add("源节点", agentDisplayName(agentByID(app.agent_id)) || app.agent_id);
+  }
+
+  // Populate target nodes (all deployed nodes except source).
+  if (migrateTargetAgent) {
+    migrateTargetAgent.replaceChildren();
+    const others = (agentsCache || []).filter((item) => item && item.id !== app.agent_id);
+    others.sort((a, b) => Number(isAgentOnline(b)) - Number(isAgentOnline(a)));
+    others.forEach((agent) => {
+      const opt = document.createElement("option");
+      opt.value = agent.id;
+      const online = isAgentOnline(agent);
+      const eng = cachedEngine(agent.id);
+      const statusText = !online ? "（离线）" : (eng?.ready ? "（Docker 就绪）" : "（在线）");
+      opt.textContent = `${agentDisplayName(agent)} · ${agent.id}${statusText}`;
+      opt.disabled = !online;
+      migrateTargetAgent.append(opt);
+    });
+    if (avail.candidates[0]) migrateTargetAgent.value = avail.candidates[0].id;
+  }
+
+  // Load S3 repositories list from app.backup or api/backup/center.
+  let repos = Array.isArray(app.backup?.repositories) && app.backup.repositories.length
+    ? app.backup.repositories
+    : (Array.isArray(backupCenterState?.repositories) ? backupCenterState.repositories : []);
+  if (!repos.length) {
+    try {
+      const center = await panelJSON("api/backup/center");
+      if (center?.backup_center) {
+        backupCenterState = center.backup_center;
+        repos = Array.isArray(center.backup_center.repositories) ? center.backup_center.repositories : [];
+      }
+    } catch (_) {
+      repos = [];
+    }
+  }
+  if (migrateRepo) {
+    migrateRepo.replaceChildren();
+    repos.forEach((repo) => {
+      const opt = document.createElement("option");
+      opt.value = repo.id;
+      const tags = [];
+      if (repo.is_default) tags.push("默认");
+      if (!repo.credentials_configured) tags.push("缺少凭证");
+      opt.textContent = `${repo.name || repo.id} · ${repo.bucket || ""}${tags.length ? `（${tags.join(" / ")}）` : ""}`;
+      migrateRepo.append(opt);
+    });
+    const defID = app.backup?.default_repository_id || backupCenterState?.default_repository_id || "";
+    if (defID && repos.some((r) => r.id === defID)) migrateRepo.value = defID;
+    migrateRepo.disabled = !repos.length;
+  }
+  if (migrateRepoEmpty) migrateRepoEmpty.hidden = repos.length > 0;
+
+  if (migrateTargetAppId) migrateTargetAppId.value = app.id;
+  if (migrateNote) migrateNote.value = "";
+  if (migrateStopConsistency) migrateStopConsistency.checked = false;
+  if (migrateSwitchIngress) migrateSwitchIngress.checked = true;
+  if (migrateStopSource) migrateStopSource.checked = false;
+  syncMigrateTargetIdHint();
+  syncMigrateStepUI();
+
+  migrateDialog.hidden = false;
+  openDialog(migrateDialog, migrateTargetAgent);
+};
+
+migrateTargetAppId?.addEventListener("input", syncMigrateTargetIdHint);
+migrateTargetAgent?.addEventListener("change", syncMigrateStepUI);
+migrateRepo?.addEventListener("change", syncMigrateStepUI);
+migrateClose?.addEventListener("click", closeMigrateWizard);
+migrateCancelBtn?.addEventListener("click", closeMigrateWizard);
+migrateDialog?.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  closeMigrateWizard();
+});
+migrateOpenReposBtn?.addEventListener("click", () => {
+  closeMigrateWizard();
+  if (typeof openBackupCenter === "function") openBackupCenter("repos");
+});
+migratePrevBtn?.addEventListener("click", () => {
+  if (migrateWizardState.submitting) return;
+  migrateWizardState.step = 1;
+  setMigrateFeedback("");
+  syncMigrateStepUI();
+});
+
+migrateNextPreviewBtn?.addEventListener("click", async () => {
+  const app = migrateWizardState.app;
+  if (!app || migrateWizardState.submitting) return;
+  const payload = buildMigratePayload();
+  if (!payload.target_agent_id) {
+    setMigrateFeedback("请选择目标在线节点。");
+    return;
+  }
+  if (!payload.repository_id) {
+    setMigrateFeedback("请先配置并选择中转 S3 仓库。");
+    return;
+  }
+  setMigrateFeedback("");
+  migrateWizardState.submitting = true;
+  syncMigrateStepUI();
+  try {
+    const res = await sendPluginJSON(`api/apps/${encodeURIComponent(app.id)}/migrate/preview`, payload);
+    migrateWizardState.preview = res.migration_preview || null;
+    migrateWizardState.targetAgentID = payload.target_agent_id;
+    migrateWizardState.targetAppID = payload.target_app_id;
+    migrateWizardState.step = 2;
+    renderMigratePreview(migrateWizardState.preview);
+  } catch (err) {
+    setMigrateFeedback(err?.message || "迁移预检失败，请稍后重试。");
+  } finally {
+    migrateWizardState.submitting = false;
+    syncMigrateStepUI();
+  }
+});
+
+migrateStartBtn?.addEventListener("click", async () => {
+  const app = migrateWizardState.app;
+  if (!app || migrateWizardState.submitting) return;
+  const payload = buildMigratePayload();
+  setMigrateFeedback("");
+  migrateWizardState.submitting = true;
+  syncMigrateStepUI();
+  try {
+    const res = await sendPluginJSON(`api/apps/${encodeURIComponent(app.id)}/migrate`, payload);
+    const task = res.task || null;
+    migrateWizardState.task = task;
+    migrateWizardState.targetAgentID = payload.target_agent_id;
+    migrateWizardState.targetAppID = payload.target_app_id;
+    migrateWizardState.step = 3;
+    renderMigrateProgress(task);
+    if (task && typeof trackAsyncTask === "function") {
+      trackAsyncTask(task, {
+        onDone: async (doneTask) => {
+          if (migrateDialog?.open && migrateWizardState.task?.id === doneTask?.id) {
+            migrateWizardState.task = doneTask;
+            renderMigrateProgress(doneTask);
+            syncMigrateStepUI();
+          }
+          if (doneTask?.status === "succeeded") {
+            showStatus(`应用 ${payload.target_app_id} 已迁移至目标节点。`, false);
+            try { await renderWorkspace(); } catch (_) {}
+          }
+        },
+      });
+    }
+    if (task?.id && !["succeeded", "failed", "canceled", "skipped"].includes(task.status)) {
+      pollMigrateTask(task.id);
+    }
+  } catch (err) {
+    setMigrateFeedback(err?.message || "启动跨节点迁移失败。");
+  } finally {
+    migrateWizardState.submitting = false;
+    syncMigrateStepUI();
+  }
+});
+
+migrateOpenActivityBtn?.addEventListener("click", () => {
+  closeMigrateWizard();
+  if (typeof setPrimarySection === "function") setPrimarySection("activity");
+});
+
+migrateOpenTargetBtn?.addEventListener("click", async () => {
+  const targetAgent = migrateWizardState.targetAgentID;
+  const targetApp = migrateWizardState.targetAppID;
+  closeMigrateWizard();
+  if (typeof setPrimarySection === "function") await setPrimarySection("apps");
+  if (targetAgent && !isFleetMode() && selectedAgentID !== targetAgent && typeof selectAgent === "function") {
+    await selectAgent(targetAgent, { preserveSection: false });
+  } else if (typeof renderWorkspace === "function") {
+    await renderWorkspace();
+  }
+  if (targetApp && typeof showDetail === "function") {
+    await showDetail(targetApp, "overview");
+  }
+});
+
+// ── 10. Local Config Bundle Export & Import (R6, No-S3) ───────────────────
+const bundleExportDialog = document.querySelector("#bundle-export-dialog");
+const bundleExportForm = document.querySelector("#bundle-export-form");
+const bundleExportContext = document.querySelector("#bundle-export-context");
+const bundleExportFeedback = document.querySelector("#bundle-export-feedback");
+const bundleModeRedacted = document.querySelector("#bundle-mode-redacted");
+const bundleModePlaintext = document.querySelector("#bundle-mode-plaintext");
+const bundlePlaintextWarning = document.querySelector("#bundle-plaintext-warning");
+const bundlePlaintextConfirm = document.querySelector("#bundle-plaintext-confirm");
+const bundleExportClose = document.querySelector("#bundle-export-close");
+const bundleExportCancel = document.querySelector("#bundle-export-cancel");
+const bundleExportSubmit = document.querySelector("#bundle-export-submit");
+
+let bundleExportApp = null;
+let bundleExportBusy = false;
+
+const syncBundleExportUI = () => {
+  const includePlain = Boolean(bundleModePlaintext?.checked);
+  if (bundlePlaintextWarning) bundlePlaintextWarning.hidden = !includePlain;
+  if (!includePlain && bundlePlaintextConfirm) bundlePlaintextConfirm.checked = false;
+  if (bundleExportSubmit) {
+    bundleExportSubmit.disabled = bundleExportBusy || (includePlain && !bundlePlaintextConfirm?.checked);
+  }
+};
+
+const closeBundleExportDialog = () => {
+  bundleExportApp = null;
+  bundleExportBusy = false;
+  if (bundleExportDialog?.open) bundleExportDialog.close();
+  if (bundleExportDialog) bundleExportDialog.hidden = true;
+};
+
+const openBundleExportDialog = (app) => {
+  if (!app || !bundleExportDialog) return;
+  bundleExportApp = app;
+  bundleExportBusy = false;
+  if (bundleExportFeedback) {
+    bundleExportFeedback.textContent = "";
+    bundleExportFeedback.hidden = true;
+  }
+  if (bundleExportContext) {
+    bundleExportContext.textContent = `导出应用「${app.meta?.display_name || app.id}」的本地配置包（含 bundle.json、compose.yaml、meta.json 与 .env）。`;
+  }
+  if (bundleModeRedacted) bundleModeRedacted.checked = true;
+  if (bundleModePlaintext) bundleModePlaintext.checked = false;
+  if (bundlePlaintextConfirm) bundlePlaintextConfirm.checked = false;
+  syncBundleExportUI();
+  bundleExportDialog.hidden = false;
+  openDialog(bundleExportDialog, bundleModeRedacted);
+};
+
+bundleModeRedacted?.addEventListener("change", syncBundleExportUI);
+bundleModePlaintext?.addEventListener("change", syncBundleExportUI);
+bundlePlaintextConfirm?.addEventListener("change", syncBundleExportUI);
+bundleExportClose?.addEventListener("click", closeBundleExportDialog);
+bundleExportCancel?.addEventListener("click", closeBundleExportDialog);
+bundleExportDialog?.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  if (!bundleExportBusy) closeBundleExportDialog();
+});
+
+bundleExportForm?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!bundleExportApp || bundleExportBusy) return;
+  const includePlain = Boolean(bundleModePlaintext?.checked);
+  if (includePlain && !bundlePlaintextConfirm?.checked) {
+    if (bundleExportFeedback) {
+      bundleExportFeedback.textContent = "请先勾选确认框，确认导出包含 .env 明文的配置包。";
+      bundleExportFeedback.hidden = false;
+    }
+    return;
+  }
+  bundleExportBusy = true;
+  if (bundleExportFeedback) {
+    bundleExportFeedback.textContent = "";
+    bundleExportFeedback.hidden = true;
+  }
+  syncBundleExportUI();
+  try {
+    const app = bundleExportApp;
+    const response = await fetch(`api/apps/${encodeURIComponent(app.id)}/bundle/export`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        ...panelAuthHeaders(),
+        "X-NRE-Operation-Key": newOperationKey(),
+      },
+      body: JSON.stringify({ include_env_values: includePlain }),
+    });
+    if (!response.ok) {
+      const errPayload = await response.json().catch(() => ({}));
+      throw new Error(errPayload.error || errPayload.message || "导出配置包失败");
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${app.id}-bundle.zip`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    closeBundleExportDialog();
+    showStatus(includePlain
+      ? `已导出 ${app.id} 本地配置包（包含 .env 明文，请妥善保管）。`
+      : `已导出 ${app.id} 本地配置包（脱敏骨架模式，不含密钥明文）。`, false);
+  } catch (err) {
+    if (bundleExportFeedback) {
+      bundleExportFeedback.textContent = err?.message || "导出配置包失败。";
+      bundleExportFeedback.hidden = false;
+    }
+  } finally {
+    bundleExportBusy = false;
+    syncBundleExportUI();
+  }
+});
+
+// Local Config Bundle Import inside Deploy Drawer
+const bundleImportPanel = document.querySelector("#bundle-import-panel");
+const bundleImportFile = document.querySelector("#bundle-import-file");
+const bundleImportBtn = document.querySelector("#bundle-import-btn");
+const bundleImportClear = document.querySelector("#bundle-import-clear");
+const bundleImportError = document.querySelector("#bundle-import-error");
+const bundleImportInfo = document.querySelector("#bundle-import-info");
+
+const resetBundleImportPanel = () => {
+  if (bundleImportFile) bundleImportFile.value = "";
+  if (bundleImportError) { bundleImportError.textContent = ""; bundleImportError.hidden = true; }
+  if (bundleImportInfo) { bundleImportInfo.textContent = ""; bundleImportInfo.hidden = true; }
+  if (bundleImportPanel) bundleImportPanel.open = false;
+};
+
+const arrayBufferToBase64 = (buffer) => {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+};
+
+const importLocalBundleFile = async (file) => {
+  if (!file || busy) return;
+  if (bundleImportError) { bundleImportError.textContent = ""; bundleImportError.hidden = true; }
+  if (bundleImportInfo) { bundleImportInfo.textContent = ""; bundleImportInfo.hidden = true; }
+  if (file.size > 2 * 1024 * 1024) {
+    if (bundleImportError) {
+      bundleImportError.textContent = "配置包文件超过 2 MiB 上限，无法导入。";
+      bundleImportError.hidden = false;
+    }
+    return;
+  }
+  if (bundleImportBtn) bundleImportBtn.disabled = true;
+  try {
+    const buf = await file.arrayBuffer();
+    const encoded = arrayBufferToBase64(buf);
+    const res = await sendPluginJSON("api/compose/bundle/import", {
+      filename: file.name || "bundle.zip",
+      data: encoded,
+    });
+    const imported = res.imported_bundle || null;
+    if (!imported || !imported.compose) {
+      throw new Error("配置包未返回有效的 Compose 配置。");
+    }
+    if (typeof createWizardController !== "undefined" && createWizardController?.setMode) {
+      createWizardController.setMode("yaml");
+    }
+    const idField = createForm?.elements?.namedItem("id");
+    if (idField && imported.app_id) idField.value = imported.app_id;
+    const targetCompose = typeof composeInput !== "undefined" && composeInput
+      ? composeInput
+      : createForm?.elements?.namedItem("compose");
+    if (targetCompose) {
+      targetCompose.value = imported.compose;
+      if (typeof paintCodeEditor === "function") paintCodeEditor(targetCompose);
+    }
+    const targetEnv = createForm?.elements?.namedItem("env");
+    if (targetEnv) {
+      targetEnv.value = imported.env || "";
+      if (typeof paintCodeEditor === "function") paintCodeEditor(targetEnv);
+      envEditors?.create?.syncFromTextarea();
+    }
+    if (Array.isArray(imported.variables) && envEditors?.create?.renderVariables) {
+      envEditors.create.renderVariables(imported.variables);
+    }
+    const autoUpd = createForm?.elements?.namedItem("auto_update");
+    if (autoUpd && "checked" in autoUpd) autoUpd.checked = Boolean(imported.auto_update);
+    if (typeof createDraft !== "undefined" && createDraft?.touch) createDraft.touch();
+    if (typeof syncCreateIngressPorts === "function") syncCreateIngressPorts();
+    if (typeof renderTemplateAssistant === "function") renderTemplateAssistant();
+    if (typeof schedulePreflight === "function") schedulePreflight("create", true);
+    if (typeof updateDraftIndicators === "function") updateDraftIndicators();
+
+    if (bundleImportInfo) {
+      const filesText = Array.isArray(imported.included_files) && imported.included_files.length
+        ? `已解析文件：${imported.included_files.join("、")}`
+        : "配置包已解析";
+      const warnText = Array.isArray(imported.warnings) && imported.warnings.length
+        ? `；${imported.warnings.join("；")}`
+        : "";
+      bundleImportInfo.textContent = `${filesText}${warnText}。草稿已填充，请审阅并完成预检后手动部署。`;
+      bundleImportInfo.hidden = false;
+    }
+    showStatus("本地配置包已填充至部署编辑器草稿。", false);
+  } catch (err) {
+    if (bundleImportError) {
+      bundleImportError.textContent = err?.message || "导入本地配置包失败。";
+      bundleImportError.hidden = false;
+    }
+  } finally {
+    if (bundleImportBtn) bundleImportBtn.disabled = busy;
+    if (bundleImportFile) bundleImportFile.value = "";
+  }
+};
+
+bundleImportBtn?.addEventListener("click", () => {
+  if (!busy) bundleImportFile?.click();
+});
+bundleImportFile?.addEventListener("change", () => {
+  const file = bundleImportFile.files?.[0];
+  if (file) importLocalBundleFile(file);
+});
+bundleImportClear?.addEventListener("click", () => {
+  if (bundleImportFile) bundleImportFile.value = "";
+  if (bundleImportError) { bundleImportError.textContent = ""; bundleImportError.hidden = true; }
+  if (bundleImportInfo) { bundleImportInfo.textContent = ""; bundleImportInfo.hidden = true; }
+});

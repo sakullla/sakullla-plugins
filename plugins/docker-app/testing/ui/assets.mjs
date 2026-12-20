@@ -7,6 +7,7 @@ export const UI_ASSETS = [
   "compose-form.js",
   "views-resources.js",
   "views-automation.js",
+  "views-notifications.js",
   "views-activity.js",
   "app-core.js",
   "app-authoring.js",

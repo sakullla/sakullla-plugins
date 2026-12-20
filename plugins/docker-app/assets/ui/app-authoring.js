@@ -1066,6 +1066,7 @@ const openCreate = async (options = {}) => {
   }
   resetDockerRunPanel();
   if (typeof resetUrlImportPanel === "function") resetUrlImportPanel();
+  if (typeof resetBundleImportPanel === "function") resetBundleImportPanel();
   renderTemplatePreviewPanel("");
   createTemplatesManualToggle = false;
   syncCreateTemplatesCollapsed(Boolean(cloneSource));

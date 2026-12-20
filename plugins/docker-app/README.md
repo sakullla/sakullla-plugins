@@ -36,13 +36,17 @@ That scoped generation grant activates the Agent's private, allowlisted Compose
 command proxy; no node-local Docker host, socket, API key, or per-Agent plugin
 configuration is required.
 
-In v0.5.0, control-plane state stays backward-compatible with existing `apps`,
-`app-runtime`, `deployments`, `backups`, and `config.schema.json`, while adding
-four bounded (`<= 1 MiB`), mutex-guarded, secret-free KV stores: `schedules`
+In v0.5.0–v0.6.0, control-plane state stays backward-compatible with existing
+`apps`, `app-runtime`, `deployments`, `backups`, and `config.schema.json`, while
+adding bounded (`<= 1 MiB`), mutex-guarded, secret-free KV stores: `schedules`
 (global & per-app backup schedules, retention, and background auto-update
 policies), `templates` (up to 64 user-defined Compose templates with `.env`
 values stripped to `env_keys`), `app-meta` (aliases, groups, tags, notes,
-pinned state), and `activities` (FIFO ledger up to 200 entries).
+pinned state), `activities` (FIFO ledger up to 200 entries), `app-revisions`
+(up to 20 Compose config snapshots per app storing `.env` keys/hash only, never
+plaintext secrets), and `notifications` (up to 16 named alert channels whose
+credentials are isolated in host `secret-scope:docker-app-backup` under
+`notify-*` keys with zero plaintext echo).
 
 The control-plane management face reaches the Agent execution face through
 the generic host runtime `plugin.call` (`engine.report`, `compose`, `image`)
@@ -109,10 +113,11 @@ the scoped Compose pull, start, and inspection commands.
 The management page is a modern 4-section console workbench built with
 zero-build native modular assets (`index.html`, `i18n-dict.js`,
 `catalog-icons.js`, `console-ux.js`, `editor.js`, `compose-form.js`,
-`views-resources.js`, `views-automation.js`, `views-activity.js`,
-`app-core.js`, `app-authoring.js`, `app-files.js`, `app-detail.js`,
-`app-backup.js`, `app-logs.js`, `app-catalog.js`, `app.js`, `style.css`,
-`style-workspace.css`, `style-views.css`, `ui-kit.css`, and `ui-kit.js`). A sticky command bar carries
+`views-resources.js`, `views-automation.js`, `views-notifications.js`,
+`views-activity.js`, `app-core.js`, `app-authoring.js`, `app-files.js`,
+`app-detail.js`, `app-backup.js`, `app-logs.js`, `app-ops-extra.js`,
+`app-catalog.js`, `app.js`, `style.css`, `style-workspace.css`,
+`style-views.css`, `ui-kit.css`, and `ui-kit.js`). A sticky command bar carries
 the brand, the searchable target-node picker (with a cross-node **All Nodes** /
 `全部节点` option when two or more deployed nodes exist, live engine badge, and
 force refresh), the `Cmd/Ctrl+K` command palette trigger, and the single primary
@@ -121,34 +126,58 @@ deployment button (`#deploy-toggle`). Directly beneath sits the 4-section
 focus) and a freshness indicator (`#workspace-freshness`):
 
 1. **Apps (`应用`)**: Supports persistent **Card View / Compact Table View /
-   Ingress Topology View** switching (`localStorage`), group/tag filtering,
+   Ingress Topology View** switching (`localStorage`, including `topology` and
+   `nre.docker-app.list_prefs` sort/group persistence), group/tag filtering,
    multi-sort (attention first, name, status, CPU, Memory), inline detail-header
    metadata (alias, group, tags, note, pin via `#app-meta-dialog`), inline CPU &
-   Memory micro-bars, scoped per-app non-blocking busy states, and async batch
-   operations. Opening an application enters the 6-tab detail workbench
-   (overview, Compose, files, logs, HTTP ingress, backups) while keeping a
-   compact searchable catalog rail on screens 1280px and wider. Each service
-   row in Overview includes single-service lifecycle controls (`start`, `stop`,
-   `restart`, `recreate`), a host-mediated scrubbed **Container Inspect**
-   drawer (`#inspect-dialog`), and a direct `查看日志` shortcut. Rollback
-   confirmations include a redacted Compose Diff preview.
+   Memory micro-bars, lightweight list anomaly badges (zero list-time N+1
+   inspect fan-out), in-place **Quick Logs** drawer (`#quick-logs-dialog`),
+   scoped per-app non-blocking busy states, and async batch operations. Opening
+   an application enters the 6-tab detail workbench (overview, Compose, files,
+   logs, HTTP ingress, backups) while keeping a compact searchable catalog rail
+   on screens 1280px and wider. Overview surfaces an on-demand **Smart Anomaly
+   Diagnostics** card (`GET /api/apps/{id}/diagnostics`) for unhealthy/failing
+   apps, **Quick Config** AST-preserving parameter editor (`#quick-config-dialog`),
+   **Revision History** diff & rollback (`#revisions-dialog`), **Cross-Node
+   Migration 3-Step Wizard** (`#migrate-dialog`), and **Local Config Bundle**
+   export (`#bundle-export-dialog`, redacted `.env` skeleton by default with
+   explicit plaintext double-confirmation). The Logs tab offers Dozzle-style
+   safe DOM JSON parsing with field-click filtering, exclude filters, match-only
+   context lines (`0`/`±2`/`±5`), `--until` time windows, configurable refresh
+   intervals (`2s`/`4s`/`10s`/`manual`), and `nre.docker-app.log_prefs`
+   persistence. The Deploy drawer adds **Remote HTTPS Compose URL Import**
+   (DNS-aware SSRF-safe), **Local Config Bundle (.zip) Import** (Zip Slip /
+   symlink / UTF-8 / 2 MiB guarded), static **Compose Security & Best-Practice
+   Lint** with one-click fixes plus real `docker compose config --quiet` engine
+   checks, and an expanded 34-template offline catalog with search, counts,
+   deployed badges, and previews. Image update dialogs show inline **Release
+   Notes** summaries with bounded caching and graceful offline fallback.
 2. **Nodes & Resources (`节点与资源`)**: Displays 4-category node disk usage
-   metrics, one-click safe disk cleanup, read-only tables for **Images** (with
+   metrics, one-click safe disk cleanup with before/after space delta breakdown,
+   sortable read-only tables for **Images** (with linked app navigation and
    non-force removal restricted strictly to unused images), **Named Volumes**,
-   and **Networks**, plus **Unmanaged Container Discovery** (`发现未纳管容器`)
-   with secret-free Compose draft generation and confirmed controlled stop of
-   legacy containers during port cutover.
-3. **Automation & Backups (`自动化与备份`)**: Extends the Backup Center into
-   four tabs — **Snapshots**, **S3 Repositories**, **Scheduled Backups** (global
-   default + per-app cron overrides, retention rules, and stop-for-consistency),
-   and **Background Auto-Update** (maintenance window, `delay_hours` guard,
+   and **Networks** (with clickable linked app jumps and scrubbed read-only
+   `volume/network inspect-safe` detail drawer `#resource-inspect-dialog`), plus
+   **Unmanaged Container Discovery** (`发现未纳管容器`) with secret-free Compose
+   draft generation and confirmed controlled stop of legacy containers during
+   port cutover.
+3. **Automation & Backups (`自动化与备份`)**: Organizes five sub-tabs —
+   **Snapshots**, **S3 Repositories**, **Scheduled Backups** (global default +
+   per-app cron overrides, retention rules, and stop-for-consistency),
+   **Background Auto-Update** (maintenance window, `delay_hours` guard,
    pre-update snapshot toggle, per-app overrides, and on-demand Check Updates
-   Now). Snapshot restore dialogs display a redacted Compose Diff preview against
-   the current application configuration.
+   Now), and **Notifications (`通知告警`)** managing up to 16 named alert
+   channels (Generic Webhook, Telegram, Discord, Ntfy, Bark, Feishu, WeCom,
+   DingTalk) with scoped-secret storage, zero plaintext echo, DNS-aware SSRF
+   guardrails (explicit per-channel Private LAN warning toggle while always
+   blocking loopback/link-local/cloud metadata), event & app/group filters,
+   cooldown debounce, and pre-save/saved test delivery. Snapshot restore dialogs
+   display a redacted Compose Diff preview against the current configuration.
 4. **Activity & Tasks (`活动与任务`)** & **Non-Blocking `#task-dock`**: Tracks
-   live cancelable background tasks (deployments, backups, restores, batch
-   operations, update checks) alongside filterable persistent activity history
-   (status, source, kind). Active deployments register directly in the unified
+   live cancelable background tasks (deployments, backups, restores, cross-node
+   migrations, batch operations, update checks) alongside filterable persistent
+   activity history (status, source, kind including `app.migrate` and
+   `notification.send`). Active deployments register directly in the unified
    async task center with bounded redacted log tails (`<= 4 KiB`) and real
    cancellation forwarding, allowing browser reloads to seamlessly reconnect
    and inspect progress/logs in `#task-dock` or **Activity & Tasks** without
@@ -189,15 +218,19 @@ To stay responsive over 300ms–2000ms+ RTT links with 5%–20%+ packet loss:
 
 ### Upstream Agent Compatibility & Graceful Degradation
 
-Full v0.5.0 capabilities (single-service actions, upgraded log options, live
-stats, scrubbed Inspect, node image/volume/network listings, safe unused image
-removal, and unmanaged container discovery/stop) require an updated
-`nginx-reverse-emby` Agent (`plugin-sdk/v0.16.0` / extended `dockerproxy`
-allowlist). Against older Agents, newly added endpoints catch proxy denial or
-unknown-action errors and degrade cleanly with explicit `supported: false`
-banners (and automatic fallback to legacy `logs --no-color`) with zero
-regression to existing workflows. Excluded high-risk primitives (`docker exec`,
-force image removal, network/volume create/delete/prune, arbitrary host path
+Full v0.6.0 capabilities (single-service actions, upgraded log options with
+`--until`, live stats, scrubbed Inspect with `state_error` and
+`health_failing_streak`, silent `docker compose config --quiet` preflight,
+read-only scrubbed `volume/network inspect-safe`, node image/volume/network
+listings, safe unused image removal, and unmanaged container discovery/stop)
+require an updated `nginx-reverse-emby` Agent with the extended `dockerproxy`
+allowlist. Against older Agents, newly added endpoints catch proxy denial or
+unknown-action errors and degrade cleanly with explicit `supported: false` /
+`legacy_fallback: true` banners (and automatic fallback to legacy `logs
+--no-color` or control-plane YAML preflight) with zero regression to existing
+workflows. Excluded high-risk primitives (`docker exec`, private registry login,
+force image removal, manual `docker pull`/`docker load`, network/volume
+create/delete/prune, GitOps sync, SSE/WebSocket streams, arbitrary host path
 reads) remain strictly denied.
 
 ### Async Orchestration, Scheduled Automation & Host `event.emit`

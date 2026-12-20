@@ -151,7 +151,7 @@ const server = createServer(async (request, response) => {
     }
     resources.apps = operations.apps;
     const record = {};
-    if (await handleV050Request({url,request,json,state:v050,apps:operations.apps,record})) return;
+    if (await handleV050Request({url,request,response,json,state:v050,apps:operations.apps,record})) return;
     if (/\/(files|files\/download|logs|http-rule|http-rule-delete)$/.test(url.pathname) && await handleResourcesRequest({url,request,response,json,state:resources,record})) return;
     if (await handleOperationsRequest({url,request,json,state:operations,record,v050})) {
       for (const app of operations.apps) {

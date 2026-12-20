@@ -315,7 +315,7 @@ const INSPECT_EN_DOM_EXPR = `(() => {
   };
 })()`;
 
-test('headless Chromium en-US renders all 54 scenes across 10 plugins with zero untranslated Chinese UI copy', { timeout: 180000 }, async () => {
+test('headless Chromium en-US renders all 55 scenes across 10 plugins with zero untranslated Chinese UI copy', { timeout: 180000 }, async () => {
   const plugins = await loadPlugins();
   // Scenes whose deterministic setup polls Chinese copy before switching to en-US via storage event.
   const zhSetupThenSwitch = new Set(['reverse-l4/mappings']);
@@ -399,6 +399,6 @@ test('headless Chromium en-US renders all 54 scenes across 10 plugins with zero 
     }
   });
 
-  assert.equal(checkedScenes, 54, 'must audit all 54 deterministic scenes across 10 plugins');
+  assert.equal(checkedScenes, 55, 'must audit all 55 deterministic scenes across 10 plugins');
   assert.deepEqual(leaks, [], `Untranslated Chinese UI strings found in en-US:\n${leaks.join('\n')}`);
 });

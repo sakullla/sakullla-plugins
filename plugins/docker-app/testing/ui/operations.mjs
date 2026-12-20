@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
+import { buildStoredZip } from "./fixtures/v050.mjs";
 
 export async function runOperations({page,test,navigate,hold,state,v050,capture,eventually}) {
   const text = (selector) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent`);
@@ -863,5 +864,183 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     await eventually(() => page.evaluate(`document.querySelectorAll('#inspect-body .inspect-env-key').length === 1`), "inspect env search filters keys");
     await page.click("#inspect-done");
     await eventually(async () => !(await page.visible("#inspect-dialog[open]")), "inspect dialog closed");
+  });
+
+  await test("R5 multi-channel notifications tab enforces zero secret echo, SSRF guard, test delivery, and responsive layout", async () => {
+    v050.reset();
+    state.reset();
+    await navigate("?agent_id=node-a");
+    await page.waitVisible("#nav-tab-automation");
+    await page.click("#nav-tab-automation");
+    await page.waitVisible("#backup-tab-notifications");
+    await page.click("#backup-tab-notifications");
+    await page.waitVisible("#notify-channel-list .notify-channel-card");
+
+    // Seeded channel displays masked summary & credentials badge, never raw secret.
+    const initialListText = await text("#backup-center-notifications");
+    assert.match(initialListText, /Ops Webhook/);
+    assert.match(initialListText, /已配置凭据/);
+    assert.ok(!initialListText.includes("/secret/9f2a"), "raw webhook secret never echoed in card");
+
+    // Open Create channel drawer, inspect 8 channel types and Private LAN risk switch.
+    await page.click("#notify-add-channel");
+    await page.waitVisible("#notify-channel-dialog[open]");
+    const typeCount = await page.evaluate(`document.querySelectorAll('#notify-type option').length`);
+    assert.equal(typeCount, 8, "all 8 notification channel types available");
+
+    await choose("#notify-type", "telegram");
+    assert.equal(await page.visible("#notify-field-bot-token"), true, "telegram shows bot token field");
+    assert.equal(await page.visible("#notify-field-chat-id"), true, "telegram shows chat id field");
+    await choose("#notify-type", "ntfy");
+    assert.equal(await page.visible("#notify-field-topic"), true, "ntfy shows topic field");
+    await choose("#notify-type", "webhook");
+
+    // Toggle private LAN switch reveals security notice.
+    assert.equal(await page.visible("#notify-private-warning"), false);
+    await page.click(".notify-private-switch");
+    assert.equal(await page.visible("#notify-private-warning"), true, "private LAN toggle shows explicit risk warning");
+    await page.click(".notify-private-switch");
+
+    // SSRF cloud metadata blocked on pre-save test.
+    await fill("#notify-name", "Alert Bot");
+    await fill("#notify-webhook-url", "https://169.254.169.254/latest/meta-data/");
+    await page.click("#notify-dialog-test");
+    await eventually(() => page.evaluate(`!document.querySelector('#notify-test-feedback').hidden && document.querySelector('#notify-test-feedback').dataset.tone === 'error'`), "metadata URL rejected by SSRF check");
+    assert.match(await text("#notify-test-feedback"), /安全策略拒绝|169\.254/);
+
+    // Valid HTTPS URL passes pre-save test and saves channel with zero secret echo on re-edit.
+    await fill("#notify-webhook-url", "https://hooks.alerts.example/v1/super-secret-token-7788");
+    await page.click("#notify-dialog-test");
+    await eventually(() => page.evaluate(`!document.querySelector('#notify-test-feedback').hidden && document.querySelector('#notify-test-feedback').dataset.tone === 'ok'`), "valid webhook pre-save test succeeds");
+
+    await page.click("#notify-dialog-save");
+    await eventually(async () => !(await page.visible("#notify-channel-dialog[open]")), "channel dialog closed after save");
+    const afterSaveText = await text("#backup-center-notifications");
+    assert.match(afterSaveText, /Alert Bot/);
+    assert.ok(!afterSaveText.includes("super-secret-token-7788"), "plaintext secret never echoed in list");
+
+    // Re-open Edit keeps secret inputs empty.
+    await page.click('.notify-channel-card [data-notify-action="edit"]');
+    await page.waitVisible("#notify-channel-dialog[open]");
+    assert.equal(await page.evaluate(`document.querySelector('#notify-webhook-url').value`), "", "webhook_url input stays blank on edit (zero plaintext echo)");
+    assert.equal(await page.visible("#notify-secret-hint"), true, "secret retention hint visible on edit");
+    await page.click("#notify-dialog-cancel");
+    await eventually(async () => !(await page.visible("#notify-channel-dialog[open]")), "edit dialog closed");
+
+    // Saved channel test, disable toggle, and delete.
+    await page.click('.notify-channel-card [data-notify-action="test"]');
+    await eventually(() => page.evaluate(`Boolean(document.querySelector('.notify-inline-status[data-tone="ok"]'))`), "saved channel test succeeded");
+    await page.click('.notify-channel-card [data-notify-action="toggle"]');
+    await eventually(() => page.evaluate(`document.querySelector('.notify-channel-card')?.dataset.enabled === 'false'`), "channel disabled");
+    await page.click('.notify-channel-card [data-notify-action="delete"]');
+    await close(true);
+    await eventually(() => page.evaluate(`document.querySelectorAll('#notify-channel-list .notify-channel-card').length === 1`), "channel deleted");
+
+    // Responsive check at 390px, 768px, 1440px
+    for (const width of [390, 768, 1440]) {
+      await page.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      const overflow = await page.evaluate(`document.documentElement.scrollWidth > document.documentElement.clientWidth`);
+      assert.equal(overflow, false, `notifications view has no horizontal overflow at ${width}px`);
+    }
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  });
+
+  await test("R6 cross-node migration 3-step wizard tracks async stages in #task-dock and local config bundle export/import guards secrets & Zip Slip", async () => {
+    v050.reset();
+    v050.holdTasks = true;
+    try {
+      await reset("alpha");
+
+      // 1) Cross-node migration 3-step wizard from Overview
+      await page.waitVisible('#detail-overview [data-action="migrate"]');
+      await page.click('#detail-overview [data-action="migrate"]');
+      await page.waitVisible("#migrate-dialog[open]");
+      await choose("#migrate-target-agent", "node-b");
+      await fill("#migrate-target-app-id", "alpha-b");
+      assert.match(await text("#migrate-target-id-hint"), /改名迁移/);
+
+      await page.click("#migrate-next-preview");
+      await page.waitVisible("#migrate-pane-2");
+      const previewText = await text("#migrate-preview-body");
+      assert.match(previewText, /alpha-b/);
+      assert.match(previewText, /迁移包含范围/);
+      assert.equal(await page.evaluate(`document.querySelector('#migrate-start').disabled`), false, "start migration enabled when preview passes");
+
+      await page.click("#migrate-start");
+      await page.waitVisible("#migrate-pane-3");
+      await page.waitVisible('#migrate-progress-body .migrate-stage-item[data-stage="preflight"]');
+      await page.waitVisible("#task-dock .task-dock-item");
+      assert.ok(v050.calls.some((c) => c.action === "migrate-run" && c.id === "alpha" && c.body.target_app_id === "alpha-b"), "POST /api/apps/alpha/migrate called");
+
+      // Let migration task complete and verify final state.
+      v050.holdTasks = false;
+      await eventually(() => page.evaluate(`document.querySelector('#migrate-progress-body')?.textContent?.includes('跨节点迁移已完成')`), "migration wizard reaches completed state", 10000);
+      await page.click("#migrate-cancel");
+      await eventually(async () => !(await page.visible("#migrate-dialog[open]")), "migration dialog closed");
+
+      // 2) Local Config Bundle Export: redacted default + plaintext double-confirmation gate
+      await page.click('#detail-overview [data-action="export-bundle"]');
+      await page.waitVisible("#bundle-export-dialog[open]");
+      assert.equal(await page.evaluate(`document.querySelector('#bundle-mode-redacted').checked`), true, "redacted skeleton is default export mode");
+      assert.equal(await page.evaluate(`document.querySelector('#bundle-export-submit').disabled`), false);
+
+      // Switching to plaintext requires explicit double confirmation
+      await page.click("#bundle-mode-plaintext");
+      assert.equal(await page.visible("#bundle-plaintext-warning"), true, "plaintext warning visible");
+      assert.equal(await page.evaluate(`document.querySelector('#bundle-export-submit').disabled`), true, "submit disabled until double-confirm checked");
+      await page.click("#bundle-plaintext-confirm");
+      assert.equal(await page.evaluate(`document.querySelector('#bundle-export-submit').disabled`), false, "submit enabled after double-confirm");
+      await page.click("#bundle-export-submit");
+      await eventually(async () => !(await page.visible("#bundle-export-dialog[open]")), "bundle export dialog closed");
+      assert.ok(v050.calls.some((c) => c.action === "bundle-export" && c.id === "alpha" && c.body.include_env_values === true), "bundle export sent include_env_values=true after double-confirm");
+
+      // 3) Local Config Bundle Import in Deploy Drawer: rejects Zip Slip & populates valid bundle without auto-deploying
+      await page.click("#detail-back");
+      await page.waitVisible("#deploy-toggle");
+      await page.click("#deploy-toggle");
+      await page.waitVisible("#create-form");
+      await page.click("#bundle-import-summary");
+
+      const maliciousZipB64 = buildStoredZip([
+        { name: "../evil.yaml", content: "services:\n  x:\n    image: alpine\n" },
+      ]).toString("base64");
+      await page.evaluate(`(() => {
+        const bin = atob(${JSON.stringify(maliciousZipB64)});
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
+        const dt = new DataTransfer();
+        dt.items.add(new File([arr], "evil.zip", { type: "application/zip" }));
+        const input = document.querySelector("#bundle-import-file");
+        input.files = dt.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await page.waitVisible("#bundle-import-error");
+      assert.match(await text("#bundle-import-error"), /路径穿越|不安全/, "Zip Slip archive rejected cleanly");
+
+      const validZipB64 = buildStoredZip([
+        { name: "bundle.json", content: JSON.stringify({ version: 1, format: "nre-docker-app-bundle", app_id: "bundle-demo", include_env_values: false, env_keys: ["API_KEY"] }) },
+        { name: "compose.yaml", content: "services:\n  app:\n    image: nginx:1.27-alpine\n    restart: unless-stopped\n    ports:\n      - \"8088:80\"\n" },
+        { name: ".env", content: "# skeleton\nAPI_KEY=\n" },
+      ]).toString("base64");
+      await page.evaluate(`(() => {
+        const bin = atob(${JSON.stringify(validZipB64)});
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
+        const dt = new DataTransfer();
+        dt.items.add(new File([arr], "bundle-demo.zip", { type: "application/zip" }));
+        const input = document.querySelector("#bundle-import-file");
+        input.files = dt.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await page.waitVisible("#bundle-import-info");
+      assert.equal(await page.evaluate(`document.querySelector('#create-form input[name="id"]').value`), "bundle-demo", "bundle import populates app id");
+      assert.match(await page.evaluate(`document.querySelector('#create-form textarea[name="compose"]').value`), /8088:80/, "bundle import populates compose draft");
+      assert.match(await text("#bundle-import-info"), /脱敏骨架模式|草稿已填充/, "bundle import shows redacted env warning & does not auto-deploy");
+
+      await page.click("#create-back");
+      await close(true);
+    } finally {
+      v050.holdTasks = false;
+    }
   });
 }

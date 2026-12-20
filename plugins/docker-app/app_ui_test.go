@@ -31,6 +31,7 @@ var appCoreModularJSFiles = []string{
 	"app-detail.js",
 	"app-backup.js",
 	"app-logs.js",
+	"app-ops-extra.js",
 	"app-catalog.js",
 	"app.js",
 }
@@ -97,9 +98,9 @@ func TestAppUIShipsModularConsoleAssets(t *testing.T) {
 	controller := newUIController(t)
 	allModular := []string{
 		"catalog-icons.js", "console-ux.js", "editor.js", "compose-form.js",
-		"views-resources.js", "views-automation.js", "views-activity.js",
+		"views-resources.js", "views-automation.js", "views-notifications.js", "views-activity.js",
 		"app-core.js", "app-authoring.js", "app-files.js", "app-detail.js",
-		"app-backup.js", "app-logs.js", "app-catalog.js", "app.js",
+		"app-backup.js", "app-logs.js", "app-ops-extra.js", "app-catalog.js", "app.js",
 		"style.css", "style-workspace.css", "style-views.css",
 	}
 	for _, name := range allModular {
@@ -9247,8 +9248,8 @@ func TestConcurrentBatchStartStopPreservesRuntimeStateAndFinalItems(t *testing.T
 
 func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 	t.Parallel()
-	if !strings.HasPrefix(PluginVersion, "0.5.") {
-		t.Fatalf("PluginVersion = %q, want 0.5.x", PluginVersion)
+	if !strings.HasPrefix(PluginVersion, "0.6.") {
+		t.Fatalf("PluginVersion = %q, want 0.6.x", PluginVersion)
 	}
 	manifestBytes, err := os.ReadFile("plugin.yaml")
 	if err != nil {
@@ -9268,6 +9269,7 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 		"compose-form.js",
 		"views-resources.js",
 		"views-automation.js",
+		"views-notifications.js",
 		"views-activity.js",
 		"app-core.js",
 		"app-authoring.js",
@@ -9275,6 +9277,7 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 		"app-detail.js",
 		"app-backup.js",
 		"app-logs.js",
+		"app-ops-extra.js",
 		"app-catalog.js",
 		"app.js",
 		"style.css",
@@ -9329,6 +9332,7 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 	formJS := readAsset("compose-form.js")
 	resJS := readAsset("views-resources.js")
 	autoJS := readAsset("views-automation.js")
+	notifyJS := readAsset("views-notifications.js")
 	actJS := readAsset("views-activity.js")
 	viewsCSS := readAsset("style-views.css")
 
@@ -9340,6 +9344,7 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 		`src="compose-form.js"`,
 		`src="views-resources.js"`,
 		`src="views-automation.js"`,
+		`src="views-notifications.js"`,
 		`src="views-activity.js"`,
 		`src="app-core.js"`,
 		`src="app-authoring.js"`,
@@ -9347,8 +9352,19 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 		`src="app-detail.js"`,
 		`src="app-backup.js"`,
 		`src="app-logs.js"`,
+		`src="app-ops-extra.js"`,
 		`src="app-catalog.js"`,
 		`src="app.js"`,
+		`id="backup-tab-notifications"`,
+		`id="backup-center-notifications"`,
+		`id="notify-channel-dialog"`,
+		`id="migrate-dialog"`,
+		`id="bundle-export-dialog"`,
+		`id="bundle-import-panel"`,
+		`id="quick-logs-dialog"`,
+		`id="quick-config-dialog"`,
+		`id="revisions-dialog"`,
+		`id="resource-inspect-dialog"`,
 		`id="primary-nav"`,
 		`data-primary-nav="apps"`,
 		`data-primary-nav="resources"`,
@@ -9405,7 +9421,8 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 		{"compose-form.js", formJS, []string{"formToYaml", "yamlToForm", "stripEnvValuesToKeys", "mountCreateFormWizard"}},
 		{"views-resources.js", resJS, []string{"api/nodes/resources", "api/nodes/images/remove", "api/nodes/unmanaged", "api/nodes/unmanaged/draft", "resourcesAbort", "unmanagedAbort", "btn.tabIndex"}},
 		{"views-automation.js", autoJS, []string{"api/schedules", "api/schedules/backup/default", "api/schedules/auto-update", "api/automation/check-updates"}},
-		{"views-activity.js", actJS, []string{"api/activities", "api/tasks/", "/cancel", "task-dock-item", "visibilitychange", "reconcileMissingTasks"}},
+		{"views-notifications.js", notifyJS, []string{"api/notifications", "allow_private_lan", "credentials_configured", "DockerAppNotificationsView"}},
+		{"views-activity.js", actJS, []string{"api/activities", "api/tasks/", "/cancel", "task-dock-item", "visibilitychange", "reconcileMissingTasks", "app.migrate", "notification.send"}},
 		{"app.js", appJS, []string{"api/apps/stats", "service-action", "/inspect", "/meta", "api/apps/batch", "api/templates", "api/nodes/unmanaged/stop", "isTransientTransferError", "c.ports", "c.health_log", "api/backup/repositories", "openDiskCleanup: (agentID) => runDiskCleanup(agentID)", "nodeStatsStatus"}},
 		{"i18n-dict.js", i18nJS, []string{"单服务操作", "使用默认 S3 仓库", "后台任务 · 进行中", "健康检查记录", "端口映射"}},
 	} {

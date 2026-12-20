@@ -277,6 +277,162 @@ const buildStatsForApps = (agentID, apps, state) => {
   return byAgent;
 };
 
+const seedNotifications = () => ([
+  {
+    id: "ch-ops-webhook",
+    name: "Ops Webhook",
+    type: "webhook",
+    enabled: true,
+    allow_private_lan: false,
+    events: ["container.anomaly", "backup.failed", "migration.completed"],
+    app_filter_mode: "all",
+    app_ids: [],
+    groups: [],
+    cooldown_minutes: 15,
+    target_summary: "https://hooks.example.test/...9f2a",
+    method: "POST",
+    credentials_configured: true,
+    created_at: FIXED_TIME,
+    updated_at: FIXED_TIME,
+  },
+]);
+
+const crc32Table = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+const crc32Buf = (buf) => {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c = crc32Table[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+};
+
+export const buildStoredZip = (entries) => {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  for (const { name, content } of entries) {
+    const nameBuf = Buffer.from(name, "utf8");
+    const dataBuf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), "utf8");
+    const crc = crc32Buf(dataBuf);
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(0, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(dataBuf.length, 18);
+    local.writeUInt32LE(dataBuf.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    nameBuf.copy(local, 30);
+    localParts.push(local, dataBuf);
+
+    const central = Buffer.alloc(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(0x0314, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(0, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(dataBuf.length, 20);
+    central.writeUInt32LE(dataBuf.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE((0o100644 << 16) >>> 0, 38);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+    centralParts.push(central);
+    offset += local.length + dataBuf.length;
+  }
+  const centralSize = centralParts.reduce((s, b) => s + b.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+  return Buffer.concat([...localParts, ...centralParts, eocd]);
+};
+
+const parseStoredZipFixture = (buf) => {
+  if (!Buffer.isBuffer(buf) || buf.length < 22) return { error: "配置包不是有效的 Docker 应用 ZIP 归档" };
+  if (buf.length > 2 * 1024 * 1024) return { error: "配置包超过 2 MiB 大小上限，已拒绝导入" };
+  const files = new Map();
+  let pos = 0;
+  let count = 0;
+  while (pos + 4 <= buf.length && buf.readUInt32LE(pos) === 0x04034b50) {
+    if (pos + 30 > buf.length) return { error: "配置包不是有效的 Docker 应用 ZIP 归档" };
+    count += 1;
+    if (count > 16) return { error: "配置包条目数量超过上限（最多 16 个文件），已拒绝导入" };
+    const method = buf.readUInt16LE(pos + 8);
+    const compSize = buf.readUInt32LE(pos + 18);
+    const nameLen = buf.readUInt16LE(pos + 26);
+    const extraLen = buf.readUInt16LE(pos + 28);
+    const nameStart = pos + 30;
+    const dataStart = nameStart + nameLen + extraLen;
+    if (dataStart + compSize > buf.length) return { error: "配置包不是有效的 Docker 应用 ZIP 归档" };
+    const name = buf.subarray(nameStart, nameStart + nameLen).toString("utf8");
+    if (!name || name.startsWith("/") || name.endsWith("/") || name.includes("\\") || name.split("/").includes("..")) {
+      return { error: "配置包包含不安全的路径穿越、符号链接或非常规条目，已拒绝导入" };
+    }
+    if (method !== 0) return { error: "配置包不是有效的 Docker 应用 ZIP 归档" };
+    const data = buf.subarray(dataStart, dataStart + compSize);
+    if (data.includes(0)) return { error: "配置包包含非 UTF-8 文本或二进制内容，已拒绝导入" };
+    files.set(name, data.toString("utf8"));
+    pos = dataStart + compSize;
+  }
+  if (!files.size) return { error: "配置包不是有效的 Docker 应用 ZIP 归档" };
+  return { files };
+};
+
+const checkFixtureSSRF = (rawUrl, allowPrivateLAN) => {
+  const value = String(rawUrl || "").trim();
+  if (!value) return "目标 URL 不能为空";
+  let parsed;
+  try { parsed = new URL(value); } catch { return "目标 URL 格式无效"; }
+  if (parsed.protocol !== "https:" && !(allowPrivateLAN && parsed.protocol === "http:")) {
+    return "安全策略拒绝：仅允许 HTTPS 协议（启用内网选项时允许局域网 HTTP）";
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host === "127.0.0.1" || host === "localhost" || host === "::1" || host.startsWith("169.254.")) {
+    return "安全策略拒绝：禁止访问环回、链路本地或云元数据地址（169.254.169.254）";
+  }
+  const isPrivate = host.startsWith("10.") || host.startsWith("192.168.") || /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+  if (isPrivate && !allowPrivateLAN) {
+    return "安全策略拒绝：默认禁止访问内网私有地址，如需使用请显式开启内网选项";
+  }
+  return "";
+};
+
+const maskFixtureUrl = (raw) => {
+  try {
+    const u = new URL(raw);
+    const p = u.pathname.replace(/^\/+|\/+$/g, "");
+    return p.length > 6 ? `${u.protocol}//${u.host}/...${p.slice(-4)}` : `${u.protocol}//${u.host}/***`;
+  } catch {
+    return "https://hooks.example.test/***";
+  }
+};
+
 export function createV050State() {
   const state = {
     reset() {
@@ -304,6 +460,8 @@ export function createV050State() {
         },
         schedules: seedSchedules(),
         templates: seedTemplates(),
+        notifications: seedNotifications(),
+        _notificationSecrets: new Map([["ch-ops-webhook", { webhook_url: "https://hooks.example.test/secret/9f2a" }]]),
         appMeta: {},
         activeTasks: [],
         activities: seedActivities(),
@@ -400,7 +558,7 @@ const stripPrivateTask = (t) => {
   return pub;
 };
 
-export async function handleV050Request({ url, request, json, state, apps, record }) {
+export async function handleV050Request({ url, request, response, json, state, apps, record }) {
   const path = url.pathname;
   const method = request.method;
 
@@ -1153,6 +1311,273 @@ export async function handleV050Request({ url, request, json, state, apps, recor
         release_url: "https://github.com/nginx/nginx/releases",
         summary: "Bug fixes and security hardening for HTTP/3.",
         releases: [{ tag: to || "1.28", name: `Release ${to || "1.28"}`, summary: "Security fixes and performance improvements." }],
+      },
+    });
+    return true;
+  }
+
+  // 21) R5 Notifications API (/api/notifications...)
+  if (path === "/api/notifications") {
+    if (method === "GET") {
+      json({ notifications: state.notifications || [] });
+      return true;
+    }
+    if (method === "POST") {
+      const body = await readJSONBody(request);
+      state.calls.push({ action: "notification-upsert", body });
+      const id = String(body.id || "").trim() || `ch-${++state.taskSeq}`;
+      const existing = (state.notifications || []).find((c) => c.id === id);
+      const prevSecret = state._notificationSecrets?.get(id) || {};
+      const nextSecret = {
+        webhook_url: body.webhook_url || prevSecret.webhook_url || "",
+        bot_token: body.bot_token || prevSecret.bot_token || "",
+        auth_token: body.auth_token || prevSecret.auth_token || "",
+        device_key: body.device_key || prevSecret.device_key || "",
+        signing_secret: body.signing_secret || prevSecret.signing_secret || "",
+      };
+      const chType = String(body.type || "webhook");
+      const targetToCheck = ["webhook", "discord", "feishu", "wecom", "dingtalk"].includes(chType)
+        ? nextSecret.webhook_url
+        : (body.server_url || (chType === "ntfy" ? "https://ntfy.sh" : chType === "bark" ? "https://api.day.app" : "https://api.telegram.org"));
+      const ssrfErr = checkFixtureSSRF(targetToCheck, Boolean(body.allow_private_lan));
+      if (ssrfErr) {
+        json({ error: ssrfErr }, 400);
+        return true;
+      }
+      state._notificationSecrets?.set(id, nextSecret);
+      const summary = chType === "telegram"
+        ? `telegram:chat=${body.chat_id || ""}`
+        : chType === "ntfy"
+          ? `${body.server_url || "https://ntfy.sh"}/${body.topic || ""}`
+          : chType === "bark"
+            ? `${body.server_url || "https://api.day.app"}/...${String(nextSecret.device_key || "key").slice(-4)}`
+            : maskFixtureUrl(nextSecret.webhook_url);
+      const now = new Date().toISOString();
+      const view = {
+        id,
+        name: String(body.name || id).trim(),
+        type: chType,
+        enabled: body.enabled !== false,
+        allow_private_lan: Boolean(body.allow_private_lan),
+        events: Array.isArray(body.events) && body.events.length ? body.events : ["container.anomaly"],
+        app_filter_mode: body.app_filter_mode || "all",
+        app_ids: Array.isArray(body.app_ids) ? body.app_ids : [],
+        groups: Array.isArray(body.groups) ? body.groups : [],
+        cooldown_minutes: Number(body.cooldown_minutes ?? 15),
+        target_summary: summary,
+        method: chType === "webhook" ? (body.method || "POST") : "",
+        body_template: body.body_template || "",
+        chat_id: body.chat_id || "",
+        server_url: body.server_url || "",
+        topic: body.topic || "",
+        credentials_configured: true,
+        created_at: existing?.created_at || now,
+        updated_at: now,
+      };
+      state.notifications = [view, ...(state.notifications || []).filter((c) => c.id !== id)];
+      json({ notification: view, notifications: state.notifications });
+      return true;
+    }
+  }
+  if (path === "/api/notifications/test" && method === "POST") {
+    const body = await readJSONBody(request);
+    state.calls.push({ action: "notification-test-presave", body });
+    const chType = String(body.type || "webhook");
+    const targetToCheck = ["webhook", "discord", "feishu", "wecom", "dingtalk"].includes(chType)
+      ? (body.webhook_url || state._notificationSecrets?.get(body.id)?.webhook_url || "")
+      : (body.server_url || (chType === "ntfy" ? "https://ntfy.sh" : chType === "bark" ? "https://api.day.app" : "https://api.telegram.org"));
+    const ssrfErr = checkFixtureSSRF(targetToCheck, Boolean(body.allow_private_lan));
+    if (ssrfErr) {
+      json({ error: ssrfErr, notify_test: { ok: false, error: ssrfErr }, test_ok: false }, 400);
+      return true;
+    }
+    json({ notify_test: { ok: true, status_code: 200 }, test_ok: true });
+    return true;
+  }
+  const notifyTestMatch = path.match(/^\/api\/notifications\/([^/]+)\/test$/);
+  if (notifyTestMatch && method === "POST") {
+    const chID = decodeURIComponent(notifyTestMatch[1]);
+    state.calls.push({ action: "notification-test-saved", id: chID });
+    const found = (state.notifications || []).find((c) => c.id === chID);
+    if (!found) {
+      json({ error: "通知渠道不存在" }, 404);
+      return true;
+    }
+    json({ notify_test: { ok: true, status_code: 200 }, test_ok: true });
+    return true;
+  }
+  const notifyDelMatch = path.match(/^\/api\/notifications\/([^/]+)$/);
+  if (notifyDelMatch && method === "DELETE") {
+    const chID = decodeURIComponent(notifyDelMatch[1]);
+    state.calls.push({ action: "notification-delete", id: chID });
+    state.notifications = (state.notifications || []).filter((c) => c.id !== chID);
+    state._notificationSecrets?.delete(chID);
+    json({ notifications: state.notifications });
+    return true;
+  }
+
+  // 22) R6 Cross-Node Migration Preview & Execute
+  const migratePreviewMatch = path.match(/^\/api\/apps\/([^/]+)\/migrate\/preview$/);
+  if (migratePreviewMatch && method === "POST") {
+    const appID = decodeURIComponent(migratePreviewMatch[1]);
+    const body = await readJSONBody(request);
+    state.calls.push({ id: appID, action: "migrate-preview", body });
+    const srcApp = (apps || []).find((a) => a.id === appID);
+    const targetAppID = String(body.target_app_id || appID).trim() || appID;
+    const targetAgentID = String(body.target_agent_id || "").trim();
+    const blocking = [];
+    if (!targetAgentID || targetAgentID === srcApp?.agent_id) blocking.push("目标节点不能与当前源节点相同");
+    if (!body.repository_id) blocking.push("请先在备份设置中配置可用的 S3 中转仓库");
+    json({
+      migration_preview: {
+        source_app_id: appID,
+        source_agent_id: srcApp?.agent_id || "node-a",
+        target_app_id: targetAppID,
+        target_agent_id: targetAgentID,
+        same_app_id: targetAppID === appID,
+        repository_id: body.repository_id || "primary-s3",
+        repository_name: "主存储 S3",
+        repository_ready: Boolean(body.repository_id),
+        target_agent_online: true,
+        target_agent_ready: true,
+        can_migrate: blocking.length === 0,
+        blocking_reasons: blocking,
+        warnings: [
+          targetAppID === appID
+            ? "同名迁移完成后控制面托管归属将切换至目标节点；源节点旧容器与数据绝不会被删除，将保留在未纳管容器中作为安全回退"
+            : `改名迁移将在目标节点创建新应用 "${targetAppID}"；源节点应用 "${appID}" 及其数据绝不会被删除`,
+        ],
+        has_env: Boolean(srcApp?.env),
+        backup_scope: { compose: true, relative_mounts: ["./data"], named_volumes: ["pgdata"], skipped_host_binds: [] },
+        port_conflicts: [],
+        http_rules: Array.isArray(srcApp?.rules) ? srcApp.rules : [],
+        ingress_switch_ready: true,
+      },
+    });
+    return true;
+  }
+  const migrateRunMatch = path.match(/^\/api\/apps\/([^/]+)\/migrate$/);
+  if (migrateRunMatch && method === "POST") {
+    const appID = decodeURIComponent(migrateRunMatch[1]);
+    const body = await readJSONBody(request);
+    state.calls.push({ id: appID, action: "migrate-run", body });
+    const srcApp = (apps || []).find((a) => a.id === appID);
+    const targetAgentID = String(body.target_agent_id || "node-b");
+    const targetAppID = String(body.target_app_id || appID).trim() || appID;
+    const task = state.createTask({
+      kind: "app.migrate",
+      source: "manual",
+      app_id: appID,
+      agent_id: targetAgentID,
+      summary: `迁移应用 ${appID} (${srcApp?.agent_id || "node-a"} -> ${targetAgentID})`,
+      stage: "backup",
+      progress: 35,
+      items: [
+        { app_id: "preflight", agent_id: targetAgentID, status: "succeeded", summary: "预检通过" },
+        { app_id: "backup", agent_id: srcApp?.agent_id || "node-a", status: "running", summary: "正在创建源节点快照并上传至 S3" },
+        { app_id: "restore", agent_id: targetAgentID, status: "queued", summary: "等待在目标节点恢复并启动" },
+        { app_id: "switch_ingress", agent_id: targetAgentID, status: "queued", summary: "等待切换关联 HTTP 入口" },
+        { app_id: "stop_source", agent_id: srcApp?.agent_id || "node-a", status: "queued", summary: "等待按需停止源节点旧应用" },
+      ],
+      onComplete: (done) => {
+        done.items = [
+          { app_id: "preflight", agent_id: targetAgentID, status: "succeeded", summary: "预检通过" },
+          { app_id: "backup", agent_id: srcApp?.agent_id || "node-a", status: "succeeded", summary: "快照已上传至 S3" },
+          { app_id: "restore", agent_id: targetAgentID, status: "succeeded", summary: `目标应用 ${targetAppID} 已在节点 ${targetAgentID} 启动` },
+          { app_id: "switch_ingress", agent_id: targetAgentID, status: body.switch_ingress ? "succeeded" : "skipped", summary: body.switch_ingress ? "已切换关联 HTTP 入口（先建目标后删源）" : "未启用自动切换 HTTP 入口" },
+          { app_id: "stop_source", agent_id: srcApp?.agent_id || "node-a", status: body.stop_source ? "succeeded" : "skipped", summary: body.stop_source ? "已停止源节点旧应用（源数据完整保留）" : "按选项保留源节点旧应用运行（未删除源数据）" },
+        ];
+      },
+    });
+    json({ accepted: true, task }, 202);
+    return true;
+  }
+
+  // 23) R6 Local Config Bundle Export & Import
+  const bundleExportMatch = path.match(/^\/api\/apps\/([^/]+)\/bundle\/export$/);
+  if (bundleExportMatch && method === "POST") {
+    const appID = decodeURIComponent(bundleExportMatch[1]);
+    const body = await readJSONBody(request);
+    state.calls.push({ id: appID, action: "bundle-export", body });
+    const srcApp = (apps || []).find((a) => a.id === appID);
+    if (!srcApp) {
+      json({ error: "应用不存在" }, 404);
+      return true;
+    }
+    const includePlain = Boolean(body.include_env_values);
+    const envContent = includePlain
+      ? (srcApp.env || "DB_PASSWORD=plain-secret\n")
+      : "# NRE Docker App .env skeleton (secret values omitted)\nDB_PASSWORD=\n";
+    const zipBuf = buildStoredZip([
+      {
+        name: "bundle.json",
+        content: JSON.stringify({
+          version: 1,
+          format: "nre-docker-app-bundle",
+          app_id: srcApp.id,
+          exported_at: new Date().toISOString(),
+          include_env_values: includePlain,
+          env_keys: ["DB_PASSWORD"],
+          auto_update: Boolean(srcApp.auto_update),
+        }, null, 2),
+      },
+      { name: "compose.yaml", content: srcApp.compose || "services:\n  web:\n    image: nginx:1.27\n" },
+      { name: "meta.json", content: JSON.stringify({ app_id: srcApp.id, display_name: srcApp.meta?.display_name || srcApp.id }, null, 2) },
+      { name: ".env", content: envContent },
+    ]);
+    if (response) {
+      response.writeHead(200, {
+        "Content-Type": "application/zip",
+        "Content-Length": String(zipBuf.length),
+        "Content-Disposition": `attachment; filename="${appID}-bundle.zip"`,
+        "Cache-Control": "no-store",
+      });
+      response.end(zipBuf);
+      return true;
+    }
+    json({ ok: true, size: zipBuf.length });
+    return true;
+  }
+
+  if (path === "/api/compose/bundle/import" && method === "POST") {
+    const body = await readJSONBody(request);
+    state.calls.push({ action: "bundle-import", filename: body.filename || "" });
+    const rawData = String(body.data || "").trim();
+    if (!rawData) {
+      json({ error: "请选择有效的配置包文件" }, 400);
+      return true;
+    }
+    const zipBuf = Buffer.from(rawData, "base64");
+    const parsed = parseStoredZipFixture(zipBuf);
+    if (parsed.error) {
+      json({ error: parsed.error }, 400);
+      return true;
+    }
+    const compose = parsed.files.get("compose.yaml") || parsed.files.get("compose.yml") || "";
+    if (!compose || !compose.includes("services:")) {
+      json({ error: "配置包中的 compose.yaml 格式无效" }, 400);
+      return true;
+    }
+    let manifest = {};
+    if (parsed.files.has("bundle.json")) {
+      try { manifest = JSON.parse(parsed.files.get("bundle.json")); } catch {
+        json({ error: "配置包不是有效的 Docker 应用 ZIP 归档" }, 400);
+        return true;
+      }
+    }
+    const env = parsed.files.get(".env") || "";
+    const redactedEnv = manifest.include_env_values === false;
+    const warnings = redactedEnv ? ["此配置包以脱敏骨架模式导出，部署前请补全 .env 中的密钥与必填变量"] : [];
+    json({
+      imported_bundle: {
+        app_id: manifest.app_id || "imported-bundle-app",
+        compose,
+        env,
+        auto_update: Boolean(manifest.auto_update),
+        redacted_env: redactedEnv,
+        env_keys: Array.isArray(manifest.env_keys) ? manifest.env_keys : [],
+        warnings,
+        included_files: [...parsed.files.keys()].sort(),
       },
     });
     return true;

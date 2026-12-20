@@ -2074,6 +2074,31 @@ const renderOverview = (app) => {
   exportEnvBtn.append(iconNode("download"), document.createTextNode("导出 .env"));
   exportEnvBtn.addEventListener("click", () => { if (!busy) exportAppEnv(app); });
   configActions.append(cloneBtn, exportYamlBtn, exportEnvBtn);
+  if (typeof openBundleExportDialog === "function") {
+    const bundleBtn = document.createElement("button");
+    bundleBtn.type = "button";
+    bundleBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+    bundleBtn.dataset.action = "export-bundle";
+    bundleBtn.append(iconNode("download"), document.createTextNode("导出配置包"));
+    bundleBtn.addEventListener("click", () => { if (!busy) openBundleExportDialog(app); });
+    configActions.append(bundleBtn);
+  }
+  if (typeof openMigrateWizard === "function") {
+    const migrateBtn = document.createElement("button");
+    migrateBtn.type = "button";
+    migrateBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+    migrateBtn.dataset.action = "migrate";
+    migrateBtn.append(iconNode("route"), document.createTextNode("迁移至其他节点"));
+    const migrateAvail = typeof getMigrationAvailability === "function"
+      ? getMigrationAvailability(app)
+      : { available: false, reason: "需要至少一台其他在线节点才可执行跨节点迁移。" };
+    migrateBtn.disabled = busy || !nodeOperable || !migrateAvail.available;
+    if (!migrateAvail.available && migrateAvail.reason) {
+      migrateBtn.title = migrateAvail.reason;
+    }
+    migrateBtn.addEventListener("click", () => { if (!busy) openMigrateWizard(app); });
+    configActions.append(migrateBtn);
+  }
   run.append(configActions);
 
   const net = addBlock("HTTP 入口", railColumn, "globe");

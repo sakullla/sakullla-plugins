@@ -114,6 +114,18 @@ export const scenes = [
     },
   },
   {
+    name: "notifications",
+    title: "通知告警渠道",
+    run: async (ui) => {
+      await openWorkspace(ui);
+      await ui.click("#nav-tab-automation");
+      await ui.waitFor("#backup-tab-notifications");
+      await ui.click("#backup-tab-notifications");
+      await ui.waitFor("#notify-add-channel");
+      await ui.waitFor("#notify-channel-list .notify-channel-card");
+    },
+  },
+  {
     name: "activity",
     title: "活动与后台任务",
     run: async (ui) => {
@@ -239,7 +251,7 @@ export async function startPreview({ root = moduleRoot } = {}) {
       }
       resources.apps = operations.apps;
       const record = {};
-      if (await handleV050Request({ url, request, json, state: v050, apps: operations.apps, record })) return;
+      if (await handleV050Request({ url, request, response, json, state: v050, apps: operations.apps, record })) return;
       if (/\/(files|files\/download|logs|http-rule|http-rule-delete)$/.test(url.pathname) && await handleResourcesRequest({ url, request, response, json, state: resources, record })) return;
       if (await handleOperationsRequest({ url, request, json, state: operations, record, v050 })) return;
       const name = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname.slice(1));

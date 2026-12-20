@@ -661,6 +661,31 @@ const renderBackup = (app) => {
 
   const headActions = document.createElement("div");
   headActions.className = "backup-section-actions";
+  if (typeof openMigrateWizard === "function") {
+    const migrateBtn = document.createElement("button");
+    migrateBtn.type = "button";
+    migrateBtn.id = "app-backup-migrate";
+    migrateBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+    migrateBtn.dataset.action = "migrate";
+    migrateBtn.append(iconNode("route"), document.createTextNode("迁移至其他节点"));
+    const avail = typeof getMigrationAvailability === "function"
+      ? getMigrationAvailability(app)
+      : { available: false, reason: "需要至少一台其他在线节点才可执行跨节点迁移。" };
+    migrateBtn.disabled = busy || !isAppNodeReady(app) || !avail.available;
+    if (!avail.available && avail.reason) migrateBtn.title = avail.reason;
+    migrateBtn.addEventListener("click", () => { if (!busy) openMigrateWizard(app); });
+    headActions.append(migrateBtn);
+  }
+  if (typeof openBundleExportDialog === "function") {
+    const bundleBtn = document.createElement("button");
+    bundleBtn.type = "button";
+    bundleBtn.id = "app-backup-export-bundle";
+    bundleBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+    bundleBtn.dataset.action = "export-bundle";
+    bundleBtn.append(iconNode("download"), document.createTextNode("导出本地配置包"));
+    bundleBtn.addEventListener("click", () => { if (!busy) openBundleExportDialog(app); });
+    headActions.append(bundleBtn);
+  }
   const manageRepos = document.createElement("button");
   manageRepos.type = "button";
   manageRepos.id = "app-backup-manage-repos";
@@ -716,7 +741,18 @@ const renderBackup = (app) => {
     ctaBtn.className = "ui-btn ui-btn--sm";
     ctaBtn.append(iconNode("plus"), document.createTextNode("配置 S3 仓库"));
     ctaBtn.addEventListener("click", () => { if (!busy) openBackupCenter("repos"); });
-    cta.append(ctaTitle, ctaDesc, ctaBtn);
+    const ctaActions = document.createElement("div");
+    ctaActions.className = "backup-repo-empty-actions";
+    ctaActions.append(ctaBtn);
+    if (typeof openBundleExportDialog === "function") {
+      const localBtn = document.createElement("button");
+      localBtn.type = "button";
+      localBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+      localBtn.append(iconNode("download"), document.createTextNode("导出本地配置包（无需 S3）"));
+      localBtn.addEventListener("click", () => { if (!busy) openBundleExportDialog(app); });
+      ctaActions.append(localBtn);
+    }
+    cta.append(ctaTitle, ctaDesc, ctaActions);
     runCard.append(cta);
   } else {
     const runForm = document.createElement("form");
@@ -1503,7 +1539,7 @@ const renderBackupCenterRepos = () => {
 };
 
 const setBackupCenterTab = (tab) => {
-  const valid = new Set(["snapshots", "repos", "schedules", "autoupdate"]);
+  const valid = new Set(["snapshots", "repos", "schedules", "autoupdate", "notifications"]);
   backupCenterTab = valid.has(tab) ? tab : "snapshots";
   const s3Tab = isBackupCenterS3Tab(backupCenterTab);
   if (backupCenterTabs) {
@@ -1521,10 +1557,12 @@ const setBackupCenterTab = (tab) => {
   }
   const schedulesPanel = document.querySelector("#backup-center-schedules");
   const autoupdatePanel = document.querySelector("#backup-center-autoupdate");
+  const notificationsPanel = document.querySelector("#backup-center-notifications");
   if (backupSnapshotsPanel) backupSnapshotsPanel.hidden = backupCenterTab !== "snapshots";
   if (backupReposPanel) backupReposPanel.hidden = backupCenterTab !== "repos";
   if (schedulesPanel) schedulesPanel.hidden = backupCenterTab !== "schedules";
   if (autoupdatePanel) autoupdatePanel.hidden = backupCenterTab !== "autoupdate";
+  if (notificationsPanel) notificationsPanel.hidden = backupCenterTab !== "notifications";
   if (backupRepoAdd) {
     backupRepoAdd.hidden = !s3Tab;
     const primary = backupCenterTab === "repos" || (backupCenterState.repositories || []).length === 0;
@@ -1533,6 +1571,9 @@ const setBackupCenterTab = (tab) => {
   syncBackupCenterAgentPicker();
   if ((backupCenterTab === "schedules" || backupCenterTab === "autoupdate") && typeof loadAutomationSchedules === "function") {
     loadAutomationSchedules();
+  }
+  if (backupCenterTab === "notifications" && typeof loadNotificationChannels === "function") {
+    loadNotificationChannels();
   }
   if (view === "backup-center") syncLocation();
 };
@@ -1591,7 +1632,7 @@ const openBackupCenter = async (tab = "snapshots") => {
   view = "backup-center";
   primarySection = "automation";
   syncPrimaryNavUI();
-  const validBackupTabs = new Set(["snapshots", "repos", "schedules", "autoupdate"]);
+  const validBackupTabs = new Set(["snapshots", "repos", "schedules", "autoupdate", "notifications"]);
   backupCenterTab = validBackupTabs.has(tab) ? tab : "snapshots";
   if (sectionResourcesEl) sectionResourcesEl.hidden = true;
   if (sectionActivityEl) sectionActivityEl.hidden = true;
@@ -1634,6 +1675,8 @@ if (backupCenterRefresh) {
     if (busy) return;
     if (backupCenterTab === "schedules" || backupCenterTab === "autoupdate") {
       loadAutomationSchedules();
+    } else if (backupCenterTab === "notifications") {
+      if (typeof loadNotificationChannels === "function") loadNotificationChannels();
     } else {
       loadBackupCenter();
     }

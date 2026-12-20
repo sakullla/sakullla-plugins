@@ -150,7 +150,7 @@ const server = createServer(async (request, response) => {
       return id === "denied" ? json({ error: "无权访问" }, 403) : json({ engine: engineFor(id) });
     }
     const currentApps = suite === "operations" ? operationsState.apps : suite === "resources" ? resourcesState.apps : apps;
-    if (await handleV050Request({url, request, json, state: v050State, apps: currentApps, record})) return;
+    if (await handleV050Request({url, request, response, json, state: v050State, apps: currentApps, record})) return;
     if (suite === "resources" && await handleResourcesRequest({url, request, response, json, state:resourcesState, record})) return;
     if (suite === "operations" && await handleOperationsRequest({url, request, json, state:operationsState, record, v050: v050State})) return;
     if (suite === "experience" && url.pathname === "/api/backup/center" && request.method === "GET") {

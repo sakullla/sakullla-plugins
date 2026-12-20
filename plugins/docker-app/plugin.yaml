@@ -1,6 +1,6 @@
 schema_version: 1
 id: docker-app
-version: 0.5.6
+version: 0.6.0
 name: Docker 应用
 description: 通过 compose YAML 管理 Agent 上的应用启停、日志、工作区文件、备份恢复与删除
 compatibility:
@@ -41,6 +41,7 @@ assets:
   - assets/ui/compose-form.js
   - assets/ui/views-resources.js
   - assets/ui/views-automation.js
+  - assets/ui/views-notifications.js
   - assets/ui/views-activity.js
   - assets/ui/app-core.js
   - assets/ui/app-authoring.js

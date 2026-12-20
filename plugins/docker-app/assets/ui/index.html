@@ -164,6 +164,10 @@
     <symbol id="i-list" viewBox="0 0 24 24">
       <path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>
     </symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24">
+      <path d="M6.5 10a5.5 5.5 0 0 1 11 0c0 4.5 2 6 2 6H4.5s2-1.5 2-6z"/>
+      <path d="M10 19a2.2 2.2 0 0 0 4 0"/>
+    </symbol>
   </svg>
 
   <div class="console-shell">
@@ -612,6 +616,9 @@
                   <button id="compose-export-env" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
                     <svg class="ui-icon" aria-hidden="true"><use href="#i-download"></use></svg><span>导出 .env</span>
                   </button>
+                  <button id="compose-export-bundle" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+                    <svg class="ui-icon" aria-hidden="true"><use href="#i-download"></use></svg><span>导出配置包</span>
+                  </button>
                 </div>
               </div>
               <form id="compose-form" method="post" aria-describedby="compose-feedback">
@@ -848,11 +855,15 @@
         <button type="button" class="ui-tab" role="tab" id="backup-tab-autoupdate" data-backup-tab="autoupdate" aria-selected="false" aria-controls="backup-center-autoupdate">
           <svg class="ui-icon" aria-hidden="true"><use href="#i-download"></use></svg><span>后台自动更新</span>
         </button>
+        <button type="button" class="ui-tab" role="tab" id="backup-tab-notifications" data-backup-tab="notifications" aria-selected="false" aria-controls="backup-center-notifications">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-bell"></use></svg><span>通知告警</span>
+        </button>
       </nav>
       <section id="backup-center-snapshots" class="backup-center-panel" role="tabpanel" aria-labelledby="backup-tab-snapshots"></section>
       <section id="backup-center-repos" class="backup-center-panel" role="tabpanel" aria-labelledby="backup-tab-repos" hidden></section>
       <section id="backup-center-schedules" class="backup-center-panel" role="tabpanel" aria-labelledby="backup-tab-schedules" hidden></section>
       <section id="backup-center-autoupdate" class="backup-center-panel" role="tabpanel" aria-labelledby="backup-tab-autoupdate" hidden></section>
+      <section id="backup-center-notifications" class="backup-center-panel" role="tabpanel" aria-labelledby="backup-tab-notifications" hidden></section>
     </section>
 
     <section id="section-resources" class="section-region" aria-labelledby="resources-title" hidden>
@@ -932,6 +943,8 @@
             <option value="service.action">单服务操作</option>
             <option value="auto.update">自动更新</option>
             <option value="scheduled.backup">定时备份</option>
+            <option value="app.migrate">跨节点迁移</option>
+            <option value="notification.send">告警通知</option>
           </select>
           <button id="activity-refresh" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
             <svg class="ui-icon" aria-hidden="true"><use href="#i-refresh"></use></svg><span>刷新</span>
@@ -1235,6 +1248,21 @@
             </div>
             <p id="url-import-error" class="form-feedback" role="alert" hidden></p>
             <p id="url-import-info" class="hint" role="status" hidden></p>
+          </div>
+        </details>
+        <details id="bundle-import-panel" class="ui-help bundle-import-panel">
+          <summary id="bundle-import-summary">导入本地配置包（.zip）</summary>
+          <div class="ui-help__body bundle-import-body">
+            <p class="hint">支持导入不超过 2 MiB 的 Docker 应用配置包（.zip），自动校验路径穿越与 UTF-8 格式；导入后仅填充草稿，不会自动部署。</p>
+            <div class="bundle-import-actions">
+              <input id="bundle-import-file" type="file" accept=".zip,application/zip" class="ui-sr-only" tabindex="-1" aria-hidden="true">
+              <button id="bundle-import-btn" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+                <svg class="ui-icon" aria-hidden="true"><use href="#i-upload"></use></svg><span>选择配置包并导入</span>
+              </button>
+              <button id="bundle-import-clear" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">清空提示</button>
+            </div>
+            <p id="bundle-import-error" class="form-feedback" role="alert" hidden></p>
+            <p id="bundle-import-info" class="hint" role="status" hidden></p>
           </div>
         </details>
         <div class="create-templates" id="create-templates">
@@ -2020,6 +2048,261 @@
     </div>
   </dialog>
 
+  <dialog id="notify-channel-dialog" class="ui-dialog ui-dialog--drawer notify-dialog" aria-labelledby="notify-dialog-title" hidden>
+    <form id="notify-channel-form" class="files-dialog-form" novalidate>
+      <div class="ui-dialog__head">
+        <div>
+          <p class="section-kicker">NOTIFICATION CHANNEL</p>
+          <h3 id="notify-dialog-title" class="ui-dialog__title">添加通知渠道</h3>
+          <p id="notify-dialog-desc" class="ui-dialog__desc">凭据通过宿主加密隔离存储，默认开启严格 SSRF 防护拦截私网与云元数据地址。</p>
+        </div>
+        <button id="notify-dialog-close" class="ui-btn ui-btn--ghost ui-btn--icon" type="button" aria-label="关闭通知渠道设置">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+      <div class="ui-dialog__body notify-dialog-body">
+        <p id="notify-form-feedback" class="form-feedback" role="alert" hidden></p>
+        <p id="notify-test-feedback" class="notify-test-feedback" role="status" hidden></p>
+        <p id="notify-secret-hint" class="hint notify-secret-hint" hidden>当前渠道已安全保存凭据；敏感字段留空将保持原凭据不变，填写新值则会覆盖轮换。</p>
+        <div class="ui-form-grid auto-form-grid-2">
+          <label class="ui-field">渠道名称
+            <input id="notify-name" class="ui-input" type="text" maxlength="64" required autocomplete="off" placeholder="例如：运维告警群">
+          </label>
+          <label class="ui-field">渠道类型
+            <select id="notify-type" class="ui-select">
+              <option value="webhook">通用 Webhook</option>
+              <option value="telegram">Telegram</option>
+              <option value="discord">Discord</option>
+              <option value="ntfy">Ntfy</option>
+              <option value="bark">Bark</option>
+              <option value="feishu">飞书</option>
+              <option value="wecom">企业微信</option>
+              <option value="dingtalk">钉钉</option>
+            </select>
+          </label>
+        </div>
+        <label class="ui-switch">
+          <input id="notify-enabled" class="ui-switch__input" type="checkbox" role="switch" checked>
+          <span class="ui-switch__track" aria-hidden="true"></span>
+          <span class="ui-switch__label">启用此通知渠道</span>
+        </label>
+
+        <fieldset class="auto-form-section">
+          <legend>连接与凭据</legend>
+          <div class="ui-form-grid">
+            <label id="notify-field-webhook-url" class="ui-field">Webhook URL
+              <input id="notify-webhook-url" class="ui-input" type="password" autocomplete="new-password" spellcheck="false" placeholder="https://hooks.example.com/services/...">
+            </label>
+            <label id="notify-field-method" class="ui-field">HTTP 方法
+              <select id="notify-method" class="ui-select">
+                <option value="POST">POST</option>
+                <option value="PUT">PUT</option>
+              </select>
+            </label>
+            <label id="notify-field-bot-token" class="ui-field" hidden>Telegram Bot Token
+              <input id="notify-bot-token" class="ui-input" type="password" autocomplete="new-password" spellcheck="false" placeholder="123456:ABC-DEF...">
+            </label>
+            <label id="notify-field-chat-id" class="ui-field" hidden>Telegram Chat ID
+              <input id="notify-chat-id" class="ui-input" type="text" autocomplete="off" spellcheck="false" placeholder="-1001234567890">
+            </label>
+            <label id="notify-field-server-url" class="ui-field" hidden>自定义服务地址（可选）
+              <input id="notify-server-url" class="ui-input" type="url" autocomplete="off" spellcheck="false" placeholder="https://ntfy.sh">
+            </label>
+            <label id="notify-field-topic" class="ui-field" hidden>Ntfy Topic
+              <input id="notify-topic" class="ui-input" type="text" autocomplete="off" spellcheck="false" placeholder="nre-docker-alerts">
+            </label>
+            <label id="notify-field-auth-token" class="ui-field" hidden>Ntfy Access Token（可选）
+              <input id="notify-auth-token" class="ui-input" type="password" autocomplete="new-password" spellcheck="false" placeholder="Bearer Token（可选）">
+            </label>
+            <label id="notify-field-device-key" class="ui-field" hidden>Bark Device Key
+              <input id="notify-device-key" class="ui-input" type="password" autocomplete="new-password" spellcheck="false" placeholder="Bark Device Key">
+            </label>
+            <label id="notify-field-signing-secret" class="ui-field">签名密钥（可选）
+              <input id="notify-signing-secret" class="ui-input" type="password" autocomplete="new-password" spellcheck="false" placeholder="签名密钥（可选）">
+            </label>
+            <label id="notify-field-headers" class="ui-field">自定义请求头（可选，每行 Header: Value）
+              <textarea id="notify-custom-headers" class="ui-textarea" rows="2" spellcheck="false" autocomplete="off" placeholder="Authorization: Bearer ..."></textarea>
+            </label>
+            <label id="notify-field-template" class="ui-field">自定义 JSON 模板（可选）
+              <textarea id="notify-body-template" class="ui-textarea" rows="3" spellcheck="false" autocomplete="off" placeholder="留空使用默认结构化 JSON 负载"></textarea>
+            </label>
+          </div>
+          <label class="ui-switch notify-private-switch">
+            <input id="notify-allow-private" class="ui-switch__input" type="checkbox" role="switch">
+            <span class="ui-switch__track" aria-hidden="true"></span>
+            <span class="ui-switch__label">允许访问内网地址（RFC1918 / 局域网）</span>
+          </label>
+          <p id="notify-private-warning" class="notify-risk-callout" role="status" hidden>安全提示：开启后允许向局域网私有 IP 发送通知（如自建 Ntfy/Webhook），但仍强制阻断本机环回（127.0.0.1/::1）、链路本地与云元数据（169.254.169.254）地址。</p>
+        </fieldset>
+
+        <fieldset class="auto-form-section">
+          <legend>订阅事件与过滤范围</legend>
+          <div class="notify-events-head">
+            <span class="hint">勾选需要推送的运维事件</span>
+            <div class="notify-events-quick">
+              <button id="notify-events-all" type="button" class="ui-btn ui-btn--ghost ui-btn--sm">全选</button>
+              <button id="notify-events-none" type="button" class="ui-btn ui-btn--ghost ui-btn--sm">清空</button>
+            </div>
+          </div>
+          <div id="notify-events-grid" class="notify-events-grid"></div>
+          <div class="ui-form-grid auto-form-grid-2">
+            <label class="ui-field">应用过滤范围
+              <select id="notify-filter-mode" class="ui-select">
+                <option value="all">全部应用</option>
+                <option value="apps">仅指定应用</option>
+                <option value="groups">仅指定分组</option>
+              </select>
+            </label>
+            <label class="ui-field">同类事件防抖冷却（分钟，0–1440）
+              <input id="notify-cooldown" class="ui-input" type="number" min="0" max="1440" step="1" value="15">
+            </label>
+          </div>
+          <div id="notify-filter-apps-wrap" class="notify-scope-wrap" hidden>
+            <div id="notify-filter-apps-choices" class="notify-scope-chips"></div>
+            <label class="ui-field">额外应用 ID（逗号分隔）
+              <input id="notify-filter-apps-input" class="ui-input" type="text" autocomplete="off" placeholder="app-a, app-b">
+            </label>
+          </div>
+          <div id="notify-filter-groups-wrap" class="notify-scope-wrap" hidden>
+            <div id="notify-filter-groups-choices" class="notify-scope-chips"></div>
+            <label class="ui-field">额外分组名（逗号分隔）
+              <input id="notify-filter-groups-input" class="ui-input" type="text" autocomplete="off" placeholder="web, media">
+            </label>
+          </div>
+        </fieldset>
+      </div>
+      <div class="ui-dialog__footer dialog-actions">
+        <button id="notify-dialog-test" class="ui-btn ui-btn--secondary" type="button">测试发送</button>
+        <span class="ui-spacer"></span>
+        <button id="notify-dialog-cancel" class="ui-btn ui-btn--secondary" type="button">取消</button>
+        <button id="notify-dialog-save" class="ui-btn" type="submit">保存渠道</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="migrate-dialog" class="ui-dialog ui-dialog--drawer migrate-dialog" aria-labelledby="migrate-dialog-title" hidden>
+    <div class="ui-dialog__head">
+      <div>
+        <p class="section-kicker">CROSS-NODE MIGRATION</p>
+        <h3 id="migrate-dialog-title" class="ui-dialog__title">跨节点迁移向导</h3>
+        <p id="migrate-dialog-context" class="ui-dialog__desc">通过 S3 中转快照将应用安全迁移至其他节点，绝不自动删除源节点数据。</p>
+      </div>
+      <button id="migrate-dialog-close" class="ui-btn ui-btn--ghost ui-btn--icon" type="button" aria-label="关闭迁移向导">
+        <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
+      </button>
+    </div>
+    <div class="ui-dialog__body migrate-dialog-body">
+      <ol id="migrate-steps" class="migrate-steps" aria-label="迁移步骤">
+        <li class="migrate-step" data-migrate-step="1" aria-current="step"><span class="migrate-step__num">1</span><span>目标与策略</span></li>
+        <li class="migrate-step" data-migrate-step="2"><span class="migrate-step__num">2</span><span>预检与范围</span></li>
+        <li class="migrate-step" data-migrate-step="3"><span class="migrate-step__num">3</span><span>执行与进度</span></li>
+      </ol>
+      <p id="migrate-feedback" class="form-feedback" role="alert" hidden></p>
+
+      <div id="migrate-pane-1" class="migrate-pane">
+        <dl id="migrate-source-summary" class="restore-summary"></dl>
+        <div class="ui-form-grid">
+          <label class="ui-field">目标在线节点
+            <select id="migrate-target-agent" class="ui-select"></select>
+          </label>
+          <label class="ui-field">中转 S3 仓库
+            <select id="migrate-repo" class="ui-select"></select>
+          </label>
+          <div id="migrate-repo-empty" class="notify-risk-callout" hidden>
+            <p>尚未配置可用的 S3 中转仓库。跨节点迁移依赖 S3 存储传输快照与命名卷。</p>
+            <button id="migrate-open-repos" type="button" class="ui-btn ui-btn--secondary ui-btn--sm">前往配置 S3 仓库</button>
+          </div>
+          <label class="ui-field">目标应用 ID
+            <input id="migrate-target-app-id" class="ui-input" type="text" autocomplete="off" spellcheck="false" placeholder="默认与源应用同名">
+            <span id="migrate-target-id-hint" class="hint"></span>
+          </label>
+          <label class="ui-field">迁移备注（可选）
+            <input id="migrate-note" class="ui-input" type="text" maxlength="160" autocomplete="off" placeholder="例如：迁移至新主机">
+          </label>
+        </div>
+        <div class="migrate-switches">
+          <label class="ui-switch">
+            <input id="migrate-stop-consistency" class="ui-switch__input" type="checkbox" role="switch">
+            <span class="ui-switch__track" aria-hidden="true"></span>
+            <span class="ui-switch__label">迁移前暂停源应用保数据一致（快照上传后自动恢复）</span>
+          </label>
+          <label class="ui-switch">
+            <input id="migrate-switch-ingress" class="ui-switch__input" type="checkbox" role="switch" checked>
+            <span class="ui-switch__track" aria-hidden="true"></span>
+            <span class="ui-switch__label">迁移后自动切换关联 HTTP 入口（先在目标建规则，成功后再删源规则）</span>
+          </label>
+          <label class="ui-switch">
+            <input id="migrate-stop-source" class="ui-switch__input" type="checkbox" role="switch">
+            <span class="ui-switch__track" aria-hidden="true"></span>
+            <span class="ui-switch__label">确认目标启动成功后停止源节点旧应用（绝不删除源节点数据）</span>
+          </label>
+        </div>
+      </div>
+
+      <div id="migrate-pane-2" class="migrate-pane" hidden>
+        <div id="migrate-preview-body" class="migrate-preview-body"></div>
+      </div>
+
+      <div id="migrate-pane-3" class="migrate-pane" hidden>
+        <div id="migrate-progress-body" class="migrate-progress-body"></div>
+      </div>
+    </div>
+    <div class="ui-dialog__footer dialog-actions">
+      <button id="migrate-prev" class="ui-btn ui-btn--secondary" type="button" hidden>上一步</button>
+      <span class="ui-spacer"></span>
+      <button id="migrate-cancel" class="ui-btn ui-btn--secondary" type="button">取消</button>
+      <button id="migrate-next-preview" class="ui-btn" type="button">下一步：执行预检</button>
+      <button id="migrate-start" class="ui-btn" type="button" hidden>开始迁移</button>
+      <button id="migrate-open-activity" class="ui-btn ui-btn--secondary" type="button" hidden>查看活动历史</button>
+      <button id="migrate-open-target" class="ui-btn" type="button" hidden>查看目标应用</button>
+    </div>
+  </dialog>
+
+  <dialog id="bundle-export-dialog" class="ui-dialog bundle-export-dialog" aria-labelledby="bundle-export-title" hidden>
+    <form id="bundle-export-form" class="files-dialog-form" novalidate>
+      <div class="ui-dialog__head">
+        <div>
+          <p class="section-kicker">LOCAL CONFIG BUNDLE</p>
+          <h3 id="bundle-export-title" class="ui-dialog__title">导出本地配置包（.zip）</h3>
+          <p id="bundle-export-context" class="ui-dialog__desc">适用于无 S3 仓库场景：打包 compose.yaml、应用元信息与 .env 配置。</p>
+        </div>
+        <button id="bundle-export-close" class="ui-btn ui-btn--ghost ui-btn--icon" type="button" aria-label="关闭导出配置包">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+      <div class="ui-dialog__body bundle-export-body">
+        <p id="bundle-export-feedback" class="form-feedback" role="alert" hidden></p>
+        <div class="bundle-export-modes" role="radiogroup" aria-label="环境变量导出模式">
+          <label class="bundle-mode-card">
+            <input id="bundle-mode-redacted" type="radio" name="bundle_env_mode" value="redacted" checked>
+            <div>
+              <strong>脱敏骨架模式（默认推荐）</strong>
+              <p class="hint">仅导出 .env 变量键名与注释骨架，绝不包含任何密钥或密码明文。</p>
+            </div>
+          </label>
+          <label class="bundle-mode-card">
+            <input id="bundle-mode-plaintext" type="radio" name="bundle_env_mode" value="plaintext">
+            <div>
+              <strong>包含 .env 密钥明文</strong>
+              <p class="hint">将当前应用的完整 .env 原文写入 ZIP 包，仅建议在离线加密归档或受控内网迁移时使用。</p>
+            </div>
+          </label>
+        </div>
+        <div id="bundle-plaintext-warning" class="notify-risk-callout" hidden>
+          <p>高风险提示：即将导出的 ZIP 文件包含当前应用的 .env 敏感明文密钥，请妥善保管并避免上传至公开位置。</p>
+          <label class="bundle-confirm-check">
+            <input id="bundle-plaintext-confirm" type="checkbox">
+            <span>我已了解风险，确认导出包含 .env 明文的配置包</span>
+          </label>
+        </div>
+      </div>
+      <div class="ui-dialog__footer dialog-actions">
+        <button id="bundle-export-cancel" class="ui-btn ui-btn--secondary" type="button">取消</button>
+        <button id="bundle-export-submit" class="ui-btn" type="submit">下载配置包（.zip）</button>
+      </div>
+    </form>
+  </dialog>
+
   <aside id="task-dock" class="task-dock" role="region" aria-label="后台任务" hidden>
     <div class="task-dock__head">
       <button type="button" id="task-dock-toggle" class="task-dock__toggle" aria-expanded="true" aria-label="收起任务浮层">
@@ -2043,6 +2326,7 @@
   <script src="compose-form.js" defer></script>
   <script src="views-resources.js" defer></script>
   <script src="views-automation.js" defer></script>
+  <script src="views-notifications.js" defer></script>
   <script src="views-activity.js" defer></script>
   <script src="app-core.js" defer></script>
   <script src="app-authoring.js" defer></script>

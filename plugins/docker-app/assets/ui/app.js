@@ -2849,6 +2849,43 @@ function loadAutomationSchedules() {
   return automationView.load();
 }
 
+const notificationsView = window.DockerAppNotificationsView
+  ? window.DockerAppNotificationsView.createNotificationsView({
+    panel: document.querySelector("#backup-center-notifications"),
+    dialog: document.querySelector("#notify-channel-dialog"),
+    openDialog,
+    confirmAction: ({ title, message, confirmLabel, danger }) => askConfirm({
+      title,
+      body: message,
+      confirm: confirmLabel || "确定",
+      danger: Boolean(danger),
+    }),
+    panelJSON: async (...args) => {
+      const res = await panelJSON(...args);
+      if (typeof updateWorkspaceFreshness === "function") {
+        updateWorkspaceFreshness(new Date(), { section: "automation" });
+      }
+      return res;
+    },
+    sendPluginJSON,
+    sendPluginDelete,
+    showStatus,
+    iconNode,
+    getApps: () => lastApps,
+    formatTime: formatCompactTime,
+    onCountChange: (count) => {
+      const label = document.querySelector("#backup-tab-notifications > span");
+      if (!label) return;
+      if (count > 0) label.dataset.count = String(count);
+      else delete label.dataset.count;
+    },
+  })
+  : { load() {}, render() {}, openCreate() {}, getChannels() { return []; } };
+
+function loadNotificationChannels() {
+  return notificationsView.load();
+}
+
 function syncPrimaryNavUI() {
   if (primaryNavBar) primaryNavBar.hidden = false;
   if (!primaryNav) return;
@@ -3012,6 +3049,15 @@ const commandPalette = window.DockerAppUX
             renderAppsTopology(lastApps);
             applyInventoryFilter();
           },
+        },
+        {
+          group: "快捷操作",
+          title: "通知告警渠道",
+          subtitle: "配置 Webhook、Telegram、Discord、Ntfy、Bark、飞书、企微与钉钉告警",
+          keywords: "notifications alert webhook telegram discord ntfy bark feishu wecom dingtalk 通知 告警",
+          icon: "i-bell",
+          priority: 29,
+          run: () => setPrimarySection("automation", { tab: "notifications" }),
         },
         {
           group: "快捷操作",

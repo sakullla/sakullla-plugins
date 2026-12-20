@@ -15,6 +15,7 @@
     "app.delete": "删除",
     "app.update": "镜像更新",
     "app.rollback": "回滚",
+    "app.migrate": "跨节点迁移",
     "auto.update": "自动更新",
     "service.action": "单服务操作",
     "disk.cleanup": "磁盘清理",
@@ -22,6 +23,7 @@
     "unmanaged.stop": "停止旧容器",
     "automation.check": "更新巡检",
     "scheduled.backup": "定时备份",
+    "notification.send": "告警通知",
   };
 
   const SOURCE_LABELS = {
@@ -75,6 +77,11 @@
     "batch-restart": "批量重启中",
     "batch-update": "批量更新中",
     "batch-backup": "批量备份中",
+    preflight: "迁移前预检",
+    backup: "创建源节点快照",
+    restore: "目标节点恢复启动",
+    switch_ingress: "切换 HTTP 入口",
+    stop_source: "停止源节点旧应用",
   };
 
   const ACTION_VERBS = {
