@@ -589,15 +589,44 @@ const createUnmanagedStopStatus = document.querySelector("#create-unmanaged-stop
 let activeUnmanagedImport = null;
 
 const VIEW_MODE_KEY = "nre.docker-app.view_mode";
+const LIST_PREFS_KEY = "nre.docker-app.list_prefs";
+const VALID_SORT_MODES = ["attention", "name", "status", "cpu", "mem"];
 let appViewMode = (() => {
   try {
-    return localStorage.getItem(VIEW_MODE_KEY) === "table" ? "table" : "cards";
+    const saved = localStorage.getItem(VIEW_MODE_KEY);
+    return saved === "table" ? "table" : (saved === "topology" ? "topology" : "cards");
   } catch (_err) {
     return "cards";
   }
 })();
-let appSortMode = "attention";
-let appSortDir = "asc";
+const loadListPrefs = () => {
+  try {
+    const raw = localStorage.getItem(LIST_PREFS_KEY);
+    if (!raw) return { sortMode: "attention", sortDir: "asc", group: "all" };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return { sortMode: "attention", sortDir: "asc", group: "all" };
+    const sortMode = VALID_SORT_MODES.includes(parsed.sortMode) ? parsed.sortMode : "attention";
+    const sortDir = parsed.sortDir === "desc" ? "desc" : "asc";
+    const group = typeof parsed.group === "string" && parsed.group.trim() ? parsed.group.trim() : "all";
+    return { sortMode, sortDir, group };
+  } catch (_err) {
+    return { sortMode: "attention", sortDir: "asc", group: "all" };
+  }
+};
+const initialListPrefs = loadListPrefs();
+let appSortMode = initialListPrefs.sortMode;
+let appSortDir = initialListPrefs.sortDir;
+let savedAppGroupFilter = initialListPrefs.group;
+if (appSortSelect) appSortSelect.value = appSortMode;
+const saveListPrefs = () => {
+  try {
+    localStorage.setItem(LIST_PREFS_KEY, JSON.stringify({
+      sortMode: appSortMode,
+      sortDir: appSortDir,
+      group: savedAppGroupFilter || "all",
+    }));
+  } catch (_err) { /* ignore storage errors */ }
+};
 let primarySection = "apps";
 const sectionFreshness = {
   apps: null,
@@ -1504,7 +1533,9 @@ function sortAppsByPreference(apps) {
 
 function syncAppGroupFilterOptions(apps) {
   if (!appGroupFilter) return;
-  const prev = appGroupFilter.value || "all";
+  const preferred = appGroupFilter.options.length > 1
+    ? (appGroupFilter.value || "all")
+    : (savedAppGroupFilter || "all");
   const groups = Array.from(new Set((apps || []).map((a) => String(a?.meta?.group || "").trim()).filter(Boolean))).sort();
   appGroupFilter.replaceChildren();
   const allOpt = document.createElement("option");
@@ -1517,7 +1548,7 @@ function syncAppGroupFilterOptions(apps) {
     opt.textContent = g;
     appGroupFilter.append(opt);
   });
-  appGroupFilter.value = groups.includes(prev) ? prev : "all";
+  appGroupFilter.value = groups.includes(preferred) ? preferred : "all";
 }
 
 function renderAppsTable(apps) {
@@ -1611,6 +1642,9 @@ function renderAppsTable(apps) {
         : (st === "部分异常" || st === "有新版本") ? "ui-badge ui-badge--warning" : "ui-badge";
     stBadge.textContent = st;
     stWrap.append(stBadge);
+    if (typeof renderAnomalyBadges === "function") {
+      renderAnomalyBadges(stWrap, app);
+    }
     if (appHasUpdate(app)) {
       const deltaInfo = typeof appUpdateDeltaInfo === "function" ? appUpdateDeltaInfo(app) : { shortDelta: "", tooltip: "" };
       const ub = document.createElement("button");
@@ -1759,13 +1793,14 @@ function renderAppsTable(apps) {
     const logsBtn = document.createElement("button");
     logsBtn.type = "button";
     logsBtn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm app-table__logs-btn";
-    logsBtn.dataset.action = "logs";
-    logsBtn.title = "查看日志";
-    logsBtn.setAttribute("aria-label", `查看 ${displayName} 日志`);
+    logsBtn.dataset.action = "quick-logs";
+    logsBtn.title = "快速日志";
+    logsBtn.setAttribute("aria-label", `快速查看 ${displayName} 日志`);
     logsBtn.append(iconNode("terminal"));
     logsBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (typeof openAppLogs === "function") openAppLogs(app);
+      if (typeof openQuickLogsDrawer === "function") openQuickLogsDrawer(app);
+      else if (typeof openAppLogs === "function") openAppLogs(app);
       else if (!busy) showDetail(app.id, "logs");
     });
     acts.append(logsBtn);
@@ -1980,10 +2015,15 @@ viewModeSwitch?.addEventListener("click", (event) => {
   if (appViewMode === "topology") renderAppsTopology(lastApps);
   applyInventoryFilter();
 });
-appGroupFilter?.addEventListener("change", applyInventoryFilter);
+appGroupFilter?.addEventListener("change", () => {
+  savedAppGroupFilter = appGroupFilter.value || "all";
+  saveListPrefs();
+  applyInventoryFilter();
+});
 appSortSelect?.addEventListener("change", () => {
   appSortMode = appSortSelect.value || "attention";
   appSortDir = defaultSortDirFor(appSortMode);
+  saveListPrefs();
   renderApps(lastApps);
 });
 document.querySelector("#app-table thead")?.addEventListener("click", (event) => {
@@ -1998,6 +2038,7 @@ document.querySelector("#app-table thead")?.addEventListener("click", (event) =>
     appSortDir = defaultSortDirFor(col);
   }
   if (appSortSelect) appSortSelect.value = appSortMode;
+  saveListPrefs();
   renderApps(lastApps);
 });
 document.querySelector("#app-table-select-all")?.addEventListener("change", (event) => {
@@ -2698,6 +2739,11 @@ const resourcesView = window.DockerAppResourcesView
     agentDisplayName,
     openDiskCleanup: (agentID) => runDiskCleanup(agentID),
     openUnmanagedImportDraft,
+    onOpenApp: async (appID) => {
+      if (!appID || busy) return;
+      await setPrimarySection("apps");
+      await showDetail(appID, "overview");
+    },
     onFreshness: (info) => {
       if (!info || !info.observedAt) updateWorkspaceFreshness(null, { section: "resources", clear: true });
       else updateWorkspaceFreshness(info.observedAt, { section: "resources", stale: Boolean(info.stale), refreshing: Boolean(info.refreshing) });
@@ -2938,6 +2984,7 @@ const commandPalette = window.DockerAppUX
             await setPrimarySection("apps");
             if (view === "detail") await leaveDetail();
             appViewMode = "topology";
+            try { localStorage.setItem(VIEW_MODE_KEY, appViewMode); } catch (_err) { /* ignore */ }
             renderAppsTopology(lastApps);
             applyInventoryFilter();
           },

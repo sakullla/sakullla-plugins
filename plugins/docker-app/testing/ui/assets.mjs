@@ -14,6 +14,7 @@ export const UI_ASSETS = [
   "app-detail.js",
   "app-backup.js",
   "app-logs.js",
+  "app-ops-extra.js",
   "app-catalog.js",
   "app.js",
   "style.css",

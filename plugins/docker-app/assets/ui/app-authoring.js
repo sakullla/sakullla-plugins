@@ -103,10 +103,11 @@ const clearPreflight = (scope) => {
   }
 };
 
-const renderPreflight = (scope, { yamlError = null, portConflicts = null } = {}) => {
+const renderPreflight = (scope, { yamlError = null, portConflicts = null, lintFindings = null, engineCheck = null } = {}) => {
   const targetField = scope === "create" ? composeInput : detailComposeInput;
   setEditorErrorLine(targetField, yamlError && yamlError.line > 0 ? yamlError.line : 0);
   const conflicts = Array.isArray(portConflicts) ? portConflicts : [];
+  const findings = Array.isArray(lintFindings) ? lintFindings : [];
   const state = preflightState[scope];
   if (state) {
     state.portConflicts = conflicts;
@@ -118,7 +119,8 @@ const renderPreflight = (scope, { yamlError = null, portConflicts = null } = {})
     return;
   }
   node.replaceChildren();
-  if (!yamlError && !conflicts.length) {
+  const hasEngineCheck = Boolean(engineCheck && engineCheck.supported);
+  if (!yamlError && !conflicts.length && !findings.length && !hasEngineCheck) {
     node.hidden = true;
     if (scope === "create" && typeof renderTemplateAssistant === "function") renderTemplateAssistant();
     return;
@@ -165,7 +167,10 @@ const renderPreflight = (scope, { yamlError = null, portConflicts = null } = {})
     alert.append(body);
     node.append(alert);
   }
-  node.hidden = false;
+  if (typeof renderComposeLintAndEngine === "function") {
+    renderComposeLintAndEngine(scope, { lintFindings: findings, engineCheck, container: node });
+  }
+  node.hidden = node.childElementCount === 0;
   if (scope === "create" && typeof renderTemplateAssistant === "function") {
     renderTemplateAssistant();
   }
@@ -207,14 +212,24 @@ const runPreflightNow = async (scope) => {
       env,
     }, { signal: controller.signal });
     if (seq !== state.seq) return;
-    renderPreflight(scope, { yamlError: res.yaml_error || null, portConflicts: res.port_conflicts || [] });
+    renderPreflight(scope, {
+      yamlError: res.yaml_error || null,
+      portConflicts: res.port_conflicts || [],
+      lintFindings: res.lint_findings || [],
+      engineCheck: res.compose_engine_check || null,
+    });
     if (Array.isArray(res.variables) && envEditors[scope]) {
       envEditors[scope].renderVariables(res.variables);
     }
   } catch (error) {
     if (error.name === "AbortError" || seq !== state.seq) return;
-    if (error.yamlError || (Array.isArray(error.portConflicts) && error.portConflicts.length)) {
-      renderPreflight(scope, { yamlError: error.yamlError || null, portConflicts: error.portConflicts || [] });
+    if (error.yamlError || (Array.isArray(error.portConflicts) && error.portConflicts.length) || (Array.isArray(error.lintFindings) && error.lintFindings.length) || error.composeEngineCheck) {
+      renderPreflight(scope, {
+        yamlError: error.yamlError || null,
+        portConflicts: error.portConflicts || [],
+        lintFindings: error.lintFindings || [],
+        engineCheck: error.composeEngineCheck || null,
+      });
     } else {
       renderPreflight(scope, {});
     }
@@ -572,8 +587,117 @@ const markCreateTemplate = (name) => {
 };
 
 const createTemplateSearch = document.querySelector("#create-template-search");
+const createTemplatePreview = document.querySelector("#create-template-preview");
+let previewedTemplateId = "";
+
+const normalizeRepoName = (rawImage) => {
+  let ref = String(rawImage || "").trim().toLowerCase();
+  if (!ref) return "";
+  const at = ref.indexOf("@");
+  if (at >= 0) ref = ref.slice(0, at);
+  const slash = ref.lastIndexOf("/");
+  const colon = ref.lastIndexOf(":");
+  if (colon > slash) ref = ref.slice(0, colon);
+  return ref.replace(/^docker\.io\/(library\/)?/, "").replace(/^library\//, "");
+};
+
+const isTemplateDeployedOnTarget = (tpl) => {
+  if (!tpl || tpl.id === "blank") return false;
+  const targetAgent = preflightTargetAgent("create");
+  const apps = Array.isArray(lastApps) ? lastApps : [];
+  const tplRepo = normalizeRepoName(parseImage(tpl.compose || ""));
+  return apps.some((app) => {
+    if (!app) return false;
+    if (targetAgent && app.agent_id && app.agent_id !== targetAgent) return false;
+    if (tpl.defaultAppId && app.id === tpl.defaultAppId) return true;
+    if (!tplRepo) return false;
+    const svcs = serviceImages(app);
+    if (svcs.some((s) => normalizeRepoName(s.image) === tplRepo)) return true;
+    return normalizeRepoName(app.version || parseImage(app.compose || "")) === tplRepo;
+  });
+};
+
+const renderTemplatePreviewPanel = (templateId) => {
+  if (!createTemplatePreview) return;
+  const tpl = COMPOSE_TEMPLATES[templateId];
+  if (!tpl || templateId === "blank") {
+    previewedTemplateId = "";
+    createTemplatePreview.replaceChildren();
+    createTemplatePreview.hidden = true;
+    return;
+  }
+  previewedTemplateId = templateId;
+  createTemplatePreview.replaceChildren();
+
+  const head = document.createElement("div");
+  head.className = "template-preview__head";
+  const titleWrap = document.createElement("div");
+  titleWrap.className = "template-preview__title";
+  const strong = document.createElement("strong");
+  strong.textContent = `模板预览：${tpl.name}`;
+  const desc = document.createElement("span");
+  desc.className = "hint";
+  desc.textContent = tpl.desc || "";
+  titleWrap.append(strong, desc);
+  const actions = document.createElement("div");
+  actions.className = "template-preview__actions";
+  const applyBtn = document.createElement("button");
+  applyBtn.type = "button";
+  applyBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+  applyBtn.dataset.templatePreviewApply = templateId;
+  applyBtn.textContent = "一键套用";
+  applyBtn.addEventListener("click", () => applyCreateTemplate(templateId));
+  const hideBtn = document.createElement("button");
+  hideBtn.type = "button";
+  hideBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
+  hideBtn.textContent = "收起";
+  hideBtn.addEventListener("click", () => renderTemplatePreviewPanel(""));
+  actions.append(applyBtn, hideBtn);
+  head.append(titleWrap, actions);
+
+  const ports = parsePublishedPorts(tpl.compose || "");
+  const mounts = parseComposeVolumes(tpl.compose || "");
+  const envKeys = Array.from(new Set(
+    [...(tpl.compose || "").matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:[:?-][^}]*)?\}/g)].map((m) => m[1]),
+  ));
+
+  const grid = document.createElement("dl");
+  grid.className = "template-preview__grid";
+  const addInfo = (label, value) => {
+    const dt = document.createElement("dt");
+    dt.textContent = label;
+    const dd = document.createElement("dd");
+    dd.textContent = value;
+    grid.append(dt, dd);
+  };
+  addInfo("默认端口", ports.length ? ports.map((p) => `:${p}`).join("、") : "无");
+  addInfo("挂载目录", mounts.length ? mounts.map((m) => `${m.source} → ${m.target}`).join("；") : "无");
+  addInfo("环境变量", envKeys.length ? envKeys.join("、") : "无必填变量");
+
+  createTemplatePreview.append(head, grid);
+  createTemplatePreview.hidden = false;
+};
+
+const syncTemplateCategoryCounts = () => {
+  if (!createTemplateCategories) return;
+  createTemplateCategories.querySelectorAll("[data-template-category]").forEach((button) => {
+    const cat = button.dataset.templateCategory;
+    const count = cat === "custom"
+      ? (Array.isArray(customTemplatesCache) ? customTemplatesCache.length : 0)
+      : (TEMPLATE_CATEGORY_ORDER[cat]?.length || 0);
+    let badge = button.querySelector(".ui-segmented__count");
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "ui-segmented__count";
+      button.append(badge);
+    }
+    badge.textContent = String(count);
+  });
+};
+
 const renderCreateTemplates = (category = activeTemplateCategory) => {
   activeTemplateCategory = (category === "custom" || TEMPLATE_CATEGORY_ORDER[category]) ? category : "all";
+  syncTemplateCategoryCounts();
   if (createTemplateCategories) {
     createTemplateCategories.querySelectorAll("[data-template-category]").forEach((button) => {
       button.setAttribute("aria-pressed", String(button.dataset.templateCategory === activeTemplateCategory));
@@ -625,12 +749,40 @@ const renderCreateTemplates = (category = activeTemplateCategory) => {
       : (TEMPLATE_SVG[template.kind] || TEMPLATE_SVG.site);
     const copy = document.createElement("span");
     copy.className = "template-card-copy";
+    const titleRow = document.createElement("span");
+    titleRow.className = "template-card-title-row";
     const strong = document.createElement("strong");
     strong.textContent = template.name || id;
+    titleRow.append(strong);
+    if (isTemplateDeployedOnTarget(template)) {
+      const deployed = document.createElement("span");
+      deployed.className = "template-card-deployed";
+      deployed.textContent = "已部署";
+      titleRow.append(deployed);
+    }
     const desc = document.createElement("span");
     desc.textContent = template.desc || "";
-    copy.append(strong, desc);
+    copy.append(titleRow, desc);
     button.append(iconWrap, copy);
+    if (id !== "blank") {
+      const previewLink = document.createElement("span");
+      previewLink.className = "template-card-preview-btn";
+      previewLink.setAttribute("role", "button");
+      previewLink.tabIndex = 0;
+      previewLink.dataset.templatePreview = id;
+      previewLink.textContent = "预览";
+      previewLink.title = `预览 ${template.name} 默认端口、挂载与变量`;
+      const openPrev = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        renderTemplatePreviewPanel(previewedTemplateId === id ? "" : id);
+      };
+      previewLink.addEventListener("click", openPrev);
+      previewLink.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") openPrev(ev);
+      });
+      button.append(previewLink);
+    }
     createTemplateList.append(button);
   });
 };
@@ -901,6 +1053,8 @@ const openCreate = async (options = {}) => {
     }
   }
   resetDockerRunPanel();
+  if (typeof resetUrlImportPanel === "function") resetUrlImportPanel();
+  renderTemplatePreviewPanel("");
   createTemplatesManualToggle = false;
   syncCreateTemplatesCollapsed(Boolean(cloneSource));
   renderCreateTemplates("all");

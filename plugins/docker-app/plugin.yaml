@@ -48,6 +48,7 @@ assets:
   - assets/ui/app-detail.js
   - assets/ui/app-backup.js
   - assets/ui/app-logs.js
+  - assets/ui/app-ops-extra.js
   - assets/ui/app-catalog.js
   - assets/ui/app.js
   - assets/ui/style.css

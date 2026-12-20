@@ -877,4 +877,205 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
     state.logsError = false;
     await page.click("#logs-pause");
   });
+
+  await test("R2 Dozzle logs: safe pure-DOM JSON expand & field filter, exclude, ±2 context, --until fallback, prefs persistence, and Quick Logs drawer", async () => {
+    const sampleLogs = [
+      '2026-12-20T01:00:00Z {"level":"info","module":"health","msg":"heartbeat ping"}',
+      '2026-12-20T01:00:01Z plain context before error',
+      '2026-12-20T01:00:02Z {"level":"error","module":"auth","msg":"token failed <img src=x onerror=window.__xss=1>","status":401}',
+      '2026-12-20T01:00:03Z plain context after error',
+      '2026-12-20T01:00:04Z distant trailing line',
+    ].join("\n") + "\n";
+    try {
+      await reset("logs", "alpha", () => {
+        state.logs.web = sampleLogs;
+      });
+      await choose("#logs-service", "web");
+      await eventually(() => page.evaluate(`document.querySelector('#logs-view').textContent.includes('heartbeat ping')`), "sample logs loaded");
+
+      // Enable JSON formatting: pure DOM only, zero HTML injection, expand & click field filter
+      await page.click("#logs-json");
+      await eventually(() => page.evaluate(`document.querySelectorAll('#logs-view .log-line--json').length === 2`), "JSON lines rendered as structured DOM");
+      assert.equal(await page.evaluate(`Boolean(window.__xss) || document.querySelectorAll('#logs-view img, #logs-view script').length > 0`), false, "zero XSS injection in JSON logs");
+
+      await page.click('#logs-view .log-line--json .log-json-toggle');
+      await eventually(() => page.evaluate(`!document.querySelector('#logs-view .log-json-detail')?.hidden`), "JSON detail expands on click");
+
+      // Click module=auth pill to populate search filter and match structured JSON line
+      await page.click('[data-log-json-filter="module=auth"]');
+      assert.equal(await value("#logs-search"), "module=auth");
+
+      // Matches-only + ±2 context lines shows hit + surrounding context lines
+      await page.click("#logs-matches-only");
+      await choose("#logs-context-lines", "2");
+      await eventually(() => page.evaluate(`document.querySelectorAll('#logs-view .log-line--context').length >= 2`), "±2 context lines displayed around match");
+
+      // Exclude filter hides heartbeat ping lines
+      await page.evaluate(`(() => {
+        const s = document.querySelector('#logs-search'); s.value = ''; s.dispatchEvent(new Event('input', {bubbles:true}));
+        const e = document.querySelector('#logs-exclude'); e.value = 'heartbeat'; e.dispatchEvent(new Event('input', {bubbles:true}));
+      })()`);
+      await page.click("#logs-matches-only"); // turn off matches-only
+      await eventually(() => page.evaluate(`!document.querySelector('#logs-view').textContent.includes('heartbeat ping')`), "exclude filter hides heartbeat line");
+
+      // --until sends until param and legacy fallback disables control + shows banner
+      state.logsUntilUnsupported = true;
+      await choose("#logs-until", "15m");
+      await eventually(() => state.logsCalls.some((c) => c.until === "15m"), "until param sent to backend");
+      await eventually(() => page.evaluate(`document.querySelector('#logs-until')?.disabled === true && !document.querySelector('#logs-until-banner')?.hidden`), "legacy Agent fallback disables --until and shows notice");
+      state.logsUntilUnsupported = false;
+
+      // Refresh interval + log prefs persist across reload
+      await choose("#logs-refresh-interval", "10000");
+      await choose("#logs-tail", "500");
+      await navigate("?agent_id=node-a&app=alpha&section=logs");
+      await page.waitVisible("#logs-view");
+      assert.equal(await value("#logs-refresh-interval"), "10000", "refresh interval persisted");
+      assert.equal(await value("#logs-tail"), "500", "tail persisted");
+      assert.equal(await page.evaluate(`document.querySelector('#logs-json')?.getAttribute('aria-pressed')`), "true", "JSON toggle persisted");
+
+      // Quick Logs drawer from app card without leaving list view, and stops polling on close
+      await navigate("?agent_id=node-a");
+      await page.waitVisible('.app-card[data-id="alpha"] [data-action="quick-logs"]');
+      const logsBefore = state.logsCalls.length;
+      await page.click('.app-card[data-id="alpha"] [data-action="quick-logs"]');
+      await page.waitVisible("#quick-logs-dialog");
+      await eventually(() => state.logsCalls.length > logsBefore, "quick logs drawer fetched logs");
+      await eventually(() => page.evaluate(`document.querySelector('#quick-logs-view').textContent.includes('plain context')`), "quick logs rendered");
+      await page.click("#quick-logs-close");
+      await eventually(() => page.evaluate(`!document.querySelector('#quick-logs-dialog')?.open`), "quick logs drawer closed");
+      const countAtClose = state.logsCalls.length;
+      await delay(1200);
+      assert.equal(state.logsCalls.length, countAtClose, "closing quick logs drawer stops further requests");
+    } finally {
+      state.logsUntilUnsupported = false;
+      await page.evaluate(`localStorage.removeItem('nre.docker-app.log_prefs')`);
+    }
+  });
+
+  await test("R3/R4/R7: anomaly badges & overview diagnostics (zero N+1), Quick Config, Revisions Diff/Rollback, Resources app links/sort/inspect, and topology + list_prefs persistence", async () => {
+    state.reset();
+    const origAlpha = state.apps.find((a) => a.id === "alpha");
+    try {
+      // Set anomaly badges on alpha and verify list load triggers ZERO /diagnostics calls
+      if (origAlpha) {
+        origAlpha.status = "异常";
+        origAlpha.anomaly_badges = ["oom", "unhealthy"];
+      }
+      v050.diagnosticsByApp = {
+        alpha: {
+          app_id: "alpha",
+          agent_id: "node-a",
+          healthy: false,
+          observed_at: "2026-12-20T01:00:00Z",
+          findings: [{
+            code: "oom_killed",
+            severity: "critical",
+            service: "web",
+            title: "容器因内存超限被系统终止（OOMKilled）",
+            reason: "服务 web 触发宿主机 OOM Killer（Exit 137），建议提高内存上限或排查内存泄漏。",
+            evidence: ["OOMKilled = true", "ExitCode = 137"],
+            log_excerpt: "fatal error: runtime: out of memory",
+            actions: [{ kind: "logs", service: "web" }, { kind: "quick_config", service: "web" }, { kind: "rollback" }],
+          }],
+        },
+      };
+      const diagCountBefore = v050.calls.filter((c) => c.action === "diagnostics").length;
+      await navigate("?agent_id=node-a");
+      await page.waitVisible('.app-card[data-id="alpha"]');
+      assert.equal(v050.calls.filter((c) => c.action === "diagnostics").length, diagCountBefore, "list load must not trigger N+1 /diagnostics");
+      assert.match(await text('.app-card[data-id="alpha"]'), /OOM.*健康检查失败|健康检查失败.*OOM/, "list card shows anomaly micro-badges");
+
+      // Open detail overview: diagnostics card renders on demand with evidence & actions
+      await page.click('.app-card[data-id="alpha"] [data-action="detail"]');
+      await page.waitVisible("#overview-diagnostics-card");
+      assert.match(await text("#overview-diagnostics-card"), /OOMKilled/, "overview diagnostic card shows root cause");
+
+      // Quick Config drawer opens from diagnostic action button & loads config
+      await page.click('#overview-diagnostics-card [data-diag-action="quick_config"]');
+      await page.waitVisible("#quick-config-dialog");
+      await eventually(() => page.evaluate(`document.querySelectorAll('#quick-config-content .quick-config-service').length === 1`), "quick config service form rendered");
+      await page.click("#quick-config-close");
+      await eventually(() => page.evaluate(`!document.querySelector('#quick-config-dialog')?.open`), "quick config closed");
+
+      // Version History drawer opens, diffs any two versions (v1 -> v2), and closes cleanly
+      await page.click('#overview-diagnostics-card [data-diag-action="rollback"]');
+      await page.waitVisible("#revisions-dialog");
+      await eventually(() => page.evaluate(`document.querySelectorAll('#revisions-list .revision-row').length === 2`), "revisions list rendered");
+      await choose("#revisions-base", "rev-1");
+      await choose("#revisions-target", "rev-2");
+      assert.match(await text("#revisions-diff"), /nginx:1\.28/, "any-two-version revision diff rendered");
+      await page.click("#revisions-close");
+      await eventually(() => page.evaluate(`!document.querySelector('#revisions-dialog')?.open`), "revisions drawer closed");
+
+      // R7: VIEW_MODE_KEY topology + nre.docker-app.list_prefs persist across reload
+      await navigate("?agent_id=node-a");
+      await page.waitVisible("#view-mode-switch");
+      await page.click('#view-mode-switch [data-view-mode="topology"]');
+      await choose("#app-sort", "mem");
+      await navigate("?agent_id=node-a");
+      await page.waitVisible("#app-topology-wrap");
+      assert.equal(await page.evaluate(`document.querySelector('#view-mode-switch [data-view-mode="topology"]')?.getAttribute('aria-pressed')`), "true", "topology view mode persisted across reload");
+      assert.equal(await value("#app-sort"), "mem", "sort preference persisted across reload");
+
+      // R7: Resources table sort, Volume/Network inspect drawer + legacy fallback, and linked app jump
+      v050.reset();
+      const resSnap = v050.nodeResourcesByAgent["node-a"];
+      if (resSnap?.images?.[0]) resSnap.images[0].managed_apps = ["alpha"];
+      await page.click("#nav-tab-resources");
+      await page.waitVisible("#resources-panel-images .resources-sort-btn");
+      await page.click('#resources-panel-images .resources-sort-btn[data-sort-col="size"]');
+      assert.equal(await page.evaluate(`document.querySelector('#resources-panel-images th[aria-sort="descending"]')?.textContent.includes('大小')`), true, "images table sorts by size");
+
+      await page.click("#res-tab-volumes");
+      await page.waitVisible('#resources-panel-volumes [data-resource-inspect="volume"]');
+      await page.click('#resources-panel-volumes [data-resource-inspect="volume"]');
+      await page.waitVisible("#resource-inspect-dialog");
+      await eventually(() => page.evaluate(`document.querySelector('#resource-inspect-body').textContent.includes('/var/lib/docker/volumes/')`), "volume read-only inspect drawer renders mountpoint");
+      await page.click("#resource-inspect-close");
+      await eventually(() => page.evaluate(`!document.querySelector('#resource-inspect-dialog')?.open`), "resource inspect closed");
+
+      // Legacy Agent fallback in Volume inspect drawer
+      v050.resourceInspectUnsupported = true;
+      await page.click('#resources-panel-volumes [data-resource-inspect="volume"]');
+      await page.waitVisible("#resource-inspect-dialog");
+      await eventually(() => page.evaluate(`document.querySelector('#resource-inspect-body').textContent.includes('请升级 Agent')`), "legacy Agent volume inspect shows upgrade notice");
+      await page.click("#resource-inspect-close");
+      v050.resourceInspectUnsupported = false;
+
+      // Clickable linked app jumps directly to app detail
+      await page.click('#resources-panel-volumes [data-open-app="alpha"]');
+      await page.waitVisible("#app-detail");
+      assert.match(await text("#detail-title"), /alpha/, "clicking linked app in resources opens app detail");
+
+      // R7: Deploy drawer expanded templates (30+), category counts, deployed badge, preview, and URL import
+      await navigate("?agent_id=node-a");
+      await page.waitVisible("#deploy-toggle");
+      await page.click("#deploy-toggle");
+      await page.waitVisible("#create-form");
+      const tplCount = await page.evaluate(`window.DockerAppCatalog.TEMPLATES.length`);
+      assert.ok(tplCount >= 35, `expanded template catalog has 35+ templates (got ${tplCount})`);
+      await page.click('[data-template-preview="site"]');
+      await page.waitVisible("#create-template-preview");
+      assert.match(await text("#create-template-preview"), /:8080/, "template preview shows default port");
+
+      // Remote URL import SSRF rejection preserves draft, valid HTTPS fills draft
+      await page.click("#url-import-summary");
+      await fill("#url-import-input", "http://127.0.0.1/compose.yml");
+      await page.click("#url-import-btn");
+      await page.waitVisible("#url-import-error");
+      assert.match(await text("#url-import-error"), /安全策略拒绝/, "SSRF URL rejected");
+
+      await fill("#url-import-input", "https://github.com/acme/demo/blob/main/docker-compose.yml");
+      await page.click("#url-import-btn");
+      await eventually(() => value('#create-form textarea[name="compose"]').then((v) => v.includes("8099:80")), "valid HTTPS URL populates compose draft");
+      await page.click("#create-back");
+      await close(true); // discard dirty draft
+    } finally {
+      state.reset();
+      v050.diagnosticsByApp = {};
+      v050.resourceInspectUnsupported = false;
+      await page.evaluate(`localStorage.removeItem('nre.docker-app.view_mode'); localStorage.removeItem('nre.docker-app.list_prefs');`);
+    }
+  });
 }

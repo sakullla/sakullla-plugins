@@ -208,6 +208,7 @@ const leaveDetail = async ({ force } = {}) => {
   advanceNavigation();
   setLogsFullscreen(false);
   stopLogPolling();
+  if (typeof abortOverviewDiagnostics === "function") abortOverviewDiagnostics();
   resetLogsFilters();
   resetLogsTerminal();
   clearPreflight("compose");
@@ -1889,15 +1890,16 @@ const enhanceAppCard = (card, app) => {
     const logsBtn = document.createElement("button");
     logsBtn.type = "button";
     logsBtn.className = "ui-btn ui-btn--ghost ui-btn--sm app-card-logs-btn";
-    logsBtn.dataset.action = "logs";
-    logsBtn.title = "查看日志";
-    logsBtn.setAttribute("aria-label", `查看 ${displayName} 日志`);
+    logsBtn.dataset.action = "quick-logs";
+    logsBtn.title = "快速日志";
+    logsBtn.setAttribute("aria-label", `快速查看 ${displayName} 日志`);
     const logsLabel = document.createElement("span");
-    logsLabel.textContent = "日志";
+    logsLabel.textContent = "快速日志";
     logsBtn.append(iconNode("terminal"), logsLabel);
     logsBtn.addEventListener("click", (event) => {
       event.stopPropagation();
-      openAppLogs(app);
+      if (typeof openQuickLogsDrawer === "function") openQuickLogsDrawer(app);
+      else openAppLogs(app);
     });
     quickOps.append(logsBtn);
     actionsHost.parentNode.insertBefore(footer, actionsHost);
@@ -2590,6 +2592,61 @@ const renderDiskCleanupResult = (cleanup, state) => {
   appendRow("构建缓存", cleanup.builder_cache_status, cleanup.builder_cache);
   diskCleanupResult.append(rows);
 
+  const beforeUsage = cleanup.before_usage || null;
+  const afterUsage = cleanup.after_usage || null;
+  const delta = cleanup.usage_delta || null;
+  if ((beforeUsage && afterUsage) || (delta && (delta.total_reclaimed_text || delta.total_reclaimed_bytes > 0))) {
+    const compare = document.createElement("div");
+    compare.className = "disk-cleanup-compare";
+    const compareHead = document.createElement("div");
+    compareHead.className = "disk-cleanup-compare__head";
+    const compareTitle = document.createElement("strong");
+    compareTitle.textContent = "清理前后空间对比";
+    compareHead.append(compareTitle);
+    const totalText = delta?.total_reclaimed_text
+      || (delta?.total_reclaimed_bytes > 0 ? formatFileSize(delta.total_reclaimed_bytes) : "");
+    if (totalText) {
+      const totalBadge = document.createElement("span");
+      totalBadge.className = "ui-badge ui-badge--success";
+      totalBadge.textContent = `实际释放 ${totalText}`;
+      compareHead.append(totalBadge);
+    }
+    compare.append(compareHead);
+
+    if (beforeUsage && afterUsage) {
+      const cats = [
+        { label: "镜像", before: beforeUsage.images, after: afterUsage.images, freed: delta?.images_bytes || 0 },
+        { label: "构建缓存", before: beforeUsage.build_cache, after: afterUsage.build_cache, freed: delta?.build_cache_bytes || 0 },
+        { label: "容器", before: beforeUsage.containers, after: afterUsage.containers, freed: delta?.containers_bytes || 0 },
+        { label: "本地卷", before: beforeUsage.local_volumes, after: afterUsage.local_volumes, freed: delta?.local_volumes_bytes || 0 },
+      ];
+      const grid = document.createElement("div");
+      grid.className = "disk-cleanup-compare__grid";
+      cats.forEach(({ label, before, after, freed }) => {
+        const card = document.createElement("div");
+        card.className = "disk-cleanup-compare__item";
+        const k = document.createElement("span");
+        k.className = "disk-cleanup-compare__label";
+        k.textContent = label;
+        const bText = before ? (before.size || formatFileSize(before.size_bytes || 0)) : "—";
+        const aText = after ? (after.size || formatFileSize(after.size_bytes || 0)) : "—";
+        const v = document.createElement("strong");
+        v.className = "disk-cleanup-compare__val";
+        v.textContent = `${bText} → ${aText}`;
+        card.append(k, v);
+        if (freed > 0) {
+          const f = document.createElement("span");
+          f.className = "disk-cleanup-compare__freed";
+          f.textContent = `-${formatFileSize(freed)}`;
+          card.append(f);
+        }
+        grid.append(card);
+      });
+      compare.append(grid);
+    }
+    diskCleanupResult.append(compare);
+  }
+
   if (cleanup.status === "partial") {
     const failed = [];
     const completed = [];
@@ -2982,6 +3039,7 @@ if (logsWrapBtn) {
   logsWrapBtn.addEventListener("click", () => {
     logsWrap = !logsWrap;
     syncLogsWrap();
+    if (typeof saveLogPrefs === "function") saveLogPrefs();
   });
 }
 

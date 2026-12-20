@@ -158,6 +158,7 @@ export async function handleResourcesRequest({ url, request, response, json, sta
       service: body.service,
       tail: body.tail,
       since: body.since,
+      until: body.until,
       timestamps: Boolean(body.timestamps),
       color: Boolean(body.color),
       at: Date.now(),
@@ -190,6 +191,7 @@ export async function handleResourcesRequest({ url, request, response, json, sta
         logs_truncated: Boolean(state.logsTruncated),
         logs_options_supported: state.logsOptionsSupported !== false,
         logs_legacy_fallback: Boolean(state.logsLegacyFallback),
+        logs_until_unsupported: Boolean(state.logsUntilUnsupported),
       });
     } else {
       json({
@@ -197,6 +199,7 @@ export async function handleResourcesRequest({ url, request, response, json, sta
         logs_truncated: Boolean(state.logsTruncated),
         logs_options_supported: state.logsOptionsSupported !== false,
         logs_legacy_fallback: Boolean(state.logsLegacyFallback),
+        logs_until_unsupported: Boolean(state.logsUntilUnsupported),
       });
     }
     return true;

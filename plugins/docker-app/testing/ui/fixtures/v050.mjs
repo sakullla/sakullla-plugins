@@ -939,5 +939,221 @@ export async function handleV050Request({ url, request, json, state, apps, recor
     return true;
   }
 
+  // 16) R1/R7 GET /api/nodes/resources/inspect
+  if (path === "/api/nodes/resources/inspect" && method === "GET") {
+    const agentID = url.searchParams.get("agent_id") || "node-a";
+    const kind = url.searchParams.get("kind") || "volume";
+    const name = url.searchParams.get("name") || "";
+    state.calls.push({ action: "resource-inspect", agent_id: agentID, kind, name });
+    if (state.resourceInspectUnsupported) {
+      json({ resource_inspect: { agent_id: agentID, kind, name, supported: false, found: false, unsupported_reason: "legacy_agent" } });
+      return true;
+    }
+    if (kind === "volume") {
+      json({
+        resource_inspect: {
+          agent_id: agentID,
+          kind: "volume",
+          name,
+          supported: true,
+          found: true,
+          volume: {
+            name,
+            driver: "local",
+            scope: "local",
+            mountpoint: `/var/lib/docker/volumes/${name}/_data`,
+            created_at: "2026-12-10T08:00:00Z",
+            labels: { "com.docker.compose.project": "alpha" },
+            options: { device: "/mnt/data", password: "***" },
+          },
+        },
+      });
+      return true;
+    }
+    json({
+      resource_inspect: {
+        agent_id: agentID,
+        kind: "network",
+        name,
+        supported: true,
+        found: true,
+        network: {
+          id: "net111222333444",
+          name,
+          driver: "bridge",
+          scope: "local",
+          created: "2026-12-10T08:00:00Z",
+          internal: false,
+          attachable: true,
+          subnets: [{ subnet: "172.24.0.0/16", gateway: "172.24.0.1" }],
+          containers: [{ id: "abc123456789", name: "alpha-web-1", ipv4_address: "172.24.0.2/16", mac_address: "02:42:ac:18:00:02" }],
+        },
+      },
+    });
+    return true;
+  }
+
+  // 17) R3 GET /api/apps/{id}/diagnostics
+  const diagMatch = path.match(/^\/api\/apps\/([^/]+)\/diagnostics$/);
+  if (diagMatch && method === "GET") {
+    const appID = decodeURIComponent(diagMatch[1]);
+    state.calls.push({ id: appID, action: "diagnostics" });
+    const report = typeof state.diagnosticsFor === "function"
+      ? state.diagnosticsFor(appID)
+      : (state.diagnosticsByApp?.[appID] || {
+        app_id: appID,
+        agent_id: "node-a",
+        healthy: true,
+        observed_at: new Date().toISOString(),
+        findings: [],
+      });
+    json({ diagnostics: report });
+    return true;
+  }
+
+  // 18) R4 GET /api/apps/{id}/quick-config & POST /api/apps/{id}/quick-config/apply-draft
+  const quickCfgMatch = path.match(/^\/api\/apps\/([^/]+)\/quick-config$/);
+  if (quickCfgMatch && method === "GET") {
+    const appID = decodeURIComponent(quickCfgMatch[1]);
+    state.calls.push({ id: appID, action: "quick-config" });
+    json({
+      quick_config: {
+        app_id: appID,
+        supported: true,
+        services: [{
+          name: "web",
+          image: "nginx:1.27",
+          ports: ["8080:80"],
+          restart: "unless-stopped",
+          cpus: "1",
+          memory_limit: "512m",
+          environment: [{ key: "DB_PASSWORD", sensitive: true, masked: true, has_value: true, in_env_file: true }],
+        }],
+      },
+    });
+    return true;
+  }
+  const quickCfgApplyMatch = path.match(/^\/api\/apps\/([^/]+)\/quick-config\/apply-draft$/);
+  if (quickCfgApplyMatch && method === "POST") {
+    const appID = decodeURIComponent(quickCfgApplyMatch[1]);
+    const body = await readJSONBody(request);
+    state.calls.push({ id: appID, action: "quick-config-apply", body });
+    const svc = body.services?.[0] || {};
+    const nextCompose = `services:\n  web:\n    image: ${svc.image || "nginx:1.27"}\n    restart: ${svc.restart || "unless-stopped"}\n    mem_limit: ${svc.memory_limit || "512m"}\n    ports:\n      - "${(svc.ports && svc.ports[0]) || "8080:80"}"\n`;
+    json({
+      lint_fix: { compose: nextCompose, env: "DB_PASSWORD=kept\n" },
+      preview: { digest: "qc-digest", items: [] },
+      lint_findings: [],
+    });
+    return true;
+  }
+
+  // 19) R4 GET /api/apps/{id}/revisions & POST /api/apps/{id}/revisions/rollback
+  const revMatch = path.match(/^\/api\/apps\/([^/]+)\/revisions$/);
+  if (revMatch && method === "GET") {
+    const appID = decodeURIComponent(revMatch[1]);
+    state.calls.push({ id: appID, action: "revisions" });
+    const items = state.revisionsByApp?.[appID] || [
+      {
+        id: "rev-2",
+        version: 2,
+        app_id: appID,
+        created_at: "2026-12-19T12:00:00Z",
+        actor: "admin",
+        source: "edit",
+        summary: "调整端口与副本",
+        compose: "services:\n  web:\n    image: nginx:1.28\n    ports:\n      - \"8081:80\"\n",
+        env_keys: ["DB_PASSWORD"],
+      },
+      {
+        id: "rev-1",
+        version: 1,
+        app_id: appID,
+        created_at: "2026-12-18T12:00:00Z",
+        actor: "admin",
+        source: "deploy",
+        summary: "初始部署",
+        compose: "services:\n  web:\n    image: nginx:1.27\n    ports:\n      - \"8080:80\"\n",
+        env_keys: ["DB_PASSWORD"],
+      },
+    ];
+    json({ revisions: items });
+    return true;
+  }
+  const revRbMatch = path.match(/^\/api\/apps\/([^/]+)\/revisions\/rollback$/);
+  if (revRbMatch && method === "POST") {
+    const appID = decodeURIComponent(revRbMatch[1]);
+    const body = await readJSONBody(request);
+    state.calls.push({ id: appID, action: "revisions-rollback", body });
+    json({ accepted: true, revision: { id: body.revision_id || "rev-1", version: body.version || 1 } });
+    return true;
+  }
+
+  // 20) R4 POST /api/compose/lint-fix & POST /api/compose/import-url & GET /api/images/release-notes
+  if (path === "/api/compose/lint-fix" && method === "POST") {
+    const body = await readJSONBody(request);
+    state.calls.push({ action: "lint-fix", body });
+    let nextCompose = String(body.compose || "");
+    let nextEnv = String(body.env || "");
+    let count = 0;
+    if ((body.action === "extract_plaintext_secrets" || body.action === "all") && nextCompose.includes("DB_PASSWORD=secret123")) {
+      nextCompose = nextCompose.replace("DB_PASSWORD=secret123", "DB_PASSWORD=${DB_PASSWORD}");
+      nextEnv = `${nextEnv}${nextEnv && !nextEnv.endsWith("\n") ? "\n" : ""}DB_PASSWORD=secret123\n`;
+      count += 1;
+    }
+    if ((body.action === "add_restart_policy" || body.action === "all") && !nextCompose.includes("restart:")) {
+      nextCompose = nextCompose.replace("image:", "restart: unless-stopped\n    image:");
+      count += 1;
+    }
+    json({
+      lint_fix: { compose: nextCompose, env: nextEnv, applied_count: count },
+      lint_findings: [],
+      variables: nextEnv.includes("DB_PASSWORD=") ? [{ name: "DB_PASSWORD", present: true, required: true }] : [],
+    });
+    return true;
+  }
+  if (path === "/api/compose/import-url" && method === "POST") {
+    const body = await readJSONBody(request);
+    state.calls.push({ action: "import-url", body });
+    const raw = String(body.url || "");
+    if (!raw.startsWith("https://") || raw.includes("127.0.0.1") || raw.includes("169.254.169.254")) {
+      json({ error: "远程 URL 被安全策略拒绝：仅允许公开 HTTPS 链接，禁止访问环回、内网或云元数据地址" }, 400);
+      return true;
+    }
+    const normalized = raw.replace("https://github.com/", "https://raw.githubusercontent.com/").replace("/blob/", "/");
+    json({
+      imported_compose: {
+        source_url: raw,
+        normalized_url: normalized,
+        compose: "services:\n  imported:\n    image: nginx:1.27-alpine\n    restart: unless-stopped\n    ports:\n      - \"8099:80\"\n",
+        variables: [],
+        lint_findings: [],
+      },
+    });
+    return true;
+  }
+  if (path === "/api/images/release-notes" && method === "GET") {
+    const image = url.searchParams.get("image") || "";
+    const from = url.searchParams.get("from") || "";
+    const to = url.searchParams.get("to") || "";
+    state.calls.push({ action: "release-notes", image, from, to });
+    json({
+      release_notes: {
+        image,
+        from_tag: from,
+        to_tag: to,
+        version_span: from && to ? `${from} → ${to}` : to,
+        major_upgrade: to.startsWith("2."),
+        available: true,
+        cached: false,
+        source_repo: "nginx/nginx",
+        release_url: "https://github.com/nginx/nginx/releases",
+        summary: "Bug fixes and security hardening for HTTP/3.",
+        releases: [{ tag: to || "1.28", name: `Release ${to || "1.28"}`, summary: "Security fixes and performance improvements." }],
+      },
+    });
+    return true;
+  }
+
   return false;
 }

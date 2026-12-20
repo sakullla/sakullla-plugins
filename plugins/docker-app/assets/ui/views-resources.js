@@ -120,6 +120,7 @@
       agentDisplayName,
       openDiskCleanup,
       openUnmanagedImportDraft,
+      onOpenApp,
       onFreshness,
       onTabChange,
     } = deps;
@@ -166,6 +167,276 @@
     let imageRemoveRunning = false;
     let imageRemoveAgentID = "";
     let imageRemoveProgress = null;
+    const tableSort = {
+      images: { key: "name", dir: "asc" },
+      volumes: { key: "name", dir: "asc" },
+      networks: { key: "name", dir: "asc" },
+    };
+    const resourceInspectDialog = document.querySelector("#resource-inspect-dialog");
+    const resourceInspectTitle = document.querySelector("#resource-inspect-title");
+    const resourceInspectContext = document.querySelector("#resource-inspect-context");
+    const resourceInspectBody = document.querySelector("#resource-inspect-body");
+    const resourceInspectClose = document.querySelector("#resource-inspect-close");
+    const resourceInspectDone = document.querySelector("#resource-inspect-done");
+    let resourceInspectAbort = null;
+    let resourceInspectSeq = 0;
+
+    const closeResourceInspect = () => {
+      resourceInspectSeq += 1;
+      if (resourceInspectAbort) {
+        resourceInspectAbort.abort();
+        resourceInspectAbort = null;
+      }
+      if (resourceInspectDialog) {
+        if (resourceInspectDialog.open) resourceInspectDialog.close("cancel");
+        resourceInspectDialog.hidden = true;
+      }
+    };
+    resourceInspectDialog?.addEventListener("close", () => {
+      if (resourceInspectDialog.open) return;
+      resourceInspectSeq += 1;
+      if (resourceInspectAbort) {
+        resourceInspectAbort.abort();
+        resourceInspectAbort = null;
+      }
+      resourceInspectDialog.hidden = true;
+    });
+    resourceInspectClose?.addEventListener("click", closeResourceInspect);
+    resourceInspectDone?.addEventListener("click", closeResourceInspect);
+
+    const makeAppLink = (appID) => {
+      const id = String(appID || "").trim();
+      if (!id) return null;
+      const label = appDisplayLabel(id);
+      const a = document.createElement("a");
+      a.className = "resources-app-link ui-badge ui-badge--info ui-badge--plain";
+      a.href = `?app=${encodeURIComponent(id)}`;
+      a.dataset.openApp = id;
+      a.textContent = label;
+      a.title = label !== id ? `跳转到应用 ${label}（${id}）` : `跳转到应用 ${id}`;
+      a.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (typeof onOpenApp === "function") onOpenApp(id);
+      });
+      return a;
+    };
+
+    const makeSortableTh = (tabKey, colKey, label, onSort) => {
+      const th = document.createElement("th");
+      const current = tableSort[tabKey];
+      const active = current && current.key === colKey;
+      th.setAttribute("aria-sort", active ? (current.dir === "asc" ? "ascending" : "descending") : "none");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "resources-sort-btn";
+      btn.dataset.sortCol = colKey;
+      btn.dataset.active = String(Boolean(active));
+      const text = document.createElement("span");
+      text.textContent = label;
+      const ind = document.createElement("span");
+      ind.className = "app-table__sort-ind";
+      ind.setAttribute("aria-hidden", "true");
+      ind.textContent = active ? (current.dir === "asc" ? "↑" : "↓") : "";
+      btn.append(text, ind);
+      btn.addEventListener("click", () => {
+        if (current.key === colKey) {
+          current.dir = current.dir === "asc" ? "desc" : "asc";
+        } else {
+          current.key = colKey;
+          current.dir = colKey === "size" ? "desc" : "asc";
+        }
+        onSort();
+      });
+      th.append(btn);
+      return th;
+    };
+
+    const renderInspectKV = (pairs) => {
+      const dl = document.createElement("dl");
+      dl.className = "inspect-kv-grid";
+      pairs.forEach(([k, v, copyVal]) => {
+        const dt = document.createElement("dt");
+        dt.textContent = k;
+        const dd = document.createElement("dd");
+        if (copyVal) {
+          const wrap = document.createElement("span");
+          wrap.className = "resources-inspect-copy-row";
+          const code = document.createElement("code");
+          code.className = "resources-mono";
+          code.textContent = v;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "ui-btn ui-btn--ghost ui-btn--icon ui-btn--sm";
+          btn.setAttribute("aria-label", `复制 ${k}`);
+          btn.title = `复制 ${k}`;
+          btn.append(iconNode("copy"));
+          btn.addEventListener("click", async () => {
+            const ok = await copyPlainText(copyVal);
+            showStatus(ok ? `已复制 ${k}。` : "复制失败", !ok);
+          });
+          wrap.append(code, btn);
+          dd.append(wrap);
+        } else {
+          dd.textContent = v;
+        }
+        dl.append(dt, dd);
+      });
+      return dl;
+    };
+
+    const openResourceInspectDrawer = async (kind, name) => {
+      if (!resourceInspectDialog || !activeAgentID || !name) return;
+      if (resourceInspectAbort) resourceInspectAbort.abort();
+      const controller = new AbortController();
+      resourceInspectAbort = controller;
+      const seq = ++resourceInspectSeq;
+      const kindLabel = kind === "volume" ? "命名卷" : "网络";
+      if (resourceInspectTitle) resourceInspectTitle.textContent = `${kindLabel}只读详情`;
+      if (resourceInspectContext) {
+        const agent = getAgents().find((a) => a && a.id === activeAgentID);
+        resourceInspectContext.textContent = `节点 ${agentDisplayName(agent) || activeAgentID} · ${kindLabel} ${name}`;
+      }
+      if (resourceInspectBody) {
+        resourceInspectBody.replaceChildren();
+        const loading = document.createElement("p");
+        loading.className = "hint";
+        loading.textContent = "正在读取脱敏资源详情…";
+        resourceInspectBody.append(loading);
+      }
+      resourceInspectDialog.hidden = false;
+      if (typeof openDialog === "function") {
+        openDialog(resourceInspectDialog, resourceInspectDone || resourceInspectClose);
+      } else if (typeof resourceInspectDialog.showModal === "function" && !resourceInspectDialog.open) {
+        resourceInspectDialog.showModal();
+        (resourceInspectDone || resourceInspectClose)?.focus();
+      }
+      try {
+        const qs = new URLSearchParams({ agent_id: activeAgentID, kind, name }).toString();
+        const payload = await panelJSON(`api/nodes/resources/inspect?${qs}`, { signal: controller.signal });
+        if (seq !== resourceInspectSeq || !resourceInspectBody) return;
+        const info = payload.resource_inspect;
+        resourceInspectBody.replaceChildren();
+        if (!info || info.supported === false) {
+          const notice = document.createElement("div");
+          notice.className = "overview-runtime-notice";
+          notice.dataset.tone = "warning";
+          notice.textContent = "目标节点 Agent 版本较旧，暂不支持卷/网络只读详情查询，请升级 Agent。";
+          resourceInspectBody.append(notice);
+          return;
+        }
+        if (!info.found) {
+          const empty = document.createElement("p");
+          empty.className = "hint";
+          empty.textContent = `未找到目标${kindLabel} ${name}（可能已被清理）。`;
+          resourceInspectBody.append(empty);
+          return;
+        }
+        if (kind === "volume" && info.volume) {
+          const v = info.volume;
+          resourceInspectBody.append(renderInspectKV([
+            ["名称", v.name || name, v.name || name],
+            ["驱动", v.driver || "local"],
+            ["作用域", localizeScope(v.scope)],
+            ["挂载点", v.mountpoint || "—", v.mountpoint || ""],
+            ["创建时间", v.created_at ? localizeDockerRelativeTime(v.created_at, formatTime) : "—"],
+          ]));
+          const optEntries = Object.entries(v.options || {});
+          if (optEntries.length) {
+            const h = document.createElement("h4");
+            h.className = "resources-inspect-subhead";
+            h.textContent = "驱动选项（已脱敏）";
+            resourceInspectBody.append(h, renderInspectKV(optEntries.map(([k, val]) => [k, String(val)])));
+          }
+          const lblEntries = Object.entries(v.labels || {});
+          if (lblEntries.length) {
+            const h = document.createElement("h4");
+            h.className = "resources-inspect-subhead";
+            h.textContent = "标签";
+            resourceInspectBody.append(h, renderInspectKV(lblEntries.map(([k, val]) => [k, String(val)])));
+          }
+        } else if (kind === "network" && info.network) {
+          const n = info.network;
+          const flags = [];
+          if (n.internal) flags.push("内部网络");
+          if (n.attachable) flags.push("可附加");
+          if (n.ingress) flags.push("Ingress");
+          if (n.enable_ipv6) flags.push("IPv6");
+          resourceInspectBody.append(renderInspectKV([
+            ["名称", n.name || name, n.name || name],
+            ["ID", n.id || "—", n.id || ""],
+            ["驱动", n.driver || "—"],
+            ["作用域", localizeScope(n.scope)],
+            ["属性", flags.length ? flags.join(" · ") : "标准"],
+            ["创建时间", n.created ? localizeDockerRelativeTime(n.created, formatTime) : "—"],
+          ]));
+          const subnets = Array.isArray(n.subnets) ? n.subnets : [];
+          if (subnets.length) {
+            const h = document.createElement("h4");
+            h.className = "resources-inspect-subhead";
+            h.textContent = "IPAM 子网与网关";
+            resourceInspectBody.append(h, renderInspectKV(
+              subnets.map((s, i) => [`子网 #${i + 1}`, `${s.subnet || "—"}${s.gateway ? `（网关 ${s.gateway}）` : ""}`, s.subnet || ""]),
+            ));
+          }
+          const containers = Array.isArray(n.containers) ? n.containers : [];
+          const ch = document.createElement("h4");
+          ch.className = "resources-inspect-subhead";
+          ch.textContent = `已连接容器（${containers.length}）`;
+          resourceInspectBody.append(ch);
+          if (!containers.length) {
+            const empty = document.createElement("p");
+            empty.className = "hint";
+            empty.textContent = "当前没有容器连接到此网络。";
+            resourceInspectBody.append(empty);
+          } else {
+            const wrap = document.createElement("div");
+            wrap.className = "ui-table-wrap";
+            const tbl = document.createElement("table");
+            tbl.className = "ui-table";
+            const thd = document.createElement("thead");
+            const htr = document.createElement("tr");
+            ["容器", "IPv4", "IPv6", "MAC"].forEach((lbl) => {
+              const th = document.createElement("th");
+              th.textContent = lbl;
+              htr.append(th);
+            });
+            thd.append(htr);
+            const tb = document.createElement("tbody");
+            containers.forEach((c) => {
+              const tr = document.createElement("tr");
+              const cName = document.createElement("td");
+              cName.className = "resources-mono";
+              cName.textContent = c.name || String(c.id || "").slice(0, 12) || "—";
+              const c4 = document.createElement("td");
+              c4.className = "resources-mono";
+              c4.textContent = c.ipv4_address || "—";
+              const c6 = document.createElement("td");
+              c6.className = "resources-mono";
+              c6.textContent = c.ipv6_address || "—";
+              const cm = document.createElement("td");
+              cm.className = "resources-mono";
+              cm.textContent = c.mac_address || "—";
+              tr.append(cName, c4, c6, cm);
+              tb.append(tr);
+            });
+            tbl.append(thd, tb);
+            wrap.append(tbl);
+            resourceInspectBody.append(wrap);
+          }
+        }
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+        if (seq !== resourceInspectSeq || !resourceInspectBody) return;
+        resourceInspectBody.replaceChildren();
+        const p = document.createElement("p");
+        p.className = "form-feedback";
+        p.textContent = err?.message || "读取资源详情失败";
+        resourceInspectBody.append(p);
+      } finally {
+        if (resourceInspectAbort === controller) resourceInspectAbort = null;
+      }
+    };
 
     const appDisplayLabel = (appID) => {
       if (!appID) return "";
@@ -538,10 +809,26 @@
         if (filter === "unused" && img.in_use) return false;
         if (query) {
           const spec = imageDisplaySpec(img);
-          const hay = `${spec.label} ${img.repository || ""} ${img.tag || ""} ${img.ref || ""} ${img.id || ""}`.toLowerCase();
+          const managedNames = Array.isArray(img.managed_apps) ? img.managed_apps.map((id) => `${id} ${appDisplayLabel(id)}`).join(" ") : "";
+          const hay = `${spec.label} ${img.repository || ""} ${img.tag || ""} ${img.ref || ""} ${img.id || ""} ${managedNames}`.toLowerCase();
           if (!hay.includes(query)) return false;
         }
         return true;
+      });
+
+      const imgSort = tableSort.images;
+      const imgDir = imgSort.dir === "desc" ? -1 : 1;
+      filtered.sort((a, b) => {
+        if (imgSort.key === "size") {
+          return imgDir * (Number(a.size_bytes || 0) - Number(b.size_bytes || 0));
+        }
+        if (imgSort.key === "status") {
+          return imgDir * ((a.in_use ? 1 : 0) - (b.in_use ? 1 : 0));
+        }
+        if (imgSort.key === "created") {
+          return imgDir * String(a.created_at || a.created_since || "").localeCompare(String(b.created_at || b.created_since || ""));
+        }
+        return imgDir * imageDisplaySpec(a).label.localeCompare(imageDisplaySpec(b).label);
       });
 
       if (!filtered.length) {
@@ -596,11 +883,14 @@
         checkTh.append(sr);
       }
       headTr.append(checkTh);
-      ["仓库 / 标签", "镜像 ID", "大小", "状态", "创建时间", "操作"].forEach((label) => {
-        const th = document.createElement("th");
-        th.textContent = label;
-        headTr.append(th);
-      });
+      headTr.append(
+        makeSortableTh("images", "name", "仓库 / 标签", renderImages),
+        (() => { const th = document.createElement("th"); th.textContent = "镜像 ID"; return th; })(),
+        makeSortableTh("images", "size", "大小", renderImages),
+        makeSortableTh("images", "status", "状态", renderImages),
+        makeSortableTh("images", "created", "创建时间", renderImages),
+        (() => { const th = document.createElement("th"); th.textContent = "操作"; return th; })(),
+      );
       thead.append(headTr);
       const tbody = document.createElement("tbody");
 
@@ -649,6 +939,16 @@
           nameWrap.append(dBadge);
         }
         nameTd.append(nameWrap);
+        const managedApps = Array.isArray(img.managed_apps) ? img.managed_apps.filter(Boolean) : [];
+        if (managedApps.length) {
+          const appStrip = document.createElement("div");
+          appStrip.className = "resources-image-apps";
+          managedApps.forEach((appID) => {
+            const link = makeAppLink(appID);
+            if (link) appStrip.append(link);
+          });
+          nameTd.append(appStrip);
+        }
 
         const idTd = document.createElement("td");
         idTd.className = "resources-col-id";
@@ -736,6 +1036,15 @@
         return `${v.name || ""} ${v.driver || ""} ${v.managed_app || ""} ${appLabel}`.toLowerCase().includes(query);
       });
 
+      const volSort = tableSort.volumes;
+      const volDir = volSort.dir === "desc" ? -1 : 1;
+      filtered.sort((a, b) => {
+        if (volSort.key === "driver") return volDir * String(a.driver || "").localeCompare(String(b.driver || ""));
+        if (volSort.key === "app") return volDir * String(a.managed_app || "").localeCompare(String(b.managed_app || ""));
+        if (volSort.key === "status") return volDir * ((a.in_use ? 1 : 0) - (b.in_use ? 1 : 0));
+        return volDir * String(a.name || "").localeCompare(String(b.name || ""));
+      });
+
       if (!filtered.length) {
         const empty = document.createElement("div");
         empty.className = "ui-empty resources-empty";
@@ -747,17 +1056,27 @@
         return;
       }
 
+      const showDetailsCol = resourcesSnap?.details_supported !== false;
       const wrap = document.createElement("div");
       wrap.className = "ui-table-wrap resources-table-wrap";
       const table = document.createElement("table");
       table.className = "ui-table resources-table resources-table--volumes";
-      table.innerHTML = `<thead><tr>
-        <th>卷名称</th>
-        <th>驱动</th>
-        <th>作用域</th>
-        <th>关联应用</th>
-        <th>状态</th>
-      </tr></thead>`;
+      const thead = document.createElement("thead");
+      const headTr = document.createElement("tr");
+      headTr.append(
+        makeSortableTh("volumes", "name", "卷名称", renderVolumes),
+        makeSortableTh("volumes", "driver", "驱动", renderVolumes),
+        (() => { const th = document.createElement("th"); th.textContent = "作用域"; return th; })(),
+        makeSortableTh("volumes", "app", "关联应用", renderVolumes),
+        makeSortableTh("volumes", "status", "状态", renderVolumes),
+      );
+      if (showDetailsCol) {
+        const actTh = document.createElement("th");
+        actTh.textContent = "操作";
+        headTr.append(actTh);
+      }
+      thead.append(headTr);
+      table.append(thead);
       const tbody = document.createElement("tbody");
       filtered.forEach((vol) => {
         const tr = document.createElement("tr");
@@ -777,12 +1096,8 @@
         const appTd = document.createElement("td");
         appTd.className = "resources-col-nowrap";
         if (vol.managed_app) {
-          const b = document.createElement("span");
-          b.className = "ui-badge ui-badge--info ui-badge--plain";
-          const label = appDisplayLabel(vol.managed_app);
-          b.textContent = label;
-          if (label !== vol.managed_app) b.title = `应用 ID: ${vol.managed_app}`;
-          appTd.append(b);
+          const link = makeAppLink(vol.managed_app);
+          if (link) appTd.append(link);
         } else {
           appTd.textContent = "—";
         }
@@ -795,6 +1110,19 @@
         stTd.append(sb);
 
         tr.append(nameTd, drvTd, scopeTd, appTd, stTd);
+        if (showDetailsCol) {
+          const actTd = document.createElement("td");
+          actTd.className = "resources-col-action";
+          const detBtn = document.createElement("button");
+          detBtn.type = "button";
+          detBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+          detBtn.dataset.resourceInspect = "volume";
+          detBtn.dataset.resourceName = vol.name || "";
+          detBtn.textContent = "详情";
+          detBtn.addEventListener("click", () => openResourceInspectDrawer("volume", vol.name));
+          actTd.append(detBtn);
+          tr.append(actTd);
+        }
         tbody.append(tr);
       });
       table.append(tbody);
@@ -813,6 +1141,14 @@
         return `${n.name || ""} ${n.driver || ""} ${n.managed_app || ""} ${appLabel}`.toLowerCase().includes(query);
       });
 
+      const netSort = tableSort.networks;
+      const netDir = netSort.dir === "desc" ? -1 : 1;
+      filtered.sort((a, b) => {
+        if (netSort.key === "driver") return netDir * String(a.driver || "").localeCompare(String(b.driver || ""));
+        if (netSort.key === "app") return netDir * String(a.managed_app || "").localeCompare(String(b.managed_app || ""));
+        return netDir * String(a.name || "").localeCompare(String(b.name || ""));
+      });
+
       if (!filtered.length) {
         const empty = document.createElement("div");
         empty.className = "ui-empty resources-empty";
@@ -824,18 +1160,28 @@
         return;
       }
 
+      const showDetailsCol = resourcesSnap?.details_supported !== false;
       const wrap = document.createElement("div");
       wrap.className = "ui-table-wrap resources-table-wrap";
       const table = document.createElement("table");
       table.className = "ui-table resources-table resources-table--networks";
-      table.innerHTML = `<thead><tr>
-        <th>网络名称</th>
-        <th>ID</th>
-        <th>驱动</th>
-        <th>作用域</th>
-        <th>网络属性</th>
-        <th>关联应用</th>
-      </tr></thead>`;
+      const thead = document.createElement("thead");
+      const headTr = document.createElement("tr");
+      headTr.append(
+        makeSortableTh("networks", "name", "网络名称", renderNetworks),
+        (() => { const th = document.createElement("th"); th.textContent = "ID"; return th; })(),
+        makeSortableTh("networks", "driver", "驱动", renderNetworks),
+        (() => { const th = document.createElement("th"); th.textContent = "作用域"; return th; })(),
+        (() => { const th = document.createElement("th"); th.textContent = "网络属性"; return th; })(),
+        makeSortableTh("networks", "app", "关联应用", renderNetworks),
+      );
+      if (showDetailsCol) {
+        const actTh = document.createElement("th");
+        actTh.textContent = "操作";
+        headTr.append(actTh);
+      }
+      thead.append(headTr);
+      table.append(thead);
       const tbody = document.createElement("tbody");
       filtered.forEach((net) => {
         const tr = document.createElement("tr");
@@ -866,17 +1212,26 @@
         const appTd = document.createElement("td");
         appTd.className = "resources-col-nowrap";
         if (net.managed_app) {
-          const b = document.createElement("span");
-          b.className = "ui-badge ui-badge--info ui-badge--plain";
-          const label = appDisplayLabel(net.managed_app);
-          b.textContent = label;
-          if (label !== net.managed_app) b.title = `应用 ID: ${net.managed_app}`;
-          appTd.append(b);
+          const link = makeAppLink(net.managed_app);
+          if (link) appTd.append(link);
         } else {
           appTd.textContent = "—";
         }
 
         tr.append(nameTd, idTd, drvTd, scopeTd, attrTd, appTd);
+        if (showDetailsCol) {
+          const actTd = document.createElement("td");
+          actTd.className = "resources-col-action";
+          const detBtn = document.createElement("button");
+          detBtn.type = "button";
+          detBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+          detBtn.dataset.resourceInspect = "network";
+          detBtn.dataset.resourceName = net.name || "";
+          detBtn.textContent = "详情";
+          detBtn.addEventListener("click", () => openResourceInspectDrawer("network", net.name));
+          actTd.append(detBtn);
+          tr.append(actTd);
+        }
         tbody.append(tr);
       });
       table.append(tbody);

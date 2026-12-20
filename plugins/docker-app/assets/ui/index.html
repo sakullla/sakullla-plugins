@@ -594,6 +594,12 @@
                 </div>
                 <div class="compose-section-actions">
                   <p id="compose-dirty" class="draft-marker" hidden><span aria-hidden="true"></span>未保存更改</p>
+                  <button id="compose-quick-config" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+                    <svg class="ui-icon" aria-hidden="true"><use href="#i-edit"></use></svg><span>快捷配置</span>
+                  </button>
+                  <button id="compose-revisions-btn" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+                    <svg class="ui-icon" aria-hidden="true"><use href="#i-pulse"></use></svg><span>版本历史</span>
+                  </button>
                   <button id="compose-save-template" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
                     <svg class="ui-icon" aria-hidden="true"><use href="#i-tag"></use></svg><span>保存为模板</span>
                   </button>
@@ -717,9 +723,24 @@
                       <option value="6h">最近 6 小时</option>
                       <option value="24h">最近 24 小时</option>
                     </select>
+                    <select id="logs-until" class="ui-select" aria-label="截止时间">
+                      <option value="">截止至今</option>
+                      <option value="5m">5 分钟前</option>
+                      <option value="15m">15 分钟前</option>
+                      <option value="1h">1 小时前</option>
+                      <option value="6h">6 小时前</option>
+                      <option value="24h">24 小时前</option>
+                    </select>
                     <button id="logs-timestamps" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">时间戳</button>
                     <button id="logs-color" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">ANSI 彩色</button>
+                    <button id="logs-json" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">JSON 格式化</button>
                   </div>
+                  <select id="logs-refresh-interval" class="ui-select" aria-label="自动刷新周期">
+                    <option value="2000">每 2 秒</option>
+                    <option value="4000" selected>每 4 秒</option>
+                    <option value="10000">每 10 秒</option>
+                    <option value="0">手动刷新</option>
+                  </select>
                   <button id="logs-refresh" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">刷新快照</button>
                   <button id="logs-pause" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">暂停</button>
                   <button id="logs-follow" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="true">跟随最新</button>
@@ -731,10 +752,16 @@
                       <input id="logs-search" class="ui-input" type="search" placeholder="搜索日志关键词或正则…" aria-label="搜索日志" autocomplete="off">
                       <button id="logs-regex" class="ui-input-group__btn logs-regex-btn" type="button" aria-pressed="false" aria-label="切换正则表达式模式" title="切换正则表达式模式">.*</button>
                     </div>
+                    <input id="logs-exclude" class="ui-input logs-exclude-input" type="search" placeholder="排除关键词或正则…" aria-label="排除日志内容" autocomplete="off">
                     <span id="logs-match-count" class="logs-match-count" role="status" hidden></span>
                     <button id="logs-match-prev" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-label="上一条匹配" title="上一条匹配" hidden>上一条</button>
                     <button id="logs-match-next" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-label="下一条匹配" title="下一条匹配" hidden>下一条</button>
                     <button id="logs-matches-only" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">仅看匹配</button>
+                    <select id="logs-context-lines" class="ui-select logs-context-select" aria-label="匹配上下文行数" hidden>
+                      <option value="0">上下文 0 行</option>
+                      <option value="2">上下 ±2 行</option>
+                      <option value="5">上下 ±5 行</option>
+                    </select>
                     <p id="logs-regex-error" class="ui-error-text logs-regex-error" role="alert" hidden>正则表达式无效</p>
                   </div>
                   <div id="logs-level-filter" class="ui-segmented logs-level-filter" role="group" aria-label="日志级别过滤">
@@ -753,6 +780,10 @@
                 <div id="logs-legacy-banner" class="logs-legacy-banner" role="status" hidden>
                   <svg class="ui-icon" aria-hidden="true"><use href="#i-alert"></use></svg>
                   <span>目标节点 Agent 较旧，已自动回退到基础日志模式（不支持行数/时间范围/时间戳/彩色参数）。</span>
+                </div>
+                <div id="logs-until-banner" class="logs-legacy-banner" role="status" hidden>
+                  <svg class="ui-icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+                  <span>目标节点 Agent 暂不支持 --until 截止时间参数，已自动按实时窗口读取；升级 Agent 后可按固定时间段切片排查。</span>
                 </div>
                 <div id="logs-truncated-banner" class="logs-truncated-banner" role="status" hidden>
                   <svg class="ui-icon" aria-hidden="true"><use href="#i-alert"></use></svg>
@@ -1191,6 +1222,21 @@
             <div id="docker-run-warnings" class="docker-run-warnings" role="status" hidden></div>
           </div>
         </details>
+        <details id="url-import-panel" class="ui-help url-import-panel">
+          <summary id="url-import-summary">从远程 URL 导入 Compose</summary>
+          <div class="ui-help__body url-import-body">
+            <label class="ui-field">
+              <span class="ui-label">公开 HTTPS Compose 链接 <span class="ui-label__optional">支持 GitHub blob/raw 与 Gitea raw 链接，导入后仅填充编辑器草稿</span></span>
+              <input id="url-import-input" class="ui-input" type="url" spellcheck="false" autocomplete="off" placeholder="https://raw.githubusercontent.com/owner/repo/main/docker-compose.yml">
+            </label>
+            <div class="url-import-actions">
+              <button id="url-import-btn" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">获取并填充</button>
+              <button id="url-import-clear" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">清空</button>
+            </div>
+            <p id="url-import-error" class="form-feedback" role="alert" hidden></p>
+            <p id="url-import-info" class="hint" role="status" hidden></p>
+          </div>
+        </details>
         <div class="create-templates" id="create-templates">
           <div class="create-templates-head">
             <div class="create-templates-head__copy">
@@ -1226,6 +1272,7 @@
                 <span class="template-card-copy"><strong>空白</strong><span>手写 YAML</span></span>
               </button>
             </div>
+            <div id="create-template-preview" class="template-preview" hidden></div>
           </div>
         </div>
         <section id="create-template-assistant" class="template-assistant" aria-label="模板安装向导" hidden></section>
@@ -1870,6 +1917,109 @@
     </form>
   </dialog>
 
+  <dialog id="quick-logs-dialog" class="ui-dialog ui-dialog--drawer quick-logs-dialog" aria-labelledby="quick-logs-title" hidden>
+    <div class="ui-dialog__head">
+      <div>
+        <p class="section-kicker">QUICK LOGS</p>
+        <h3 id="quick-logs-title" class="ui-dialog__title">快速日志</h3>
+        <p id="quick-logs-context" class="ui-dialog__desc"></p>
+      </div>
+      <button id="quick-logs-close" class="ui-btn ui-btn--ghost ui-btn--icon" type="button" aria-label="关闭快速日志">
+        <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
+      </button>
+    </div>
+    <div class="ui-dialog__body quick-logs-body">
+      <div class="quick-logs-toolbar">
+        <select id="quick-logs-service" class="ui-select" aria-label="选择服务"></select>
+        <input id="quick-logs-search" class="ui-input" type="search" placeholder="筛选日志关键词…" aria-label="筛选快速日志" autocomplete="off">
+        <div id="quick-logs-level" class="ui-segmented" role="group" aria-label="日志级别">
+          <button type="button" class="ui-segmented__btn" data-qlog-level="all" aria-pressed="true">全部</button>
+          <button type="button" class="ui-segmented__btn" data-qlog-level="error" aria-pressed="false">错误</button>
+          <button type="button" class="ui-segmented__btn" data-qlog-level="warn" aria-pressed="false">警告</button>
+        </div>
+        <button id="quick-logs-refresh" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">刷新</button>
+        <button id="quick-logs-copy" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">复制</button>
+      </div>
+      <p id="quick-logs-status" class="hint" role="status"></p>
+      <div class="quick-logs-terminal-shell"><pre id="quick-logs-view" class="logs-terminal"></pre></div>
+    </div>
+    <div class="ui-dialog__footer dialog-actions">
+      <button id="quick-logs-open-full" class="ui-btn ui-btn--secondary" type="button">在完整日志台打开</button>
+      <button id="quick-logs-done" class="ui-btn" type="button">关闭</button>
+    </div>
+  </dialog>
+
+  <dialog id="quick-config-dialog" class="ui-dialog ui-dialog--drawer quick-config-dialog" aria-labelledby="quick-config-title" hidden>
+    <form id="quick-config-form" class="files-dialog-form" novalidate>
+      <div class="ui-dialog__head">
+        <div>
+          <p class="section-kicker">QUICK CONFIG</p>
+          <h3 id="quick-config-title" class="ui-dialog__title">快捷配置</h3>
+          <p id="quick-config-context" class="ui-dialog__desc">无损修改常用镜像、端口、重启策略、资源限额与环境变量，保留其他高级 YAML 字段。</p>
+        </div>
+        <button id="quick-config-close" class="ui-btn ui-btn--ghost ui-btn--icon" type="button" aria-label="关闭快捷配置">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
+      </div>
+      <div class="ui-dialog__body quick-config-body">
+        <p id="quick-config-feedback" class="form-feedback" role="alert" hidden></p>
+        <div id="quick-config-content" class="quick-config-services"></div>
+      </div>
+      <div class="ui-dialog__footer dialog-actions">
+        <button id="quick-config-open-yaml" class="ui-btn ui-btn--ghost" type="button">转入 YAML 编辑</button>
+        <span class="ui-spacer"></span>
+        <button id="quick-config-cancel" class="ui-btn ui-btn--secondary" type="button">取消</button>
+        <button id="quick-config-submit" class="ui-btn" type="submit">预览变更并应用</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="revisions-dialog" class="ui-dialog ui-dialog--drawer revisions-dialog" aria-labelledby="revisions-title" hidden>
+    <div class="ui-dialog__head">
+      <div>
+        <p class="section-kicker">REVISION HISTORY</p>
+        <h3 id="revisions-title" class="ui-dialog__title">配置版本历史</h3>
+        <p id="revisions-context" class="ui-dialog__desc">仅保存 Compose 快照与 .env 键名摘要，绝不明文落盘密钥；支持任意版本对比与回滚。</p>
+      </div>
+      <button id="revisions-close" class="ui-btn ui-btn--ghost ui-btn--icon" type="button" aria-label="关闭版本历史">
+        <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
+      </button>
+    </div>
+    <div class="ui-dialog__body revisions-body">
+      <p id="revisions-feedback" class="form-feedback" role="alert" hidden></p>
+      <div class="revisions-compare-bar">
+        <label class="ui-field">基准版本
+          <select id="revisions-base" class="ui-select"></select>
+        </label>
+        <label class="ui-field">对比版本
+          <select id="revisions-target" class="ui-select"></select>
+        </label>
+      </div>
+      <div id="revisions-list" class="revisions-list"></div>
+      <div id="revisions-diff" class="revisions-diff"></div>
+    </div>
+    <div class="ui-dialog__footer dialog-actions">
+      <button id="revisions-done" class="ui-btn ui-btn--secondary" type="button">关闭</button>
+    </div>
+  </dialog>
+
+  <dialog id="resource-inspect-dialog" class="ui-dialog ui-dialog--drawer inspect-dialog" aria-labelledby="resource-inspect-title" hidden>
+    <div class="ui-dialog__head">
+      <div>
+        <p class="section-kicker">SCRUBBED RESOURCE INSPECT</p>
+        <h3 id="resource-inspect-title" class="ui-dialog__title">资源只读详情</h3>
+        <p id="resource-inspect-context" class="ui-dialog__desc"></p>
+      </div>
+      <button id="resource-inspect-close" class="ui-btn ui-btn--ghost ui-btn--icon" type="button" aria-label="关闭资源详情">
+        <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
+      </button>
+    </div>
+    <div class="ui-dialog__body inspect-body" id="resource-inspect-body"></div>
+    <div class="ui-dialog__footer dialog-actions">
+      <button id="resource-inspect-done" class="ui-btn ui-btn--secondary" type="button">关闭</button>
+    </div>
+  </dialog>
+
   <aside id="task-dock" class="task-dock" role="region" aria-label="后台任务" hidden>
     <div class="task-dock__head">
       <button type="button" id="task-dock-toggle" class="task-dock__toggle" aria-expanded="true" aria-label="收起任务浮层">
@@ -1900,6 +2050,7 @@
   <script src="app-detail.js" defer></script>
   <script src="app-backup.js" defer></script>
   <script src="app-logs.js" defer></script>
+  <script src="app-ops-extra.js" defer></script>
   <script src="app-catalog.js" defer></script>
   <script src="app.js" defer></script>
 </body>

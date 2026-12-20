@@ -169,7 +169,7 @@ const logsSnapshotText = () => {
   if (!logsView) return "";
   const rows = Array.from(logsView.querySelectorAll(".log-line"));
   if (!rows.length) return "";
-  return rows.map((row) => (row.textContent === " " ? "" : row.textContent)).join("\n");
+  return rows.map((row) => (row.dataset.copyText !== undefined ? row.dataset.copyText : (row.textContent === " " ? "" : row.textContent))).join("\n");
 };
 
 const logsFullPlainText = () => {
@@ -178,7 +178,9 @@ const logsFullPlainText = () => {
 };
 
 const logsFilterActive = () => Boolean(
-  logsLevelFilter !== "all" || (logsSearchQuery && logsMatchesOnly && !compileLogsMatcher().invalid)
+  logsLevelFilter !== "all"
+  || (logsExcludeQuery && !compileLogsExcludeMatcher().invalid)
+  || (logsSearchQuery && logsMatchesOnly && !compileLogsMatcher().invalid)
 );
 
 const logsFileName = (filtered = false) => {
@@ -190,8 +192,7 @@ const logsFileName = (filtered = false) => {
 
 const escapeLogRegExp = (value) => String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-const compileLogsMatcher = () => {
-  const query = logsSearchQuery;
+const compileLogsPattern = (query) => {
   if (!query) return { regex: null, invalid: false };
   try {
     const source = logsSearchRegex ? query : escapeLogRegExp(query);
@@ -199,6 +200,246 @@ const compileLogsMatcher = () => {
   } catch (_error) {
     return { regex: null, invalid: true };
   }
+};
+
+const compileLogsMatcher = () => compileLogsPattern(logsSearchQuery);
+const compileLogsExcludeMatcher = () => compileLogsPattern(logsExcludeQuery);
+
+const parseKeyValueQuery = (query) => {
+  if (!query || logsSearchRegex) return null;
+  const idx = query.indexOf("=");
+  if (idx <= 0 || idx === query.length - 1) return null;
+  const key = query.slice(0, idx).trim();
+  const val = query.slice(idx + 1).trim();
+  if (!key || !val || /\s/.test(key)) return null;
+  return { key: key.toLowerCase(), value: val.toLowerCase() };
+};
+
+const extractStructuredJsonLine = (plain, allServicesMode) => {
+  let service = "";
+  let rest = String(plain || "");
+  if (allServicesMode) {
+    const svcMatch = rest.match(/^([A-Za-z0-9_.-]+)\s*\|\s?(.*)$/);
+    if (svcMatch) {
+      service = svcMatch[1];
+      rest = svcMatch[2];
+    }
+  }
+  let prefixTime = "";
+  const timeMatch = rest.match(/^(\d{4}-\d{2}-\d{2}[T ][\d:.Z+-]+)\s+(.*)$/);
+  if (timeMatch) {
+    prefixTime = timeMatch[1];
+    rest = timeMatch[2];
+  }
+  const trimmed = rest.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return { service, prefixTime, obj: parsed };
+  } catch (_err) {
+    return null;
+  }
+};
+
+const formatJsonScalarValue = (val) => {
+  if (val === null) return "null";
+  if (val === undefined) return "";
+  if (typeof val === "string") return val;
+  if (typeof val === "number" || typeof val === "boolean") return String(val);
+  try {
+    return JSON.stringify(val);
+  } catch (_err) {
+    return String(val);
+  }
+};
+
+const jsonObjMatchesKV = (obj, kv) => {
+  if (!obj || !kv) return false;
+  for (const [k, v] of Object.entries(obj)) {
+    if (k.toLowerCase() === kv.key) {
+      const formatted = formatJsonScalarValue(v).toLowerCase();
+      if (formatted === kv.value || formatted.includes(kv.value)) return true;
+    }
+  }
+  return false;
+};
+
+const detectJsonLogLevel = (obj) => {
+  const raw = String(obj.level ?? obj.severity ?? obj.lvl ?? "").trim().toLowerCase();
+  if (!raw) return "";
+  if (/^(error|err|fatal|panic|crit|critical|emerg)$/.test(raw)) return "error";
+  if (/^(warn|warning)$/.test(raw)) return "warn";
+  if (/^(debug|trace)$/.test(raw)) return "debug";
+  if (/^(info|notice)$/.test(raw)) return "info";
+  return "";
+};
+
+const applyLogFieldFilter = (key, rawVal) => {
+  const val = formatJsonScalarValue(rawVal).trim();
+  if (!key || !val) return;
+  const token = `${key}=${val}`;
+  logsSearchRegex = false;
+  logsSearchQuery = token;
+  if (logsSearchInput) logsSearchInput.value = token;
+  logsActiveMatchIndex = -1;
+  paintLogsView();
+};
+
+const logsExpandedJsonLines = new Set();
+
+const renderJsonLogRow = (row, parsed, regex, lineKey) => {
+  const { service, prefixTime, obj } = parsed;
+  row.classList.add("log-line--json");
+  const head = document.createElement("span");
+  head.className = "log-json-head";
+
+  const toggleBtn = document.createElement("button");
+  toggleBtn.type = "button";
+  toggleBtn.className = "log-json-toggle";
+  const expanded = logsExpandedJsonLines.has(lineKey);
+  toggleBtn.setAttribute("aria-expanded", String(expanded));
+  toggleBtn.setAttribute("aria-label", expanded ? "收起 JSON 详情" : "展开 JSON 详情");
+  toggleBtn.textContent = expanded ? "▾" : "▸";
+  head.append(toggleBtn);
+
+  if (service) {
+    const badge = document.createElement("span");
+    badge.className = "log-service-badge";
+    badge.dataset.tone = serviceBadgeTone(service);
+    appendHighlightedText(badge, service, regex);
+    head.append(badge);
+  }
+
+  const timeVal = prefixTime || formatJsonScalarValue(obj.time ?? obj.ts ?? obj.timestamp ?? "");
+  if (timeVal) {
+    const stamp = document.createElement("span");
+    stamp.className = "log-time";
+    appendHighlightedText(stamp, timeVal, regex);
+    head.append(stamp);
+  }
+
+  const lvlRaw = obj.level ?? obj.severity ?? obj.lvl;
+  if (lvlRaw !== undefined && lvlRaw !== null && String(lvlRaw).trim() !== "") {
+    const lvlKey = obj.level !== undefined ? "level" : (obj.severity !== undefined ? "severity" : "lvl");
+    const lvlText = String(lvlRaw).trim();
+    const lvlBtn = document.createElement("button");
+    lvlBtn.type = "button";
+    lvlBtn.className = "log-json-pill log-json-pill--level";
+    lvlBtn.dataset.level = detectJsonLogLevel(obj) || "info";
+    lvlBtn.dataset.logJsonFilter = `${lvlKey}=${lvlText}`;
+    lvlBtn.title = `点击按 ${lvlKey}=${lvlText} 筛选`;
+    appendHighlightedText(lvlBtn, lvlText, regex);
+    lvlBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      applyLogFieldFilter(lvlKey, lvlText);
+    });
+    head.append(lvlBtn);
+  }
+
+  const msgVal = obj.msg ?? obj.message ?? "";
+  if (msgVal !== undefined && msgVal !== null && String(msgVal) !== "") {
+    const msgSpan = document.createElement("span");
+    msgSpan.className = "log-json-msg";
+    appendHighlightedText(msgSpan, formatJsonScalarValue(msgVal), regex);
+    head.append(msgSpan);
+  }
+
+  const skipKeys = new Set(["level", "severity", "lvl", "msg", "message", "time", "ts", "timestamp"]);
+  const priorityKeys = ["status", "err", "error", "module", "component", "service", "method", "path", "code"];
+  const allExtraKeys = Object.keys(obj).filter((k) => !skipKeys.has(k));
+  allExtraKeys.sort((a, b) => {
+    const ia = priorityKeys.indexOf(a.toLowerCase());
+    const ib = priorityKeys.indexOf(b.toLowerCase());
+    if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    return 0;
+  });
+
+  allExtraKeys.slice(0, 4).forEach((key) => {
+    const valText = formatJsonScalarValue(obj[key]);
+    const chipBtn = document.createElement("button");
+    chipBtn.type = "button";
+    chipBtn.className = "log-json-pill";
+    chipBtn.dataset.logJsonFilter = `${key}=${valText}`;
+    chipBtn.title = `点击按 ${key}=${valText} 筛选`;
+    const kEl = document.createElement("span");
+    kEl.className = "log-json-pill__k";
+    kEl.textContent = `${key}=`;
+    const vEl = document.createElement("span");
+    vEl.className = "log-json-pill__v";
+    appendHighlightedText(vEl, valText.length > 48 ? `${valText.slice(0, 48)}…` : valText, regex);
+    chipBtn.append(kEl, vEl);
+    chipBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      applyLogFieldFilter(key, valText);
+    });
+    head.append(chipBtn);
+  });
+
+  if (allExtraKeys.length > 4) {
+    const more = document.createElement("span");
+    more.className = "log-json-more";
+    more.textContent = `+${allExtraKeys.length - 4}`;
+    head.append(more);
+  }
+
+  row.append(head);
+
+  const detail = document.createElement("div");
+  detail.className = "log-json-detail";
+  detail.hidden = !expanded;
+
+  const populateDetail = () => {
+    if (detail.childElementCount > 0) return;
+    const dl = document.createElement("dl");
+    dl.className = "log-json-kv";
+    Object.entries(obj).forEach(([k, v]) => {
+      const dt = document.createElement("dt");
+      dt.textContent = k;
+      const dd = document.createElement("dd");
+      const valText = formatJsonScalarValue(v);
+      const valBtn = document.createElement("button");
+      valBtn.type = "button";
+      valBtn.className = "log-json-kv__btn";
+      valBtn.dataset.logJsonFilter = `${k}=${valText}`;
+      valBtn.title = `点击按 ${k}=${valText} 筛选`;
+      appendHighlightedText(valBtn, valText, regex);
+      valBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        applyLogFieldFilter(k, valText);
+      });
+      dd.append(valBtn);
+      dl.append(dt, dd);
+    });
+    detail.append(dl);
+  };
+
+  if (expanded) populateDetail();
+
+  const toggleExpand = () => {
+    const next = detail.hidden;
+    if (next) {
+      logsExpandedJsonLines.add(lineKey);
+      populateDetail();
+    } else {
+      logsExpandedJsonLines.delete(lineKey);
+    }
+    detail.hidden = !next;
+    toggleBtn.setAttribute("aria-expanded", String(next));
+    toggleBtn.setAttribute("aria-label", next ? "收起 JSON 详情" : "展开 JSON 详情");
+    toggleBtn.textContent = next ? "▾" : "▸";
+  };
+
+  toggleBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleExpand();
+  });
+  head.addEventListener("click", (e) => {
+    if (e.target instanceof HTMLElement && e.target.closest("button")) return;
+    toggleExpand();
+  });
+
+  row.append(detail);
 };
 
 const serviceBadgeTone = (serviceName) => {
@@ -390,6 +631,11 @@ const syncLogsFilterControls = (totalLines, shownLines) => {
   }
   if (logsRegexBtn) logsRegexBtn.setAttribute("aria-pressed", String(logsSearchRegex));
   if (logsMatchesOnlyBtn) logsMatchesOnlyBtn.setAttribute("aria-pressed", String(logsMatchesOnly));
+  if (logsContextLinesSelect) {
+    logsContextLinesSelect.hidden = !logsMatchesOnly;
+    logsContextLinesSelect.value = String(logsContextLines);
+  }
+  if (logsJsonBtn) logsJsonBtn.setAttribute("aria-pressed", String(logsJsonMode));
 };
 
 const updateLogsLevelCounts = (counts) => {
@@ -404,10 +650,17 @@ const paintLogsView = () => {
   if (!logsView) return;
   const raw = logsRawText;
   const { regex, invalid } = compileLogsMatcher();
-  if (logsRegexError) logsRegexError.hidden = !invalid;
+  const { regex: excludeRegex, invalid: excludeInvalid } = compileLogsExcludeMatcher();
+  const kvQuery = parseKeyValueQuery(logsSearchQuery);
+  const anyInvalid = invalid || excludeInvalid;
+  if (logsRegexError) logsRegexError.hidden = !anyInvalid;
   if (logsSearchInput) {
     if (invalid) logsSearchInput.setAttribute("aria-invalid", "true");
     else logsSearchInput.removeAttribute("aria-invalid");
+  }
+  if (logsExcludeInput) {
+    if (excludeInvalid) logsExcludeInput.setAttribute("aria-invalid", "true");
+    else logsExcludeInput.removeAttribute("aria-invalid");
   }
   const previousMatchIndex = logsActiveMatchIndex;
   logsMatchedRows = [];
@@ -429,24 +682,30 @@ const paintLogsView = () => {
   const ansi = {};
   const lines = raw.replace(/\n$/, "").split("\n");
   const counts = { all: lines.length, error: 0, warn: 0 };
-  let shownLines = 0;
-  let lastErrorRow = null;
-  lines.forEach((line, idx) => {
-    const plain = stripLogControls(line);
-    const lower = plain.toLowerCase();
-    let level = "";
-    if (/\b(error|fatal|panic|fail|failed|exception|err)\b/.test(lower)) { level = "error"; counts.error += 1; }
-    else if (/\b(warn|warning)\b/.test(lower)) { level = "warn"; counts.warn += 1; }
-    else if (/\b(ready|started|listening)\b/.test(lower)) { level = "ok"; }
-    else if (/\b(debug|trace)\b/.test(lower)) { level = "debug"; }
-    else if (/\binfo\b/.test(lower)) { level = "info"; }
 
-    // Advance ANSI state even for filtered-out lines so cross-line colors stay faithful.
-    const lineHasANSI = line.includes("\x1b") || Object.keys(ansi).length > 0;
-    const row = document.createElement("span");
-    row.className = "log-line";
-    row.dataset.line = String(idx + 1);
-    if (level) row.dataset.level = level;
+  // Pass 1: classify each line (level, JSON structure, exclude, search match)
+  const metaList = lines.map((line, idx) => {
+    const plain = stripLogControls(line);
+    const parsedJson = (logsJsonMode || kvQuery) ? extractStructuredJsonLine(plain, allServicesMode) : null;
+    const lower = plain.toLowerCase();
+    let level = parsedJson ? detectJsonLogLevel(parsedJson.obj) : "";
+    if (!level) {
+      if (/\b(error|fatal|panic|fail|failed|exception|err)\b/.test(lower)) level = "error";
+      else if (/\b(warn|warning)\b/.test(lower)) level = "warn";
+      else if (/\b(ready|started|listening)\b/.test(lower)) level = "ok";
+      else if (/\b(debug|trace)\b/.test(lower)) level = "debug";
+      else if (/\binfo\b/.test(lower)) level = "info";
+    }
+    if (level === "error") counts.error += 1;
+    else if (level === "warn") counts.warn += 1;
+
+    let excluded = false;
+    if (excludeRegex) {
+      excludeRegex.lastIndex = 0;
+      const probe = excludeRegex.exec(plain);
+      excluded = Boolean(probe && probe[0].length > 0);
+      excludeRegex.lastIndex = 0;
+    }
 
     let searchHit = false;
     if (regex) {
@@ -454,61 +713,100 @@ const paintLogsView = () => {
       const probe = regex.exec(plain);
       searchHit = Boolean(probe && probe[0].length > 0);
       regex.lastIndex = 0;
+      if (!searchHit && kvQuery && parsedJson) {
+        searchHit = jsonObjMatchesKV(parsedJson.obj, kvQuery);
+      }
     }
 
     const levelVisible = logsLevelFilter === "all" || level === logsLevelFilter;
-    const searchVisible = !regex || !logsMatchesOnly || searchHit;
-    const visible = levelVisible && searchVisible;
+    const directVisible = !excluded && levelVisible && (!regex || !logsMatchesOnly || searchHit);
+    return { idx, line, plain, parsedJson, level, excluded, searchHit, directVisible, isContext: false };
+  });
 
-    const svcMatch = allServicesMode ? line.match(/^([A-Za-z0-9_.-]+)\s*\|\s?(.*)$/) : null;
-    if (svcMatch) {
-      const badge = document.createElement("span");
-      badge.className = "log-service-badge";
-      badge.dataset.tone = serviceBadgeTone(svcMatch[1]);
-      appendHighlightedText(badge, svcMatch[1], regex);
-      const sep = document.createElement("span");
-      sep.className = "log-service-sep";
-      sep.textContent = " | ";
-      const body = document.createElement("span");
-      const rest = svcMatch[2];
-      if (rest.includes("\x1b") || Object.keys(ansi).length > 0) {
-        appendLogANSI(body, rest || " ", ansi, regex);
+  // Pass 1b: apply ±context lines when Matches-Only mode is active
+  if (logsMatchesOnly && regex && logsContextLines > 0) {
+    const hitIndices = [];
+    metaList.forEach((m) => {
+      if (m.directVisible && m.searchHit) hitIndices.push(m.idx);
+    });
+    hitIndices.forEach((center) => {
+      const start = Math.max(0, center - logsContextLines);
+      const end = Math.min(metaList.length - 1, center + logsContextLines);
+      for (let i = start; i <= end; i += 1) {
+        if (!metaList[i].directVisible && !metaList[i].excluded) {
+          metaList[i].isContext = true;
+        }
+      }
+    });
+  }
+
+  let shownLines = 0;
+  let lastErrorRow = null;
+  metaList.forEach((item) => {
+    const { idx, line, parsedJson, level, searchHit, directVisible, isContext } = item;
+    const visible = directVisible || isContext;
+
+    // Advance ANSI state even for filtered-out lines so cross-line colors stay faithful.
+    const lineHasANSI = line.includes("\x1b") || Object.keys(ansi).length > 0;
+    const row = document.createElement("span");
+    row.className = isContext ? "log-line log-line--context" : "log-line";
+    row.dataset.line = String(idx + 1);
+    if (level) row.dataset.level = level;
+
+    if (logsJsonMode && parsedJson && !line.includes("\x1b")) {
+      row.dataset.copyText = item.plain;
+      renderJsonLogRow(row, parsedJson, regex, `${idx}:${item.plain.slice(0, 64)}`);
+    } else {
+      const svcMatch = allServicesMode ? line.match(/^([A-Za-z0-9_.-]+)\s*\|\s?(.*)$/) : null;
+      if (svcMatch) {
+        const badge = document.createElement("span");
+        badge.className = "log-service-badge";
+        badge.dataset.tone = serviceBadgeTone(svcMatch[1]);
+        appendHighlightedText(badge, svcMatch[1], regex);
+        const sep = document.createElement("span");
+        sep.className = "log-service-sep";
+        sep.textContent = " | ";
+        const body = document.createElement("span");
+        const rest = svcMatch[2];
+        if (rest.includes("\x1b") || Object.keys(ansi).length > 0) {
+          appendLogANSI(body, rest || " ", ansi, regex);
+        } else {
+          const time = rest.match(/^(\d{4}-\d{2}-\d{2}[T ][\d:.Z+-]+)\s*(.*)$/);
+          if (time) {
+            const stamp = document.createElement("span");
+            stamp.className = "log-time";
+            appendHighlightedText(stamp, `${time[1]} `, regex);
+            const msg = document.createElement("span");
+            appendHighlightedText(msg, time[2], regex);
+            body.append(stamp, msg);
+          } else {
+            appendHighlightedText(body, rest, regex);
+          }
+        }
+        row.append(badge, sep, body);
+      } else if (lineHasANSI) {
+        appendLogANSI(row, line || " ", ansi, regex);
       } else {
-        const time = rest.match(/^(\d{4}-\d{2}-\d{2}[T ][\d:.Z+-]+)\s*(.*)$/);
+        const time = line.match(/^(\d{4}-\d{2}-\d{2}[T ][\d:.Z+-]+)\s*(.*)$/);
         if (time) {
           const stamp = document.createElement("span");
           stamp.className = "log-time";
           appendHighlightedText(stamp, `${time[1]} `, regex);
-          const msg = document.createElement("span");
-          appendHighlightedText(msg, time[2], regex);
-          body.append(stamp, msg);
+          const rest = document.createElement("span");
+          appendHighlightedText(rest, time[2], regex);
+          row.append(stamp, rest);
+        } else if (regex) {
+          appendHighlightedText(row, line || " ", regex);
         } else {
-          appendHighlightedText(body, rest, regex);
+          row.textContent = line || " ";
         }
-      }
-      row.append(badge, sep, body);
-    } else if (lineHasANSI) {
-      appendLogANSI(row, line || " ", ansi, regex);
-    } else {
-      const time = line.match(/^(\d{4}-\d{2}-\d{2}[T ][\d:.Z+-]+)\s*(.*)$/);
-      if (time) {
-        const stamp = document.createElement("span");
-        stamp.className = "log-time";
-        appendHighlightedText(stamp, `${time[1]} `, regex);
-        const rest = document.createElement("span");
-        appendHighlightedText(rest, time[2], regex);
-        row.append(stamp, rest);
-      } else if (regex) {
-        appendHighlightedText(row, line || " ", regex);
-      } else {
-        row.textContent = line || " ";
       }
     }
 
     if (!visible) return;
     shownLines += 1;
     if (level === "error") lastErrorRow = row;
-    if (searchHit) logsMatchedRows.push(row);
+    if (searchHit && directVisible) logsMatchedRows.push(row);
     frag.append(row);
   });
   logsView.replaceChildren(frag);
@@ -545,8 +843,10 @@ const paintLogsView = () => {
 
 const resetLogsFilters = () => {
   logsSearchQuery = "";
+  logsExcludeQuery = "";
   logsSearchRegex = false;
   logsMatchesOnly = false;
+  logsContextLines = 0;
   logsLevelFilter = "all";
   logsMatchedRows = [];
   logsActiveMatchIndex = -1;
@@ -554,9 +854,33 @@ const resetLogsFilters = () => {
     logsSearchInput.value = "";
     logsSearchInput.removeAttribute("aria-invalid");
   }
+  if (logsExcludeInput) {
+    logsExcludeInput.value = "";
+    logsExcludeInput.removeAttribute("aria-invalid");
+  }
+  if (logsContextLinesSelect) {
+    logsContextLinesSelect.value = "0";
+    logsContextLinesSelect.hidden = true;
+  }
   if (logsRegexError) logsRegexError.hidden = true;
   syncLogsFilterControls(0, 0);
   syncLogsMatchNav();
+};
+
+const syncLogsUntilControl = () => {
+  const agentID = detailApp ? (detailApp.agent_id || selectedAgentID || "") : "";
+  const unsupported = Boolean(agentID && logsUntilUnsupportedAgents.has(agentID));
+  if (logsUntilSelect) {
+    logsUntilSelect.disabled = unsupported;
+    if (unsupported) {
+      logsUntilSelect.value = "";
+      logsUntil = "";
+      logsUntilSelect.title = "目标节点 Agent 版本较旧，暂不支持 --until 截止时间参数";
+    } else {
+      logsUntilSelect.removeAttribute("title");
+    }
+  }
+  if (logsUntilBanner) logsUntilBanner.hidden = !unsupported;
 };
 
 const resetLogsTerminal = () => {
@@ -571,6 +895,7 @@ const resetLogsTerminal = () => {
   logsPendingTruncated = false;
   logsMatchedRows = [];
   logsActiveMatchIndex = -1;
+  logsExpandedJsonLines.clear();
   logsFollowing = true;
   syncLogsFollow();
   if (logsView) { logsView.textContent = ""; logsView.dataset.error = "false"; }
@@ -581,16 +906,19 @@ const resetLogsTerminal = () => {
   if (logsShell) logsShell.scrollTop = 0;
   updateLogsLevelCounts({ all: 0, error: 0, warn: 0 });
   syncLogsMatchNav();
+  syncLogsUntilControl();
   setLogsState("", false);
 };
 const logsContextCurrent = () => detailApp && view === "detail" && detailSection === "logs";
+const effectiveLogRefreshMs = () => (VALID_LOG_REFRESH_MS.includes(logsRefreshMs) ? logsRefreshMs : LOG_REFRESH_MS);
 const scheduleNextLogPoll = () => {
   if (logsTimer) { clearTimeout(logsTimer); logsTimer = null; }
-  if (!logsContextCurrent() || logsPaused || document.visibilityState === "hidden") return;
+  const interval = effectiveLogRefreshMs();
+  if (!logsContextCurrent() || logsPaused || interval <= 0 || document.visibilityState === "hidden") return;
   if (!(logsService && logsService.value)) return;
   const delay = logsFailures > 0
-    ? Math.min(30000, LOG_REFRESH_MS * Math.pow(2, Math.min(logsFailures, 3)))
-    : LOG_REFRESH_MS;
+    ? Math.min(30000, interval * Math.pow(2, Math.min(logsFailures, 3)))
+    : interval;
   logsTimer = setTimeout(() => {
     logsTimer = null;
     fetchLogs();
@@ -606,10 +934,14 @@ const fetchLogs = async () => {
     return;
   }
   const appID = detailApp.id;
-  const key = `${selectedAgentID}/${appID}/${service}/${logsTail}/${logsSince}/${logsTimestamps}/${logsColor}`;
+  const agentID = detailApp.agent_id || selectedAgentID || "";
+  syncLogsUntilControl();
+  const key = `${selectedAgentID}/${appID}/${service}/${logsTail}/${logsSince}/${logsUntil}/${logsTimestamps}/${logsColor}`;
   if (logsSnapshotKey !== key) { resetLogsTerminal(); logsSnapshotKey = key; }
   const serviceLabel = service === ALL_SERVICES_LOG_TARGET ? "全部服务" : service;
-  logsContext.textContent = `节点 ${agentDisplayName(effectiveAgentFor(detailApp)) || detailApp.agent_id || ""} · 应用 ${appID} · 服务 ${serviceLabel} · 最近 ${logsTail} 行 · 每 4 秒读取快照`;
+  const interval = effectiveLogRefreshMs();
+  const pollLabel = interval > 0 ? `每 ${interval / 1000} 秒读取快照` : "手动刷新模式";
+  logsContext.textContent = `节点 ${agentDisplayName(effectiveAgentFor(detailApp)) || detailApp.agent_id || ""} · 应用 ${appID} · 服务 ${serviceLabel} · 最近 ${logsTail} 行 · ${pollLabel}`;
   const seq = ++logsSeq;
   const context = contextSnapshot();
   const current = () => seq === logsSeq && contextCurrent(context) && logsContextCurrent() && detailApp.id === appID && logsService.value === service;
@@ -622,6 +954,7 @@ const fetchLogs = async () => {
       service,
       tail: logsTail,
       ...(logsSince ? { since: logsSince } : {}),
+      ...(logsUntil ? { until: logsUntil } : {}),
       ...(logsTimestamps ? { timestamps: true } : {}),
       ...(logsColor ? { color: true } : {}),
     };
@@ -631,6 +964,10 @@ const fetchLogs = async () => {
     const nextRaw = payload.logs || "";
     const nextTruncated = Boolean(payload.logs_truncated);
     if (logsLegacyBanner) logsLegacyBanner.hidden = !payload.logs_legacy_fallback;
+    if (payload.logs_until_unsupported && agentID) {
+      logsUntilUnsupportedAgents.add(agentID);
+      syncLogsUntilControl();
+    }
     const prevRaw = logsPendingRawText !== null ? logsPendingRawText : logsRawText;
     const lineDelta = Math.max(0, countLogLines(nextRaw) - countLogLines(prevRaw));
     const changed = nextRaw !== prevRaw;
@@ -661,7 +998,8 @@ const fetchLogs = async () => {
       scrollLogsToEnd();
     }
     syncLogsJumpLatest();
-    setLogsState(`${logsPaused ? "已暂停自动刷新" : "自动刷新"} · 最近读取 ${formatCompactTime(new Date(), { timeOnly: true, seconds: true })}`, false);
+    const modeLabel = interval <= 0 ? "手动刷新模式" : (logsPaused ? "已暂停自动刷新" : "自动刷新");
+    setLogsState(`${modeLabel} · 最近读取 ${formatCompactTime(new Date(), { timeOnly: true, seconds: true })}`, false);
   } catch (error) {
     if (isAbortError(error) || !current()) return;
     logsFailures += 1;
@@ -678,27 +1016,78 @@ const fetchLogs = async () => {
 };
 const startLogPolling = () => {
   stopLogPolling();
-  if (view !== "detail" || detailSection !== "logs" || logsPaused || document.visibilityState === "hidden") return;
+  if (view !== "detail" || detailSection !== "logs" || document.visibilityState === "hidden") return;
+  if (logsPaused && effectiveLogRefreshMs() > 0) return;
   logsFailures = 0;
   fetchLogs();
 };
+
+// Sync persisted log preferences to DOM controls on startup.
+const syncLogPrefsControls = () => {
+  if (logsTailSelect) logsTailSelect.value = String(logsTail);
+  if (logsTimestampsBtn) logsTimestampsBtn.setAttribute("aria-pressed", String(logsTimestamps));
+  if (logsColorBtn) logsColorBtn.setAttribute("aria-pressed", String(logsColor));
+  if (logsJsonBtn) logsJsonBtn.setAttribute("aria-pressed", String(logsJsonMode));
+  if (logsRefreshIntervalSelect) logsRefreshIntervalSelect.value = String(logsRefreshMs);
+  syncLogsWrap();
+};
+syncLogPrefsControls();
+
 logsTailSelect?.addEventListener("change", () => {
   logsTail = Math.max(10, Number(logsTailSelect.value) || 200);
+  saveLogPrefs();
   if (logsContextCurrent()) startLogPolling();
 });
 logsSinceSelect?.addEventListener("change", () => {
   logsSince = String(logsSinceSelect.value || "");
   if (logsContextCurrent()) startLogPolling();
 });
+logsUntilSelect?.addEventListener("change", () => {
+  logsUntil = String(logsUntilSelect.value || "");
+  if (logsContextCurrent()) startLogPolling();
+});
 logsTimestampsBtn?.addEventListener("click", () => {
   logsTimestamps = !logsTimestamps;
   logsTimestampsBtn.setAttribute("aria-pressed", String(logsTimestamps));
+  saveLogPrefs();
   if (logsContextCurrent()) startLogPolling();
 });
 logsColorBtn?.addEventListener("click", () => {
   logsColor = !logsColor;
   logsColorBtn.setAttribute("aria-pressed", String(logsColor));
+  saveLogPrefs();
   if (logsContextCurrent()) startLogPolling();
+});
+logsJsonBtn?.addEventListener("click", () => {
+  logsJsonMode = !logsJsonMode;
+  logsJsonBtn.setAttribute("aria-pressed", String(logsJsonMode));
+  saveLogPrefs();
+  paintLogsView();
+});
+logsRefreshIntervalSelect?.addEventListener("change", () => {
+  const next = Number(logsRefreshIntervalSelect.value);
+  logsRefreshMs = VALID_LOG_REFRESH_MS.includes(next) ? next : LOG_REFRESH_MS;
+  saveLogPrefs();
+  if (logsContextCurrent()) {
+    if (logsRefreshMs === 0) {
+      stopLogPolling();
+      setLogsState("手动刷新模式", false);
+    } else if (!logsPaused) {
+      scheduleNextLogPoll();
+      setLogsState(`自动刷新 · 每 ${logsRefreshMs / 1000} 秒`, false);
+    }
+  }
+});
+logsExcludeInput?.addEventListener("input", () => {
+  logsExcludeQuery = logsExcludeInput.value || "";
+  logsActiveMatchIndex = -1;
+  paintLogsView();
+});
+logsContextLinesSelect?.addEventListener("change", () => {
+  const val = Number(logsContextLinesSelect.value);
+  logsContextLines = (val === 2 || val === 5) ? val : 0;
+  logsActiveMatchIndex = -1;
+  paintLogsView();
 });
 
 if (logsJumpLatestBtn) {

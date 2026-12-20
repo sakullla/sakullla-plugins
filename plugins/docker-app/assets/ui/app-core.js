@@ -114,9 +114,13 @@ const logsPause = document.querySelector("#logs-pause");
 const logsFollow = document.querySelector("#logs-follow");
 const logsTailSelect = document.querySelector("#logs-tail");
 const logsSinceSelect = document.querySelector("#logs-since");
+const logsUntilSelect = document.querySelector("#logs-until");
 const logsTimestampsBtn = document.querySelector("#logs-timestamps");
 const logsColorBtn = document.querySelector("#logs-color");
+const logsJsonBtn = document.querySelector("#logs-json");
+const logsRefreshIntervalSelect = document.querySelector("#logs-refresh-interval");
 const logsLegacyBanner = document.querySelector("#logs-legacy-banner");
+const logsUntilBanner = document.querySelector("#logs-until-banner");
 const logsCopy = document.querySelector("#logs-copy");
 const logsCopyFull = document.querySelector("#logs-copy-full");
 const logsDownload = document.querySelector("#logs-download");
@@ -124,11 +128,13 @@ const logsDownloadFull = document.querySelector("#logs-download-full");
 const logsWrapBtn = document.querySelector("#logs-wrap");
 const logsFullscreenBtn = document.querySelector("#logs-fullscreen");
 const logsSearchInput = document.querySelector("#logs-search");
+const logsExcludeInput = document.querySelector("#logs-exclude");
 const logsRegexBtn = document.querySelector("#logs-regex");
 const logsMatchCount = document.querySelector("#logs-match-count");
 const logsMatchPrev = document.querySelector("#logs-match-prev");
 const logsMatchNext = document.querySelector("#logs-match-next");
 const logsMatchesOnlyBtn = document.querySelector("#logs-matches-only");
+const logsContextLinesSelect = document.querySelector("#logs-context-lines");
 const logsRegexError = document.querySelector("#logs-regex-error");
 const logsLevelFilterNode = document.querySelector("#logs-level-filter");
 const logsTruncatedBanner = document.querySelector("#logs-truncated-banner");
@@ -458,14 +464,43 @@ const navigationCurrent = (snapshot) => contextCurrent(snapshot)
   && snapshot.navigation === navigationVersion && snapshot.view === view
   && snapshot.app === selectedAppID && snapshot.section === detailSection
   && snapshot.create === !createPanel.hidden;
+const LOG_PREFS_KEY = "nre.docker-app.log_prefs";
+const VALID_LOG_TAILS = [100, 200, 500, 1000, 2000];
+const VALID_LOG_REFRESH_MS = [0, 2000, 4000, 10000];
+const loadLogPrefs = () => {
+  const defaults = { tail: 200, timestamps: false, color: false, wrap: true, json: false, refreshMs: 4000 };
+  try {
+    const raw = localStorage.getItem(LOG_PREFS_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return defaults;
+    const tail = Number(parsed.tail);
+    const refreshMs = Number(parsed.refreshMs);
+    return {
+      tail: VALID_LOG_TAILS.includes(tail) ? tail : defaults.tail,
+      timestamps: typeof parsed.timestamps === "boolean" ? parsed.timestamps : defaults.timestamps,
+      color: typeof parsed.color === "boolean" ? parsed.color : defaults.color,
+      wrap: typeof parsed.wrap === "boolean" ? parsed.wrap : defaults.wrap,
+      json: typeof parsed.json === "boolean" ? parsed.json : defaults.json,
+      refreshMs: VALID_LOG_REFRESH_MS.includes(refreshMs) ? refreshMs : defaults.refreshMs,
+    };
+  } catch (_err) {
+    return defaults;
+  }
+};
+const initialLogPrefs = loadLogPrefs();
 let logsPaused = false;
 let logsFollowing = true;
 let logsScrollingByReader = false;
 let logsTimer = null;
-let logsTail = 200;
+let logsTail = initialLogPrefs.tail;
 let logsSince = "";
-let logsTimestamps = false;
-let logsColor = false;
+let logsUntil = "";
+let logsTimestamps = initialLogPrefs.timestamps;
+let logsColor = initialLogPrefs.color;
+let logsJsonMode = initialLogPrefs.json;
+let logsRefreshMs = initialLogPrefs.refreshMs;
+let logsUntilUnsupportedAgents = new Set();
 let logsInFlight = false;
 let logsFailures = 0;
 let logsAbortController = null;
@@ -478,13 +513,27 @@ const MAX_CONFIG_BYTES = 1048576;
 let logsRawText = "";
 let logsTruncated = false;
 let logsSearchQuery = "";
+let logsExcludeQuery = "";
 let logsSearchRegex = false;
 let logsMatchesOnly = false;
+let logsContextLines = 0;
 let logsLevelFilter = "all";
-let logsWrap = true;
+let logsWrap = initialLogPrefs.wrap;
 let logsFullscreen = false;
 let logsMatchedRows = [];
 let logsActiveMatchIndex = -1;
+const saveLogPrefs = () => {
+  try {
+    localStorage.setItem(LOG_PREFS_KEY, JSON.stringify({
+      tail: logsTail,
+      timestamps: logsTimestamps,
+      color: logsColor,
+      wrap: logsWrap,
+      json: logsJsonMode,
+      refreshMs: logsRefreshMs,
+    }));
+  } catch (_err) { /* ignore storage errors */ }
+};
 let activeTemplateCategory = "all";
 let selectedTemplateName = "blank";
 let cloneSourceID = "";
@@ -632,6 +681,8 @@ const sendPluginJSON = async (path, body, options = {}) => {
       yamlError: payload.yaml_error,
       portConflicts: payload.port_conflicts,
       variables: payload.variables,
+      lintFindings: payload.lint_findings,
+      composeEngineCheck: payload.compose_engine_check,
       hasMessage: Boolean(payload.error || payload.message),
     });
   }

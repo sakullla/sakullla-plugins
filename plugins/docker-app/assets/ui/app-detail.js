@@ -416,6 +416,24 @@ const renderUpdateServiceRow = (service, options = {}) => {
       note.textContent = "只列出较新的 20 个版本。";
       target.append(note);
     }
+    if (!options.policyOnly && typeof mountReleaseNotesPreview === "function" && service.image) {
+      const notesHost = document.createElement("div");
+      notesHost.className = "update-release-notes";
+      body.dataset.hasReleaseNotes = "true";
+      const refreshNotes = () => {
+        const chosenTag = select.value || defaultTag;
+        if (chosenTag) {
+          mountReleaseNotesPreview(notesHost, {
+            image: service.image,
+            fromTag: service.tag || "",
+            toTag: chosenTag,
+          });
+        }
+      };
+      select.addEventListener("change", refreshNotes);
+      body._releaseNotesHost = notesHost;
+      refreshNotes();
+    }
   }
   target.hidden = !!options.policyOnly;
   arrow.hidden = !!options.policyOnly;
@@ -438,6 +456,7 @@ const renderUpdateServiceRow = (service, options = {}) => {
   if (lockSelect) tools.append(lockSelect);
   renderIgnoredClearControls(service).forEach((node) => tools.append(node));
   body.append(flow);
+  if (body._releaseNotesHost) body.append(body._releaseNotesHost);
   if (options.policyOnly) body.append(tools);
   else {
     const advanced = document.createElement("details");
@@ -678,6 +697,9 @@ const renderApp = (app) => {
       notice.dataset.updateHint = "";
       notice.textContent = "可更新";
       statusHook.parentNode.append(notice);
+    }
+    if (statusHook.parentNode && typeof renderAnomalyBadges === "function") {
+      renderAnomalyBadges(statusHook.parentNode, app);
     }
   }
   const openURL = firstEnabledRuleURL(app);
@@ -1462,6 +1484,17 @@ const renderDetailServiceActionBar = (app, service, nodeOperable, handlers = {})
   logsJump.addEventListener("click", () => { if (!busy) openServiceLogs(service.name); });
   primaryCluster.append(logsJump);
 
+  if (typeof openQuickLogsDrawer === "function") {
+    const qLogsBtn = document.createElement("button");
+    qLogsBtn.type = "button";
+    qLogsBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
+    qLogsBtn.dataset.action = "quick-logs";
+    qLogsBtn.dataset.service = service.name;
+    qLogsBtn.append(iconNode("terminal"), document.createTextNode("快速日志"));
+    qLogsBtn.addEventListener("click", () => { if (!busy) openQuickLogsDrawer(app, service.name); });
+    primaryCluster.append(qLogsBtn);
+  }
+
   const inspectBtn = document.createElement("button");
   inspectBtn.type = "button";
   inspectBtn.className = "ui-btn ui-btn--secondary ui-btn--sm overview-service-inspect-btn";
@@ -1601,6 +1634,15 @@ const renderOverview = (app) => {
 
   // A single fact band replaces the four statistic cards that used to push the
   // service list below the fold.
+  const diagSlot = document.createElement("div");
+  diagSlot.id = "overview-diagnostics-slot";
+  diagSlot.className = "overview-diagnostics-slot";
+  diagSlot.hidden = true;
+  overviewPanel.append(diagSlot);
+  if (typeof loadOverviewDiagnostics === "function") {
+    loadOverviewDiagnostics(app, diagSlot);
+  }
+
   const facts = document.createElement("dl");
   facts.className = "overview-facts";
   const addFact = (label, value, options = {}) => {
@@ -1979,6 +2021,25 @@ const renderOverview = (app) => {
   if (hasUpdate) addRow(rows(run), "更新", "镜像有新版本");
   const configActions = document.createElement("div");
   configActions.className = "overview-config-actions";
+  if (typeof openQuickConfigDrawer === "function") {
+    const quickCfgBtn = document.createElement("button");
+    quickCfgBtn.type = "button";
+    quickCfgBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+    quickCfgBtn.dataset.action = "quick-config";
+    quickCfgBtn.append(iconNode("edit"), document.createTextNode("快捷配置"));
+    quickCfgBtn.disabled = busy || !nodeOperable;
+    quickCfgBtn.addEventListener("click", () => { if (!busy) openQuickConfigDrawer(app); });
+    configActions.append(quickCfgBtn);
+  }
+  if (typeof openRevisionsDrawer === "function") {
+    const revBtn = document.createElement("button");
+    revBtn.type = "button";
+    revBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+    revBtn.dataset.action = "revisions";
+    revBtn.append(iconNode("pulse"), document.createTextNode("版本历史"));
+    revBtn.addEventListener("click", () => { if (!busy) openRevisionsDrawer(app); });
+    configActions.append(revBtn);
+  }
   const cloneBtn = document.createElement("button");
   cloneBtn.type = "button";
   cloneBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
