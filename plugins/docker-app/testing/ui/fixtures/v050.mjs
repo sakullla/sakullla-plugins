@@ -716,6 +716,7 @@ export async function handleV050Request({ url, request, response, json, state, a
       app_id: appID,
       display_name: String(body.display_name || "").trim(),
       group: String(body.group || "").trim(),
+      icon: String(body.icon || "").trim(),
       tags: Array.isArray(body.tags) ? body.tags.slice(0, 8) : [],
       note: String(body.note || "").trim(),
       pinned: Boolean(body.pinned),
@@ -1480,6 +1481,24 @@ export async function handleV050Request({ url, request, response, json, state, a
         { app_id: "stop_source", agent_id: srcApp?.agent_id || "node-a", status: "queued", summary: "等待按需停止源节点旧应用" },
       ],
       onComplete: (done) => {
+        if (Array.isArray(apps) && !apps.some((a) => a && a.id === targetAppID)) {
+          const base = srcApp ? structuredClone(srcApp) : {
+            id: targetAppID,
+            name: targetAppID,
+            compose: "services:\n  web:\n    image: nginx:1.27\n",
+            env: "",
+            status: "运行中",
+            version: "nginx:1.27",
+            actions: [{ id: "stop", label: "停止" }, { id: "restart", label: "重启" }, { id: "delete", label: "删除" }],
+            service_images: [],
+            rules: [],
+          };
+          base.id = targetAppID;
+          base.name = targetAppID;
+          base.agent_id = targetAgentID;
+          if (base.meta) base.meta = { ...base.meta, app_id: targetAppID };
+          apps.push(base);
+        }
         done.items = [
           { app_id: "preflight", agent_id: targetAgentID, status: "succeeded", summary: "预检通过" },
           { app_id: "backup", agent_id: srcApp?.agent_id || "node-a", status: "succeeded", summary: "快照已上传至 S3" },
@@ -1522,7 +1541,18 @@ export async function handleV050Request({ url, request, response, json, state, a
         }, null, 2),
       },
       { name: "compose.yaml", content: srcApp.compose || "services:\n  web:\n    image: nginx:1.27\n" },
-      { name: "meta.json", content: JSON.stringify({ app_id: srcApp.id, display_name: srcApp.meta?.display_name || srcApp.id }, null, 2) },
+      {
+        name: "meta.json",
+        content: JSON.stringify({
+          app_id: srcApp.id,
+          display_name: srcApp.meta?.display_name || srcApp.id,
+          group: srcApp.meta?.group || "",
+          tags: Array.isArray(srcApp.meta?.tags) ? srcApp.meta.tags : [],
+          note: srcApp.meta?.note || "",
+          icon: srcApp.meta?.icon || "",
+          pinned: Boolean(srcApp.meta?.pinned),
+        }, null, 2),
+      },
       { name: ".env", content: envContent },
     ]);
     if (response) {
@@ -1565,12 +1595,33 @@ export async function handleV050Request({ url, request, response, json, state, a
         return true;
       }
     }
+    let meta = null;
+    if (parsed.files.has("meta.json")) {
+      try {
+        const rawMeta = JSON.parse(parsed.files.get("meta.json"));
+        if (rawMeta && typeof rawMeta === "object") {
+          meta = {
+            app_id: String(rawMeta.app_id || manifest.app_id || "").trim(),
+            display_name: String(rawMeta.display_name || "").trim(),
+            group: String(rawMeta.group || "").trim(),
+            tags: Array.isArray(rawMeta.tags) ? rawMeta.tags.map((t) => String(t || "").trim()).filter(Boolean).slice(0, 8) : [],
+            note: String(rawMeta.note || "").trim(),
+            icon: String(rawMeta.icon || "").trim(),
+            pinned: Boolean(rawMeta.pinned),
+          };
+        }
+      } catch {
+        json({ error: "配置包不是有效的 Docker 应用 ZIP 归档" }, 400);
+        return true;
+      }
+    }
     const env = parsed.files.get(".env") || "";
     const redactedEnv = manifest.include_env_values === false;
     const warnings = redactedEnv ? ["此配置包以脱敏骨架模式导出，部署前请补全 .env 中的密钥与必填变量"] : [];
     json({
       imported_bundle: {
-        app_id: manifest.app_id || "imported-bundle-app",
+        app_id: manifest.app_id || meta?.app_id || "imported-bundle-app",
+        meta,
         compose,
         env,
         auto_update: Boolean(manifest.auto_update),

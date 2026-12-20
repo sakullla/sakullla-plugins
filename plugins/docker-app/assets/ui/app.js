@@ -206,6 +206,7 @@ const finishDeployWatch = async (deploy, updating, watch = deployWatch) => {
     : Boolean(deployedID && createPanel && !createPanel.hidden && createForm?.elements?.id?.value?.trim() === deployedID);
   if (deploy.phase === "succeeded") {
     const pendingIngress = !updating ? activeWatch?.pendingIngress : null;
+    const pendingMeta = !updating ? activeWatch?.pendingMeta : null;
     // The persisted configuration becomes the draft baseline before any fallible refresh.
     if (sameFormContext) {
       draft.capture();
@@ -215,6 +216,14 @@ const finishDeployWatch = async (deploy, updating, watch = deployWatch) => {
       showFormFeedback(form, "已保存。", "succeeded");
     }
     showStatus(updating ? "已更新应用。" : "已部署应用。", false);
+    let metaRestoreFailed = false;
+    if (pendingMeta && deployedID) {
+      try {
+        await sendPluginJSON(`api/apps/${encodeURIComponent(deployedID)}/meta`, pendingMeta, { method: "PUT" });
+      } catch (_) {
+        metaRestoreFailed = true;
+      }
+    }
     let ingressOutcome = null;
     if (pendingIngress && deployedID && typeof applyOneStopIngressAfterDeploy === "function") {
       ingressOutcome = await applyOneStopIngressAfterDeploy(deployedID, pendingIngress);
@@ -224,6 +233,8 @@ const finishDeployWatch = async (deploy, updating, watch = deployWatch) => {
       if (refreshed === false) throw new Error("节点或详情未能刷新");
       if (ingressOutcome) {
         showStatus(ingressOutcome.message, ingressOutcome.error, ingressOutcome.state);
+      } else if (metaRestoreFailed) {
+        showStatus("应用已部署，但元信息还原失败，可在应用详情中手动编辑。", true, "partial");
       } else {
         showStatus(updating ? "已更新应用。" : "已部署应用。", false);
       }
@@ -447,8 +458,9 @@ const submitCompose = async (form, updating) => {
     const payload = { ...nextApp };
     if (previewed.preview?.digest) payload.confirm = previewed.preview.digest;
     const pendingIngress = !updating && typeof readOneStopIngressIntent === "function" ? readOneStopIngressIntent() : null;
+    const pendingMeta = !updating && typeof readPendingBundleMeta === "function" ? readPendingBundleMeta() : null;
     stopDeployWatch();
-    currentWatch = { ...payload, updating, form, scope, phase: "preparing", pendingIngress, ownsBusy: true };
+    currentWatch = { ...payload, updating, form, scope, phase: "preparing", pendingIngress, pendingMeta, ownsBusy: true };
     submitOwnsBusy = false;
     deployWatch = currentWatch;
     deployStartedAt = Date.now();

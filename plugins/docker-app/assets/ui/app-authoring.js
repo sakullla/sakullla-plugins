@@ -1152,6 +1152,8 @@ const closeCreate = () => {
   if (createForm) createForm.reset();
   if (createAgentWrap) createAgentWrap.hidden = true;
   resetDockerRunPanel();
+  if (typeof resetUrlImportPanel === "function") resetUrlImportPanel();
+  if (typeof resetBundleImportPanel === "function") resetBundleImportPanel();
   clearPreflight("create");
   envEditors.create.setMode("raw");
   envEditors.create.syncFromTextarea();

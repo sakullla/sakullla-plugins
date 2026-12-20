@@ -292,6 +292,31 @@ export async function handleOperationsRequest({url,request,json,state,record,v05
     json({ preview: { digest: items.length ? `risk-${body.id}` : "ok", items } });
     return true;
   }
+  if (url.pathname === "/api/deploy-jobs" || url.pathname === "/api/apps") {
+    const id = String(body.id || "").trim();
+    const agentID = String(body.agent_id || "node-a").trim();
+    state.calls.push({ id, action: "deploy", body });
+    const existing = state.apps.find((a) => a.id === id);
+    const created = existing ? { ...existing, compose: body.compose || existing.compose, env: body.env ?? existing.env, auto_update: Boolean(body.auto_update) } : {
+      id,
+      name: id,
+      agent_id: agentID,
+      compose: body.compose || "",
+      env: body.env || "",
+      auto_update: Boolean(body.auto_update),
+      status: "运行中",
+      version: "nginx:1.27-alpine",
+      actions: [{ id: "stop", label: "停止" }, { id: "restart", label: "重启" }, { id: "delete", label: "删除" }],
+      service_images: [{ name: "app", image: "nginx:1.27-alpine", tag: "1.27-alpine", update: false }],
+      rules: [],
+    };
+    state.apps = [...state.apps.filter((a) => a.id !== id), created];
+    json({
+      apps: state.apps,
+      deploy: { app_id: id, phase: "succeeded", message: "部署完成。", logs: "Compose 已应用。\n" },
+    });
+    return true;
+  }
   if (url.pathname === "/api/backup/repositories") {
     record.action = "backup-repo-save";
     state.calls.push({ id: body.id || "", action: "backup-repo-save", body });

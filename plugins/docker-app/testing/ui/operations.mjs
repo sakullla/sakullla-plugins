@@ -943,6 +943,15 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
       assert.equal(overflow, false, `notifications view has no horizontal overflow at ${width}px`);
     }
     await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+
+    // Deep-link / reload to ?section=automation&tab=notifications must stay on notifications tab
+    await navigate("?agent_id=node-a&section=automation&tab=notifications");
+    await page.waitVisible("#notify-channel-list .notify-channel-card");
+    assert.equal(
+      await page.evaluate(`document.querySelector('#backup-tab-notifications')?.getAttribute('aria-selected')`),
+      "true",
+      "reloading ?section=automation&tab=notifications preserves notifications tab",
+    );
   });
 
   await test("R6 cross-node migration 3-step wizard tracks async stages in #task-dock and local config bundle export/import guards secrets & Zip Slip", async () => {
@@ -972,11 +981,21 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
       await page.waitVisible("#task-dock .task-dock-item");
       assert.ok(v050.calls.some((c) => c.action === "migrate-run" && c.id === "alpha" && c.body.target_app_id === "alpha-b"), "POST /api/apps/alpha/migrate called");
 
-      // Let migration task complete and verify final state.
+      // Let migration task complete and verify primary CTA (#migrate-open-target) switches node & opens target app in single-node mode.
       v050.holdTasks = false;
       await eventually(() => page.evaluate(`document.querySelector('#migrate-progress-body')?.textContent?.includes('跨节点迁移已完成')`), "migration wizard reaches completed state", 10000);
-      await page.click("#migrate-cancel");
-      await eventually(async () => !(await page.visible("#migrate-dialog[open]")), "migration dialog closed");
+      await page.waitVisible("#migrate-open-target");
+      await page.click("#migrate-open-target");
+      await eventually(async () => !(await page.visible("#migrate-dialog[open]")), "migration dialog closed after clicking open target");
+      await eventually(
+        () => page.evaluate(`new URL(window.location.href).searchParams.get('agent_id') === 'node-b' && document.querySelector('#detail-title')?.textContent?.includes('alpha-b')`),
+        "clicking #migrate-open-target in single-node mode switches to node-b and opens migrated target app detail",
+        10000,
+      );
+      assert.ok(!(await text("#app-status")).includes("不匹配"), "no node-mismatch error after opening migrated target app");
+
+      // Switch back to alpha on node-a for bundle export/import checks
+      await reset("alpha");
 
       // 2) Local Config Bundle Export: redacted default + plaintext double-confirmation gate
       await page.click('#detail-overview [data-action="export-bundle"]');
@@ -1019,6 +1038,7 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
 
       const validZipB64 = buildStoredZip([
         { name: "bundle.json", content: JSON.stringify({ version: 1, format: "nre-docker-app-bundle", app_id: "bundle-demo", include_env_values: false, env_keys: ["API_KEY"] }) },
+        { name: "meta.json", content: JSON.stringify({ app_id: "bundle-demo", display_name: "Bundle Demo App", group: "media", tags: ["web", "bundle"], note: "restored from zip", icon: "box", pinned: true }) },
         { name: "compose.yaml", content: "services:\n  app:\n    image: nginx:1.27-alpine\n    restart: unless-stopped\n    ports:\n      - \"8088:80\"\n" },
         { name: ".env", content: "# skeleton\nAPI_KEY=\n" },
       ]).toString("base64");
@@ -1035,10 +1055,62 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
       await page.waitVisible("#bundle-import-info");
       assert.equal(await page.evaluate(`document.querySelector('#create-form input[name="id"]').value`), "bundle-demo", "bundle import populates app id");
       assert.match(await page.evaluate(`document.querySelector('#create-form textarea[name="compose"]').value`), /8088:80/, "bundle import populates compose draft");
-      assert.match(await text("#bundle-import-info"), /脱敏骨架模式|草稿已填充/, "bundle import shows redacted env warning & does not auto-deploy");
+      const importInfoText = await text("#bundle-import-info");
+      assert.match(importInfoText, /脱敏骨架模式|草稿已填充/, "bundle import shows redacted env warning & does not auto-deploy");
+      assert.match(importInfoText, /Bundle Demo App/, "bundle import surfaces meta.json summary");
+      assert.match(importInfoText, /media/, "bundle import surfaces meta.json group");
 
-      await page.click("#create-back");
-      await close(true);
+      // Deploy the imported bundle draft and verify PUT /api/apps/bundle-demo/meta restores meta.json
+      await page.click("#create-submit");
+      await eventually(
+        () => v050.calls.some((c) => c.action === "meta" && c.id === "bundle-demo" && c.body?.display_name === "Bundle Demo App" && c.body?.group === "media" && c.body?.pinned === true),
+        "deploying imported bundle restores meta.json via PUT /api/apps/{id}/meta",
+        10000,
+      );
+      const restoredMetaCall = v050.calls.find((c) => c.action === "meta" && c.id === "bundle-demo");
+      assert.deepEqual(restoredMetaCall.body.tags, ["web", "bundle"], "restored meta tags match meta.json");
+      assert.equal(restoredMetaCall.body.note, "restored from zip", "restored meta note matches meta.json");
+      assert.equal(restoredMetaCall.body.icon, "box", "restored meta icon matches meta.json");
+
+      // 4) Quick en-US i18n check for R5/R6 dynamic & formerly shadowed phrases (mirrors ui-kit.js sequential pattern pass)
+      const i18nCheck = await page.evaluate(`(() => {
+        const dict = window.DockerAppI18n || { exact: {}, patterns: [] };
+        const translate = (input) => {
+          if (Object.prototype.hasOwnProperty.call(dict.exact || {}, input)) return dict.exact[input];
+          let next = input;
+          for (const rule of (dict.patterns || [])) {
+            const [re, rep] = rule;
+            if (re) next = next.replace(re, rep);
+          }
+          return next;
+        };
+        const samples = [
+          "应用 alpha 已迁移至目标节点。",
+          "已完成",
+          "未配置",
+          "测试通知发送成功",
+          "node-b · node-b（Docker 就绪）",
+          "node-b · node-b（在线）",
+          "node-b · node-b（离线）",
+          "primary-s3 · bucket-a（默认 / 缺少凭证）",
+          "primary-s3 · bucket-a（缺少凭证）",
+          "端口 :8080 已被 其他服务 占用",
+          "此配置包以脱敏骨架模式导出，部署前请补全 .env 中的密钥与必填变量",
+          "配置包已解析。",
+          "已解析文件：.env、bundle.json、compose.yaml、meta.json。",
+          "将同步还原元信息：",
+          "别名：Bundle Demo App",
+          "分组：media",
+          "标签：web, bundle",
+          "草稿已填充，请审阅并完成预检后手动部署。",
+          "改名迁移将在目标节点创建新应用 \\"alpha-b\\"；源节点应用 \\"alpha\\" 及其数据绝不会被删除",
+        ];
+        return samples.map((s) => ({ src: s, out: translate(s), hasCJK: /[\\u4e00-\\u9fff]/.test(translate(s)) }));
+      })()`);
+      for (const item of i18nCheck) {
+        assert.equal(item.hasCJK, false, `en-US translation leaked CJK for "${item.src}" -> "${item.out}"`);
+      }
+      assert.equal(i18nCheck[0].out, "App alpha migrated to target node.", "migration toast not shadowed by generic App $1 pattern");
     } finally {
       v050.holdTasks = false;
     }

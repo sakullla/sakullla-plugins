@@ -2287,7 +2287,7 @@ const loadAgents = async () => {
   const requestedSection = params.get("section") || "";
   const requestedView = params.get("view") || "";
   const requestedTab = params.get("tab") || "";
-  const validAutoTabs = new Set(["snapshots", "repos", "schedules", "autoupdate"]);
+  const validAutoTabs = new Set(["snapshots", "repos", "schedules", "autoupdate", "notifications"]);
   const validResTabs = new Set(["images", "volumes", "networks", "unmanaged"]);
   if (requestedView === "backup-center" || (!requestedApp && requestedSection === "automation")) {
     restoreTarget = {
@@ -2333,6 +2333,9 @@ agentPicker.onChange = async (value) => {
     } else if (primarySection === "automation" || view === "backup-center") {
       await loadBackupCenter();
       await loadAutomationSchedules();
+      if (backupCenterTab === "notifications" && typeof loadNotificationChannels === "function") {
+        await loadNotificationChannels();
+      }
       void renderWorkspace().then(() => syncDeployToggleVisibility()).catch(() => {});
     } else if (primarySection === "activity") {
       await activityView.refresh();
@@ -2345,6 +2348,11 @@ agentPicker.onChange = async (value) => {
   }
 };
 
+const selectAgent = async (value) => {
+  agentPicker.setValue(value);
+  await agentPicker.onChange(value);
+};
+
 const refreshWorkspace = async ({ forceRefresh = true } = {}) => {
   if (busy) return;
   if (primarySection === "resources") {
@@ -2354,6 +2362,9 @@ const refreshWorkspace = async ({ forceRefresh = true } = {}) => {
   if (primarySection === "automation" || view === "backup-center") {
     await loadBackupCenter();
     await loadAutomationSchedules();
+    if (backupCenterTab === "notifications" && typeof loadNotificationChannels === "function") {
+      await loadNotificationChannels();
+    }
     return;
   }
   if (primarySection === "activity") {

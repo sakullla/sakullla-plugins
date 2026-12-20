@@ -2165,7 +2165,8 @@ migrateOpenTargetBtn?.addEventListener("click", async () => {
   closeMigrateWizard();
   if (typeof setPrimarySection === "function") await setPrimarySection("apps");
   if (targetAgent && !isFleetMode() && selectedAgentID !== targetAgent && typeof selectAgent === "function") {
-    await selectAgent(targetAgent, { preserveSection: false });
+    await selectAgent(targetAgent);
+    if (selectedAgentID !== targetAgent) return;
   } else if (typeof renderWorkspace === "function") {
     await renderWorkspace();
   }
@@ -2299,11 +2300,96 @@ const bundleImportClear = document.querySelector("#bundle-import-clear");
 const bundleImportError = document.querySelector("#bundle-import-error");
 const bundleImportInfo = document.querySelector("#bundle-import-info");
 
+let pendingBundleMeta = null;
+
+const normalizePendingBundleMeta = (raw) => {
+  if (!raw || typeof raw !== "object") return null;
+  const displayName = String(raw.display_name || "").trim();
+  const group = String(raw.group || "").trim();
+  const tags = Array.isArray(raw.tags)
+    ? raw.tags.map((t) => String(t || "").trim()).filter(Boolean).slice(0, 8)
+    : [];
+  const note = String(raw.note || "").trim();
+  const icon = String(raw.icon || "").trim();
+  const pinned = Boolean(raw.pinned);
+  if (!displayName && !group && !tags.length && !note && !icon && !pinned) return null;
+  return {
+    display_name: displayName,
+    group,
+    tags,
+    note,
+    icon,
+    pinned,
+  };
+};
+
+const readPendingBundleMeta = () => (
+  pendingBundleMeta
+    ? { ...pendingBundleMeta, tags: [...pendingBundleMeta.tags] }
+    : null
+);
+
+const clearPendingBundleMeta = () => {
+  pendingBundleMeta = null;
+};
+
 const resetBundleImportPanel = () => {
+  clearPendingBundleMeta();
   if (bundleImportFile) bundleImportFile.value = "";
   if (bundleImportError) { bundleImportError.textContent = ""; bundleImportError.hidden = true; }
-  if (bundleImportInfo) { bundleImportInfo.textContent = ""; bundleImportInfo.hidden = true; }
+  if (bundleImportInfo) { bundleImportInfo.replaceChildren(); bundleImportInfo.hidden = true; }
   if (bundleImportPanel) bundleImportPanel.open = false;
+};
+
+const renderBundleImportInfo = (imported, meta) => {
+  if (!bundleImportInfo) return;
+  bundleImportInfo.replaceChildren();
+  const appendSpan = (text) => {
+    if (!text) return;
+    const span = document.createElement("span");
+    span.textContent = text;
+    bundleImportInfo.append(span);
+  };
+  const appendSep = (sep = " ") => {
+    if (bundleImportInfo.childNodes.length) {
+      bundleImportInfo.append(document.createTextNode(sep));
+    }
+  };
+
+  if (Array.isArray(imported.included_files) && imported.included_files.length) {
+    appendSpan(`已解析文件：${imported.included_files.join("、")}。`);
+  } else {
+    appendSpan("配置包已解析。");
+  }
+
+  if (meta) {
+    const parts = [];
+    if (meta.display_name) parts.push(`别名：${meta.display_name}`);
+    if (meta.group) parts.push(`分组：${meta.group}`);
+    if (meta.tags?.length) parts.push(`标签：${meta.tags.join(", ")}`);
+    if (meta.pinned) parts.push("已置顶");
+    if (meta.note) parts.push("含备注");
+    if (meta.icon) parts.push("含图标");
+    if (parts.length) {
+      appendSep(" ");
+      appendSpan("将同步还原元信息：");
+      parts.forEach((part, idx) => {
+        appendSep(idx === 0 ? " " : " · ");
+        appendSpan(part);
+      });
+    }
+  }
+
+  if (Array.isArray(imported.warnings)) {
+    imported.warnings.filter(Boolean).forEach((w) => {
+      appendSep(" ");
+      appendSpan(String(w));
+    });
+  }
+
+  appendSep(" ");
+  appendSpan("草稿已填充，请审阅并完成预检后手动部署。");
+  bundleImportInfo.hidden = false;
 };
 
 const arrayBufferToBase64 = (buffer) => {
@@ -2318,8 +2404,9 @@ const arrayBufferToBase64 = (buffer) => {
 
 const importLocalBundleFile = async (file) => {
   if (!file || busy) return;
+  clearPendingBundleMeta();
   if (bundleImportError) { bundleImportError.textContent = ""; bundleImportError.hidden = true; }
-  if (bundleImportInfo) { bundleImportInfo.textContent = ""; bundleImportInfo.hidden = true; }
+  if (bundleImportInfo) { bundleImportInfo.replaceChildren(); bundleImportInfo.hidden = true; }
   if (file.size > 2 * 1024 * 1024) {
     if (bundleImportError) {
       bundleImportError.textContent = "配置包文件超过 2 MiB 上限，无法导入。";
@@ -2362,24 +2449,17 @@ const importLocalBundleFile = async (file) => {
     }
     const autoUpd = createForm?.elements?.namedItem("auto_update");
     if (autoUpd && "checked" in autoUpd) autoUpd.checked = Boolean(imported.auto_update);
+    pendingBundleMeta = normalizePendingBundleMeta(imported.meta);
     if (typeof createDraft !== "undefined" && createDraft?.touch) createDraft.touch();
     if (typeof syncCreateIngressPorts === "function") syncCreateIngressPorts();
     if (typeof renderTemplateAssistant === "function") renderTemplateAssistant();
     if (typeof schedulePreflight === "function") schedulePreflight("create", true);
     if (typeof updateDraftIndicators === "function") updateDraftIndicators();
 
-    if (bundleImportInfo) {
-      const filesText = Array.isArray(imported.included_files) && imported.included_files.length
-        ? `已解析文件：${imported.included_files.join("、")}`
-        : "配置包已解析";
-      const warnText = Array.isArray(imported.warnings) && imported.warnings.length
-        ? `；${imported.warnings.join("；")}`
-        : "";
-      bundleImportInfo.textContent = `${filesText}${warnText}。草稿已填充，请审阅并完成预检后手动部署。`;
-      bundleImportInfo.hidden = false;
-    }
+    renderBundleImportInfo(imported, pendingBundleMeta);
     showStatus("本地配置包已填充至部署编辑器草稿。", false);
   } catch (err) {
+    clearPendingBundleMeta();
     if (bundleImportError) {
       bundleImportError.textContent = err?.message || "导入本地配置包失败。";
       bundleImportError.hidden = false;
@@ -2398,7 +2478,8 @@ bundleImportFile?.addEventListener("change", () => {
   if (file) importLocalBundleFile(file);
 });
 bundleImportClear?.addEventListener("click", () => {
+  clearPendingBundleMeta();
   if (bundleImportFile) bundleImportFile.value = "";
   if (bundleImportError) { bundleImportError.textContent = ""; bundleImportError.hidden = true; }
-  if (bundleImportInfo) { bundleImportInfo.textContent = ""; bundleImportInfo.hidden = true; }
+  if (bundleImportInfo) { bundleImportInfo.replaceChildren(); bundleImportInfo.hidden = true; }
 });
