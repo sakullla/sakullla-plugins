@@ -630,6 +630,9 @@ func ApplyQuickConfigDraft(compose, environment string, patches []QuickConfigSer
 		}
 
 		if patch.Image != nil {
+			if imageNode := findMappingValue(rawSvc, "image"); imageNode != nil && imageNode.Kind == yaml.AliasNode {
+				return "", "", ErrComposeComplexYAML
+			}
 			img := strings.TrimSpace(*patch.Image)
 			if img == "" || len(img) > 512 || strings.ContainsAny(img, "\r\n\x00 \t") {
 				return "", "", fmt.Errorf("%w: invalid image for %s", ErrInvalidQuickConfig, svcName)
@@ -638,6 +641,9 @@ func ApplyQuickConfigDraft(compose, environment string, patches []QuickConfigSer
 		}
 
 		if patch.Restart != nil {
+			if restartNode := findMappingValue(rawSvc, "restart"); restartNode != nil && restartNode.Kind == yaml.AliasNode {
+				return "", "", ErrComposeComplexYAML
+			}
 			restart := strings.TrimSpace(*patch.Restart)
 			if !validQuickConfigRestartPolicy(restart) {
 				return "", "", fmt.Errorf("%w: invalid restart policy %q", ErrInvalidQuickConfig, restart)
@@ -650,6 +656,16 @@ func ApplyQuickConfigDraft(compose, environment string, patches []QuickConfigSer
 		}
 
 		if patch.Ports != nil {
+			if portsNode := findMappingValue(rawSvc, "ports"); portsNode != nil {
+				if portsNode.Kind == yaml.AliasNode || portsNode.Kind != yaml.SequenceNode {
+					return "", "", ErrComposeComplexYAML
+				}
+				for _, item := range portsNode.Content {
+					if item != nil && item.Kind == yaml.AliasNode {
+						return "", "", ErrComposeComplexYAML
+					}
+				}
+			}
 			_, complexPorts := extractServiceShortPorts(rawSvc)
 			if complexPorts {
 				return "", "", fmt.Errorf("%w: service %s uses long-syntax ports; edit YAML directly", ErrComposeComplexYAML, svcName)
@@ -680,7 +696,9 @@ func ApplyQuickConfigDraft(compose, environment string, patches []QuickConfigSer
 					return "", "", fmt.Errorf("%w: invalid cpus %q", ErrInvalidQuickConfig, cpus)
 				}
 			}
-			setServiceCPUs(rawSvc, cpus)
+			if err := setServiceCPUs(rawSvc, cpus); err != nil {
+				return "", "", err
+			}
 		}
 
 		if patch.MemoryLimit != nil {
@@ -688,7 +706,9 @@ func ApplyQuickConfigDraft(compose, environment string, patches []QuickConfigSer
 			if mem != "" && !quickConfigMemoryPattern.MatchString(mem) {
 				return "", "", fmt.Errorf("%w: invalid memory limit %q", ErrInvalidQuickConfig, mem)
 			}
-			setServiceMemoryLimit(rawSvc, mem)
+			if err := setServiceMemoryLimit(rawSvc, mem); err != nil {
+				return "", "", err
+			}
 		}
 
 		if patch.Environment != nil {
@@ -704,6 +724,23 @@ func ApplyQuickConfigDraft(compose, environment string, patches []QuickConfigSer
 	}
 	if len(nextCompose) > MaxConfigBytes {
 		return "", "", ErrBoundExceeded
+	}
+	if len(envDeletes) > 0 {
+		referenced := map[string]struct{}{}
+		for _, v := range AnalyzeComposeVariables(nextCompose, "") {
+			referenced[v.Name] = struct{}{}
+		}
+		for _, k := range collectBareServiceEnvKeys(servicesNode) {
+			referenced[k] = struct{}{}
+		}
+		for k := range envUpdates {
+			referenced[k] = struct{}{}
+		}
+		for k := range envDeletes {
+			if _, stillUsed := referenced[k]; stillUsed {
+				delete(envDeletes, k)
+			}
+		}
 	}
 	nextEnv := upsertDotEnvEntries(environment, envUpdates, envDeletes)
 	if len(nextEnv) > MaxConfigBytes {
@@ -728,6 +765,11 @@ func validQuickConfigRestartPolicy(value string) bool {
 }
 
 func applyServiceQuickEnv(svcNode *yaml.Node, entries []QuickConfigEnvEntry, existingEnv, envUpdates map[string]string, envDeletes map[string]struct{}) error {
+	if envNode := findMappingValue(svcNode, "environment"); envNode != nil {
+		if envNode.Kind == yaml.AliasNode || (envNode.Kind == yaml.MappingNode && serviceHasMergeKey(envNode)) || (envNode.Kind != yaml.MappingNode && envNode.Kind != yaml.SequenceNode) {
+			return ErrComposeComplexYAML
+		}
+	}
 	for _, entry := range entries {
 		key := strings.TrimSpace(entry.Key)
 		if !validComposeVariableName(key) {
@@ -737,29 +779,54 @@ func applyServiceQuickEnv(svcNode *yaml.Node, entries []QuickConfigEnvEntry, exi
 			return fmt.Errorf("%w: invalid environment variable value for %s", ErrInvalidQuickConfig, key)
 		}
 		if entry.Delete {
-			deleteServiceEnvKey(svcNode, key)
-			if _, inEnv := existingEnv[key]; inEnv {
-				envDeletes[key] = struct{}{}
+			existingRaw, found, complex := lookupServiceEnvKey(svcNode, key)
+			if complex {
+				return ErrComposeComplexYAML
+			}
+			if err := deleteServiceEnvKey(svcNode, key); err != nil {
+				return err
+			}
+			deleteKey := key
+			if found {
+				if refKey, ok := pureEnvVarRefName(existingRaw); ok {
+					deleteKey = refKey
+				}
+			}
+			if _, inEnv := existingEnv[deleteKey]; inEnv {
+				envDeletes[deleteKey] = struct{}{}
 			}
 			continue
 		}
 
 		sensitive := sensitiveEnvironmentName(key) || entry.Sensitive
 		useEnvFile := entry.InEnvFile || sensitive
+		if entry.KeepValue && entry.Value == "" {
+			_, found, _ := lookupServiceEnvKey(svcNode, key)
+			if found {
+				// Preserve existing YAML binding (including aliased ${OTHER_VAR}
+				// references) and existing .env value untouched.
+				continue
+			}
+			if useEnvFile {
+				if _, inEnv := existingEnv[key]; inEnv {
+					if err := setServiceEnvKey(svcNode, key, "${"+key+"}"); err != nil {
+						return err
+					}
+				}
+			}
+			continue
+		}
 		if useEnvFile {
 			// Always bind compose.yaml to ${KEY} so secrets never land in YAML plaintext.
-			setServiceEnvKey(svcNode, key, "${"+key+"}")
-			if entry.KeepValue && entry.Value == "" {
-				// Keep existing .env value untouched.
-				continue
+			if err := setServiceEnvKey(svcNode, key, "${"+key+"}"); err != nil {
+				return err
 			}
 			envUpdates[key] = entry.Value
 			delete(envDeletes, key)
 		} else {
-			if entry.KeepValue && entry.Value == "" {
-				continue
+			if err := setServiceEnvKey(svcNode, key, entry.Value); err != nil {
+				return err
 			}
-			setServiceEnvKey(svcNode, key, entry.Value)
 		}
 	}
 	return nil
@@ -828,6 +895,7 @@ func setMappingScalar(mapping *yaml.Node, key, value string) {
 			mapping.Content[i+1].Tag = "!!str"
 			mapping.Content[i+1].Value = value
 			mapping.Content[i+1].Content = nil
+			mapping.Content[i+1].Alias = nil
 			return
 		}
 	}
@@ -928,42 +996,102 @@ func findDeployLimitsMapping(svcNode *yaml.Node) *yaml.Node {
 	return limits
 }
 
-func setServiceCPUs(svcNode *yaml.Node, cpus string) {
-	if limits := findDeployLimitsMapping(svcNode); limits != nil && findMappingValue(svcNode, "cpus") == nil {
+func checkDeployLimitsEditable(svcNode *yaml.Node) (*yaml.Node, error) {
+	deploy := findMappingValue(svcNode, "deploy")
+	if deploy == nil {
+		return nil, nil
+	}
+	if deploy.Kind == yaml.AliasNode || serviceHasMergeKey(deploy) {
+		return nil, ErrComposeComplexYAML
+	}
+	if deploy.Kind != yaml.MappingNode {
+		return nil, nil
+	}
+	resources := findMappingValue(deploy, "resources")
+	if resources == nil {
+		return nil, nil
+	}
+	if resources.Kind == yaml.AliasNode || serviceHasMergeKey(resources) {
+		return nil, ErrComposeComplexYAML
+	}
+	if resources.Kind != yaml.MappingNode {
+		return nil, nil
+	}
+	limits := findMappingValue(resources, "limits")
+	if limits == nil {
+		return nil, nil
+	}
+	if limits.Kind == yaml.AliasNode || serviceHasMergeKey(limits) {
+		return nil, ErrComposeComplexYAML
+	}
+	if limits.Kind != yaml.MappingNode {
+		return nil, nil
+	}
+	return limits, nil
+}
+
+func setServiceCPUs(svcNode *yaml.Node, cpus string) error {
+	if cpuNode := findMappingValue(svcNode, "cpus"); cpuNode != nil && cpuNode.Kind == yaml.AliasNode {
+		return ErrComposeComplexYAML
+	}
+	limits, err := checkDeployLimitsEditable(svcNode)
+	if err != nil {
+		return err
+	}
+	if limits != nil {
+		if limCPU := findMappingValue(limits, "cpus"); limCPU != nil && limCPU.Kind == yaml.AliasNode {
+			return ErrComposeComplexYAML
+		}
+	}
+	if limits != nil && findMappingValue(svcNode, "cpus") == nil {
 		if cpus == "" {
 			deleteMappingKey(limits, "cpus")
 		} else {
 			setMappingScalar(limits, "cpus", cpus)
 		}
-		return
+		return nil
 	}
 	if cpus == "" {
 		deleteMappingKey(svcNode, "cpus")
-		if limits := findDeployLimitsMapping(svcNode); limits != nil {
+		if limits != nil {
 			deleteMappingKey(limits, "cpus")
 		}
-		return
+		return nil
 	}
 	setMappingScalar(svcNode, "cpus", cpus)
+	return nil
 }
 
-func setServiceMemoryLimit(svcNode *yaml.Node, mem string) {
-	if limits := findDeployLimitsMapping(svcNode); limits != nil && findMappingValue(svcNode, "mem_limit") == nil {
+func setServiceMemoryLimit(svcNode *yaml.Node, mem string) error {
+	if memNode := findMappingValue(svcNode, "mem_limit"); memNode != nil && memNode.Kind == yaml.AliasNode {
+		return ErrComposeComplexYAML
+	}
+	limits, err := checkDeployLimitsEditable(svcNode)
+	if err != nil {
+		return err
+	}
+	if limits != nil {
+		if limMem := findMappingValue(limits, "memory"); limMem != nil && limMem.Kind == yaml.AliasNode {
+			return ErrComposeComplexYAML
+		}
+	}
+	if limits != nil && findMappingValue(svcNode, "mem_limit") == nil {
 		if mem == "" {
 			deleteMappingKey(limits, "memory")
 		} else {
 			setMappingScalar(limits, "memory", mem)
 		}
-		return
+		return nil
 	}
 	if mem == "" {
 		deleteMappingKey(svcNode, "mem_limit")
-		if limits := findDeployLimitsMapping(svcNode); limits != nil {
+		if limits != nil {
 			deleteMappingKey(limits, "memory")
 		}
-		return
+		return nil
 	}
 	setMappingScalar(svcNode, "mem_limit", mem)
+	return nil
 }
 
 func extractServiceQuickEnv(svcNode *yaml.Node, envMap map[string]string) []QuickConfigEnvEntry {
@@ -1050,7 +1178,108 @@ func pureEnvVarRefName(value string) (string, bool) {
 	return "", false
 }
 
-func setServiceEnvKey(svcNode *yaml.Node, key, value string) {
+func lookupServiceEnvKey(svcNode *yaml.Node, key string) (string, bool, bool) {
+	envNode := findMappingValue(svcNode, "environment")
+	if envNode == nil {
+		return "", false, false
+	}
+	if envNode.Kind == yaml.AliasNode {
+		return "", false, true
+	}
+	switch envNode.Kind {
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(envNode.Content); i += 2 {
+			kNode := envNode.Content[i]
+			vNode := envNode.Content[i+1]
+			resolvedKey := resolveYAMLAlias(kNode)
+			if resolvedKey == nil || resolvedKey.Kind != yaml.ScalarNode || strings.TrimSpace(resolvedKey.Value) != key {
+				continue
+			}
+			if (kNode != nil && kNode.Kind == yaml.AliasNode) || (vNode != nil && vNode.Kind == yaml.AliasNode) {
+				return "", true, true
+			}
+			if vNode != nil && vNode.Kind == yaml.ScalarNode && vNode.Tag != "!!null" {
+				return vNode.Value, true, false
+			}
+			return "", true, false
+		}
+	case yaml.SequenceNode:
+		prefix := key + "="
+		for _, item := range envNode.Content {
+			if item == nil {
+				continue
+			}
+			resolved := resolveYAMLAlias(item)
+			if resolved == nil || resolved.Kind != yaml.ScalarNode {
+				continue
+			}
+			if resolved.Value == key || strings.HasPrefix(resolved.Value, prefix) {
+				if item.Kind == yaml.AliasNode {
+					return "", true, true
+				}
+				if _, val, found := strings.Cut(resolved.Value, "="); found {
+					return val, true, false
+				}
+				return "", true, false
+			}
+		}
+	}
+	return "", false, false
+}
+
+func collectBareServiceEnvKeys(servicesNode *yaml.Node) []string {
+	if servicesNode == nil || servicesNode.Kind != yaml.MappingNode {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	for i := 0; i+1 < len(servicesNode.Content); i += 2 {
+		svcNode := resolveYAMLAlias(servicesNode.Content[i+1])
+		if svcNode == nil || svcNode.Kind != yaml.MappingNode {
+			continue
+		}
+		envNode := resolveYAMLAlias(findMappingValue(svcNode, "environment"))
+		if envNode == nil {
+			continue
+		}
+		switch envNode.Kind {
+		case yaml.MappingNode:
+			for j := 0; j+1 < len(envNode.Content); j += 2 {
+				k := resolveYAMLAlias(envNode.Content[j])
+				v := resolveYAMLAlias(envNode.Content[j+1])
+				if k == nil || k.Kind != yaml.ScalarNode {
+					continue
+				}
+				key := strings.TrimSpace(k.Value)
+				if !validComposeVariableName(key) {
+					continue
+				}
+				if v == nil || v.Tag == "!!null" || (v.Kind == yaml.ScalarNode && strings.TrimSpace(v.Value) == "") {
+					seen[key] = struct{}{}
+				}
+			}
+		case yaml.SequenceNode:
+			for _, item := range envNode.Content {
+				s := resolveYAMLAlias(item)
+				if s == nil || s.Kind != yaml.ScalarNode {
+					continue
+				}
+				if !strings.Contains(s.Value, "=") {
+					key := strings.TrimSpace(s.Value)
+					if validComposeVariableName(key) {
+						seen[key] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+	keys := make([]string, 0, len(seen))
+	for k := range seen {
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+func setServiceEnvKey(svcNode *yaml.Node, key, value string) error {
 	envNode := findMappingValue(svcNode, "environment")
 	if envNode == nil {
 		envNode = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
@@ -1059,19 +1288,43 @@ func setServiceEnvKey(svcNode *yaml.Node, key, value string) {
 			envNode,
 		)
 	}
+	if envNode.Kind == yaml.AliasNode {
+		return ErrComposeComplexYAML
+	}
 	switch envNode.Kind {
 	case yaml.MappingNode:
+		if serviceHasMergeKey(envNode) {
+			return ErrComposeComplexYAML
+		}
+		for i := 0; i+1 < len(envNode.Content); i += 2 {
+			kNode := envNode.Content[i]
+			vNode := envNode.Content[i+1]
+			resolvedKey := resolveYAMLAlias(kNode)
+			if resolvedKey != nil && resolvedKey.Kind == yaml.ScalarNode && strings.TrimSpace(resolvedKey.Value) == key {
+				if (kNode != nil && kNode.Kind == yaml.AliasNode) || (vNode != nil && vNode.Kind == yaml.AliasNode) {
+					return ErrComposeComplexYAML
+				}
+			}
+		}
 		setMappingScalar(envNode, key, value)
+		return nil
 	case yaml.SequenceNode:
 		prefix := key + "="
 		for _, item := range envNode.Content {
-			if item == nil || item.Kind != yaml.ScalarNode {
+			if item == nil {
 				continue
 			}
-			if item.Value == key || strings.HasPrefix(item.Value, prefix) {
+			resolved := resolveYAMLAlias(item)
+			if resolved == nil || resolved.Kind != yaml.ScalarNode {
+				continue
+			}
+			if resolved.Value == key || strings.HasPrefix(resolved.Value, prefix) {
+				if item.Kind == yaml.AliasNode {
+					return ErrComposeComplexYAML
+				}
 				item.Tag = "!!str"
 				item.Value = prefix + value
-				return
+				return nil
 			}
 		}
 		envNode.Content = append(envNode.Content, &yaml.Node{
@@ -1079,25 +1332,55 @@ func setServiceEnvKey(svcNode *yaml.Node, key, value string) {
 			Tag:   "!!str",
 			Value: prefix + value,
 		})
+		return nil
+	default:
+		return ErrComposeComplexYAML
 	}
 }
 
-func deleteServiceEnvKey(svcNode *yaml.Node, key string) {
+func deleteServiceEnvKey(svcNode *yaml.Node, key string) error {
 	envNode := findMappingValue(svcNode, "environment")
 	if envNode == nil {
-		return
+		return nil
+	}
+	if envNode.Kind == yaml.AliasNode {
+		return ErrComposeComplexYAML
 	}
 	switch envNode.Kind {
 	case yaml.MappingNode:
+		if serviceHasMergeKey(envNode) {
+			return ErrComposeComplexYAML
+		}
+		for i := 0; i+1 < len(envNode.Content); i += 2 {
+			kNode := envNode.Content[i]
+			vNode := envNode.Content[i+1]
+			resolvedKey := resolveYAMLAlias(kNode)
+			if resolvedKey != nil && resolvedKey.Kind == yaml.ScalarNode && strings.TrimSpace(resolvedKey.Value) == key {
+				if (kNode != nil && kNode.Kind == yaml.AliasNode) || (vNode != nil && vNode.Kind == yaml.AliasNode) {
+					return ErrComposeComplexYAML
+				}
+			}
+		}
 		deleteMappingKey(envNode, key)
+		return nil
 	case yaml.SequenceNode:
 		prefix := key + "="
 		for i, item := range envNode.Content {
-			if item != nil && item.Kind == yaml.ScalarNode && (item.Value == key || strings.HasPrefix(item.Value, prefix)) {
+			if item == nil {
+				continue
+			}
+			resolved := resolveYAMLAlias(item)
+			if resolved != nil && resolved.Kind == yaml.ScalarNode && (resolved.Value == key || strings.HasPrefix(resolved.Value, prefix)) {
+				if item.Kind == yaml.AliasNode {
+					return ErrComposeComplexYAML
+				}
 				envNode.Content = slices.Delete(envNode.Content, i, i+1)
-				return
+				return nil
 			}
 		}
+		return nil
+	default:
+		return ErrComposeComplexYAML
 	}
 }
 

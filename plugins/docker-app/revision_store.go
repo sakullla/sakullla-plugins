@@ -548,6 +548,7 @@ func (controller *Controller) serveAppRevisionRollback(writer http.ResponseWrite
 		AgentID:     app.AgentID,
 		Generation:  app.Generation,
 		Compose:     rev.Compose,
+		RuleRef:     app.RuleRef,
 		WorkDirRoot: controller.uiWorkDirRoot,
 		Env:         env,
 		Confirm:     body.Confirm,

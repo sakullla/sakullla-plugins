@@ -119,3 +119,77 @@ func TestAppRevisionHistoryListAndRollbackEndpoint(t *testing.T) {
 		t.Fatalf("expected 400 when required env missing on rollback, got %d body=%s", missingRec.Code, missingRec.Body.String())
 	}
 }
+
+func TestAppRevisionRollbackPreservesRuleRefAndHighRiskConfirm(t *testing.T) {
+	t.Parallel()
+
+	v1HighRisk := "services:\n  web:\n    image: nginx:1.25\n    privileged: true\n"
+	v2LowRisk := "services:\n  web:\n    image: nginx:1.26\n"
+	v3Current := "services:\n  web:\n    image: nginx:1.27\n"
+
+	_, initialApp, err := ParseComposeDocument(v3Current, "edge", "gen-1", "http-rule-42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialApp.AgentID = "agent-1"
+	revBackend := &memoryRevisionSnapshotStore{}
+	ctrl := newTestUIControllerWithApps(t, []App{initialApp}, ControllerConfig{
+		UIRevisionState: revBackend,
+	})
+	ctx := context.Background()
+	if err := ctrl.upsertApp(ctx, initialApp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrl.revisionStore.Record(ctx, "edge", v1HighRisk, "", "admin", RevisionSourceDeploy, "v1 high risk"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrl.revisionStore.Record(ctx, "edge", v2LowRisk, "", "admin", RevisionSourceEdit, "v2 low risk"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrl.revisionStore.Record(ctx, "edge", v3Current, "", "admin", RevisionSourceEdit, "v3 current"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Rollback to low-risk v2 must succeed and preserve RuleRef.
+	lowRec := httptest.NewRecorder()
+	ctrl.ServeHTTP(lowRec, newJSONUIRequest(t, http.MethodPost, "/api/apps/edge/revisions/rollback", map[string]any{
+		"version": 2,
+	}))
+	if lowRec.Code != http.StatusOK {
+		t.Fatalf("low-risk rollback status=%d body=%s", lowRec.Code, lowRec.Body.String())
+	}
+	afterLow, ok := ctrl.appByID("edge")
+	if !ok || afterLow.RuleRef != "http-rule-42" || !strings.Contains(afterLow.Compose, "nginx:1.26") {
+		t.Fatalf("low-risk rollback dropped RuleRef or compose: %#v", afterLow)
+	}
+
+	// 2. Rollback to high-risk v1 without confirm must return 400 with preview digest.
+	denyRec := httptest.NewRecorder()
+	ctrl.ServeHTTP(denyRec, newJSONUIRequest(t, http.MethodPost, "/api/apps/edge/revisions/rollback", map[string]any{
+		"version": 1,
+	}))
+	if denyRec.Code != http.StatusBadRequest {
+		t.Fatalf("unconfirmed high-risk rollback status=%d body=%s", denyRec.Code, denyRec.Body.String())
+	}
+	var denyResp appAPIResponse
+	if err := json.Unmarshal(denyRec.Body.Bytes(), &denyResp); err != nil {
+		t.Fatal(err)
+	}
+	if denyResp.Preview == nil || denyResp.Preview.Digest == "" {
+		t.Fatalf("expected preview digest on 409, got %#v", denyResp)
+	}
+
+	// 3. Submitting returned preview digest must succeed and preserve RuleRef.
+	confirmRec := httptest.NewRecorder()
+	ctrl.ServeHTTP(confirmRec, newJSONUIRequest(t, http.MethodPost, "/api/apps/edge/revisions/rollback", map[string]any{
+		"version": 1,
+		"confirm": denyResp.Preview.Digest,
+	}))
+	if confirmRec.Code != http.StatusOK {
+		t.Fatalf("confirmed high-risk rollback with RuleRef failed: status=%d body=%s", confirmRec.Code, confirmRec.Body.String())
+	}
+	afterHigh, ok := ctrl.appByID("edge")
+	if !ok || afterHigh.RuleRef != "http-rule-42" || !strings.Contains(afterHigh.Compose, "privileged: true") {
+		t.Fatalf("high-risk rollback did not preserve RuleRef or restore v1: %#v", afterHigh)
+	}
+}

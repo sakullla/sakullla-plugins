@@ -206,7 +206,7 @@ func (d *notificationDispatcher) shouldEmit(channelID string, cooldownMin int, m
 	}
 	now := d.now()
 	window := time.Duration(cooldownMin) * time.Minute
-	key := channelID + "|" + msg.Event + "|" + msg.AppID + "|" + msg.Service + "|" + msg.AgentID
+	key := channelID + "|" + msg.Event + "|" + msg.Severity + "|" + msg.AppID + "|" + msg.Service + "|" + msg.AgentID
 
 	d.mu.Lock()
 	defer d.mu.Unlock()

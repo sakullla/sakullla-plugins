@@ -320,3 +320,101 @@ func TestNotificationDispatcherDebounceAndEventHooks(t *testing.T) {
 		}
 	}
 }
+
+func TestNodeOfflineAndImmediateRecoveryWithinCooldownBothDelivered(t *testing.T) {
+	t.Setenv(pluginsdk.EnvPluginInstanceID, "inst-notify-node-rec")
+
+	var mu sync.Mutex
+	var delivered []NotifyMessage
+	doneCh := make(chan struct{}, 10)
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var msg NotifyMessage
+		_ = json.NewDecoder(r.Body).Decode(&msg)
+		mu.Lock()
+		delivered = append(delivered, msg)
+		mu.Unlock()
+		doneCh <- struct{}{}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mockServer.Close()
+
+	lanClient := NewSSRFHTTPClient(SSRFClientOptions{
+		Policy:  SSRFPolicyAllowPrivateLAN,
+		Timeout: 3 * time.Second,
+		BaseDial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, mockServer.Listener.Addr().String())
+		},
+	})
+
+	secrets := &fakeNotifySecretStore{}
+	now := time.Date(2026, 12, 20, 4, 0, 0, 0, time.UTC)
+	online := true
+	app := App{
+		ID:         "blog",
+		AgentID:    "agent-1",
+		Generation: "gen-1",
+		Compose:    "services:\n  web:\n    image: nginx:1.27\n",
+	}
+	ctrl := newTestUIControllerWithApps(t, []App{app}, ControllerConfig{
+		BackupSecrets:  secrets,
+		SSRFLANClient:  lanClient,
+		UIEventEmitter: NewHostEventEmitter(nil),
+		SchedulerNow:   func() time.Time { return now },
+		UIEngineSource: AgentEngineSourceFunc(func(_ context.Context, agentID string) (AgentEngineReport, error) {
+			return AgentEngineReport{AgentID: agentID, Online: online, Installed: online, Version: "27.1.1"}, nil
+		}),
+	})
+	ctrl.notifier.now = func() time.Time { return now }
+	ctrl.notifier.retryBackoff = 10 * time.Millisecond
+
+	createRec := httptest.NewRecorder()
+	ctrl.ServeHTTP(createRec, newJSONUIRequest(t, http.MethodPost, "/api/notifications", map[string]any{
+		"id":                "node-alerts",
+		"name":              "Node Alerts",
+		"type":              NotifyChannelWebhook,
+		"allow_private_lan": true,
+		"webhook_url":       "http://10.10.10.20/node-alerts",
+		"events":            []string{NotifyEventNodeOffline},
+		"cooldown_minutes":  15,
+	}))
+	if createRec.Code != http.StatusOK {
+		t.Fatalf("create channel failed: %d %s", createRec.Code, createRec.Body.String())
+	}
+
+	ctx := context.Background()
+	// Prime baseline as healthy online node.
+	ctrl.monitorRuntimeAnomalies(ctx)
+
+	// Transition to offline -> critical alert delivered.
+	online = false
+	ctrl.monitorRuntimeAnomalies(ctx)
+
+	// Immediately recover 1 minute later (well within 15m cooldown) -> recovery alert MUST also be delivered.
+	now = now.Add(time.Minute)
+	online = true
+	ctrl.monitorRuntimeAnomalies(ctx)
+
+	for i := 0; i < 2; i++ {
+		select {
+		case <-doneCh:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for node notification %d", i+1)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(delivered) != 2 {
+		t.Fatalf("delivered = %d, want 2: %#v", len(delivered), delivered)
+	}
+	severities := map[string]bool{}
+	for _, msg := range delivered {
+		if msg.Event != NotifyEventNodeOffline || msg.AgentID != "agent-1" {
+			t.Fatalf("unexpected node message: %#v", msg)
+		}
+		severities[msg.Severity] = true
+	}
+	if !severities["critical"] || !severities["recovery"] {
+		t.Fatalf("expected both critical and recovery severities delivered, got %#v", delivered)
+	}
+}

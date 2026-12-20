@@ -29,6 +29,7 @@ func TestValidateSSRFURLAndIPPolicies(t *testing.T) {
 		"https://[::ffff:127.0.0.1]/compose.yaml",
 		"https://169.254.169.254/latest/meta-data/",
 		"https://[fd00:ec2::254]/latest/meta-data/",
+		"https://[fd00:ec2::254%25eth0]/latest/meta-data/",
 		"https://10.0.0.5/compose.yaml",
 		"https://172.16.0.5/compose.yaml",
 		"https://192.168.1.10/compose.yaml",
@@ -68,6 +69,8 @@ func TestValidateSSRFURLAndIPPolicies(t *testing.T) {
 		"http://169.254.170.2/v2/credentials",
 		"http://100.100.100.200/latest/meta-data/",
 		"http://[fd00:ec2::254]/latest/meta-data/",
+		"http://[fd00:ec2::254%25eth0]/latest/meta-data/",
+		"http://[fd12:3456:789a::1%25eth0]:8080/hook",
 		"http://[fe80::1]/hook",
 		"http://0.0.0.0/hook",
 		"http://metadata.google.internal/hook",
@@ -77,6 +80,20 @@ func TestValidateSSRFURLAndIPPolicies(t *testing.T) {
 		if _, err := ValidateSSRFURL(raw, SSRFPolicyAllowPrivateLAN); !errors.Is(err, ErrSSRFBlocked) {
 			t.Errorf("AllowPrivateLAN expected ErrSSRFBlocked for %q, got %v", raw, err)
 		}
+	}
+
+	if err := ValidateSSRFIP(netip.MustParseAddr("fd00:ec2::254%eth0"), SSRFPolicyAllowPrivateLAN); !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("ValidateSSRFIP failed to block zoned AWS IMDSv6 address: %v", err)
+	}
+	lanClient := NewSSRFHTTPClient(SSRFClientOptions{
+		Policy:  SSRFPolicyAllowPrivateLAN,
+		Timeout: 2 * time.Second,
+		BaseDial: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("should not dial zoned IP")
+		},
+	})
+	if _, err := lanClient.Get("http://[fd00:ec2::254%25eth0]/latest/meta-data/"); !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("SSRF client failed to block zoned AWS IMDSv6 URL: %v", err)
 	}
 }
 

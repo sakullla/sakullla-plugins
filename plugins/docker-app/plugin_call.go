@@ -627,22 +627,28 @@ func (controller *Controller) callComposeConfigCheck(ctx context.Context, root s
 		return nil, ErrOperationFailed
 	}
 	ephemeralID := "preview-check-" + hex.EncodeToString(suffix[:])
-	workspace, err := PrepareAppWorkspace(root, ephemeralID, compose)
+	workDir, err := AppWorkDir(root, ephemeralID)
 	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		return nil, err
 	}
 	defer func() {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
-		_, _ = controller.runCommand(cleanupCtx, workspace.Dir, "docker", "workspace", "remove")
-		_ = removeAppWorkspace(workspace.Dir)
+		_, _ = controller.runCommand(cleanupCtx, workDir, "docker", "workspace", "remove")
+		_ = removeAppWorkspace(workDir)
 	}()
+	if err := writeComposeDocument(filepath.Join(workDir, ComposeFileName), compose); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(request.Env) != "" {
-		if err := writeAppEnvironment(workspace.Dir, request.Env); err != nil {
+		if err := writeAppEnvironment(workDir, request.Env); err != nil {
 			return nil, err
 		}
 	}
-	output, runErr := controller.runCommand(ctx, workspace.Dir, "docker", "compose", "config", "--quiet")
+	output, runErr := controller.runCommand(ctx, workDir, "docker", "compose", "config", "--quiet")
 	if runErr == nil {
 		return json.Marshal(ComposeEngineCheckResult{
 			Supported: true,
@@ -690,6 +696,7 @@ func scrubComposeCheckFailure(rawOutput, rawEnv string) string {
 			cleaned = strings.ReplaceAll(cleaned, v, "[REDACTED]")
 		}
 	}
+	cleaned = redactLocalDockerMarkers(cleaned)
 	return sanitizeBoundedText(cleaned, 400)
 }
 

@@ -231,3 +231,145 @@ networks:
 		t.Fatalf("expected ErrComposeComplexYAML for merge key service, got %v", err)
 	}
 }
+
+func TestQuickConfigPreservesAliasedEnvBindingsSharedDotEnvAndRejectsSubnodeAliases(t *testing.T) {
+	t.Parallel()
+
+	t.Run("preserves-custom-env-ref-name-on-keep-value", func(t *testing.T) {
+		t.Parallel()
+		compose := `services:
+  api:
+    image: app:1.0
+    environment:
+      DATABASE_URL: ${MY_DB_URL}
+      LOG_LEVEL: info
+`
+		env := "MY_DB_URL=postgres://user:pass@db/app\n"
+		patchEnv := []QuickConfigEnvEntry{
+			{Key: "DATABASE_URL", InEnvFile: true, KeepValue: true, Value: ""},
+			{Key: "LOG_LEVEL", Value: "debug"},
+		}
+		nextCompose, nextEnv, err := ApplyQuickConfigDraft(compose, env, []QuickConfigServicePatch{{
+			Name:        "api",
+			Environment: &patchEnv,
+		}})
+		if err != nil {
+			t.Fatalf("ApplyQuickConfigDraft failed: %v", err)
+		}
+		if !strings.Contains(nextCompose, "DATABASE_URL: ${MY_DB_URL}") {
+			t.Fatalf("expected DATABASE_URL: ${MY_DB_URL} preserved, got:\n%s", nextCompose)
+		}
+		if strings.Contains(nextCompose, "${DATABASE_URL}") {
+			t.Fatalf("unexpectedly rewrote aliased ref to ${DATABASE_URL}:\n%s", nextCompose)
+		}
+		if !strings.Contains(nextEnv, "MY_DB_URL=postgres://user:pass@db/app") {
+			t.Fatalf("expected MY_DB_URL preserved in .env, got:\n%s", nextEnv)
+		}
+	})
+
+	t.Run("deleting-shared-env-keeps-dotenv-entry-while-other-service-references-it", func(t *testing.T) {
+		t.Parallel()
+		compose := `services:
+  api:
+    image: app:1.0
+    environment:
+      SHARED_SECRET: ${SHARED_SECRET}
+      BARE_KEY: ${BARE_KEY}
+      ONLY_API: ${ONLY_API}
+  worker:
+    image: app:1.0
+    environment:
+      - SHARED_SECRET=${SHARED_SECRET}
+      - BARE_KEY
+`
+		env := "SHARED_SECRET=s1\nBARE_KEY=b1\nONLY_API=o1\n"
+		apiEnv := []QuickConfigEnvEntry{
+			{Key: "SHARED_SECRET", Delete: true},
+			{Key: "BARE_KEY", Delete: true},
+			{Key: "ONLY_API", Delete: true},
+		}
+		nextCompose, nextEnv, err := ApplyQuickConfigDraft(compose, env, []QuickConfigServicePatch{{
+			Name:        "api",
+			Environment: &apiEnv,
+		}})
+		if err != nil {
+			t.Fatalf("ApplyQuickConfigDraft failed: %v", err)
+		}
+		if !strings.Contains(nextEnv, "SHARED_SECRET=s1") {
+			t.Fatalf("deleting SHARED_SECRET from api removed shared key still used by worker:\n%s", nextEnv)
+		}
+		if !strings.Contains(nextEnv, "BARE_KEY=b1") {
+			t.Fatalf("deleting BARE_KEY from api removed bare pass-through key still used by worker:\n%s", nextEnv)
+		}
+		if strings.Contains(nextEnv, "ONLY_API=") {
+			t.Fatalf("unreferenced ONLY_API should have been removed from .env:\n%s", nextEnv)
+		}
+		if !strings.Contains(nextCompose, "SHARED_SECRET=${SHARED_SECRET}") {
+			t.Fatalf("worker env was unexpectedly modified:\n%s", nextCompose)
+		}
+	})
+
+	t.Run("rejects-subnode-yaml-aliases-without-mutating-shared-anchors", func(t *testing.T) {
+		t.Parallel()
+		cpus := "2.0"
+		mem := "1g"
+		ports := []string{"8081:80"}
+		envs := []QuickConfigEnvEntry{{Key: "FOO", Value: "bar"}}
+
+		deployAliasYAML := `x-deploy: &shared_deploy
+  resources:
+    limits:
+      cpus: "0.5"
+      memory: 256m
+services:
+  api:
+    image: app:1.0
+    deploy: *shared_deploy
+  worker:
+    image: app:1.0
+    deploy: *shared_deploy
+`
+		if _, _, err := ApplyQuickConfigDraft(deployAliasYAML, "", []QuickConfigServicePatch{{Name: "api", CPUs: &cpus}}); err != ErrComposeComplexYAML {
+			t.Fatalf("expected ErrComposeComplexYAML for aliased deploy on CPUs patch, got %v", err)
+		}
+		if _, _, err := ApplyQuickConfigDraft(deployAliasYAML, "", []QuickConfigServicePatch{{Name: "api", MemoryLimit: &mem}}); err != ErrComposeComplexYAML {
+			t.Fatalf("expected ErrComposeComplexYAML for aliased deploy on MemoryLimit patch, got %v", err)
+		}
+
+		limitsAliasYAML := `x-limits: &shared_limits
+  cpus: "0.5"
+  memory: 256m
+services:
+  api:
+    image: app:1.0
+    deploy:
+      resources:
+        limits: *shared_limits
+`
+		if _, _, err := ApplyQuickConfigDraft(limitsAliasYAML, "", []QuickConfigServicePatch{{Name: "api", MemoryLimit: &mem}}); err != ErrComposeComplexYAML {
+			t.Fatalf("expected ErrComposeComplexYAML for aliased deploy.resources.limits, got %v", err)
+		}
+
+		envAliasYAML := `x-env: &shared_env
+  A: "1"
+services:
+  api:
+    image: app:1.0
+    environment: *shared_env
+`
+		if _, _, err := ApplyQuickConfigDraft(envAliasYAML, "", []QuickConfigServicePatch{{Name: "api", Environment: &envs}}); err != ErrComposeComplexYAML {
+			t.Fatalf("expected ErrComposeComplexYAML for aliased environment, got %v", err)
+		}
+
+		portsAliasYAML := `x-ports: &shared_ports
+  - "8080:80"
+services:
+  api:
+    image: app:1.0
+    ports: *shared_ports
+`
+		if _, _, err := ApplyQuickConfigDraft(portsAliasYAML, "", []QuickConfigServicePatch{{Name: "api", Ports: &ports}}); err != ErrComposeComplexYAML {
+			t.Fatalf("expected ErrComposeComplexYAML for aliased ports, got %v", err)
+		}
+	})
+}

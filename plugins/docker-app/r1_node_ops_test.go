@@ -214,6 +214,82 @@ func TestComposeConfigQuietCheckEphemeralWorkspaceAndLegacyFallback(t *testing.T
 			t.Fatalf("unexpected legacy fallback result: %#v", res)
 		}
 	})
+
+	t.Run("invalid-relative-bind-does-not-leak-preview-dir", func(t *testing.T) {
+		var sawConfigQuiet, sawRemove bool
+		runner := CommandRunnerFunc(func(_ context.Context, _ string, _ string, args ...string) ([]byte, error) {
+			cmd := strings.Join(args, " ")
+			if cmd == "compose config --quiet" {
+				sawConfigQuiet = true
+				return []byte("services.app.volumes invalid path"), errors.New("exit status 1")
+			}
+			if cmd == "workspace remove" {
+				sawRemove = true
+				return nil, nil
+			}
+			return nil, nil
+		})
+		ctrl := newCallController(t, root, runner, nil)
+		payload, _ := json.Marshal(composeCallRequest{
+			Action:  "config-check",
+			Compose: "services:\n  app:\n    image: caddy:2.8\n    volumes:\n      - ../escape:/data\n",
+		})
+		raw, err := ctrl.Call(context.Background(), "gen-1", pluginCallComposeName, payload)
+		if err != nil {
+			t.Fatalf("config-check failed unexpectedly: %v", err)
+		}
+		var res ComposeEngineCheckResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			t.Fatal(err)
+		}
+		if !sawConfigQuiet || !sawRemove || !res.Supported || res.Valid {
+			t.Fatalf("unexpected result=%#v sawConfig=%v sawRemove=%v", res, sawConfigQuiet, sawRemove)
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), "preview-check-") {
+				t.Fatalf("leaked ephemeral preview directory: %s", entry.Name())
+			}
+		}
+	})
+
+	t.Run("error-mentioning-docker-sock-redacted-and-not-misclassified-as-legacy", func(t *testing.T) {
+		runner := CommandRunnerFunc(func(_ context.Context, _ string, _ string, args ...string) ([]byte, error) {
+			if strings.Join(args, " ") == "compose config --quiet" {
+				return []byte("invalid mount unix:///var/run/docker.sock and /var/run/docker.sock"), errors.New("exit status 1")
+			}
+			return nil, nil
+		})
+		agentCtrl := newCallController(t, root, runner, nil)
+		rt := &hostCapabilityRuntime{
+			client: hostCallFunc(func(ctx context.Context, call pluginsdk.HostRuntimeCall, out any) error {
+				var req struct {
+					Payload json.RawMessage `json:"payload"`
+				}
+				if err := json.Unmarshal(call.Payload, &req); err != nil {
+					return err
+				}
+				raw, err := agentCtrl.Call(ctx, "gen-1", pluginCallComposeName, req.Payload)
+				if err != nil {
+					return err
+				}
+				return json.Unmarshal(raw, out)
+			}),
+		}
+		res, err := rt.CheckComposeConfig(context.Background(), "agent-1", "services:\n  app:\n    image: caddy:2.8\n", "")
+		if err != nil {
+			t.Fatalf("CheckComposeConfig returned error: %v", err)
+		}
+		if !res.Supported || res.Valid || res.UnsupportedReason != "" {
+			t.Fatalf("docker.sock error was misclassified as legacy_agent: %#v", res)
+		}
+		if strings.Contains(strings.ToLower(res.Message), "docker.sock") || strings.Contains(strings.ToLower(res.Message), "unix://") {
+			t.Fatalf("expected docker.sock markers redacted, got %q", res.Message)
+		}
+	})
 }
 
 func TestNodeResourceInspectSafeAndManagedAppsOnImages(t *testing.T) {

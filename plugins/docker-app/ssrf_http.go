@@ -136,6 +136,9 @@ func ValidateSSRFIP(raw netip.Addr, policy SSRFPolicy) error {
 	if !raw.IsValid() {
 		return fmt.Errorf("%w: invalid IP address", ErrSSRFBlocked)
 	}
+	if raw.Zone() != "" {
+		return fmt.Errorf("%w: zoned IP address is blocked", ErrSSRFBlocked)
+	}
 	addr := raw.Unmap()
 
 	// Unconditionally blocked across all policies: unspecified, loopback,
@@ -317,6 +320,9 @@ func defaultSSRFLookupIP(ctx context.Context, host string) ([]netip.Addr, error)
 	result := make([]netip.Addr, 0, len(addrs))
 	for _, entry := range addrs {
 		if ip, ok := netip.AddrFromSlice(entry.IP); ok {
+			if entry.Zone != "" {
+				ip = ip.WithZone(entry.Zone)
+			}
 			result = append(result, ip.Unmap())
 		}
 	}
