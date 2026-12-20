@@ -139,6 +139,20 @@ export async function handleResourcesRequest({ url, request, response, json, sta
     });
     return true;
   }
+  if (url.pathname === "/api/apps/preview" && request.method === "POST") {
+    let raw = "";
+    for await (const chunk of request) raw += chunk;
+    const body = raw ? JSON.parse(raw) : {};
+    state.calls.push({ id: body.id || "", action: "preview", body });
+    json({
+      preview: { digest: "res-preview", items: [] },
+      port_conflicts: [],
+      variables: [],
+      lint_findings: Array.isArray(state.previewLintFindings) ? state.previewLintFindings : [],
+      compose_engine_check: state.previewEngineCheck || null,
+    });
+    return true;
+  }
   if (!url.pathname.startsWith("/api/apps/")) return false;
   const parts = url.pathname.split("/");
   const id = decodeURIComponent(parts[3] || "");

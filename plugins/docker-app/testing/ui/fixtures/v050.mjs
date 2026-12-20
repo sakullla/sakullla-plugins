@@ -1016,19 +1016,22 @@ export async function handleV050Request({ url, request, json, state, apps, recor
   if (quickCfgMatch && method === "GET") {
     const appID = decodeURIComponent(quickCfgMatch[1]);
     state.calls.push({ id: appID, action: "quick-config" });
+    const services = Array.isArray(state.quickConfigServices)
+      ? state.quickConfigServices
+      : [{
+        name: "web",
+        image: "nginx:1.27",
+        ports: ["8080:80"],
+        restart: "unless-stopped",
+        cpus: "1",
+        memory_limit: "512m",
+        environment: [{ key: "DB_PASSWORD", sensitive: true, masked: true, has_value: true, in_env_file: true }],
+      }];
     json({
       quick_config: {
         app_id: appID,
         supported: true,
-        services: [{
-          name: "web",
-          image: "nginx:1.27",
-          ports: ["8080:80"],
-          restart: "unless-stopped",
-          cpus: "1",
-          memory_limit: "512m",
-          environment: [{ key: "DB_PASSWORD", sensitive: true, masked: true, has_value: true, in_env_file: true }],
-        }],
+        services,
       },
     });
     return true;

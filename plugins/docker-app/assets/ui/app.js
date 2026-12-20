@@ -416,9 +416,23 @@ const submitCompose = async (form, updating) => {
       compose: nextApp.compose,
       env: nextApp.env,
     });
-    renderPreflight(scope, { yamlError: previewed.yaml_error || null, portConflicts: previewed.port_conflicts || [] });
+    renderPreflight(scope, {
+      yamlError: previewed.yaml_error || null,
+      portConflicts: previewed.port_conflicts || [],
+      lintFindings: previewed.lint_findings || [],
+      engineCheck: previewed.compose_engine_check || null,
+    });
     if (Array.isArray(previewed.variables) && envEditors[scope]) {
       envEditors[scope].renderVariables(previewed.variables);
+    }
+    if (previewed.compose_engine_check?.supported && previewed.compose_engine_check.valid === false) {
+      const engineMsg = previewed.compose_engine_check.message
+        ? `Docker Compose 引擎校验未通过：${previewed.compose_engine_check.message}`
+        : "Docker Compose 引擎校验未通过，请修正配置后重试。";
+      showFormFeedback(form, engineMsg);
+      showStatus(engineMsg, true);
+      releaseSubmitBusy();
+      return;
     }
     if (updating && !(await confirmComposeDiff(detailApp, nextApp))) {
       showFormFeedback(form, "已取消，输入已保留。", "cancelled");
@@ -490,8 +504,18 @@ const submitCompose = async (form, updating) => {
       releaseDeployBusy(currentWatch);
       return;
     }
-    if (error.yamlError || (Array.isArray(error.portConflicts) && error.portConflicts.length)) {
-      renderPreflight(scope, { yamlError: error.yamlError || null, portConflicts: error.portConflicts || [] });
+    if (
+      error.yamlError
+      || (Array.isArray(error.portConflicts) && error.portConflicts.length)
+      || (Array.isArray(error.lintFindings) && error.lintFindings.length)
+      || error.composeEngineCheck
+    ) {
+      renderPreflight(scope, {
+        yamlError: error.yamlError || null,
+        portConflicts: error.portConflicts || [],
+        lintFindings: error.lintFindings || [],
+        engineCheck: error.composeEngineCheck || null,
+      });
     }
     showFormFeedback(form, error.message);
     showStatus(error.message, true);

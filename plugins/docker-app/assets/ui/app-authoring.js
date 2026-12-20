@@ -582,7 +582,10 @@ const markCreateTemplate = (name) => {
   const root = createTemplates || createPanel;
   if (!root) return;
   root.querySelectorAll("[data-template]").forEach((button) => {
-    button.setAttribute("aria-pressed", button.dataset.template === selectedTemplateName ? "true" : "false");
+    const pressed = button.dataset.template === selectedTemplateName;
+    button.setAttribute("aria-pressed", pressed ? "true" : "false");
+    const card = button.closest(".template-card");
+    if (card && card !== button) card.dataset.selected = String(pressed);
   });
 };
 
@@ -620,13 +623,20 @@ const isTemplateDeployedOnTarget = (tpl) => {
 const renderTemplatePreviewPanel = (templateId) => {
   if (!createTemplatePreview) return;
   const tpl = COMPOSE_TEMPLATES[templateId];
+  const syncExpanded = (activeId) => {
+    createTemplateList?.querySelectorAll("[data-template-preview]").forEach((btn) => {
+      btn.setAttribute("aria-expanded", String(Boolean(activeId) && btn.dataset.templatePreview === activeId));
+    });
+  };
   if (!tpl || templateId === "blank") {
     previewedTemplateId = "";
     createTemplatePreview.replaceChildren();
     createTemplatePreview.hidden = true;
+    syncExpanded("");
     return;
   }
   previewedTemplateId = templateId;
+  syncExpanded(templateId);
   createTemplatePreview.replaceChildren();
 
   const head = document.createElement("div");
@@ -733,11 +743,16 @@ const renderCreateTemplates = (category = activeTemplateCategory) => {
   filteredIds.forEach((id) => {
     const template = COMPOSE_TEMPLATES[id];
     if (!template) return;
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "template-card";
-    button.dataset.template = id;
-    button.setAttribute("aria-pressed", String(selectedTemplateName === id));
+    const isSelected = selectedTemplateName === id;
+    const card = document.createElement("div");
+    card.className = "template-card";
+    card.dataset.selected = String(isSelected);
+
+    const mainBtn = document.createElement("button");
+    mainBtn.type = "button";
+    mainBtn.className = "template-card__main";
+    mainBtn.dataset.template = id;
+    mainBtn.setAttribute("aria-pressed", String(isSelected));
     const iconWrap = document.createElement("span");
     iconWrap.className = "template-card-icon";
     iconWrap.dataset.kind = template.kind || "container";
@@ -763,27 +778,24 @@ const renderCreateTemplates = (category = activeTemplateCategory) => {
     const desc = document.createElement("span");
     desc.textContent = template.desc || "";
     copy.append(titleRow, desc);
-    button.append(iconWrap, copy);
+    mainBtn.append(iconWrap, copy);
+    card.append(mainBtn);
     if (id !== "blank") {
-      const previewLink = document.createElement("span");
-      previewLink.className = "template-card-preview-btn";
-      previewLink.setAttribute("role", "button");
-      previewLink.tabIndex = 0;
-      previewLink.dataset.templatePreview = id;
-      previewLink.textContent = "预览";
-      previewLink.title = `预览 ${template.name} 默认端口、挂载与变量`;
-      const openPrev = (ev) => {
+      const previewBtn = document.createElement("button");
+      previewBtn.type = "button";
+      previewBtn.className = "template-card-preview-btn";
+      previewBtn.dataset.templatePreview = id;
+      previewBtn.setAttribute("aria-expanded", String(previewedTemplateId === id));
+      previewBtn.textContent = "预览";
+      previewBtn.title = `预览 ${template.name} 默认端口、挂载与变量`;
+      previewBtn.addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
         renderTemplatePreviewPanel(previewedTemplateId === id ? "" : id);
-      };
-      previewLink.addEventListener("click", openPrev);
-      previewLink.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter" || ev.key === " ") openPrev(ev);
       });
-      button.append(previewLink);
+      card.append(previewBtn);
     }
-    createTemplateList.append(button);
+    createTemplateList.append(card);
   });
 };
 createTemplateSearch?.addEventListener("input", () => {

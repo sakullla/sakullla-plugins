@@ -1222,7 +1222,24 @@ window.DockerAppI18n = {
     "Beszel 服务器监控": "Beszel Monitoring",
     "低开销多主机资源监控与告警面板": "Lightweight multi-host resource monitoring hub",
     "Glance 信息仪表盘": "Glance Dashboard",
-    "极简高密度自托管聚合首页与订阅看板": "Fast, self-hosted feed & status dashboard"
+    "极简高密度自托管聚合首页与订阅看板": "Fast, self-hosted feed & status dashboard",
+    "无": "None",
+    "已暂停自动刷新": "Auto-refresh paused",
+    "当前筛选条件下没有匹配的日志行。": "No log lines match the current filters.",
+    "没有可查看的服务": "No services available to view",
+    "读取日志失败，请重试": "Failed to load logs; please retry",
+    "运行异常": "Runtime anomaly",
+    "回滚失败": "Rollback failed",
+    "内部网络": "Internal",
+    "标准": "Standard",
+    "配置体检": "Config Lint",
+    "Docker Compose 引擎校验未通过，请修正配置后重试。": "Docker Compose engine validation failed. Fix the configuration and try again.",
+    "留空保持原样": "Leave empty to keep current",
+    "删除环境变量": "Delete env var",
+    "环境变量（同步 .env）": "Env Vars (sync .env)",
+    "添加变量": "Add Variable",
+    "环境变量键名占位（逗号分隔，不保存明文值）": "Env var key placeholders (comma-separated, no secret values stored)",
+    "配置单应用策略": "Configure Per-App Policy"
   },
   patterns: [
     [/^(\d+) 秒前$/, "$1s ago"],
@@ -1367,8 +1384,16 @@ window.DockerAppI18n = {
     [/^正在读取 (.+) 的详情…$/, "Loading details for $1..."],
     [/^正在读取文件 (.+)…$/, "Reading file $1..."],
     [/^正在读取目录 (.+)…$/, "Loading directory $1..."],
-    [/^节点 (.+?) · 应用 (.+?) · 服务 (.+?) · 最近 (\d+) 行 · 每 (\d+) 秒读取快照$/, "Node $1 · App $2 · Service $3 · Last $4 lines · Refresh every $5s"],
-    [/^自动刷新 · 最近读取 (.+)$/, "Auto-refresh · Last fetched $1"],
+    [/^节点 (.+?) · 应用 (.+?) · 服务 (.+?) · 最近 (\d+) 行 · (每 (\d+) 秒读取快照|手动刷新模式)$/, (_, node, app, svc, tail, _poll, sec) => {
+      const svcText = svc === "全部服务" ? "All Services" : svc;
+      const pollText = sec ? `Refresh every ${sec}s` : "Manual refresh mode";
+      return `Node ${node} · App ${app} · Service ${svcText} · Last ${tail} lines · ${pollText}`;
+    }],
+    [/^(自动刷新|手动刷新模式|已暂停自动刷新) · 最近读取 (.+)$/, (_, mode, time) => {
+      const m = { "自动刷新": "Auto-refresh", "手动刷新模式": "Manual refresh mode", "已暂停自动刷新": "Auto-refresh paused" };
+      return `${m[mode] || mode} · Last fetched ${time}`;
+    }],
+    [/^每 (\d+) 秒读取快照$/, "Refresh every $1s"],
     [/^服务 (.+?) · (.+?)（点击直达工作区路径）$/, "Service $1 · $2 (click to open in workspace)"],
     [/^服务 (.+?) · Docker 命名卷 (.+?)：不支持单文件浏览，会随应用整卷备份$/, "Service $1 · Docker named volume $2: single-file browse unsupported, backed up with app"],
     [/^服务 (.+?) · 宿主机挂载 (.+?)：位于工作区边界外，不在工作区浏览与备份范围内$/, "Service $1 · Host mount $2: outside workspace boundary, excluded from browsing & backups"],
@@ -1427,6 +1452,10 @@ window.DockerAppI18n = {
     }],
     [/^(.+)：已恢复备份并启动应用。$/, "$1: Backup restored and app started."],
     [/^(.+)：备份已完成。$/, "$1: Backup completed."],
+    [/^节点 (.+?) · (命名卷|网络) (.+)$/, (_, node, kind, name) => `Node ${node} · ${kind === "命名卷" ? "Volume" : "Network"} ${name}`],
+    [/^节点 (.+?) · 应用 (.+)$/, "Node $1 · App $2"],
+    [/^应用 (.+?) · 无损修改常用参数并走标准 Diff 与风险确认$/, "App $1 · Edit common parameters losslessly with standard diff & risk checks"],
+    [/^应用 (.+?) · 保留最近 (\d+) 条不含 \.env 明文的配置快照$/, "App $1 · Keeps latest $2 config snapshots without plaintext .env values"],
     [/^应用 (.+)$/, "App $1"],
     [/^批量(启动|停止|重启)完成。$/, (_, act) => {
       const map = { "启动": "start", "停止": "stop", "重启": "restart" };
@@ -1497,7 +1526,38 @@ window.DockerAppI18n = {
     [/^一键修复全部（(\d+)）$/, "Auto-fix All ($1)"],
     [/^已自动应用 (\d+) 项体检修复建议，请审阅 Diff 后保存。$/, "Applied $1 lint fix(es); review diff before saving."],
     [/^查看全部 (\d+) 个版本说明$/, "View all $1 release entries"],
-    [/^模板预览：(.+)$/, "Template preview: $1"],
+    [/^预览 (.+) 默认端口、挂载与变量$/, (_, name) => {
+      const translatedName = window.DockerAppI18n?.exact?.[name] || name;
+      return `Preview default ports, mounts, and env vars for ${translatedName}`;
+    }],
+    [/^模板预览：(.+)$/, (_, name) => {
+      const translatedName = window.DockerAppI18n?.exact?.[name] || name;
+      return `Template preview: ${translatedName}`;
+    }],
+    [/^点击按 (.+?)=(.+) 筛选$/, "Click to filter by $1=$2"],
+    [/^删除环境变量 (.+)$/, "Delete env var $1"],
+    [/^Docker Compose 引擎校验未通过：(.+)$/, "Docker Compose engine validation failed: $1"],
+    [/^(.+?)（缺少变量：(.+)）$/, (_, head, vars) => {
+      const translatedHead = window.DockerAppI18n?.exact?.[head] || head;
+      return `${translatedHead} (missing vars: ${vars.replace(/、/g, ", ")})`;
+    }],
+    [/^v(\d+) · (首次部署|编辑保存|快捷配置|镜像更新|历史回滚|跨节点迁移|编辑) · (.+)$/, (_, v, src, time) => {
+      const m = {
+        "首次部署": "Initial Deploy",
+        "编辑保存": "Compose Edit",
+        "快捷配置": "Quick Config",
+        "镜像更新": "Image Update",
+        "历史回滚": "Revision Rollback",
+        "跨节点迁移": "Node Migration",
+        "编辑": "Edit",
+      };
+      return `v${v} · ${m[src] || src} · ${time}`;
+    }],
+    [/^当前配置 → (.+)$/, "Current Config → $1"],
+    [/^(.+) → 当前配置$/, "$1 → Current Config"],
+    [/^未找到目标(命名卷|网络) (.+?)（可能已被清理）。$/, (_, kind, name) => `${kind === "命名卷" ? "Volume" : "Network"} ${name} not found (may have been removed).`],
+    [/^(.+?)（网关 (.+)）$/, "$1 (Gateway $2)"],
+    [/^(?:(?:内部网络|可附加|Ingress|IPv6)(?: · )?)+$/, (full) => full.split(" · ").map((part) => (part === "内部网络" ? "Internal" : part === "可附加" ? "Attachable" : part)).join(" · ")],
     [/^实际释放 (.+)$/, "Reclaimed $1"],
     [/^已连接容器（(\d+)）$/, "Connected Containers ($1)"],
     [/^子网 #(\d+)$/, "Subnet #$1"],
@@ -1523,6 +1583,16 @@ window.DockerAppI18n = {
         "排查命令": "CLI command",
       };
       return `Copied ${m[label] || label}`;
+    }],
+    [/^复制 (.+)$/, (_, field) => {
+      const m = { "名称": "Name", "驱动": "Driver", "作用域": "Scope", "挂载点": "Mountpoint", "创建时间": "Created", "属性": "Attributes" };
+      const tr = m[field] || field.replace(/^子网 #(\d+)$/, "Subnet #$1");
+      return `Copy ${tr}`;
+    }],
+    [/^已复制 (.+)。$/, (_, field) => {
+      const m = { "名称": "Name", "驱动": "Driver", "作用域": "Scope", "挂载点": "Mountpoint", "创建时间": "Created", "属性": "Attributes" };
+      const tr = m[field] || field.replace(/^子网 #(\d+)$/, "Subnet #$1");
+      return `Copied ${tr}.`;
     }]
   ]
 };

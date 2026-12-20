@@ -300,8 +300,8 @@ const server = createServer(async (request, response) => {
       }
       return json({ cleanup: { accepted: true, status: "success", images_status: "success", builder_cache_status: "success", images: "已释放 120 MB", builder_cache: "已释放 80 MB" } });
     }
-    if (suite === "experience" && request.method === "POST" && url.pathname === "/api/apps/preview") {
-      return json({ preview: { digest: "exp-preview", items: [] }, port_conflicts: [] });
+    if ((suite === "experience" || suite === "workspace") && request.method === "POST" && url.pathname === "/api/apps/preview") {
+      return json({ preview: { digest: `${suite}-preview`, items: [] }, port_conflicts: [], lint_findings: [] });
     }
     if (suite === "experience" && request.method === "POST" && url.pathname === "/api/apps/alpha/logs") {
       return json({ logs: "2026-12-05T07:30:00Z snapshot\nalpha | ready\n\x1b[2;30;47mANSI details\x1b[0m\n" });
@@ -769,7 +769,7 @@ try {
     assert.equal(await page.visible("#app-detail"), false);
     assert.equal(await page.evaluate(`document.querySelector('#create-form input[name="id"]').value`), "draft-race");
     assert.equal(await page.evaluate(`document.querySelector('#create-form textarea[name="compose"]').value`), draft);
-    assert.equal(requests.filter((r) => r.method !== "GET").length, 0);
+    assert.equal(requests.filter((r) => r.method !== "GET" && r.path !== "/api/apps/preview").length, 0);
     await closeDraft();
   });
 
@@ -870,7 +870,7 @@ try {
         if (destination === "node-b") assert.equal(await page.evaluate(`document.querySelector('#agent-select').value`), "node-b");
       }
     }
-    assert.equal(requests.filter((r) => r.method !== "GET").length, 0, "refresh and navigation never mutate");
+    assert.equal(requests.filter((r) => r.method !== "GET" && r.path !== "/api/apps/preview").length, 0, "refresh and navigation never mutate");
     await navigate("?agent_id=node-a"); await page.waitVisible('[data-id="alpha"]');
   });
 
@@ -885,7 +885,7 @@ try {
       await eventually(() => page.evaluate(`document.querySelector('#app-status').dataset.state === 'cancelled' && !document.querySelector('.agent-search-select__trigger').disabled`), "cancellation finished");
       assert.equal(await page.evaluate(`document.activeElement.dataset.action`), "delete");
     }
-    assert.equal(requests.filter((r) => r.method !== "GET").length, 0, "workspace navigation and cancelled dialogs issue zero mutations");
+    assert.equal(requests.filter((r) => r.method !== "GET" && r.path !== "/api/apps/preview").length, 0, "workspace navigation and cancelled dialogs issue zero mutations");
   });
 
   await test("scoped per-app busy isolates target app while keeping nav/search/other apps interactive", async () => {
@@ -906,11 +906,11 @@ try {
     await page.click('#detail-overview [data-action="delete"]'); await page.waitVisible("#confirm-dialog");
     await page.key("Escape"); await eventually(async () => !(await page.visible("#confirm-dialog")), "reopened dialog cancelled");
     await eventually(() => page.evaluate(`!document.querySelector('#app-detail')?.dataset.appBusy`), "cancelled operation controls restored");
-    assert.equal(requests.filter((r) => r.method === "POST").length, 1);
+    assert.equal(requests.filter((r) => r.method === "POST" && r.path !== "/api/apps/preview").length, 1);
     await page.click('#detail-overview [data-action="delete"]'); await page.waitVisible("#confirm-dialog"); await page.click("#confirm-ok");
     await eventually(() => page.evaluate(`document.querySelector('#app-status').dataset.state === 'failed'`), "failure feedback");
     assert.match(await page.evaluate(`document.querySelector('#app-status').textContent`), /删除失败/);
-    assert.equal(requests.filter((r) => r.method === "POST").length, 2);
+    assert.equal(requests.filter((r) => r.method === "POST" && r.path !== "/api/apps/preview").length, 2);
   });
   await test("detail keeps one primary, one danger area and the image update entry", async () => {
     const original = apps;

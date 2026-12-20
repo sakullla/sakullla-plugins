@@ -882,20 +882,23 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
     const sampleLogs = [
       '2026-12-20T01:00:00Z {"level":"info","module":"health","msg":"heartbeat ping"}',
       '2026-12-20T01:00:01Z plain context before error',
-      '2026-12-20T01:00:02Z {"level":"error","module":"auth","msg":"token failed <img src=x onerror=window.__xss=1>","status":401}',
+      '\x1b[36mweb-1 |\x1b[0m 2026-12-20T01:00:02Z {"level":"error","module":"auth","msg":"token failed <img src=x onerror=window.__xss=1>","status":401}',
       '2026-12-20T01:00:03Z plain context after error',
       '2026-12-20T01:00:04Z distant trailing line',
     ].join("\n") + "\n";
     try {
+      await page.evaluate(`localStorage.removeItem('nre.docker-app.log_prefs')`);
       await reset("logs", "alpha", () => {
         state.logs.web = sampleLogs;
       });
       await choose("#logs-service", "web");
       await eventually(() => page.evaluate(`document.querySelector('#logs-view').textContent.includes('heartbeat ping')`), "sample logs loaded");
 
-      // Enable JSON formatting: pure DOM only, zero HTML injection, expand & click field filter
+      // Enable JSON formatting + ANSI color together: ANSI-prefixed JSON lines still render as structured DOM, zero XSS
+      await page.click("#logs-color");
       await page.click("#logs-json");
-      await eventually(() => page.evaluate(`document.querySelectorAll('#logs-view .log-line--json').length === 2`), "JSON lines rendered as structured DOM");
+      assert.equal(await page.evaluate(`document.querySelector('#logs-color')?.getAttribute('aria-pressed')`), "true", "ANSI color enabled");
+      await eventually(() => page.evaluate(`document.querySelectorAll('#logs-view .log-line--json').length === 2`), "JSON lines (including ANSI-prefixed) rendered as structured DOM");
       assert.equal(await page.evaluate(`Boolean(window.__xss) || document.querySelectorAll('#logs-view img, #logs-view script').length > 0`), false, "zero XSS injection in JSON logs");
 
       await page.click('#logs-view .log-line--json .log-json-toggle');
@@ -937,6 +940,7 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
       // Quick Logs drawer from app card without leaving list view, and stops polling on close
       await navigate("?agent_id=node-a");
       await page.waitVisible('.app-card[data-id="alpha"] [data-action="quick-logs"]');
+      await eventually(() => page.evaluate(`!(document.querySelector('#workspace-sync-meta')?.textContent || '').includes('刷新中')`), "workspace sync settled");
       const logsBefore = state.logsCalls.length;
       await page.click('.app-card[data-id="alpha"] [data-action="quick-logs"]');
       await page.waitVisible("#quick-logs-dialog");
@@ -991,12 +995,48 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
       await page.waitVisible("#overview-diagnostics-card");
       assert.match(await text("#overview-diagnostics-card"), /OOMKilled/, "overview diagnostic card shows root cause");
 
-      // Quick Config drawer opens from diagnostic action button & loads config
+      // Quick Config drawer handles build-only service (empty image omitted) and empty existing env var deletion (delete: true)
+      v050.quickConfigServices = [
+        {
+          name: "builder",
+          image: "",
+          ports: [],
+          restart: "unless-stopped",
+          cpus: "",
+          memory_limit: "",
+          environment: [{ key: "EMPTY_VAR", value: "", sensitive: false, masked: false, has_value: false, in_env_file: false }],
+        },
+      ];
       await page.click('#overview-diagnostics-card [data-diag-action="quick_config"]');
       await page.waitVisible("#quick-config-dialog");
       await eventually(() => page.evaluate(`document.querySelectorAll('#quick-config-content .quick-config-service').length === 1`), "quick config service form rendered");
-      await page.click("#quick-config-close");
-      await eventually(() => page.evaluate(`!document.querySelector('#quick-config-dialog')?.open`), "quick config closed");
+      await page.click('#quick-config-content [aria-label="删除环境变量 EMPTY_VAR"]');
+      await page.click("#quick-config-submit");
+      await eventually(() => v050.calls.some((c) => c.action === "quick-config-apply"), "quick config apply-draft submitted");
+      const qcApplyCall = v050.calls.find((c) => c.action === "quick-config-apply");
+      const qcSvc = qcApplyCall?.body?.services?.[0] || {};
+      assert.equal(Object.prototype.hasOwnProperty.call(qcSvc, "image"), false, "build-only service omits empty image field from quick-config patch");
+      assert.equal(qcSvc.environment?.some((e) => e.key === "EMPTY_VAR" && e.delete === true), true, "deleting existing empty env var sends delete:true");
+      await page.waitVisible("#compose-diff-dialog");
+      await page.click("#compose-diff-cancel");
+      await eventually(() => page.evaluate(`!document.querySelector('#compose-diff-dialog')?.open`), "diff dialog closed");
+      v050.quickConfigServices = null;
+
+      // Overview "配置体检" button opens Compose tab & triggers preflight lint + engine check, and submit blocks on engine check failure
+      state.previewLintFindings = [
+        { code: "missing_restart", severity: "warning", service: "web", message: "建议配置 restart: unless-stopped", fixable: true, fix_action: "add_restart_policy" },
+      ];
+      state.previewEngineCheck = { supported: true, valid: false, message: "services.web.ports invalid" };
+      await page.click('#detail-overview [data-action="compose-lint"]');
+      await page.waitVisible("#compose-preflight .lint-panel");
+      assert.match(await text("#compose-preflight"), /services\.web\.ports invalid/, "Compose tab preflight renders engine check error on open");
+      await page.click('#compose-form button[type="submit"]');
+      await eventually(() => page.evaluate(`document.querySelector('#compose-form .form-feedback')?.textContent?.includes('services.web.ports invalid')`), "submit blocks and reports compose engine check failure");
+      assert.ok(await page.visible("#compose-preflight .lint-panel"), "lint findings preserved after blocked submit");
+      state.previewLintFindings = [];
+      state.previewEngineCheck = null;
+      await page.click('#detail-nav [data-section="overview"]');
+      await page.waitVisible("#overview-diagnostics-card");
 
       // Version History drawer opens, diffs any two versions (v1 -> v2), and closes cleanly
       await page.click('#overview-diagnostics-card [data-diag-action="rollback"]');
@@ -1055,6 +1095,9 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
       await page.waitVisible("#create-form");
       const tplCount = await page.evaluate(`window.DockerAppCatalog.TEMPLATES.length`);
       assert.ok(tplCount >= 35, `expanded template catalog has 35+ templates (got ${tplCount})`);
+      const nestedInteractive = await page.evaluate(`document.querySelectorAll('#create-template-list button button, #create-template-list button [role="button"]').length`);
+      assert.equal(nestedInteractive, 0, "template cards must not nest interactive controls inside buttons");
+      assert.equal(await page.evaluate(`document.querySelector('[data-template-preview="site"]')?.tagName`), "BUTTON", "template preview control is a native sibling button");
       await page.click('[data-template-preview="site"]');
       await page.waitVisible("#create-template-preview");
       assert.match(await text("#create-template-preview"), /:8080/, "template preview shows default port");
@@ -1073,7 +1116,10 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
       await close(true); // discard dirty draft
     } finally {
       state.reset();
+      state.previewLintFindings = [];
+      state.previewEngineCheck = null;
       v050.diagnosticsByApp = {};
+      v050.quickConfigServices = null;
       v050.resourceInspectUnsupported = false;
       await page.evaluate(`localStorage.removeItem('nre.docker-app.view_mode'); localStorage.removeItem('nre.docker-app.list_prefs');`);
     }

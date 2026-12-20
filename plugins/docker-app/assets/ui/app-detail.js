@@ -2040,6 +2040,20 @@ const renderOverview = (app) => {
     revBtn.addEventListener("click", () => { if (!busy) openRevisionsDrawer(app); });
     configActions.append(revBtn);
   }
+  const lintBtn = document.createElement("button");
+  lintBtn.type = "button";
+  lintBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
+  lintBtn.dataset.action = "compose-lint";
+  lintBtn.append(iconNode("shield"), document.createTextNode("配置体检"));
+  lintBtn.addEventListener("click", () => {
+    if (busy) return;
+    setDetailSection("compose");
+    const preflightEl = document.querySelector("#compose-preflight");
+    if (preflightEl && typeof preflightEl.scrollIntoView === "function") {
+      requestAnimationFrame(() => preflightEl.scrollIntoView({ block: "nearest" }));
+    }
+  });
+  configActions.append(lintBtn);
   const cloneBtn = document.createElement("button");
   cloneBtn.type = "button";
   cloneBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";

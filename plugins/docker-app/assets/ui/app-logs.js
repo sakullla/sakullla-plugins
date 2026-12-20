@@ -215,17 +215,20 @@ const parseKeyValueQuery = (query) => {
   return { key: key.toLowerCase(), value: val.toLowerCase() };
 };
 
-const extractStructuredJsonLine = (plain, allServicesMode) => {
+const extractStructuredJsonLine = (plain, _allServicesMode) => {
   let service = "";
-  let rest = String(plain || "");
-  if (allServicesMode) {
-    const svcMatch = rest.match(/^([A-Za-z0-9_.-]+)\s*\|\s?(.*)$/);
-    if (svcMatch) {
-      service = svcMatch[1];
-      rest = svcMatch[2];
-    }
-  }
   let prefixTime = "";
+  let rest = String(plain || "");
+  const leadingTime = rest.match(/^(\d{4}-\d{2}-\d{2}[T ][\d:.Z+-]+)\s+(.*)$/);
+  if (leadingTime) {
+    prefixTime = leadingTime[1];
+    rest = leadingTime[2];
+  }
+  const svcMatch = rest.match(/^([A-Za-z0-9_.-]+)\s*\|\s?(.*)$/);
+  if (svcMatch) {
+    service = svcMatch[1];
+    rest = svcMatch[2];
+  }
   const timeMatch = rest.match(/^(\d{4}-\d{2}-\d{2}[T ][\d:.Z+-]+)\s+(.*)$/);
   if (timeMatch) {
     prefixTime = timeMatch[1];
@@ -514,6 +517,45 @@ const logIndexedColor = (index) => {
   const channel = (n) => n ? 55 + n * 40 : 0;
   return `rgb(${channel(Math.floor(value / 36))},${channel(Math.floor(value / 6) % 6)},${channel(value % 6)})`;
 };
+const applyLogSGR = (params, state) => {
+  const codes = params.split(";").map((value) => Number(value || 0));
+  for (let i = 0; i < codes.length; i++) {
+    const code = codes[i];
+    if (code === 0) { for (const key of Object.keys(state)) delete state[key]; }
+    else if (code === 1) state.bold = true;
+    else if (code === 2) state.dim = true;
+    else if (code === 3) state.italic = true;
+    else if (code === 4) state.underline = true;
+    else if (code === 22) { delete state.bold; delete state.dim; }
+    else if (code === 23) delete state.italic;
+    else if (code === 24) delete state.underline;
+    else if (code === 39) delete state.fg;
+    else if (code === 49) delete state.bg;
+    else if (code >= 30 && code <= 37) state.fg = logPalette[code - 30];
+    else if (code >= 90 && code <= 97) state.fg = logPalette[code - 90 + 8];
+    else if (code >= 40 && code <= 47) state.bg = logPalette[code - 40];
+    else if (code >= 100 && code <= 107) state.bg = logPalette[code - 100 + 8];
+    else if (code === 38 || code === 48) {
+      const key = code === 38 ? "fg" : "bg";
+      const mode = codes[++i];
+      const size = mode === 5 ? 1 : mode === 2 ? 3 : 0;
+      const values = codes.slice(i + 1, i + 1 + size);
+      if (size && values.length === size && values.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+        state[key] = mode === 5 ? logIndexedColor(values[0]) : `rgb(${values.join(",")})`;
+      }
+      i += size;
+    }
+  }
+};
+
+const advanceLogANSIState = (line, state) => {
+  if (!line || !line.includes("\x1b")) return;
+  for (const match of line.matchAll(LOG_CONTROLS_RE)) {
+    if (match[3] !== "m" || match[2] || !/^[\d;]*$/.test(match[1])) continue;
+    applyLogSGR(match[1], state);
+  }
+};
+
 const appendLogANSI = (node, line, state, highlightRegex = null) => {
   const applyStyle = (el) => {
     if (state.fg) el.style.color = state.fg;
@@ -529,40 +571,12 @@ const appendLogANSI = (node, line, state, highlightRegex = null) => {
   };
   // Only SGR changes presentation. OSC links, cursor movement and other
   // terminal commands are discarded; log content always stays a text node.
-  const controls = /\x1b(?:\[([0-?]*)([ -/]*)([@-~])|\][^\x07\x1b]*(?:\x07|\x1b\\|$)|[@-_])|[\x00-\x08\x0b-\x1f\x7f]/g;
   let start = 0;
-  for (const match of line.matchAll(controls)) {
+  for (const match of line.matchAll(LOG_CONTROLS_RE)) {
     append(line.slice(start, match.index));
     start = match.index + match[0].length;
     if (match[3] !== "m" || match[2] || !/^[\d;]*$/.test(match[1])) continue;
-    const codes = match[1].split(";").map((value) => Number(value || 0));
-    for (let i = 0; i < codes.length; i++) {
-      const code = codes[i];
-      if (code === 0) { for (const key of Object.keys(state)) delete state[key]; }
-      else if (code === 1) state.bold = true;
-      else if (code === 2) state.dim = true;
-      else if (code === 3) state.italic = true;
-      else if (code === 4) state.underline = true;
-      else if (code === 22) { delete state.bold; delete state.dim; }
-      else if (code === 23) delete state.italic;
-      else if (code === 24) delete state.underline;
-      else if (code === 39) delete state.fg;
-      else if (code === 49) delete state.bg;
-      else if (code >= 30 && code <= 37) state.fg = logPalette[code - 30];
-      else if (code >= 90 && code <= 97) state.fg = logPalette[code - 90 + 8];
-      else if (code >= 40 && code <= 47) state.bg = logPalette[code - 40];
-      else if (code >= 100 && code <= 107) state.bg = logPalette[code - 100 + 8];
-      else if (code === 38 || code === 48) {
-        const key = code === 38 ? "fg" : "bg";
-        const mode = codes[++i];
-        const size = mode === 5 ? 1 : mode === 2 ? 3 : 0;
-        const values = codes.slice(i + 1, i + 1 + size);
-        if (size && values.length === size && values.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
-          state[key] = mode === 5 ? logIndexedColor(values[0]) : `rgb(${values.join(",")})`;
-        }
-        i += size;
-      }
-    }
+    applyLogSGR(match[1], state);
   }
   append(line.slice(start));
 };
@@ -753,7 +767,8 @@ const paintLogsView = () => {
     row.dataset.line = String(idx + 1);
     if (level) row.dataset.level = level;
 
-    if (logsJsonMode && parsedJson && !line.includes("\x1b")) {
+    if (logsJsonMode && parsedJson) {
+      if (line.includes("\x1b")) advanceLogANSIState(line, ansi);
       row.dataset.copyText = item.plain;
       renderJsonLogRow(row, parsedJson, regex, `${idx}:${item.plain.slice(0, 64)}`);
     } else {

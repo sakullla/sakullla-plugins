@@ -707,6 +707,10 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     assert.match(skippedText, /alpha.*跨主版本/, "major-version app is skipped");
     assert.match(skippedText, /risky-app.*高风险/, "risk-probed app is skipped");
     assert.match(skippedText, /offline-app.*离线/, "offline-node app is skipped");
+    assert.ok(await page.visible('#batch-update-safe-list .release-notes-disclosure'), "batch update safe candidate mounts Release Notes disclosure");
+    await page.click('#batch-update-safe-list .release-notes-disclosure summary');
+    await eventually(() => page.evaluate(`document.querySelector('#batch-update-safe-list .release-notes-box__summary')?.textContent?.includes('HTTP/3')`), "expanding batch update Release Notes fetches and renders summary");
+    await page.click('#batch-update-safe-list .release-notes-disclosure summary'); // re-collapse before screenshot
     await capture("batch-update-dialog", 1440);
 
     await page.click("#batch-update-confirm");

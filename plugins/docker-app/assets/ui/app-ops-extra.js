@@ -490,6 +490,7 @@ const renderQuickConfigServices = (focusService = "") => {
     imageInput.type = "text";
     imageInput.spellcheck = false;
     imageInput.value = svc.image || "";
+    imageInput.placeholder = svc.initialImage ? "" : "留空保持原样";
     imageInput.disabled = Boolean(svc.complex_structure);
     imageInput.addEventListener("input", () => { svc.image = imageInput.value; });
     imageField.append(imageInput);
@@ -665,7 +666,8 @@ const renderQuickConfigServices = (focusService = "") => {
         del.append(iconNode("trash"));
         del.disabled = Boolean(svc.complex_structure);
         del.addEventListener("click", () => {
-          if (entry.in_env_file || entry.has_value) {
+          if (entry.existing || entry.in_env_file || entry.has_value) {
+            if (!entry.key && entry.originalKey) entry.key = entry.originalKey;
             entry.delete = true;
           } else {
             svc.environment.splice(idx, 1);
@@ -678,7 +680,7 @@ const renderQuickConfigServices = (focusService = "") => {
     };
 
     addEnvBtn.addEventListener("click", () => {
-      svc.environment.push({ key: "", value: "", sensitive: false, keep_value: false });
+      svc.environment.push({ key: "", originalKey: "", value: "", sensitive: false, keep_value: false, existing: false });
       paintEnvs();
     });
     paintEnvs();
@@ -720,6 +722,7 @@ const openQuickConfigDrawer = async (app, focusService = "") => {
     quickConfigState.servicesDraft = (Array.isArray(snap.services) ? snap.services : []).map((svc) => ({
       name: svc.name,
       image: svc.image || "",
+      initialImage: svc.image || "",
       ports: Array.isArray(svc.ports) ? [...svc.ports] : [],
       complex_ports: Boolean(svc.complex_ports),
       restart: svc.restart || "",
@@ -728,12 +731,14 @@ const openQuickConfigDrawer = async (app, focusService = "") => {
       complex_structure: Boolean(svc.complex_structure),
       environment: (Array.isArray(svc.environment) ? svc.environment : []).map((e) => ({
         key: e.key || "",
+        originalKey: e.key || "",
         value: e.masked ? "" : (e.value || ""),
         has_value: Boolean(e.has_value),
         sensitive: Boolean(e.sensitive),
         masked: Boolean(e.masked),
         in_env_file: Boolean(e.in_env_file),
         keep_value: Boolean(e.masked && e.has_value),
+        existing: true,
         delete: false,
       })),
     }));
@@ -772,9 +777,11 @@ quickConfigForm?.addEventListener("submit", async (event) => {
   const patches = quickConfigState.servicesDraft
     .filter((svc) => !svc.complex_structure)
     .map((svc) => {
+      const nextImage = svc.image.trim();
+      const origImage = String(svc.initialImage || "").trim();
       const patch = {
         name: svc.name,
-        image: svc.image.trim(),
+        ...(nextImage !== "" || nextImage !== origImage ? { image: nextImage } : {}),
         restart: svc.restart,
         cpus: svc.cpus,
         memory_limit: svc.memory_limit,
@@ -1277,14 +1284,15 @@ const renderReleaseNotesBox = (host, report) => {
   host.append(box);
 };
 
-const mountReleaseNotesPreview = (container, { image = "", fromTag = "", toTag = "" } = {}) => {
+const mountReleaseNotesPreview = (container, { image = "", fromTag = "", toTag = "", serviceName = "" } = {}) => {
   if (!container || !image || !toTag) return;
   container.replaceChildren();
   const details = document.createElement("details");
   details.className = "release-notes-disclosure";
   const summary = document.createElement("summary");
   summary.className = "release-notes-disclosure__summary";
-  const spanText = fromTag && toTag ? `${fromTag} → ${toTag}` : toTag;
+  const baseSpan = fromTag && toTag ? `${fromTag} → ${toTag}` : toTag;
+  const spanText = serviceName ? `${serviceName}: ${baseSpan}` : baseSpan;
   summary.textContent = `变更摘要 / Release Notes（${spanText}）`;
   const body = document.createElement("div");
   body.className = "release-notes-disclosure__body";

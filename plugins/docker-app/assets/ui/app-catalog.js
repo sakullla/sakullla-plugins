@@ -146,6 +146,9 @@ const setDetailSection = async (section) => {
   if (next === "compose") {
     paintCodeEditor(detailComposeInput);
     paintCodeEditor(detailEnvInput);
+    if (detailApp && typeof schedulePreflight === "function") {
+      schedulePreflight("compose", true);
+    }
   }
   if (next === "logs") {
     if (pendingLogService && logsService && Array.from(logsService.options).some((opt) => opt.value === pendingLogService)) {
@@ -1173,7 +1176,13 @@ const classifyBatchUpdateApp = (app) => {
       majorServices.push(`${svc.name} → ${chosen.tag}`);
       continue;
     }
-    targets.push({ name: svc.name, tag: chosen.tag, from: svc.tag || svc.image || "" });
+    targets.push({
+      name: svc.name,
+      tag: chosen.tag,
+      from: svc.tag || svc.image || "",
+      fromTag: svc.tag || "",
+      image: svc.image || "",
+    });
   }
   if (majorServices.length) {
     return { kind: "skipped", app, nodeName, reason: `跨主版本升级（${majorServices.join("、")}），需人工单独处理` };
@@ -1348,6 +1357,25 @@ const openBatchUpdateDialog = async () => {
         status.dataset.tone = "muted";
         status.textContent = "待更新";
         row.append(pick, status);
+        if (typeof mountReleaseNotesPreview === "function") {
+          const noteServices = item.services.filter((s) => s && s.image && s.tag);
+          if (noteServices.length) {
+            const notesWrap = document.createElement("div");
+            notesWrap.className = "batch-update-row__notes";
+            noteServices.forEach((s) => {
+              const host = document.createElement("div");
+              host.className = "update-release-notes";
+              mountReleaseNotesPreview(host, {
+                image: s.image,
+                fromTag: s.fromTag || s.from || "",
+                toTag: s.tag,
+                serviceName: noteServices.length > 1 ? s.name : "",
+              });
+              notesWrap.append(host);
+            });
+            row.append(notesWrap);
+          }
+        }
         batchUpdateSafeList.append(row);
       });
     }
@@ -1615,6 +1643,9 @@ if (batchUpdateCancel) {
 if (batchUpdateDialog) {
   batchUpdateDialog.addEventListener("cancel", (event) => {
     if (batchUpdateRunning) event.preventDefault();
+  });
+  batchUpdateDialog.addEventListener("close", () => {
+    if (typeof abortReleaseNotesRequests === "function") abortReleaseNotesRequests();
   });
 }
 if (batchUpdateForm) {
