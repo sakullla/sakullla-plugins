@@ -3,6 +3,7 @@ package dockerapp
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"sync"
 	"sync/atomic"
@@ -97,12 +98,19 @@ type ControllerConfig struct {
 	UINodeStats                                                NodeStatsObserver
 	UIContainerInspect                                         ContainerInspector
 	UINodeResources                                            NodeResourcesHandle
+	UINodeResourceInspect                                      NodeResourceInspector
+	UIComposeConfigCheck                                       ComposeConfigChecker
 	UIUnmanaged                                                UnmanagedContainerHandle
 	UIActivityState                                            activitySnapshotStore
 	UIAppMetaState                                             appMetaSnapshotStore
 	UITemplateState                                            templateSnapshotStore
 	UIScheduleState                                            scheduleSnapshotStore
+	UIRevisionState                                            revisionSnapshotStore
+	UINotificationState                                        notificationSnapshotStore
 	UIEventEmitter                                             *HostEventEmitter
+	SSRFPublicClient                                           *http.Client
+	SSRFLANClient                                              *http.Client
+	ReleaseNotesAPIBase                                        string
 	AsyncJobConcurrency                                        int
 	SchedulerInterval                                          time.Duration
 	SchedulerInitialDelay                                      time.Duration
@@ -188,11 +196,19 @@ type Controller struct {
 	uiNodeStats               NodeStatsObserver
 	uiContainerInspect        ContainerInspector
 	uiNodeResources           NodeResourcesHandle
+	uiNodeResourceInspect     NodeResourceInspector
+	uiComposeConfigCheck      ComposeConfigChecker
 	uiUnmanaged               UnmanagedContainerHandle
 	activityStore             *persistedActivityStore
 	appMetaStore              *persistedAppMetaStore
 	templateStore             *persistedTemplateStore
 	scheduleStore             *persistedScheduleStore
+	revisionStore             *persistedRevisionStore
+	notifyStore               *persistedNotificationStore
+	notifier                  *notificationDispatcher
+	releaseNotes              *releaseNotesFetcher
+	ssrfPublicClient          *http.Client
+	ssrfLANClient             *http.Client
 	eventEmitter              *HostEventEmitter
 	asyncJobs                 *asyncJobManager
 	schedulerInterval         time.Duration
@@ -283,6 +299,14 @@ func NewController(config ControllerConfig) (*Controller, error) {
 	if nodeResources == nil {
 		nodeResources = deriveHandle[NodeResourcesHandle](config.UIDiskCleanup, config.UIEngineSource)
 	}
+	nodeResourceInspect := config.UINodeResourceInspect
+	if nodeResourceInspect == nil {
+		nodeResourceInspect = deriveHandle[NodeResourceInspector](config.UINodeResources, config.UIDiskCleanup, config.UIEngineSource)
+	}
+	composeConfigCheck := config.UIComposeConfigCheck
+	if composeConfigCheck == nil {
+		composeConfigCheck = deriveHandle[ComposeConfigChecker](config.UIApply, config.UIEngineSource)
+	}
 	unmanagedHandle := config.UIUnmanaged
 	if unmanagedHandle == nil {
 		unmanagedHandle = deriveHandle[UnmanagedContainerHandle](config.UIRuntimeObserver, config.UIEngineSource)
@@ -316,6 +340,20 @@ func NewController(config ControllerConfig) (*Controller, error) {
 	if scheduleBackend == nil {
 		scheduleBackend = &memoryScheduleSnapshotStore{}
 	}
+	revisionBackend := config.UIRevisionState
+	if revisionBackend == nil {
+		revisionBackend = deriveHandle[revisionSnapshotStore](config.UIAppState)
+	}
+	if revisionBackend == nil {
+		revisionBackend = &memoryRevisionSnapshotStore{}
+	}
+	notifyBackend := config.UINotificationState
+	if notifyBackend == nil {
+		notifyBackend = deriveHandle[notificationSnapshotStore](config.UIAppState)
+	}
+	if notifyBackend == nil {
+		notifyBackend = &memoryNotificationSnapshotStore{}
+	}
 	eventEmitter := config.UIEventEmitter
 	if eventEmitter == nil {
 		if provider := deriveHandle[interface{ NewEventEmitter() *HostEventEmitter }](config.UIAppState, config.UIEngineSource); provider != nil {
@@ -326,7 +364,24 @@ func NewController(config ControllerConfig) (*Controller, error) {
 	appMetaStore := newPersistedAppMetaStore(appMetaBackend)
 	templateStore := newPersistedTemplateStore(templateBackend)
 	scheduleStore := newPersistedScheduleStore(scheduleBackend)
+	revisionStore := newPersistedRevisionStore(revisionBackend)
+	notifyStore := newPersistedNotificationStore(notifyBackend)
 	asyncJobs := newAsyncJobManager(activityStore, config.AsyncJobConcurrency, config.SchedulerNow)
+	ssrfPublic := config.SSRFPublicClient
+	if ssrfPublic == nil {
+		ssrfPublic = NewSSRFHTTPClient(SSRFClientOptions{
+			Policy:  SSRFPolicyStrictPublic,
+			Timeout: 10 * time.Second,
+		})
+	}
+	ssrfLAN := config.SSRFLANClient
+	if ssrfLAN == nil {
+		ssrfLAN = NewSSRFHTTPClient(SSRFClientOptions{
+			Policy:  SSRFPolicyAllowPrivateLAN,
+			Timeout: notifyRequestTimeout,
+		})
+	}
+	releaseNotes := newReleaseNotesFetcher(ssrfPublic, config.ReleaseNotesAPIBase, config.SchedulerNow)
 
 	controller := &Controller{
 		admission: config.Admission, prepareGate: config.PrepareGate,
@@ -338,8 +393,12 @@ func NewController(config ControllerConfig) (*Controller, error) {
 		commandRunner:     config.CommandRunner, callImages: config.CallImages, uiAppState: config.UIAppState,
 		backupSecrets: config.BackupSecrets, uiBackup: config.UIBackup, uiDeploy: config.UIDeploy,
 		uiServiceAction: serviceAction, uiLogOptions: logOptions, uiNodeStats: nodeStats,
-		uiContainerInspect: containerInspect, uiNodeResources: nodeResources, uiUnmanaged: unmanagedHandle,
-		activityStore: activityStore, appMetaStore: appMetaStore, templateStore: templateStore, scheduleStore: scheduleStore,
+		uiContainerInspect: containerInspect, uiNodeResources: nodeResources,
+		uiNodeResourceInspect: nodeResourceInspect, uiComposeConfigCheck: composeConfigCheck,
+		uiUnmanaged: unmanagedHandle,
+		activityStore: activityStore, appMetaStore: appMetaStore, templateStore: templateStore,
+		scheduleStore: scheduleStore, revisionStore: revisionStore, notifyStore: notifyStore,
+		releaseNotes: releaseNotes, ssrfPublicClient: ssrfPublic, ssrfLANClient: ssrfLAN,
 		eventEmitter: eventEmitter, asyncJobs: asyncJobs,
 		schedulerInterval:     config.SchedulerInterval,
 		schedulerInitialDelay: config.SchedulerInitialDelay,
@@ -359,6 +418,7 @@ func NewController(config ControllerConfig) (*Controller, error) {
 		imageSlots: make(chan struct{}, 2),
 		uiRollout:  Rollout{Store: deployments, Executor: config.UIRolloutExecutor, Auditor: auditor},
 	}
+	controller.notifier = newNotificationDispatcher(controller, config.SchedulerNow)
 	adapter, err := rpcplugin.NewAdapter(rpcplugin.Config{
 		PluginID: PluginID, PluginVersion: PluginVersion, PackageDigest: config.PackageDigest, ArtifactDigest: config.ArtifactDigest,
 		Capabilities:      requiredGrants(),
@@ -458,6 +518,12 @@ func (controller *Controller) prepare(ctx context.Context, generation *rpcplugin
 		controller.cancelOrphanedDeployTasks(orphanedDeployTasks)
 		if controller.asyncJobs != nil {
 			controller.asyncJobs.ResetLifecycle()
+		}
+		if controller.notifier != nil {
+			controller.notifier.ResetLifecycle()
+		}
+		if controller.releaseNotes != nil {
+			controller.releaseNotes.Reset()
 		}
 	})
 	if err != nil {
@@ -567,6 +633,12 @@ func (controller *Controller) stop(context.Context, *rpcplugin.Generation) error
 	controller.mirrorMu.Unlock()
 	if controller.asyncJobs != nil {
 		controller.asyncJobs.ResetLifecycle()
+	}
+	if controller.notifier != nil {
+		controller.notifier.ResetLifecycle()
+	}
+	if controller.releaseNotes != nil {
+		controller.releaseNotes.Reset()
 	}
 	controller.ResetAuxCaches()
 	return nil

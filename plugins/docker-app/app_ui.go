@@ -67,6 +67,7 @@ type appView struct {
 	RuntimeSummary  string              `json:"runtime_summary,omitempty"`
 	RuntimeError    string              `json:"runtime_error,omitempty"`
 	RuntimeChecking bool                `json:"runtime_checking,omitempty"`
+	AnomalyBadges   []string            `json:"anomaly_badges,omitempty"`
 	Notice          string              `json:"notice,omitempty"`
 	ImageChecking   bool                `json:"image_checking,omitempty"`
 	Version         string              `json:"version"`
@@ -181,6 +182,7 @@ type appWriteRequest struct {
 	Locks              map[string]string  `json:"locks"`
 	Tail               int                `json:"tail,omitempty"`
 	Since              string             `json:"since,omitempty"`
+	Until              string             `json:"until,omitempty"`
 	Timestamps         bool               `json:"timestamps,omitempty"`
 	Color              bool               `json:"color,omitempty"`
 	BackupBeforeUpdate bool               `json:"backup_before_update,omitempty"`
@@ -360,6 +362,7 @@ type appRuntimeStatusView struct {
 	RuntimeSummary  string                  `json:"runtime_summary,omitempty"`
 	RuntimeError    string                  `json:"runtime_error,omitempty"`
 	RuntimeChecking bool                    `json:"runtime_checking,omitempty"`
+	AnomalyBadges   []string                `json:"anomaly_badges,omitempty"`
 	Actions         []OpsAction             `json:"actions,omitempty"`
 	ServiceImages   []appRuntimeServiceView `json:"service_images,omitempty"`
 }
@@ -372,6 +375,7 @@ type appAPIResponse struct {
 	LogsTruncated        bool                         `json:"logs_truncated,omitempty"`
 	LogsOptionsSupported bool                         `json:"logs_options_supported,omitempty"`
 	LogsLegacyFallback   bool                         `json:"logs_legacy_fallback,omitempty"`
+	LogsUntilUnsupported bool                         `json:"logs_until_unsupported,omitempty"`
 	Deploy               *DeployProgress              `json:"deploy,omitempty"`
 	UpdateJob            string                       `json:"update_job,omitempty"`
 	Task                 *ActivityRecord              `json:"task,omitempty"`
@@ -379,9 +383,11 @@ type appAPIResponse struct {
 	Activities           []ActivityRecord             `json:"activities,omitempty"`
 	ServiceAction        *ServiceActionResult         `json:"service_action,omitempty"`
 	Inspect              *ContainerInspectResult      `json:"inspect,omitempty"`
+	Diagnostics          *AppDiagnosticsReport        `json:"diagnostics,omitempty"`
 	Stats                map[string]NodeStatsSnapshot `json:"stats,omitempty"`
 	NodeStats            *NodeStatsSnapshot           `json:"node_stats,omitempty"`
 	NodeResources        *NodeResourcesSnapshot       `json:"node_resources,omitempty"`
+	ResourceInspect      *NodeResourceInspectResult   `json:"resource_inspect,omitempty"`
 	ImageRemove          *NodeImageRemoveResult       `json:"image_remove,omitempty"`
 	Unmanaged            *UnmanagedDiscoveryResult    `json:"unmanaged,omitempty"`
 	UnmanagedDraft       *UnmanagedDraftResult        `json:"unmanaged_draft,omitempty"`
@@ -391,6 +397,17 @@ type appAPIResponse struct {
 	Template             *CustomTemplate              `json:"template,omitempty"`
 	Schedules            *ScheduleState               `json:"schedules,omitempty"`
 	UpdateCheck          *UpdateCheckReport           `json:"update_check,omitempty"`
+	LintFindings         []ComposeLintFinding         `json:"lint_findings,omitempty"`
+	ComposeEngineCheck   *ComposeEngineCheckResult    `json:"compose_engine_check,omitempty"`
+	LintFix              *ComposeLintFixResult        `json:"lint_fix,omitempty"`
+	QuickConfig          *QuickConfigSnapshot         `json:"quick_config,omitempty"`
+	Revisions            []AppRevision                `json:"revisions,omitempty"`
+	Revision             *AppRevision                 `json:"revision,omitempty"`
+	ReleaseNotes         *ReleaseNotesReport          `json:"release_notes,omitempty"`
+	ImportedCompose      *ComposeURLImportResult      `json:"imported_compose,omitempty"`
+	Notifications        []NotificationChannelView    `json:"notifications,omitempty"`
+	Notification         *NotificationChannelView     `json:"notification,omitempty"`
+	NotifyTest           *NotifyTestResult            `json:"notify_test,omitempty"`
 	Error                string                       `json:"error,omitempty"`
 	Engine               *engineAPIView               `json:"engine,omitempty"`
 	Rules                []HostHTTPRule               `json:"rules,omitempty"`
@@ -469,6 +486,18 @@ func (controller *Controller) ServeHTTP(writer http.ResponseWriter, request *htt
 		controller.serveComposeConvertRun(writer, request)
 		return
 	}
+	if path == "/api/compose/import-url" {
+		controller.serveComposeImportURL(writer, request)
+		return
+	}
+	if path == "/api/compose/lint-fix" {
+		controller.serveComposeLintFix(writer, request)
+		return
+	}
+	if path == "/api/images/release-notes" {
+		controller.serveImageReleaseNotes(writer, request)
+		return
+	}
 	if path == "/api/deploy-jobs" {
 		controller.serveDeployJob(writer, request)
 		return
@@ -479,6 +508,14 @@ func (controller *Controller) ServeHTTP(writer http.ResponseWriter, request *htt
 	}
 	if path == "/api/nodes/resources" {
 		controller.serveNodeResources(writer, request)
+		return
+	}
+	if path == "/api/nodes/resources/inspect" {
+		controller.serveNodeResourceInspect(writer, request)
+		return
+	}
+	if path == "/api/notifications" || strings.HasPrefix(path, "/api/notifications/") {
+		controller.serveNotificationsAPI(writer, request, path)
 		return
 	}
 	if path == "/api/nodes/images/remove" {
@@ -718,6 +755,16 @@ func findAppByID(apps []App, appID string) (App, bool) {
 }
 
 func (controller *Controller) persistDeployedApp(ctx context.Context, appID string, next []App, existing App, autoUpdate bool) error {
+	source := RevisionSourceDeploy
+	summary := "部署应用 " + appID
+	if existing.ID != "" {
+		source = RevisionSourceEdit
+		summary = "更新应用配置 " + appID
+	}
+	return controller.persistDeployedAppWithRevision(ctx, appID, next, existing, autoUpdate, "", source, summary)
+}
+
+func (controller *Controller) persistDeployedAppWithRevision(ctx context.Context, appID string, next []App, existing App, autoUpdate bool, actor, revisionSource, revisionSummary string) error {
 	deployed, ok := findAppByID(next, appID)
 	if !ok {
 		return ErrOperationFailed
@@ -737,6 +784,7 @@ func (controller *Controller) persistDeployedApp(ctx context.Context, appID stri
 	if err := controller.clearAppDeployment(ctx, appID); err != nil {
 		return err
 	}
+	controller.recordAppRevisionBestEffort(ctx, deployed, actor, revisionSource, revisionSummary)
 	controller.publishHTTPBackendOffers(ctx)
 	return nil
 }
@@ -1315,7 +1363,7 @@ func (controller *Controller) readRemoteDeploy(ctx context.Context, body appWrit
 }
 
 func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *http.Request, appID, action string) {
-	if action != "get" && action != "inspect" && action != "meta" && request.Method != http.MethodPost {
+	if action != "get" && action != "inspect" && action != "meta" && action != "diagnostics" && action != "quick-config" && action != "revisions" && request.Method != http.MethodPost {
 		writer.Header().Set("Allow", http.MethodPost)
 		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
 		return
@@ -1333,12 +1381,15 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		controller.serveImageUpdateStatus(writer, appID, request.URL.Query().Get("job"))
 		return
 	}
-	readOnlyAction := action == "get" || action == "logs" || action == "files" || action == "files/download" || action == "inspect" || action == "meta"
+	readOnlyAction := action == "get" || action == "logs" || action == "files" || action == "files/download" ||
+		action == "inspect" || action == "meta" || action == "diagnostics" ||
+		action == "quick-config" || action == "quick-config/apply-draft" || action == "revisions"
 	if !readOnlyAction && controller.isAppBusy(appID) {
 		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
 		return
 	}
-	if action != "get" && action != "http-rule" && action != "http-rule-delete" && action != "meta" {
+	if action != "get" && action != "http-rule" && action != "http-rule-delete" && action != "meta" &&
+		action != "diagnostics" && action != "quick-config" && action != "quick-config/apply-draft" && action != "revisions" {
 		if err := controller.requireMutableAgent(request.Context(), app); err != nil {
 			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, action)})
 			return
@@ -1422,6 +1473,9 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		if controller.appMetaStore != nil {
 			_ = controller.appMetaStore.Delete(request.Context(), appID)
 		}
+		if controller.revisionStore != nil {
+			_ = controller.revisionStore.DeleteApp(request.Context(), appID)
+		}
 		controller.publishHTTPBackendOffers(request.Context())
 		controller.recordSyncActivity(request.Context(), TaskKindAppDelete, ActivitySourceManual, ActivityStatusSucceeded, app.ID, app.AgentID, "删除应用 "+app.ID+" 完成", "", startedAt)
 		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(request.Context(), app.AgentID))
@@ -1498,6 +1552,16 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		controller.serveAppServiceAction(writer, request, app)
 	case "inspect":
 		controller.serveAppInspect(writer, request, app)
+	case "diagnostics":
+		controller.serveAppDiagnostics(writer, request, app)
+	case "quick-config":
+		controller.serveAppQuickConfig(writer, request, app)
+	case "quick-config/apply-draft":
+		controller.serveAppQuickConfigApplyDraft(writer, request, app)
+	case "revisions":
+		controller.serveAppRevisions(writer, request, app)
+	case "revisions/rollback":
+		controller.serveAppRevisionRollback(writer, request, app)
 	case "meta":
 		controller.serveAppMeta(writer, request, app)
 	case "update":
@@ -1851,6 +1915,7 @@ func (controller *Controller) applyManualServiceUpdate(ctx context.Context, writ
 			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "persist")})
 			return err
 		}
+		controller.recordAppRevisionBestEffort(ctx, deployed, "", RevisionSourceUpdate, "更新服务镜像标签")
 		controller.publishHTTPBackendOffers(ctx)
 		controller.writeImageUpdateSuccess(ctx, writer, app.AgentID)
 		return nil
@@ -2708,6 +2773,7 @@ func (controller *Controller) serveAppRuntimeStatus(writer http.ResponseWriter, 
 			RuntimeSummary:  view.RuntimeSummary,
 			RuntimeError:    view.RuntimeError,
 			RuntimeChecking: view.RuntimeChecking,
+			AnomalyBadges:   view.AnomalyBadges,
 			Actions:         view.Actions,
 			ServiceImages:   services,
 		})
@@ -2870,6 +2936,7 @@ func (controller *Controller) appViewForWithRuntime(ctx context.Context, app App
 	}
 	view := projectAppView(app, running, deployment, latest, controller.tagsForApp(observationCtx, app, refreshTags), controller.serviceDigestAvailability(observationCtx, app, deployment, refreshDigests))
 	applyRuntimeObservation(&view, running, deployment, probe)
+	view.AnomalyBadges = ComputeAppAnomalyBadges(probe)
 	controller.mu.Lock()
 	view.ImageChecking = recovering || controller.imageRefresh[app.ID] || controller.imagePending[app.ID]
 	controller.mu.Unlock()
@@ -3868,7 +3935,9 @@ func parseAppAPIPath(path string) (appID, action string, ok bool) {
 		return decoded, "get", true
 	}
 	switch action {
-	case "delete", "start", "stop", "restart", "service-action", "inspect", "meta", "update", "rollback", "http-rule", "http-rule-delete", "logs", "files", "files/download":
+	case "delete", "start", "stop", "restart", "service-action", "inspect", "diagnostics",
+		"quick-config", "quick-config/apply-draft", "revisions", "revisions/rollback",
+		"meta", "update", "rollback", "http-rule", "http-rule-delete", "logs", "files", "files/download":
 		return decoded, action, true
 	default:
 		return "", "", false
@@ -4910,24 +4979,47 @@ func (controller *Controller) serveComposePreview(writer http.ResponseWriter, re
 	}
 	variables := AnalyzeComposeVariables(compose, environment)
 	yamlErr := diagnoseComposeYAML(compose)
+	var lintFindings []ComposeLintFinding
 	var conflicts []portConflictView
-	if yamlErr == nil && agentID != "" {
-		conflicts = controller.detectPortConflicts(request.Context(), agentID, body.ID, compose, environment)
+	var engineCheck *ComposeEngineCheckResult
+	if yamlErr == nil {
+		lintFindings = LintComposeDocument(compose, environment)
+		if agentID != "" {
+			conflicts = controller.detectPortConflicts(request.Context(), agentID, body.ID, compose, environment)
+			if controller.uiComposeConfigCheck != nil {
+				checkCtx, cancel := context.WithTimeout(request.Context(), 5*time.Second)
+				res, checkErr := controller.uiComposeConfigCheck.CheckComposeConfig(checkCtx, agentID, compose, environment)
+				cancel()
+				if checkErr == nil {
+					engineCheck = &res
+				} else {
+					engineCheck = &ComposeEngineCheckResult{
+						Supported:         false,
+						Valid:             true,
+						UnsupportedReason: "check_unavailable",
+					}
+				}
+			}
+		}
 	}
 	preview, err := PreviewComposeDocument(body.ID, generation, compose, "")
 	if err != nil {
 		writeAppJSON(writer, appStatus(err), appAPIResponse{
-			Error:         publicAppActionError(err, "preview"),
-			YAMLError:     yamlErr,
-			PortConflicts: conflicts,
-			Variables:     variables,
+			Error:              publicAppActionError(err, "preview"),
+			YAMLError:          yamlErr,
+			PortConflicts:      conflicts,
+			Variables:          variables,
+			LintFindings:       lintFindings,
+			ComposeEngineCheck: engineCheck,
 		})
 		return
 	}
 	writeAppJSON(writer, http.StatusOK, appAPIResponse{
-		Preview:       projectRiskPreview(preview),
-		PortConflicts: conflicts,
-		Variables:     variables,
+		Preview:            projectRiskPreview(preview),
+		PortConflicts:      conflicts,
+		Variables:          variables,
+		LintFindings:       lintFindings,
+		ComposeEngineCheck: engineCheck,
 		Access: struct {
 			CanRead  bool `json:"can_read"`
 			CanWrite bool `json:"can_write"`
@@ -5843,6 +5935,10 @@ func (controller *Controller) serveAppLogs(writer http.ResponseWriter, request *
 	if since == "" {
 		since = strings.TrimSpace(q.Get("since"))
 	}
+	until := strings.TrimSpace(body.Until)
+	if until == "" {
+		until = strings.TrimSpace(q.Get("until"))
+	}
 	timestamps := body.Timestamps || strings.TrimSpace(q.Get("timestamps")) == "1" || strings.EqualFold(strings.TrimSpace(q.Get("timestamps")), "true")
 	color := body.Color || strings.TrimSpace(q.Get("color")) == "1" || strings.EqualFold(strings.TrimSpace(q.Get("color")), "true")
 
@@ -5850,6 +5946,7 @@ func (controller *Controller) serveAppLogs(writer http.ResponseWriter, request *
 		Service:    service,
 		Tail:       tail,
 		Since:      since,
+		Until:      until,
 		Timestamps: timestamps,
 		Color:      color,
 	})
@@ -5879,6 +5976,7 @@ func (controller *Controller) serveAppLogs(writer http.ResponseWriter, request *
 			LogsTruncated:        res.Truncated,
 			LogsOptionsSupported: res.OptionsSupported,
 			LogsLegacyFallback:   res.LegacyFallback,
+			LogsUntilUnsupported: res.UntilUnsupported,
 		})
 		return
 	}
@@ -5901,6 +5999,7 @@ func (controller *Controller) serveAppLogs(writer http.ResponseWriter, request *
 		LogsTruncated:        snapshot.Truncated,
 		LogsOptionsSupported: false,
 		LogsLegacyFallback:   opts.hasUpgradedFlags(),
+		LogsUntilUnsupported: opts.Until != "",
 	})
 }
 
@@ -6310,6 +6409,56 @@ func (controller *Controller) serveNodeResources(writer http.ResponseWriter, req
 		return
 	}
 	writeAppJSON(writer, http.StatusOK, appAPIResponse{NodeResources: &snap})
+}
+
+func (controller *Controller) serveNodeResourceInspect(writer http.ResponseWriter, request *http.Request) {
+	if request.Method != http.MethodGet && request.Method != http.MethodHead {
+		writer.Header().Set("Allow", "GET, HEAD")
+		writeAppJSON(writer, http.StatusMethodNotAllowed, appAPIResponse{Error: "method not allowed"})
+		return
+	}
+	if _, err := controller.uiIdentity(request); err != nil {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
+		return
+	}
+	q := request.URL.Query()
+	agentID := strings.TrimSpace(q.Get("agent_id"))
+	if agentID == "" {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: diskCleanupAgentIDRequiredError})
+		return
+	}
+	if !validAgentID(agentID) {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: diskCleanupAgentIDInvalidError})
+		return
+	}
+	kind, ok := normalizeNodeResourceKind(q.Get("kind"))
+	if !ok {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "资源类型仅支持 volume 或 network"})
+		return
+	}
+	name := strings.TrimSpace(q.Get("name"))
+	if !validInspectContainerTarget(name) {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "资源名称无效"})
+		return
+	}
+	if controller.uiNodeResourceInspect == nil {
+		res := NodeResourceInspectResult{
+			AgentID:           agentID,
+			Kind:              kind,
+			Name:              name,
+			Supported:         false,
+			Found:             false,
+			UnsupportedReason: "unavailable",
+		}
+		writeAppJSON(writer, http.StatusOK, appAPIResponse{ResourceInspect: &res})
+		return
+	}
+	res, err := controller.uiNodeResourceInspect.InspectNodeResource(request.Context(), agentID, kind, name)
+	if err != nil {
+		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "inspect")})
+		return
+	}
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{ResourceInspect: &res})
 }
 
 func (controller *Controller) serveNodeImageRemove(writer http.ResponseWriter, request *http.Request) {

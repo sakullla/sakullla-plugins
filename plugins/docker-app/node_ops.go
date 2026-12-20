@@ -33,12 +33,14 @@ const (
 	ServiceActionRestart  = "restart"
 	ServiceActionRecreate = "recreate"
 
-	minComposeLogTail     = 1
-	maxComposeLogTail     = 5000
-	maxComposeLogSinceLen = 64
-	maxInspectTargets     = 64
-	maxHealthLogEntries   = 5
-	maxHealthLogOutput    = 256
+	minComposeLogTail        = 1
+	maxComposeLogTail        = 5000
+	maxComposeLogSinceLen    = 64
+	maxInspectTargets        = 64
+	maxHealthLogEntries      = 5
+	maxHealthLogOutput       = 256
+	maxStateErrorBytes       = 256
+	maxInspectVolumeMapItems = 64
 )
 
 func dockerCommandDisallowed(output []byte, err error) bool {
@@ -228,12 +230,13 @@ type LogReadOptions struct {
 	Service    string `json:"service,omitempty"`
 	Tail       int    `json:"tail,omitempty"`
 	Since      string `json:"since,omitempty"`
+	Until      string `json:"until,omitempty"`
 	Timestamps bool   `json:"timestamps,omitempty"`
 	Color      bool   `json:"color,omitempty"`
 }
 
 func (opts LogReadOptions) hasUpgradedFlags() bool {
-	return opts.Tail > 0 || strings.TrimSpace(opts.Since) != "" || opts.Timestamps || opts.Color
+	return opts.Tail > 0 || strings.TrimSpace(opts.Since) != "" || strings.TrimSpace(opts.Until) != "" || opts.Timestamps || opts.Color
 }
 
 type LogReadResult struct {
@@ -241,8 +244,10 @@ type LogReadResult struct {
 	Truncated        bool   `json:"truncated,omitempty"`
 	OptionsSupported bool   `json:"options_supported"`
 	LegacyFallback   bool   `json:"legacy_fallback,omitempty"`
+	UntilUnsupported bool   `json:"until_unsupported,omitempty"`
 	Tail             int    `json:"tail,omitempty"`
 	Since            string `json:"since,omitempty"`
+	Until            string `json:"until,omitempty"`
 	Timestamps       bool   `json:"timestamps,omitempty"`
 	Color            bool   `json:"color,omitempty"`
 }
@@ -306,6 +311,10 @@ func validateLogReadOptions(opts LogReadOptions) (LogReadOptions, error) {
 	if opts.Since != "" && !validComposeLogSince(opts.Since) {
 		return LogReadOptions{}, ErrInvalidLogOptions
 	}
+	opts.Until = strings.TrimSpace(opts.Until)
+	if opts.Until != "" && !validComposeLogSince(opts.Until) {
+		return LogReadOptions{}, ErrInvalidLogOptions
+	}
 	return opts, nil
 }
 
@@ -327,6 +336,9 @@ func buildComposeLogsArgs(opts LogReadOptions) ([]string, error) {
 	if clean.Since != "" {
 		args = append(args, "--since", clean.Since)
 	}
+	if clean.Until != "" {
+		args = append(args, "--until", clean.Until)
+	}
 	if clean.Service != "" {
 		args = append(args, clean.Service)
 	}
@@ -342,6 +354,7 @@ func (controller *Controller) callComposeLogs(ctx context.Context, root string, 
 		Service:    request.Service,
 		Tail:       request.Tail,
 		Since:      request.Since,
+		Until:      request.Until,
 		Timestamps: request.Timestamps,
 		Color:      request.Color,
 	})
@@ -355,7 +368,25 @@ func (controller *Controller) callComposeLogs(ctx context.Context, root string, 
 	output, runErr := controller.runCommand(ctx, dir, "docker", args...)
 	legacyFallback := false
 	optionsSupported := true
-	if runErr != nil && opts.hasUpgradedFlags() && ctx.Err() == nil && dockerCommandDisallowed(output, runErr) {
+	untilUnsupported := false
+	if runErr != nil && opts.Until != "" && ctx.Err() == nil && dockerCommandDisallowed(output, runErr) {
+		withoutUntil := opts
+		withoutUntil.Until = ""
+		retryArgs, buildErr := buildComposeLogsArgs(withoutUntil)
+		if buildErr == nil {
+			output, runErr = controller.runCommand(ctx, dir, "docker", retryArgs...)
+			untilUnsupported = true
+		}
+		if runErr != nil && withoutUntil.hasUpgradedFlags() && ctx.Err() == nil && dockerCommandDisallowed(output, runErr) {
+			legacyArgs := []string{"compose", "logs", "--no-color"}
+			if opts.Service != "" {
+				legacyArgs = append(legacyArgs, opts.Service)
+			}
+			output, runErr = controller.runCommand(ctx, dir, "docker", legacyArgs...)
+			legacyFallback = true
+			optionsSupported = false
+		}
+	} else if runErr != nil && opts.hasUpgradedFlags() && ctx.Err() == nil && dockerCommandDisallowed(output, runErr) {
 		legacyArgs := []string{"compose", "logs", "--no-color"}
 		if opts.Service != "" {
 			legacyArgs = append(legacyArgs, opts.Service)
@@ -363,6 +394,9 @@ func (controller *Controller) callComposeLogs(ctx context.Context, root string, 
 		output, runErr = controller.runCommand(ctx, dir, "docker", legacyArgs...)
 		legacyFallback = true
 		optionsSupported = false
+		if opts.Until != "" {
+			untilUnsupported = true
+		}
 	}
 	if runErr != nil {
 		return nil, composeCallFailure("logs", output, runErr)
@@ -373,10 +407,14 @@ func (controller *Controller) callComposeLogs(ctx context.Context, root string, 
 		Truncated:        truncated,
 		OptionsSupported: optionsSupported,
 		LegacyFallback:   legacyFallback,
+		UntilUnsupported: untilUnsupported,
 	}
 	if optionsSupported {
 		result.Tail = opts.Tail
 		result.Since = opts.Since
+		if !untilUnsupported {
+			result.Until = opts.Until
+		}
 		result.Timestamps = opts.Timestamps
 		result.Color = opts.Color
 	}
@@ -930,36 +968,38 @@ type ScrubbedContainerNetwork struct {
 // ScrubbedContainerInspect mirrors dockerproxy.ScrubbedContainer with zero
 // plaintext environment variable values. Only variable keys are carried in EnvKeys.
 type ScrubbedContainerInspect struct {
-	ID            string                     `json:"id"`
-	Name          string                     `json:"name"`
-	Image         string                     `json:"image,omitempty"`
-	ImageID       string                     `json:"image_id,omitempty"`
-	Created       string                     `json:"created,omitempty"`
-	StartedAt     string                     `json:"started_at,omitempty"`
-	FinishedAt    string                     `json:"finished_at,omitempty"`
-	State         string                     `json:"state,omitempty"`
-	Status        string                     `json:"status,omitempty"`
-	Health        string                     `json:"health,omitempty"`
-	HealthLog     []ScrubbedHealthLogEntry   `json:"health_log,omitempty"`
-	RestartCount  int                        `json:"restart_count,omitempty"`
-	OOMKilled     bool                       `json:"oom_killed,omitempty"`
-	ExitCode      int                        `json:"exit_code,omitempty"`
-	Platform      string                     `json:"platform,omitempty"`
-	RestartPolicy string                     `json:"restart_policy,omitempty"`
-	Entrypoint    []string                   `json:"entrypoint,omitempty"`
-	Cmd           []string                   `json:"cmd,omitempty"`
-	WorkingDir    string                     `json:"working_dir,omitempty"`
-	User          string                     `json:"user,omitempty"`
-	EnvKeys       []string                   `json:"env_keys,omitempty"`
-	Ports         []ScrubbedContainerPort    `json:"ports,omitempty"`
-	Mounts        []ScrubbedContainerMount   `json:"mounts,omitempty"`
-	Networks      []ScrubbedContainerNetwork `json:"networks,omitempty"`
-	Labels        map[string]string          `json:"labels,omitempty"`
-	MemoryLimit   int64                      `json:"memory_limit,omitempty"`
-	NanoCPUs      int64                      `json:"nano_cpus,omitempty"`
-	Privileged    bool                       `json:"privileged,omitempty"`
-	CapAdd        []string                   `json:"cap_add,omitempty"`
-	NetworkMode   string                     `json:"network_mode,omitempty"`
+	ID                  string                     `json:"id"`
+	Name                string                     `json:"name"`
+	Image               string                     `json:"image,omitempty"`
+	ImageID             string                     `json:"image_id,omitempty"`
+	Created             string                     `json:"created,omitempty"`
+	StartedAt           string                     `json:"started_at,omitempty"`
+	FinishedAt          string                     `json:"finished_at,omitempty"`
+	State               string                     `json:"state,omitempty"`
+	Status              string                     `json:"status,omitempty"`
+	StateError          string                     `json:"state_error,omitempty"`
+	Health              string                     `json:"health,omitempty"`
+	HealthFailingStreak int                        `json:"health_failing_streak,omitempty"`
+	HealthLog           []ScrubbedHealthLogEntry   `json:"health_log,omitempty"`
+	RestartCount        int                        `json:"restart_count,omitempty"`
+	OOMKilled           bool                       `json:"oom_killed,omitempty"`
+	ExitCode            int                        `json:"exit_code,omitempty"`
+	Platform            string                     `json:"platform,omitempty"`
+	RestartPolicy       string                     `json:"restart_policy,omitempty"`
+	Entrypoint          []string                   `json:"entrypoint,omitempty"`
+	Cmd                 []string                   `json:"cmd,omitempty"`
+	WorkingDir          string                     `json:"working_dir,omitempty"`
+	User                string                     `json:"user,omitempty"`
+	EnvKeys             []string                   `json:"env_keys,omitempty"`
+	Ports               []ScrubbedContainerPort    `json:"ports,omitempty"`
+	Mounts              []ScrubbedContainerMount   `json:"mounts,omitempty"`
+	Networks            []ScrubbedContainerNetwork `json:"networks,omitempty"`
+	Labels              map[string]string          `json:"labels,omitempty"`
+	MemoryLimit         int64                      `json:"memory_limit,omitempty"`
+	NanoCPUs            int64                      `json:"nano_cpus,omitempty"`
+	Privileged          bool                       `json:"privileged,omitempty"`
+	CapAdd              []string                   `json:"cap_add,omitempty"`
+	NetworkMode         string                     `json:"network_mode,omitempty"`
 }
 
 type ContainerInspectResult struct {
@@ -1001,6 +1041,10 @@ func sanitizeScrubbedContainers(items []ScrubbedContainerInspect) []ScrubbedCont
 	for _, item := range items {
 		cleaned := item
 		cleaned.Name = strings.TrimPrefix(strings.TrimSpace(item.Name), "/")
+		cleaned.StateError = truncateUTF8String(sanitizeBoundedText(item.StateError, maxStateErrorBytes), maxStateErrorBytes)
+		if cleaned.HealthFailingStreak < 0 {
+			cleaned.HealthFailingStreak = 0
+		}
 		cleaned.EnvKeys = scrubEnvKeyList(item.EnvKeys)
 		cleaned.Entrypoint = slices.Clone(item.Entrypoint)
 		cleaned.Cmd = slices.Clone(item.Cmd)
@@ -1150,17 +1194,18 @@ func (controller *Controller) callComposeContainerInspect(ctx context.Context, r
 // ============================================================================
 
 type NodeImageItem struct {
-	ID           string `json:"id"`
-	Repository   string `json:"repository"`
-	Tag          string `json:"tag"`
-	Ref          string `json:"ref"`
-	Size         string `json:"size,omitempty"`
-	SizeBytes    int64  `json:"size_bytes,omitempty"`
-	CreatedSince string `json:"created_since,omitempty"`
-	CreatedAt    string `json:"created_at,omitempty"`
-	InUse        bool   `json:"in_use"`
-	Containers   int    `json:"containers,omitempty"`
-	Dangling     bool   `json:"dangling,omitempty"`
+	ID           string   `json:"id"`
+	Repository   string   `json:"repository"`
+	Tag          string   `json:"tag"`
+	Ref          string   `json:"ref"`
+	Size         string   `json:"size,omitempty"`
+	SizeBytes    int64    `json:"size_bytes,omitempty"`
+	CreatedSince string   `json:"created_since,omitempty"`
+	CreatedAt    string   `json:"created_at,omitempty"`
+	InUse        bool     `json:"in_use"`
+	Containers   int      `json:"containers,omitempty"`
+	Dangling     bool     `json:"dangling,omitempty"`
+	ManagedApps  []string `json:"managed_apps,omitempty"`
 }
 
 type NodeVolumeItem struct {
@@ -1227,7 +1272,15 @@ func cloneNodeResourcesSnapshot(src NodeResourcesSnapshot) NodeResourcesSnapshot
 		}
 		out.DiskReport = &r
 	}
-	out.Images = slices.Clone(src.Images)
+	if len(src.Images) > 0 {
+		out.Images = make([]NodeImageItem, len(src.Images))
+		for i, img := range src.Images {
+			img.ManagedApps = slices.Clone(img.ManagedApps)
+			out.Images[i] = img
+		}
+	} else {
+		out.Images = slices.Clone(src.Images)
+	}
 	if len(src.Volumes) > 0 {
 		out.Volumes = make([]NodeVolumeItem, len(src.Volumes))
 		for i, v := range src.Volumes {
@@ -1409,11 +1462,11 @@ func (controller *Controller) callImageResourcesSnapshot(ctx context.Context, re
 		return nil, fmt.Errorf("resources snapshot failed")
 	}
 
-	usedImages, usedMounts := indexContainerResourceUsage(containers)
+	usedImages, usedMounts, imageApps := indexContainerResourceUsage(containers)
 
 	if imgErr == nil && psErr == nil {
 		if rows, err := decodeNDJSON[rawDockerImageLSRow](imgOut); err == nil {
-			snap.Images = buildNodeImageItems(rows, usedImages)
+			snap.Images = buildNodeImageItems(rows, usedImages, imageApps)
 		}
 	}
 	if volErr == nil && psErr == nil {
@@ -1456,16 +1509,38 @@ func decodeNDJSON[T any](output []byte) ([]T, error) {
 	return rows, nil
 }
 
-func indexContainerResourceUsage(containers []dockerPSContainer) (images map[string]int, mounts map[string]struct{}) {
+func indexContainerResourceUsage(containers []dockerPSContainer) (images map[string]int, mounts map[string]struct{}, imageApps map[string][]string) {
 	images = make(map[string]int)
 	mounts = make(map[string]struct{})
+	appSets := make(map[string]map[string]struct{})
+	addImageApp := func(key, appID string) {
+		if key == "" || appID == "" {
+			return
+		}
+		set := appSets[key]
+		if set == nil {
+			set = map[string]struct{}{}
+			appSets[key] = set
+		}
+		set[appID] = struct{}{}
+	}
 	for _, c := range containers {
+		labels := parseDockerPSLabels(c.Labels)
+		managedApp := strings.TrimSpace(labels[AppLabel])
+		if managedApp == "" {
+			managedApp = strings.TrimSpace(labels["com.docker.compose.project"])
+		}
 		img := strings.TrimSpace(c.Image)
 		if img != "" {
+			norm := normalizeDockerImageMatchKey(img)
 			images[img]++
-			images[normalizeDockerImageMatchKey(img)]++
+			images[norm]++
+			addImageApp(img, managedApp)
+			addImageApp(norm, managedApp)
 			if strings.HasPrefix(strings.ToLower(img), "sha256:") && len(img) >= 19 {
-				images[strings.TrimPrefix(strings.ToLower(img), "sha256:")[:12]]++
+				short := strings.TrimPrefix(strings.ToLower(img), "sha256:")[:12]
+				images[short]++
+				addImageApp(short, managedApp)
 			}
 		}
 		for _, m := range strings.Split(c.Mounts, ",") {
@@ -1475,7 +1550,16 @@ func indexContainerResourceUsage(containers []dockerPSContainer) (images map[str
 			}
 		}
 	}
-	return images, mounts
+	imageApps = make(map[string][]string, len(appSets))
+	for key, set := range appSets {
+		list := make([]string, 0, len(set))
+		for appID := range set {
+			list = append(list, appID)
+		}
+		slices.Sort(list)
+		imageApps[key] = list
+	}
+	return images, mounts, imageApps
 }
 
 func normalizeDockerImageMatchKey(ref string) string {
@@ -1495,7 +1579,7 @@ func normalizeDockerImageMatchKey(ref string) string {
 	return ref
 }
 
-func buildNodeImageItems(rows []rawDockerImageLSRow, usedImages map[string]int) []NodeImageItem {
+func buildNodeImageItems(rows []rawDockerImageLSRow, usedImages map[string]int, imageApps map[string][]string) []NodeImageItem {
 	items := make([]NodeImageItem, 0, len(rows))
 	for _, row := range rows {
 		repo := strings.TrimSpace(row.Repository)
@@ -1506,6 +1590,7 @@ func buildNodeImageItems(rows []rawDockerImageLSRow, usedImages map[string]int) 
 		if !dangling {
 			ref = repo + ":" + tag
 		}
+		normRef := normalizeDockerImageMatchKey(ref)
 		count := 0
 		if c, ok := parseDockerInt(row.Containers); ok && c > 0 {
 			count = c
@@ -1513,7 +1598,7 @@ func buildNodeImageItems(rows []rawDockerImageLSRow, usedImages map[string]int) 
 		if refCount := usedImages[ref]; refCount > count {
 			count = refCount
 		}
-		if normCount := usedImages[normalizeDockerImageMatchKey(ref)]; normCount > count {
+		if normCount := usedImages[normRef]; normCount > count {
 			count = normCount
 		}
 		if idCount := usedImages[id]; idCount > count {
@@ -1525,6 +1610,20 @@ func buildNodeImageItems(rows []rawDockerImageLSRow, usedImages map[string]int) 
 		}
 		if shortCount := usedImages[shortID]; shortCount > count {
 			count = shortCount
+		}
+		appSet := map[string]struct{}{}
+		for _, candidateKey := range []string{ref, normRef, id, shortID} {
+			for _, appID := range imageApps[candidateKey] {
+				appSet[appID] = struct{}{}
+			}
+		}
+		var managedApps []string
+		if len(appSet) > 0 {
+			managedApps = make([]string, 0, len(appSet))
+			for appID := range appSet {
+				managedApps = append(managedApps, appID)
+			}
+			slices.Sort(managedApps)
 		}
 		sizeBytes, _ := parseDockerByteSize(row.Size)
 		items = append(items, NodeImageItem{
@@ -1539,6 +1638,7 @@ func buildNodeImageItems(rows []rawDockerImageLSRow, usedImages map[string]int) 
 			InUse:        count > 0,
 			Containers:   count,
 			Dangling:     dangling,
+			ManagedApps:  managedApps,
 		})
 	}
 	sort.Slice(items, func(i, j int) bool {
@@ -1623,7 +1723,7 @@ func (controller *Controller) callImageRemove(ctx context.Context, request image
 	}
 	// Pre-check against container snapshot to block removing in-use images cleanly.
 	if containers, _, err := controller.listAgentDockerPSContainers(ctx); err == nil {
-		usedImages, _ := indexContainerResourceUsage(containers)
+		usedImages, _, _ := indexContainerResourceUsage(containers)
 		shortRef := strings.TrimPrefix(strings.ToLower(ref), "sha256:")
 		if len(shortRef) > 12 {
 			shortRef = shortRef[:12]
@@ -1731,3 +1831,248 @@ func (controller *Controller) RemoveUnusedImageAndInvalidate(ctx context.Context
 	}
 	return res, nil
 }
+
+// ============================================================================
+// Quiet Compose Config Validation (R1 / R4)
+// ============================================================================
+
+// ComposeEngineCheckResult reports the result of running
+// `docker compose config --quiet` on a target Agent, or degrades cleanly when
+// talking to an older Agent/dockerproxy.
+type ComposeEngineCheckResult struct {
+	Supported         bool   `json:"supported"`
+	Valid             bool   `json:"valid"`
+	Message           string `json:"message,omitempty"`
+	UnsupportedReason string `json:"unsupported_reason,omitempty"`
+}
+
+// ComposeConfigChecker validates a Compose + optional .env draft against the
+// target node's real Docker Compose v2 engine using `--quiet`.
+type ComposeConfigChecker interface {
+	CheckComposeConfig(ctx context.Context, agentID, compose, env string) (ComposeEngineCheckResult, error)
+}
+
+type ComposeConfigCheckerFunc func(ctx context.Context, agentID, compose, env string) (ComposeEngineCheckResult, error)
+
+func (fn ComposeConfigCheckerFunc) CheckComposeConfig(ctx context.Context, agentID, compose, env string) (ComposeEngineCheckResult, error) {
+	return fn(ctx, agentID, compose, env)
+}
+
+// ============================================================================
+// Scrubbed Volume & Network Read-Only Inspect (R1 / R7)
+// ============================================================================
+
+type ScrubbedVolumeInspect struct {
+	Name       string            `json:"name"`
+	Driver     string            `json:"driver,omitempty"`
+	Scope      string            `json:"scope,omitempty"`
+	Mountpoint string            `json:"mountpoint,omitempty"`
+	CreatedAt  string            `json:"created_at,omitempty"`
+	Labels     map[string]string `json:"labels,omitempty"`
+	Options    map[string]string `json:"options,omitempty"`
+}
+
+type ScrubbedNetworkSubnet struct {
+	Subnet  string `json:"subnet,omitempty"`
+	Gateway string `json:"gateway,omitempty"`
+}
+
+type ScrubbedNetworkContainer struct {
+	ID          string `json:"id"`
+	Name        string `json:"name,omitempty"`
+	IPv4Address string `json:"ipv4_address,omitempty"`
+	IPv6Address string `json:"ipv6_address,omitempty"`
+	MacAddress  string `json:"mac_address,omitempty"`
+}
+
+type ScrubbedNetworkInspect struct {
+	ID         string                     `json:"id"`
+	Name       string                     `json:"name"`
+	Driver     string                     `json:"driver,omitempty"`
+	Scope      string                     `json:"scope,omitempty"`
+	Created    string                     `json:"created,omitempty"`
+	Internal   bool                       `json:"internal,omitempty"`
+	Attachable bool                       `json:"attachable,omitempty"`
+	Ingress    bool                       `json:"ingress,omitempty"`
+	EnableIPv6 bool                       `json:"enable_ipv6,omitempty"`
+	Subnets    []ScrubbedNetworkSubnet    `json:"subnets,omitempty"`
+	Containers []ScrubbedNetworkContainer `json:"containers,omitempty"`
+}
+
+type NodeResourceInspectResult struct {
+	AgentID           string                  `json:"agent_id"`
+	Kind              string                  `json:"kind"`
+	Name              string                  `json:"name"`
+	Supported         bool                    `json:"supported"`
+	Found             bool                    `json:"found"`
+	UnsupportedReason string                  `json:"unsupported_reason,omitempty"`
+	Volume            *ScrubbedVolumeInspect  `json:"volume,omitempty"`
+	Network           *ScrubbedNetworkInspect `json:"network,omitempty"`
+}
+
+type NodeResourceInspector interface {
+	InspectNodeResource(ctx context.Context, agentID, kind, name string) (NodeResourceInspectResult, error)
+}
+
+type NodeResourceInspectorFunc func(ctx context.Context, agentID, kind, name string) (NodeResourceInspectResult, error)
+
+func (fn NodeResourceInspectorFunc) InspectNodeResource(ctx context.Context, agentID, kind, name string) (NodeResourceInspectResult, error) {
+	return fn(ctx, agentID, kind, name)
+}
+
+func normalizeNodeResourceKind(kind string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "volume":
+		return "volume", true
+	case "network":
+		return "network", true
+	default:
+		return "", false
+	}
+}
+
+func sanitizeScrubbedVolumeMap(values map[string]string) map[string]string {
+	if len(values) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	if len(keys) > maxInspectVolumeMapItems {
+		keys = keys[:maxInspectVolumeMapItems]
+	}
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		cleanKey := sanitizeBoundedText(k, 128)
+		if cleanKey == "" {
+			continue
+		}
+		if sensitiveEnvironmentName(cleanKey) || isLocalDockerHandleKey(cleanKey) {
+			out[cleanKey] = "[REDACTED]"
+			continue
+		}
+		out[cleanKey] = sanitizeBoundedText(values[k], 256)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func sanitizeScrubbedVolume(item ScrubbedVolumeInspect) ScrubbedVolumeInspect {
+	return ScrubbedVolumeInspect{
+		Name:       sanitizeBoundedText(item.Name, 128),
+		Driver:     sanitizeBoundedText(item.Driver, 128),
+		Scope:      sanitizeBoundedText(item.Scope, 128),
+		Mountpoint: sanitizeBoundedText(item.Mountpoint, 512),
+		CreatedAt:  sanitizeBoundedText(item.CreatedAt, 64),
+		Labels:     sanitizeScrubbedVolumeMap(item.Labels),
+		Options:    sanitizeScrubbedVolumeMap(item.Options),
+	}
+}
+
+func sanitizeScrubbedNetwork(item ScrubbedNetworkInspect) ScrubbedNetworkInspect {
+	out := ScrubbedNetworkInspect{
+		ID:         sanitizeBoundedText(item.ID, 128),
+		Name:       sanitizeBoundedText(strings.TrimPrefix(item.Name, "/"), 128),
+		Driver:     sanitizeBoundedText(item.Driver, 128),
+		Scope:      sanitizeBoundedText(item.Scope, 128),
+		Created:    sanitizeBoundedText(item.Created, 64),
+		Internal:   item.Internal,
+		Attachable: item.Attachable,
+		Ingress:    item.Ingress,
+		EnableIPv6: item.EnableIPv6,
+	}
+	if len(item.Subnets) > 0 {
+		out.Subnets = make([]ScrubbedNetworkSubnet, 0, len(item.Subnets))
+		for _, s := range item.Subnets {
+			out.Subnets = append(out.Subnets, ScrubbedNetworkSubnet{
+				Subnet:  sanitizeBoundedText(s.Subnet, 128),
+				Gateway: sanitizeBoundedText(s.Gateway, 128),
+			})
+		}
+	}
+	if len(item.Containers) > 0 {
+		out.Containers = make([]ScrubbedNetworkContainer, 0, len(item.Containers))
+		for _, c := range item.Containers {
+			out.Containers = append(out.Containers, ScrubbedNetworkContainer{
+				ID:          sanitizeBoundedText(c.ID, 128),
+				Name:        sanitizeBoundedText(strings.TrimPrefix(c.Name, "/"), 128),
+				IPv4Address: sanitizeBoundedText(c.IPv4Address, 128),
+				IPv6Address: sanitizeBoundedText(c.IPv6Address, 128),
+				MacAddress:  sanitizeBoundedText(c.MacAddress, 128),
+			})
+		}
+	}
+	return out
+}
+
+func (controller *Controller) callImageResourceInspect(ctx context.Context, request imageCallRequest) ([]byte, error) {
+	kind, ok := normalizeNodeResourceKind(request.Kind)
+	if !ok {
+		return nil, errors.New("resource inspect kind is invalid")
+	}
+	name := strings.TrimSpace(request.Name)
+	if !validInspectContainerTarget(name) {
+		return nil, errors.New("resource inspect target is invalid")
+	}
+	args := []string{kind, "inspect-safe", name}
+	output, runErr := controller.runCommand(ctx, "", "docker", args...)
+	if runErr != nil {
+		if ctx.Err() == nil && dockerCommandDisallowed(output, runErr) {
+			return json.Marshal(NodeResourceInspectResult{
+				AgentID:           strings.TrimSpace(request.AgentID),
+				Kind:              kind,
+				Name:              name,
+				Supported:         false,
+				Found:             false,
+				UnsupportedReason: "legacy_agent_proxy",
+			})
+		}
+		combined := strings.ToLower(string(output) + "\n" + runErr.Error())
+		if strings.Contains(combined, "no such "+kind) || strings.Contains(combined, "not found") {
+			return json.Marshal(NodeResourceInspectResult{
+				AgentID:   strings.TrimSpace(request.AgentID),
+				Kind:      kind,
+				Name:      name,
+				Supported: true,
+				Found:     false,
+			})
+		}
+		return nil, composeCallFailure(kind+"-inspect", output, runErr)
+	}
+
+	res := NodeResourceInspectResult{
+		AgentID:   strings.TrimSpace(request.AgentID),
+		Kind:      kind,
+		Name:      name,
+		Supported: true,
+	}
+	trimmed := bytes.TrimSpace(output)
+	switch kind {
+	case "volume":
+		var items []ScrubbedVolumeInspect
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return nil, composeCallFailure("volume-inspect", output, err)
+		}
+		if len(items) > 0 {
+			cleaned := sanitizeScrubbedVolume(items[0])
+			res.Found = true
+			res.Volume = &cleaned
+		}
+	case "network":
+		var items []ScrubbedNetworkInspect
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return nil, composeCallFailure("network-inspect", output, err)
+		}
+		if len(items) > 0 {
+			cleaned := sanitizeScrubbedNetwork(items[0])
+			res.Found = true
+			res.Network = &cleaned
+		}
+	}
+	return json.Marshal(res)
+}
+

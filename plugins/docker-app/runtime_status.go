@@ -1458,6 +1458,7 @@ func applyRuntimeObservation(view *appView, running bool, deployment Deployment,
 			view.Status = status
 		}
 		view.RuntimeSummary = summary
+		view.AnomalyBadges = ComputeAppAnomalyBadges(probe)
 		if view.Status == OpsStatusPublishing {
 			view.Notice = ""
 		}

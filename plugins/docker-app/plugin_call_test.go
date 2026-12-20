@@ -983,6 +983,7 @@ func TestControllerCallImagePruneCleansUnusedImagesAndBuilderCache(t *testing.T)
 	t.Run("both-steps-succeed", func(t *testing.T) {
 		t.Parallel()
 		var commands []string
+		dfCalls := 0
 		runner := CommandRunnerFunc(func(_ context.Context, _ string, name string, args ...string) ([]byte, error) {
 			command := strings.Join(append([]string{name}, args...), " ")
 			commands = append(commands, command)
@@ -993,6 +994,12 @@ func TestControllerCallImagePruneCleansUnusedImagesAndBuilderCache(t *testing.T)
 				t.Fatalf("confirmed prune used dry-run: %q", command)
 			}
 			switch strings.Join(args, " ") {
+			case "system df":
+				dfCalls++
+				if dfCalls == 1 {
+					return []byte("TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          3         1         220MB     12MB (5%)\nContainers      1         1         2MB       0B (0%)\nLocal Volumes   1         1         50MB      0B (0%)\nBuild Cache     4         0         24MB      4MB\n"), nil
+				}
+				return []byte("TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          2         1         208MB     0B (0%)\nContainers      1         1         2MB       0B (0%)\nLocal Volumes   1         1         50MB      0B (0%)\nBuild Cache     2         0         20MB      0B\n"), nil
 			case "image prune -f":
 				return []byte("Deleted Images:\nuntagged: nginx:old\nTotal reclaimed space: 12MB\n"), nil
 			case "builder prune -f --keep-storage 2GB":
@@ -1048,6 +1055,8 @@ func TestControllerCallImagePruneCleansUnusedImagesAndBuilderCache(t *testing.T)
 				t.Fatalf("volume deletion command %q", command)
 			}
 			switch strings.Join(args, " ") {
+			case "system df":
+				return nil, errors.New("exit status 1")
 			case "image prune -f":
 				return []byte("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\npassword=fixture-value\n"), errors.New("exit status 1")
 			case "builder prune -f --keep-storage 2GB":

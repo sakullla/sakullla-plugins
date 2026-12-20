@@ -23,10 +23,18 @@ const (
 	HostEventResultFailure = "failure"
 	HostEventResultPending = "pending"
 
-	EventActionContainerAnomaly       = "docker-app.container.anomaly"
-	EventActionAutoUpdateFailed       = "docker-app.auto-update.failed"
-	EventActionAutoUpdateRolledBack   = "docker-app.auto-update.rolled-back"
-	EventActionScheduledBackupFailed  = "docker-app.scheduled-backup.failed"
+	EventActionContainerAnomaly      = "docker-app.container.anomaly"
+	EventActionContainerRecovered    = "docker-app.container.recovered"
+	EventActionImageUpdateAvailable  = "docker-app.image.update-available"
+	EventActionAutoUpdateSucceeded   = "docker-app.auto-update.succeeded"
+	EventActionAutoUpdateFailed      = "docker-app.auto-update.failed"
+	EventActionAutoUpdateRolledBack  = "docker-app.auto-update.rolled-back"
+	EventActionScheduledBackupFailed = "docker-app.scheduled-backup.failed"
+	EventActionBackupFailed          = "docker-app.backup.failed"
+	EventActionMigrationCompleted    = "docker-app.migration.completed"
+	EventActionMigrationFailed       = "docker-app.migration.failed"
+	EventActionNodeOffline           = "docker-app.node.offline"
+	EventActionNodeRecovered         = "docker-app.node.recovered"
 )
 
 var (
@@ -272,6 +280,7 @@ type HostEventEmitter struct {
 	debounce      time.Duration
 	now           func() time.Time
 	lastState     map[string]string
+	lastNodeState map[string]bool
 	lastEmittedAt map[string]time.Time
 }
 
@@ -283,6 +292,7 @@ func NewHostEventEmitter(client hostRuntimeCaller) *HostEventEmitter {
 		debounce:      DefaultEventTransitionDebounce,
 		now:           time.Now,
 		lastState:     map[string]string{},
+		lastNodeState: map[string]bool{},
 		lastEmittedAt: map[string]time.Time{},
 	}
 }
@@ -368,18 +378,27 @@ func isAnomalousContainerState(state string) bool {
 	}
 }
 
-// ObserveServiceState tracks container state transitions for appID:service and
-// emits a redacted anomaly event when transitioning from a healthy/normal state
-// into unhealthy, exited, or dead, subject to the 15-minute cooldown debounce.
-func (e *HostEventEmitter) ObserveServiceState(ctx context.Context, appID, service, state string, extra map[string]any) bool {
-	if e == nil {
+func isHealthyContainerState(state string) bool {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "running", "healthy":
+		return true
+	default:
 		return false
+	}
+}
+
+// ObserveServiceTransition tracks container state transitions for appID:service,
+// returning ("anomaly", emitted) on normal->anomalous transitions and
+// ("recovered", emitted) on anomalous->running/healthy transitions.
+func (e *HostEventEmitter) ObserveServiceTransition(ctx context.Context, appID, service, state string, extra map[string]any, emitRecoveryHostEvent bool) (string, bool) {
+	if e == nil {
+		return "", false
 	}
 	normApp := strings.TrimSpace(appID)
 	normSvc := strings.TrimSpace(service)
 	normState := strings.ToLower(strings.TrimSpace(state))
 	if normApp == "" || normSvc == "" || normState == "" {
-		return false
+		return "", false
 	}
 	key := normApp + ":" + normSvc
 	now := e.currentTime()
@@ -391,35 +410,176 @@ func (e *HostEventEmitter) ObserveServiceState(ctx context.Context, appID, servi
 		e.lastState = map[string]string{}
 	}
 	e.lastState[key] = normState
-	if !seen || isAnomalousContainerState(prev) || !isAnomalousContainerState(normState) {
+	if !seen {
 		e.mu.Unlock()
-		return false
+		return "", false
 	}
-	if lastAt, exists := e.lastEmittedAt[key]; exists && now.Sub(lastAt) < window {
+	isAnomalyTransition := !isAnomalousContainerState(prev) && isAnomalousContainerState(normState)
+	isRecoveryTransition := isAnomalousContainerState(prev) && isHealthyContainerState(normState)
+	if !isAnomalyTransition && !isRecoveryTransition {
 		e.mu.Unlock()
-		return false
+		return "", false
+	}
+	if isAnomalyTransition {
+		if lastAt, exists := e.lastEmittedAt[key]; exists && now.Sub(lastAt) < window {
+			e.mu.Unlock()
+			return "", false
+		}
+		if len(e.lastEmittedAt) >= maxEventTrackedKeys {
+			e.pruneCooldownLocked(now, window)
+		}
+		e.lastEmittedAt[key] = now
+		e.mu.Unlock()
+
+		meta := make(map[string]any, len(extra)+4)
+		for k, v := range extra {
+			meta[k] = v
+		}
+		meta["app_id"] = normApp
+		meta["service"] = normSvc
+		meta["previous_state"] = prev
+		meta["state"] = normState
+
+		emitted := e.Emit(ctx, HostEvent{
+			Action:     EventActionContainerAnomaly,
+			Result:     HostEventResultFailure,
+			TargetKind: "service",
+			TargetID:   normApp + "/" + normSvc,
+			Metadata:   meta,
+		})
+		return "anomaly", emitted
+	}
+
+	// Recovery transition (anomalous -> running/healthy).
+	recoveryKey := "recovery:" + key
+	if lastAt, exists := e.lastEmittedAt[recoveryKey]; exists && now.Sub(lastAt) < window {
+		e.mu.Unlock()
+		return "", false
 	}
 	if len(e.lastEmittedAt) >= maxEventTrackedKeys {
 		e.pruneCooldownLocked(now, window)
 	}
-	e.lastEmittedAt[key] = now
+	e.lastEmittedAt[recoveryKey] = now
 	e.mu.Unlock()
 
-	meta := make(map[string]any, len(extra)+4)
-	for k, v := range extra {
-		meta[k] = v
+	emitted := false
+	if emitRecoveryHostEvent {
+		meta := make(map[string]any, len(extra)+4)
+		for k, v := range extra {
+			meta[k] = v
+		}
+		meta["app_id"] = normApp
+		meta["service"] = normSvc
+		meta["previous_state"] = prev
+		meta["state"] = normState
+		emitted = e.Emit(ctx, HostEvent{
+			Action:     EventActionContainerRecovered,
+			Result:     HostEventResultSuccess,
+			TargetKind: "service",
+			TargetID:   normApp + "/" + normSvc,
+			Metadata:   meta,
+		})
 	}
-	meta["app_id"] = normApp
-	meta["service"] = normSvc
-	meta["previous_state"] = prev
-	meta["state"] = normState
+	return "recovered", emitted
+}
 
+// ObserveServiceState tracks container state transitions for appID:service and
+// emits a redacted anomaly event when transitioning from a healthy/normal state
+// into unhealthy, exited, or dead, subject to the 15-minute cooldown debounce.
+func (e *HostEventEmitter) ObserveServiceState(ctx context.Context, appID, service, state string, extra map[string]any) bool {
+	transition, emitted := e.ObserveServiceTransition(ctx, appID, service, state, extra, false)
+	return transition == "anomaly" && emitted
+}
+
+// ObserveNodeAvailability tracks online/ready transitions per agentID and emits
+// a debounced node offline or recovery event on state changes.
+func (e *HostEventEmitter) ObserveNodeAvailability(ctx context.Context, agentID string, available bool, reason string) (string, bool) {
+	if e == nil {
+		return "", false
+	}
+	normAgent := strings.TrimSpace(agentID)
+	if normAgent == "" {
+		return "", false
+	}
+	now := e.currentTime()
+	window := e.debounceWindow()
+
+	e.mu.Lock()
+	if e.lastNodeState == nil {
+		e.lastNodeState = map[string]bool{}
+	}
+	prev, seen := e.lastNodeState[normAgent]
+	if !seen && len(e.lastNodeState) >= maxEventTrackedKeys {
+		e.lastNodeState = map[string]bool{}
+	}
+	e.lastNodeState[normAgent] = available
+	if !seen || prev == available {
+		e.mu.Unlock()
+		return "", false
+	}
+	transition := "offline"
+	if available {
+		transition = "recovered"
+	}
+	cooldownKey := "node:" + transition + ":" + normAgent
+	if lastAt, exists := e.lastEmittedAt[cooldownKey]; exists && now.Sub(lastAt) < window {
+		e.mu.Unlock()
+		return "", false
+	}
+	if len(e.lastEmittedAt) >= maxEventTrackedKeys {
+		e.pruneCooldownLocked(now, window)
+	}
+	e.lastEmittedAt[cooldownKey] = now
+	e.mu.Unlock()
+
+	action := EventActionNodeOffline
+	result := HostEventResultFailure
+	if available {
+		action = EventActionNodeRecovered
+		result = HostEventResultSuccess
+	}
+	emitted := e.Emit(ctx, HostEvent{
+		Action:     action,
+		Result:     result,
+		TargetKind: "node",
+		TargetID:   normAgent,
+		Metadata: map[string]any{
+			"agent_id":  normAgent,
+			"available": available,
+			"reason":    reason,
+		},
+	})
+	return transition, emitted
+}
+
+// EmitAutoUpdateSuccess emits a redacted audit event when background auto-update succeeds.
+func (e *HostEventEmitter) EmitAutoUpdateSuccess(ctx context.Context, appID, agentID string, serviceCount int) bool {
 	return e.Emit(ctx, HostEvent{
-		Action:     EventActionContainerAnomaly,
+		Action:     EventActionAutoUpdateSucceeded,
+		Result:     HostEventResultSuccess,
+		TargetKind: "app",
+		TargetID:   strings.TrimSpace(appID),
+		Metadata: map[string]any{
+			"app_id":        strings.TrimSpace(appID),
+			"agent_id":      strings.TrimSpace(agentID),
+			"service_count": serviceCount,
+		},
+	})
+}
+
+// EmitBackupFailure emits a redacted audit event when a manual backup fails.
+func (e *HostEventEmitter) EmitBackupFailure(ctx context.Context, appID, agentID, repoID, errMsg string) bool {
+	return e.Emit(ctx, HostEvent{
+		Action:     EventActionBackupFailed,
 		Result:     HostEventResultFailure,
-		TargetKind: "service",
-		TargetID:   normApp + "/" + normSvc,
-		Metadata:   meta,
+		TargetKind: "app",
+		TargetID:   strings.TrimSpace(appID),
+		Metadata: map[string]any{
+			"app_id":        strings.TrimSpace(appID),
+			"agent_id":      strings.TrimSpace(agentID),
+			"repository_id": strings.TrimSpace(repoID),
+			"error":         errMsg,
+		},
 	})
 }
 

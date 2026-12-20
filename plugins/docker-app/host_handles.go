@@ -330,6 +330,9 @@ func (runtime *hostCapabilityRuntime) ReadLogsWithOptions(ctx context.Context, a
 	if clean.Since != "" {
 		payload["since"] = clean.Since
 	}
+	if clean.Until != "" {
+		payload["until"] = clean.Until
+	}
 	if clean.Timestamps {
 		payload["timestamps"] = true
 	}
@@ -338,6 +341,35 @@ func (runtime *hostCapabilityRuntime) ReadLogsWithOptions(ctx context.Context, a
 	}
 	var result LogReadResult
 	if err := runtime.pluginCallDetectLegacy(ctx, app.AgentID, pluginCallComposeName, payload, &result); err != nil {
+		if errors.Is(err, ErrAgentUnsupported) && clean.Until != "" {
+			withoutUntil := clean
+			withoutUntil.Until = ""
+			retryPayload := map[string]any{
+				"action":   "logs",
+				"agent_id": app.AgentID,
+				"app_id":   app.ID,
+				"service":  withoutUntil.Service,
+			}
+			if withoutUntil.Tail > 0 {
+				retryPayload["tail"] = withoutUntil.Tail
+			}
+			if withoutUntil.Since != "" {
+				retryPayload["since"] = withoutUntil.Since
+			}
+			if withoutUntil.Timestamps {
+				retryPayload["timestamps"] = true
+			}
+			if withoutUntil.Color {
+				retryPayload["color"] = true
+			}
+			if retryErr := runtime.pluginCallDetectLegacy(ctx, app.AgentID, pluginCallComposeName, retryPayload, &result); retryErr == nil {
+				result.UntilUnsupported = true
+				if withoutUntil.hasUpgradedFlags() && !result.OptionsSupported {
+					result.LegacyFallback = true
+				}
+				return result, nil
+			}
+		}
 		if errors.Is(err, ErrAgentUnsupported) && clean.hasUpgradedFlags() {
 			fallback, fbErr := runtime.ReadLogsSnapshot(ctx, app, clean.Service)
 			if fbErr != nil {
@@ -348,6 +380,7 @@ func (runtime *hostCapabilityRuntime) ReadLogsWithOptions(ctx context.Context, a
 				Truncated:        fallback.Truncated,
 				OptionsSupported: false,
 				LegacyFallback:   true,
+				UntilUnsupported: clean.Until != "",
 			}, nil
 		}
 		return LogReadResult{}, err
@@ -355,6 +388,41 @@ func (runtime *hostCapabilityRuntime) ReadLogsWithOptions(ctx context.Context, a
 	// Legacy v0.4.0 Agent ignores extra JSON fields and omits options_supported.
 	if clean.hasUpgradedFlags() && !result.OptionsSupported {
 		result.LegacyFallback = true
+	}
+	// Legacy v0.5.x Agent supports options_supported but ignores unknown "until".
+	if clean.Until != "" && result.Until == "" && !result.UntilUnsupported {
+		result.UntilUnsupported = true
+	}
+	return result, nil
+}
+
+func (runtime *hostCapabilityRuntime) CheckComposeConfig(ctx context.Context, agentID, compose, env string) (ComposeEngineCheckResult, error) {
+	if !validAgentID(agentID) {
+		return ComposeEngineCheckResult{}, ErrAgentOffline
+	}
+	if strings.TrimSpace(compose) == "" || len(compose) > MaxConfigBytes {
+		return ComposeEngineCheckResult{}, ErrInvalidCompose
+	}
+	payload := map[string]any{
+		"action":   "config-check",
+		"agent_id": agentID,
+		"compose":  compose,
+	}
+	if strings.TrimSpace(env) != "" {
+		payload["env"] = env
+	}
+	var result ComposeEngineCheckResult
+	if err := runtime.pluginCallDetectLegacy(ctx, agentID, pluginCallComposeName, payload, &result); err != nil {
+		if errors.Is(err, ErrAgentOffline) || errors.Is(err, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil) {
+			return ComposeEngineCheckResult{}, err
+		}
+		// Control-plane host RPC scrubs unknown plugin.call action errors, so
+		// degrade gracefully when talking to older Agents that lack config-check.
+		return ComposeEngineCheckResult{
+			Supported:         false,
+			Valid:             true,
+			UnsupportedReason: "legacy_agent",
+		}, nil
 	}
 	return result, nil
 }
@@ -575,6 +643,58 @@ func (runtime *hostCapabilityRuntime) RemoveUnusedImage(ctx context.Context, age
 		result.Image = imageRef
 	}
 	return result, nil
+}
+
+func (runtime *hostCapabilityRuntime) InspectNodeResource(ctx context.Context, agentID, kind, name string) (NodeResourceInspectResult, error) {
+	if !validAgentID(agentID) {
+		return NodeResourceInspectResult{}, ErrAgentOffline
+	}
+	normKind, ok := normalizeNodeResourceKind(kind)
+	if !ok {
+		return NodeResourceInspectResult{}, errors.New("resource inspect kind is invalid")
+	}
+	name = strings.TrimSpace(name)
+	if !validInspectContainerTarget(name) {
+		return NodeResourceInspectResult{}, errors.New("resource inspect target is invalid")
+	}
+	payload := map[string]any{
+		"action":   "resource-inspect",
+		"agent_id": agentID,
+		"kind":     normKind,
+		"name":     name,
+	}
+	res, err := callReadWithBoundedRetry(ctx, defaultReadRetryDelay, defaultReadRetryMinBudget, func(callCtx context.Context) (NodeResourceInspectResult, error) {
+		var result NodeResourceInspectResult
+		callErr := runtime.pluginCallDetectLegacy(callCtx, agentID, pluginCallImageName, payload, &result)
+		return result, callErr
+	})
+	if err != nil {
+		if errors.Is(err, ErrAgentOffline) || errors.Is(err, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil) {
+			return NodeResourceInspectResult{}, err
+		}
+		// Control-plane host RPC scrubs plugin.call unknown-action errors; treat
+		// non-offline/non-timeout failures as legacy Agent fallback so UI degrades cleanly.
+		return NodeResourceInspectResult{
+			AgentID:           agentID,
+			Kind:              normKind,
+			Name:              name,
+			Supported:         false,
+			Found:             false,
+			UnsupportedReason: "legacy_agent",
+		}, nil
+	}
+	res.AgentID = agentID
+	res.Kind = normKind
+	res.Name = name
+	if res.Volume != nil {
+		cleaned := sanitizeScrubbedVolume(*res.Volume)
+		res.Volume = &cleaned
+	}
+	if res.Network != nil {
+		cleaned := sanitizeScrubbedNetwork(*res.Network)
+		res.Network = &cleaned
+	}
+	return res, nil
 }
 
 func (runtime *hostCapabilityRuntime) DiscoverUnmanagedContainers(ctx context.Context, agentID string, managedAppIDs []string) (UnmanagedDiscoveryResult, error) {
@@ -801,18 +921,30 @@ type DiskCleanupUsage struct {
 	BuildCache   *DiskUsageCategory `json:"build_cache,omitempty"`
 }
 
+type DiskCleanupUsageDelta struct {
+	ImagesBytes         int64  `json:"images_bytes,omitempty"`
+	ContainersBytes     int64  `json:"containers_bytes,omitempty"`
+	LocalVolumesBytes   int64  `json:"local_volumes_bytes,omitempty"`
+	BuildCacheBytes     int64  `json:"build_cache_bytes,omitempty"`
+	TotalReclaimedBytes int64  `json:"total_reclaimed_bytes,omitempty"`
+	TotalReclaimedText  string `json:"total_reclaimed_text,omitempty"`
+}
+
 type DiskCleanupReport struct {
-	Accepted           bool              `json:"accepted"`
-	Preview            bool              `json:"preview"`
-	Empty              bool              `json:"empty"`
-	Unchanged          bool              `json:"unchanged,omitempty"`
-	Status             string            `json:"status,omitempty"`
-	FailureKind        string            `json:"failure_kind,omitempty"`
-	Images             string            `json:"images,omitempty"`
-	ImagesStatus       string            `json:"images_status,omitempty"`
-	BuilderCache       string            `json:"builder_cache,omitempty"`
-	BuilderCacheStatus string            `json:"builder_cache_status,omitempty"`
-	Usage              *DiskCleanupUsage `json:"usage,omitempty"`
+	Accepted           bool                   `json:"accepted"`
+	Preview            bool                   `json:"preview"`
+	Empty              bool                   `json:"empty"`
+	Unchanged          bool                   `json:"unchanged,omitempty"`
+	Status             string                 `json:"status,omitempty"`
+	FailureKind        string                 `json:"failure_kind,omitempty"`
+	Images             string                 `json:"images,omitempty"`
+	ImagesStatus       string                 `json:"images_status,omitempty"`
+	BuilderCache       string                 `json:"builder_cache,omitempty"`
+	BuilderCacheStatus string                 `json:"builder_cache_status,omitempty"`
+	Usage              *DiskCleanupUsage      `json:"usage,omitempty"`
+	BeforeUsage        *DiskCleanupUsage      `json:"before_usage,omitempty"`
+	AfterUsage         *DiskCleanupUsage      `json:"after_usage,omitempty"`
+	UsageDelta         *DiskCleanupUsageDelta `json:"usage_delta,omitempty"`
 }
 
 type DiskCleanupHandle interface {
@@ -1844,7 +1976,7 @@ func callHostDetectLegacy(ctx context.Context, client hostRuntimeCaller, operati
 func skipLocalDockerValueKey(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(key)) {
 	case "compose", "env", "content", "data", "path", "target", "name", "entries", "images", "keep_images", "builder_cache", "logs",
-		"mounts", "entrypoint", "cmd", "labels", "health_log":
+		"mounts", "entrypoint", "cmd", "labels", "health_log", "state_error", "mountpoint", "options":
 		return true
 	default:
 		return false

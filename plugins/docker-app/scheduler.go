@@ -135,10 +135,13 @@ func (controller *Controller) RunSchedulerTick(ctx context.Context) {
 }
 
 // emitRuntimeAnomalies feeds live per-service states into the host event emitter
-// so transitions from healthy/normal into unhealthy/exited/dead emit debounced
-// redacted host audit events.
+// and multi-channel notification dispatcher for both anomaly and recovery transitions.
 func (controller *Controller) emitRuntimeAnomalies(ctx context.Context, app App, probe appRuntimeProbeResult) {
-	if controller == nil || controller.eventEmitter == nil || !probe.OK {
+	if controller == nil || !probe.OK {
+		return
+	}
+	emitter := controller.eventEmitter
+	if emitter == nil {
 		return
 	}
 	for _, svc := range probe.Observation.Services {
@@ -149,21 +152,99 @@ func (controller *Controller) emitRuntimeAnomalies(ctx context.Context, app App,
 		if state == "" {
 			continue
 		}
-		controller.eventEmitter.ObserveServiceState(ctx, app.ID, svc.Service, state, map[string]any{
-			"agent_id":  app.AgentID,
-			"status":    svc.Status,
-			"exit_code": svc.ExitCode,
-			"health":    svc.Health,
-		})
+		isOOM := svc.ExitCode == 137 || strings.Contains(strings.ToLower(svc.Status), "oom")
+		extra := map[string]any{
+			"agent_id":   app.AgentID,
+			"status":     svc.Status,
+			"exit_code":  svc.ExitCode,
+			"health":     svc.Health,
+			"oom_killed": isOOM,
+		}
+		transition, _ := emitter.ObserveServiceTransition(ctx, app.ID, svc.Service, state, extra, false)
+		switch transition {
+		case "anomaly":
+			reason := fmt.Sprintf("服务 %s 进入异常状态（%s）", svc.Service, state)
+			if isOOM {
+				reason = fmt.Sprintf("服务 %s 疑似内存溢出（OOMKilled / Exit %d）", svc.Service, svc.ExitCode)
+			} else if svc.ExitCode != 0 {
+				reason = fmt.Sprintf("服务 %s 异常退出（Exit %d，状态：%s）", svc.Service, svc.ExitCode, state)
+			}
+			controller.DispatchNotification(ctx, NotifyMessage{
+				Event:    NotifyEventContainerAnomaly,
+				Severity: "critical",
+				Title:    fmt.Sprintf("容器异常：%s / %s", app.ID, svc.Service),
+				Message:  reason,
+				AppID:    app.ID,
+				AgentID:  app.AgentID,
+				Service:  svc.Service,
+				Details:  extra,
+			})
+		case "recovered":
+			controller.DispatchNotification(ctx, NotifyMessage{
+				Event:    NotifyEventContainerRecovered,
+				Severity: "recovery",
+				Title:    fmt.Sprintf("容器已恢复：%s / %s", app.ID, svc.Service),
+				Message:  fmt.Sprintf("服务 %s 已恢复正常运行（当前状态：%s）。", svc.Service, state),
+				AppID:    app.ID,
+				AgentID:  app.AgentID,
+				Service:  svc.Service,
+				Details:  extra,
+			})
+		}
 	}
 }
 
 func (controller *Controller) monitorRuntimeAnomalies(ctx context.Context) {
-	if controller == nil || controller.eventEmitter == nil || controller.uiRuntimeObserver == nil {
+	if controller == nil || controller.eventEmitter == nil {
 		return
 	}
 	apps := controller.Apps()
 	if len(apps) == 0 {
+		return
+	}
+	// Track node availability transitions across agents hosting managed apps.
+	seenAgents := map[string]struct{}{}
+	for _, app := range apps {
+		agentID := strings.TrimSpace(app.AgentID)
+		if agentID == "" {
+			continue
+		}
+		if _, dup := seenAgents[agentID]; dup {
+			continue
+		}
+		seenAgents[agentID] = struct{}{}
+		if controller.uiEngineSource != nil {
+			report, err := controller.observeAgent(ctx, agentID)
+			available := err == nil && report.Online && report.Installed
+			reason := ""
+			if err != nil {
+				reason = "节点引擎探测失败"
+			} else if !report.Online {
+				reason = "节点离线"
+			} else if !report.Installed {
+				reason = "Docker 引擎不可用"
+			}
+			transition, _ := controller.eventEmitter.ObserveNodeAvailability(ctx, agentID, available, reason)
+			if transition == "offline" {
+				controller.DispatchNotification(ctx, NotifyMessage{
+					Event:    NotifyEventNodeOffline,
+					Severity: "critical",
+					Title:    fmt.Sprintf("节点异常：%s", agentID),
+					Message:  fmt.Sprintf("节点 %s 当前不可用：%s。", agentID, reason),
+					AgentID:  agentID,
+				})
+			} else if transition == "recovered" {
+				controller.DispatchNotification(ctx, NotifyMessage{
+					Event:    NotifyEventNodeOffline,
+					Severity: "recovery",
+					Title:    fmt.Sprintf("节点已恢复：%s", agentID),
+					Message:  fmt.Sprintf("节点 %s 已恢复在线并就绪。", agentID),
+					AgentID:  agentID,
+				})
+			}
+		}
+	}
+	if controller.uiRuntimeObserver == nil {
 		return
 	}
 	probes := controller.observeAppsRuntime(ctx, apps, false)
@@ -239,6 +320,14 @@ func (controller *Controller) runScheduledBackups(ctx context.Context, state Sch
 			if controller.eventEmitter != nil {
 				controller.eventEmitter.EmitScheduledBackupFailure(ctx, app.ID, app.AgentID, repo.ID, errMsg)
 			}
+			controller.DispatchNotification(ctx, NotifyMessage{
+				Event:    NotifyEventBackupFailed,
+				Severity: "critical",
+				Title:    fmt.Sprintf("定时备份失败：%s", app.ID),
+				Message:  fmt.Sprintf("应用 %s 定时备份提交失败：%s", app.ID, errMsg),
+				AppID:    app.ID,
+				AgentID:  app.AgentID,
+			})
 		}
 	}
 }
@@ -352,7 +441,21 @@ func (controller *Controller) submitBackupRunTask(app App, repo BackupS3Reposito
 				if controller.eventEmitter != nil {
 					controller.eventEmitter.EmitScheduledBackupFailure(context.WithoutCancel(taskCtx), app.ID, app.AgentID, repo.ID, errMsg)
 				}
+			} else if controller.eventEmitter != nil {
+				controller.eventEmitter.EmitBackupFailure(context.WithoutCancel(taskCtx), app.ID, app.AgentID, repo.ID, errMsg)
 			}
+			backupTitle := fmt.Sprintf("备份失败：%s", app.ID)
+			if source == ActivitySourceSchedule {
+				backupTitle = fmt.Sprintf("定时备份失败：%s", app.ID)
+			}
+			controller.DispatchNotification(context.WithoutCancel(taskCtx), NotifyMessage{
+				Event:    NotifyEventBackupFailed,
+				Severity: "critical",
+				Title:    backupTitle,
+				Message:  fmt.Sprintf("应用 %s 备份至仓库 %s 失败：%s", app.ID, repo.ID, errMsg),
+				AppID:    app.ID,
+				AgentID:  app.AgentID,
+			})
 			return errors.New(errMsg)
 		}
 
@@ -700,6 +803,23 @@ func (controller *Controller) evaluateAndMaybeApplyAutoUpdate(ctx context.Contex
 		return item
 	}
 
+	var updatableNames []string
+	for _, svc := range serviceViews {
+		if svc.Update {
+			updatableNames = append(updatableNames, svc.Name)
+		}
+	}
+	if len(updatableNames) > 0 {
+		controller.DispatchNotification(ctx, NotifyMessage{
+			Event:    NotifyEventImageUpdateAvailable,
+			Severity: "info",
+			Title:    fmt.Sprintf("发现新镜像版本：%s", app.ID),
+			Message:  fmt.Sprintf("应用 %s 检测到 %d 个服务有可用更新：%s。", app.ID, len(updatableNames), strings.Join(updatableNames, ", ")),
+			AppID:    app.ID,
+			AgentID:  app.AgentID,
+		})
+	}
+
 	selected := make([]appServiceUpdate, 0, len(serviceViews))
 	serviceTags := make(map[string]string, len(serviceViews))
 	for _, svc := range serviceViews {
@@ -835,6 +955,14 @@ func (controller *Controller) applySafeAutoUpdateCore(ctx context.Context, app A
 					controller.eventEmitter.EmitAutoUpdateFailure(ctx, app.ID, app.AgentID, "pre-backup", errMsg, false)
 				}
 			}
+			controller.DispatchNotification(ctx, NotifyMessage{
+				Event:    NotifyEventAutoUpdateFailed,
+				Severity: "critical",
+				Title:    fmt.Sprintf("自动更新失败：%s", app.ID),
+				Message:  fmt.Sprintf("应用 %s 更新前备份失败，已中止更新：%s", app.ID, errMsg),
+				AppID:    app.ID,
+				AgentID:  app.AgentID,
+			})
 			return backupErr
 		}
 	}
@@ -865,6 +993,19 @@ func (controller *Controller) applySafeAutoUpdateCore(ctx context.Context, app A
 				controller.eventEmitter.EmitAutoUpdateFailure(ctx, app.ID, app.AgentID, "update", errMsg, rolledBack)
 			}
 		}
+		failTitle := fmt.Sprintf("自动更新失败：%s", app.ID)
+		if rolledBack {
+			failTitle = fmt.Sprintf("自动更新失败并已回滚：%s", app.ID)
+		}
+		controller.DispatchNotification(ctx, NotifyMessage{
+			Event:    NotifyEventAutoUpdateFailed,
+			Severity: "critical",
+			Title:    failTitle,
+			Message:  fmt.Sprintf("应用 %s 自动更新失败：%s", app.ID, errMsg),
+			AppID:    app.ID,
+			AgentID:  app.AgentID,
+			Details:  map[string]any{"rolled_back": rolledBack},
+		})
 		return errors.New(errMsg)
 	}
 
@@ -874,6 +1015,17 @@ func (controller *Controller) applySafeAutoUpdateCore(ctx context.Context, app A
 	if isScheduled && controller.scheduleStore != nil {
 		_ = controller.scheduleStore.RecordAutoUpdateCheck(ctx, app.ID, now, true, ActivityStatusSucceeded, "")
 	}
+	if controller.eventEmitter != nil {
+		controller.eventEmitter.EmitAutoUpdateSuccess(ctx, app.ID, app.AgentID, len(services))
+	}
+	controller.DispatchNotification(ctx, NotifyMessage{
+		Event:    NotifyEventAutoUpdateSucceeded,
+		Severity: "info",
+		Title:    fmt.Sprintf("自动更新成功：%s", app.ID),
+		Message:  fmt.Sprintf("应用 %s 已成功完成 %d 个服务的安全镜像更新。", app.ID, len(services)),
+		AppID:    app.ID,
+		AgentID:  app.AgentID,
+	})
 	return nil
 }
 

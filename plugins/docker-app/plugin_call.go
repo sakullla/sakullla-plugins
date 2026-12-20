@@ -72,6 +72,7 @@ type composeCallRequest struct {
 	RuleRef       string                    `json:"rule_ref"`
 	Tail          int                       `json:"tail,omitempty"`
 	Since         string                    `json:"since,omitempty"`
+	Until         string                    `json:"until,omitempty"`
 	Timestamps    bool                      `json:"timestamps,omitempty"`
 	Color         bool                      `json:"color,omitempty"`
 	Wait          bool                      `json:"wait,omitempty"`
@@ -85,6 +86,8 @@ type imageCallRequest struct {
 	AppID   string `json:"app_id"`
 	Image   string `json:"image"`
 	Service string `json:"service"`
+	Kind    string `json:"kind,omitempty"`
+	Name    string `json:"name,omitempty"`
 	Confirm bool   `json:"confirm"`
 }
 
@@ -216,6 +219,8 @@ func (controller *Controller) callCompose(ctx context.Context, payload []byte) (
 		return controller.callComposeUnmanagedDiscover(ctx, root, request)
 	case "container-stop":
 		return controller.callComposeContainerStop(ctx, request)
+	case "config-check":
+		return controller.callComposeConfigCheck(ctx, root, request)
 	}
 	switch action {
 	case "apply", "drain", "start", "stop", "restart", "remove", "deploy-start",
@@ -609,16 +614,109 @@ func (controller *Controller) previewDiskCleanup(ctx context.Context) ([]byte, e
 	})
 }
 
+func (controller *Controller) callComposeConfigCheck(ctx context.Context, root string, request composeCallRequest) ([]byte, error) {
+	compose := request.Compose
+	if strings.TrimSpace(compose) == "" || len(compose) > MaxConfigBytes {
+		return nil, ErrInvalidCompose
+	}
+	if len(request.Env) > MaxConfigBytes || strings.ContainsRune(request.Env, '\x00') {
+		return nil, ErrInvalidCompose
+	}
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return nil, ErrOperationFailed
+	}
+	ephemeralID := "preview-check-" + hex.EncodeToString(suffix[:])
+	workspace, err := PrepareAppWorkspace(root, ephemeralID, compose)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		_, _ = controller.runCommand(cleanupCtx, workspace.Dir, "docker", "workspace", "remove")
+		_ = removeAppWorkspace(workspace.Dir)
+	}()
+	if strings.TrimSpace(request.Env) != "" {
+		if err := writeAppEnvironment(workspace.Dir, request.Env); err != nil {
+			return nil, err
+		}
+	}
+	output, runErr := controller.runCommand(ctx, workspace.Dir, "docker", "compose", "config", "--quiet")
+	if runErr == nil {
+		return json.Marshal(ComposeEngineCheckResult{
+			Supported: true,
+			Valid:     true,
+		})
+	}
+	if ctx.Err() == nil && dockerCommandDisallowed(output, runErr) {
+		return json.Marshal(ComposeEngineCheckResult{
+			Supported:         false,
+			Valid:             true,
+			UnsupportedReason: "legacy_agent_proxy",
+		})
+	}
+	msg := scrubComposeCheckFailure(string(output), request.Env)
+	if msg == "" {
+		msg = "Compose 配置未通过 Docker Compose 引擎校验"
+	}
+	return json.Marshal(ComposeEngineCheckResult{
+		Supported: true,
+		Valid:     false,
+		Message:   msg,
+	})
+}
+
+func scrubComposeCheckFailure(rawOutput, rawEnv string) string {
+	cleaned := strings.TrimSpace(normalizeCommandOutput([]byte(rawOutput)))
+	if cleaned == "" {
+		return ""
+	}
+	if strings.TrimSpace(rawEnv) != "" {
+		parsed := parseComposeEnvironment(rawEnv)
+		vals := make([]string, 0, len(parsed))
+		for k, v := range parsed {
+			v = strings.TrimSpace(v)
+			if v == "" || len(v) < 4 {
+				continue
+			}
+			if !sensitiveEnvironmentName(k) && len(v) < 8 {
+				continue
+			}
+			vals = append(vals, v)
+		}
+		sort.Slice(vals, func(i, j int) bool { return len(vals[i]) > len(vals[j]) })
+		for _, v := range vals {
+			cleaned = strings.ReplaceAll(cleaned, v, "[REDACTED]")
+		}
+	}
+	return sanitizeBoundedText(cleaned, 400)
+}
+
 func (controller *Controller) applyDiskCleanup(ctx context.Context) ([]byte, error) {
+	var beforeUsage *DiskCleanupUsage
+	if beforeOut, beforeErr := controller.runCommand(ctx, "", "docker", systemDfArgs()...); beforeErr == nil {
+		beforeUsage = parseSystemDf(normalizeCommandOutput(beforeOut)).diskCleanupUsage()
+	}
 	controller.invalidateAgentSystemDFCache()
 	imageOut, imageErr := controller.runCommand(ctx, "", "docker", imagePruneArgs()...)
 	builderOut, builderErr := controller.runCommand(ctx, "", "docker", builderPruneArgs()...)
+	controller.invalidateAgentSystemDFCache()
+	var afterUsage *DiskCleanupUsage
+	if afterOut, afterErr := controller.runCommand(ctx, "", "docker", systemDfArgs()...); afterErr == nil {
+		afterUsage = parseSystemDf(normalizeCommandOutput(afterOut)).diskCleanupUsage()
+	}
 	imageRaw := sanitizePruneReport(normalizeCommandOutput(imageOut))
 	builderRaw := sanitizePruneReport(normalizeCommandOutput(builderOut))
 	imageText, imageStatus := diskCleanupStepFromRaw(imageRaw, imageErr)
 	builderText, builderStatus := diskCleanupStepFromRaw(builderRaw, builderErr)
 	status := diskCleanupOverallStatus(imageStatus, builderStatus)
 	empty := status == diskCleanupStatusSuccess && pruneOutputEmpty(imageRaw) && pruneOutputEmpty(builderRaw)
+	usage := afterUsage
+	if usage == nil {
+		usage = beforeUsage
+	}
+	delta := computeDiskCleanupUsageDelta(beforeUsage, afterUsage, imageRaw, builderRaw)
 	return json.Marshal(DiskCleanupReport{
 		Accepted:           true,
 		Preview:            false,
@@ -628,7 +726,92 @@ func (controller *Controller) applyDiskCleanup(ctx context.Context) ([]byte, err
 		ImagesStatus:       imageStatus,
 		BuilderCache:       builderText,
 		BuilderCacheStatus: builderStatus,
+		Usage:              usage,
+		BeforeUsage:        beforeUsage,
+		AfterUsage:         afterUsage,
+		UsageDelta:         delta,
 	})
+}
+
+func computeDiskCleanupUsageDelta(before, after *DiskCleanupUsage, imageRaw, builderRaw string) *DiskCleanupUsageDelta {
+	catDelta := func(b, a *DiskUsageCategory) int64 {
+		if b == nil || a == nil {
+			return 0
+		}
+		bBytes, bOK := parseDockerByteSize(b.Size)
+		aBytes, aOK := parseDockerByteSize(a.Size)
+		if !bOK || !aOK || bBytes <= aBytes {
+			return 0
+		}
+		return bBytes - aBytes
+	}
+	if before != nil && after != nil {
+		d := &DiskCleanupUsageDelta{
+			ImagesBytes:       catDelta(before.Images, after.Images),
+			ContainersBytes:   catDelta(before.Containers, after.Containers),
+			LocalVolumesBytes: catDelta(before.LocalVolumes, after.LocalVolumes),
+			BuildCacheBytes:   catDelta(before.BuildCache, after.BuildCache),
+		}
+		d.TotalReclaimedBytes = d.ImagesBytes + d.ContainersBytes + d.LocalVolumesBytes + d.BuildCacheBytes
+		if d.TotalReclaimedBytes == 0 {
+			// Fall back to prune stdout reclaimed estimates when df rounding hid small reclamations.
+			d.TotalReclaimedBytes = extractReclaimedBytesFromPrune(imageRaw) + extractReclaimedBytesFromPrune(builderRaw)
+		}
+		d.TotalReclaimedText = formatByteSizeHuman(d.TotalReclaimedBytes)
+		return d
+	}
+	est := extractReclaimedBytesFromPrune(imageRaw) + extractReclaimedBytesFromPrune(builderRaw)
+	if est > 0 {
+		return &DiskCleanupUsageDelta{
+			TotalReclaimedBytes: est,
+			TotalReclaimedText:  formatByteSizeHuman(est),
+		}
+	}
+	return nil
+}
+
+func extractReclaimedBytesFromPrune(raw string) int64 {
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		lower := strings.ToLower(trimmed)
+		var sizePart string
+		switch {
+		case strings.HasPrefix(lower, "total reclaimed space:"):
+			sizePart = strings.TrimSpace(trimmed[len("total reclaimed space:"):])
+		case strings.HasPrefix(lower, "total:"):
+			sizePart = strings.TrimSpace(trimmed[len("total:"):])
+		default:
+			continue
+		}
+		if bytesVal, ok := parseDockerByteSize(sizePart); ok && bytesVal > 0 {
+			return bytesVal
+		}
+	}
+	return 0
+}
+
+func formatByteSizeHuman(value int64) string {
+	if value <= 0 {
+		return "0B"
+	}
+	const unit = 1000.0
+	if float64(value) < unit {
+		return fmt.Sprintf("%dB", value)
+	}
+	v := float64(value)
+	for _, suffix := range []string{"kB", "MB", "GB", "TB"} {
+		v /= unit
+		if v < unit || suffix == "TB" {
+			if v >= 100 {
+				return fmt.Sprintf("%.0f%s", v, suffix)
+			}
+			if v >= 10 {
+				return fmt.Sprintf("%.1f%s", v, suffix)
+			}
+			return fmt.Sprintf("%.2f%s", v, suffix)
+		}
+	}
+	return fmt.Sprintf("%dB", value)
 }
 
 // These argv shapes must stay exact: the Agent docker command proxy allowlists
@@ -1039,6 +1222,8 @@ func (controller *Controller) callImage(ctx context.Context, payload []byte) ([]
 		return controller.callImageResourcesSnapshot(ctx, request)
 	case "remove-image":
 		return controller.callImageRemove(ctx, request)
+	case "resource-inspect":
+		return controller.callImageResourceInspect(ctx, request)
 	default:
 		return nil, fmt.Errorf("image action %q is unknown", request.Action)
 	}
