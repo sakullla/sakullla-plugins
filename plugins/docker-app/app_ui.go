@@ -408,6 +408,8 @@ type appAPIResponse struct {
 	Notifications        []NotificationChannelView    `json:"notifications,omitempty"`
 	Notification         *NotificationChannelView     `json:"notification,omitempty"`
 	NotifyTest           *NotifyTestResult            `json:"notify_test,omitempty"`
+	MigrationPreview     *MigrationPreviewView        `json:"migration_preview,omitempty"`
+	ImportedBundle       *BundleImportResult          `json:"imported_bundle,omitempty"`
 	Error                string                       `json:"error,omitempty"`
 	Engine               *engineAPIView               `json:"engine,omitempty"`
 	Rules                []HostHTTPRule               `json:"rules,omitempty"`
@@ -488,6 +490,10 @@ func (controller *Controller) ServeHTTP(writer http.ResponseWriter, request *htt
 	}
 	if path == "/api/compose/import-url" {
 		controller.serveComposeImportURL(writer, request)
+		return
+	}
+	if path == "/api/compose/bundle/import" {
+		controller.serveComposeBundleImport(writer, request)
 		return
 	}
 	if path == "/api/compose/lint-fix" {
@@ -1383,13 +1389,15 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 	}
 	readOnlyAction := action == "get" || action == "logs" || action == "files" || action == "files/download" ||
 		action == "inspect" || action == "meta" || action == "diagnostics" ||
-		action == "quick-config" || action == "quick-config/apply-draft" || action == "revisions"
+		action == "quick-config" || action == "quick-config/apply-draft" || action == "revisions" ||
+		action == "migrate/preview" || action == "bundle/export"
 	if !readOnlyAction && controller.isAppBusy(appID) {
 		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
 		return
 	}
 	if action != "get" && action != "http-rule" && action != "http-rule-delete" && action != "meta" &&
-		action != "diagnostics" && action != "quick-config" && action != "quick-config/apply-draft" && action != "revisions" {
+		action != "diagnostics" && action != "quick-config" && action != "quick-config/apply-draft" && action != "revisions" &&
+		action != "migrate/preview" && action != "bundle/export" {
 		if err := controller.requireMutableAgent(request.Context(), app); err != nil {
 			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, action)})
 			return
@@ -1654,6 +1662,12 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		controller.serveAppFiles(writer, request, app)
 	case "files/download":
 		controller.serveAppFilesDownload(writer, request, app)
+	case "migrate/preview":
+		controller.serveAppMigratePreview(writer, request, app)
+	case "migrate":
+		controller.serveAppMigrate(writer, request, app)
+	case "bundle/export":
+		controller.serveAppBundleExport(writer, request, app)
 	default:
 		http.Error(writer, "Docker 应用页未找到", http.StatusNotFound)
 	}
@@ -3937,6 +3951,7 @@ func parseAppAPIPath(path string) (appID, action string, ok bool) {
 	switch action {
 	case "delete", "start", "stop", "restart", "service-action", "inspect", "diagnostics",
 		"quick-config", "quick-config/apply-draft", "revisions", "revisions/rollback",
+		"migrate/preview", "migrate", "bundle/export",
 		"meta", "update", "rollback", "http-rule", "http-rule-delete", "logs", "files", "files/download":
 		return decoded, action, true
 	default:
@@ -5371,7 +5386,7 @@ func appStatus(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, ErrBackupRecordUnknown), errors.Is(err, ErrBackupRunAppUnknown), errors.Is(err, ErrBackupRepositoryNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, ErrAgentOffline), errors.Is(err, ErrAppAgentConflict), errors.Is(err, ErrBackupDestinationUnconfigured), errors.Is(err, ErrBackupRunBusy), errors.Is(err, ErrBackupS3Unconfigured), errors.Is(err, ErrBackupS3CredentialsMissing):
+	case errors.Is(err, ErrAgentOffline), errors.Is(err, ErrAppAgentConflict), errors.Is(err, ErrTargetAppAlreadyExists), errors.Is(err, ErrBackupDestinationUnconfigured), errors.Is(err, ErrBackupRunBusy), errors.Is(err, ErrBackupS3Unconfigured), errors.Is(err, ErrBackupS3CredentialsMissing):
 		return http.StatusConflict
 	case errors.Is(err, ErrEngineNotReady), errors.Is(err, ErrTypedHandlesUnavailable):
 		return http.StatusServiceUnavailable
@@ -5393,7 +5408,7 @@ func backupErrorStatus(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, ErrBackupRecordUnknown), errors.Is(err, ErrBackupRunAppUnknown), errors.Is(err, ErrBackupRepositoryNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, ErrAgentOffline), errors.Is(err, ErrAppAgentConflict), errors.Is(err, ErrBackupDestinationUnconfigured), errors.Is(err, ErrBackupRunBusy), errors.Is(err, ErrBackupS3Unconfigured), errors.Is(err, ErrBackupS3CredentialsMissing):
+	case errors.Is(err, ErrAgentOffline), errors.Is(err, ErrAppAgentConflict), errors.Is(err, ErrTargetAppAlreadyExists), errors.Is(err, ErrBackupDestinationUnconfigured), errors.Is(err, ErrBackupRunBusy), errors.Is(err, ErrBackupS3Unconfigured), errors.Is(err, ErrBackupS3CredentialsMissing):
 		return http.StatusConflict
 	case errors.Is(err, ErrEngineNotReady):
 		return http.StatusServiceUnavailable
@@ -5576,6 +5591,8 @@ func backupPublicMessage(err error, action string) string {
 		return "上传备份产物到 S3 失败，请检查仓库配置与节点网络"
 	case strings.Contains(text, backupRunStageRecordStore):
 		return "备份记录保存失败，已尝试回滚远端产物"
+	case errors.Is(err, ErrTargetAppAlreadyExists):
+		return "目标应用 ID 已存在，请更换其他名称"
 	case strings.Contains(text, backupRestoreStageChecksum), strings.Contains(text, backupRestoreFaceStageChecksum):
 		return "备份产物校验失败，文件可能已损坏或与记录不符"
 	case strings.Contains(text, backupRestoreStageCorrupt), strings.Contains(text, backupRestoreFaceStageCorrupt):

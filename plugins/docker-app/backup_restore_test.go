@@ -262,9 +262,13 @@ func (stub *backupRestoreStub) simulateAgentRestore(payload map[string]any, targ
 		stub.t.Fatalf("agent payload: %v", err)
 	}
 	agent := newBackupS3Controller(stub.t, &fakeScopedSecretSource{material: []byte(testBackupS3Material)}, stub.root)
+	stagedAppID, _ := payload["target_app_id"].(string)
+	if strings.TrimSpace(stagedAppID) == "" {
+		stagedAppID, _ = payload["app_id"].(string)
+	}
 	agent.commandRunner = CommandRunnerFunc(func(_ context.Context, _ string, _ string, args ...string) ([]byte, error) {
 		if strings.Join(args, " ") == "volume restore appdata" {
-			data, readErr := os.ReadFile(volumeStagedArchivePath(stub.root, "media", "appdata"))
+			data, readErr := os.ReadFile(volumeStagedArchivePath(stub.root, stagedAppID, "appdata"))
 			if readErr != nil {
 				return nil, readErr
 			}
@@ -638,4 +642,85 @@ func TestRestoreBackupWithOptionsReportsStages(t *testing.T) {
 			t.Fatalf("restore stages = %v, missing %q", stages, want)
 		}
 	}
+}
+
+func TestRestoreBackupWithTargetAppID(t *testing.T) {
+	t.Run("renames destination workspace, volume restore, and preserves source app", func(t *testing.T) {
+		autoUpdate := true
+		sourceApp := App{
+			ID:         "media",
+			AgentID:    "agent-1",
+			Generation: "gen-1",
+			Compose:    backupRestoreTestCompose,
+			Env:        "API_KEY=secret-env-val\n",
+			AutoUpdate: &autoUpdate,
+		}
+		root, fixture, runtime, stub := newRestoreCase(t, []App{sourceApp})
+		restored, err := runtime.RestoreBackupWithOptions(
+			context.Background(), fixture.name, "agent-2", "", "gen-1", backupRunTestSettings(),
+			BackupRestoreOptions{TargetAppID: "media-v2"},
+		)
+		if err != nil {
+			t.Fatalf("RestoreBackupWithOptions rename err = %v", err)
+		}
+		if restored.ID != "media-v2" || restored.AgentID != "agent-2" {
+			t.Fatalf("restored = %#v", restored)
+		}
+		if restored.Env != sourceApp.Env {
+			t.Fatalf("restored.Env = %q want %q", restored.Env, sourceApp.Env)
+		}
+		if restored.AutoUpdate == nil || !*restored.AutoUpdate {
+			t.Fatalf("restored.AutoUpdate was not preserved")
+		}
+		if len(stub.restorePayloads) != 1 || stub.restorePayloads[0]["target_app_id"] != "media-v2" {
+			t.Fatalf("restore payload = %#v", stub.restorePayloads)
+		}
+		// Workspace rebuilt under media-v2, NOT media.
+		if _, err := os.Stat(filepath.Join(root, "media-v2", ComposeFileName)); err != nil {
+			t.Fatalf("media-v2 compose missing: %v", err)
+		}
+		if data, err := os.ReadFile(filepath.Join(root, "media-v2", "data", "db.txt")); err != nil || string(data) != "bind-db" {
+			t.Fatalf("media-v2 bind data = %q err = %v", data, err)
+		}
+		if !bytes.Equal(stub.restoredVolTar, fixture.volumeTar) {
+			t.Fatalf("named volume tar was not staged under media-v2")
+		}
+		if _, err := os.Stat(filepath.Join(root, "media")); !os.IsNotExist(err) {
+			t.Fatalf("source workspace should not be created on target node: err = %v", err)
+		}
+		// Both source app and renamed target app exist in stored apps.
+		if len(stub.storedApps) != 2 {
+			t.Fatalf("storedApps count = %d, want 2: %#v", len(stub.storedApps), stub.storedApps)
+		}
+	})
+
+	t.Run("rejects existing target app id without side effects", func(t *testing.T) {
+		sourceApp := App{ID: "media", AgentID: "agent-1", Generation: "gen-1", Compose: backupRestoreTestCompose}
+		conflictApp := App{ID: "media-v2", AgentID: "agent-2", Generation: "gen-1", Compose: backupRestoreTestCompose}
+		_, fixture, runtime, stub := newRestoreCase(t, []App{sourceApp, conflictApp})
+		_, err := runtime.RestoreBackupWithOptions(
+			context.Background(), fixture.name, "agent-2", "media-v2", "gen-1", backupRunTestSettings(),
+			BackupRestoreOptions{TargetAppID: "media-v2"},
+		)
+		if !errors.Is(err, ErrTargetAppAlreadyExists) {
+			t.Fatalf("conflict err = %v, want ErrTargetAppAlreadyExists", err)
+		}
+		if len(stub.restorePayloads) != 0 || stub.appsPuts != 0 {
+			t.Fatalf("conflict restore should have zero side effects: payloads=%d puts=%d", len(stub.restorePayloads), stub.appsPuts)
+		}
+	})
+
+	t.Run("rejects invalid target app id", func(t *testing.T) {
+		_, fixture, runtime, stub := newRestoreCase(t, nil)
+		_, err := runtime.RestoreBackupWithOptions(
+			context.Background(), fixture.name, "agent-2", "", "gen-1", backupRunTestSettings(),
+			BackupRestoreOptions{TargetAppID: "../bad-id"},
+		)
+		if err == nil {
+			t.Fatalf("expected error for invalid target app id")
+		}
+		if len(stub.restorePayloads) != 0 {
+			t.Fatalf("invalid target app id dispatched restore")
+		}
+	})
 }

@@ -28,6 +28,7 @@ const (
 	RevisionSourceQuickConfig = "quick_config"
 	RevisionSourceUpdate      = "update"
 	RevisionSourceRollback    = "rollback"
+	RevisionSourceMigrate     = "migrate"
 )
 
 var (
@@ -148,7 +149,7 @@ func newPersistedRevisionStore(backend revisionSnapshotStore) *persistedRevision
 
 func normalizeRevisionSource(source string) string {
 	switch strings.ToLower(strings.TrimSpace(source)) {
-	case RevisionSourceDeploy, RevisionSourceEdit, RevisionSourceQuickConfig, RevisionSourceUpdate, RevisionSourceRollback:
+	case RevisionSourceDeploy, RevisionSourceEdit, RevisionSourceQuickConfig, RevisionSourceUpdate, RevisionSourceRollback, RevisionSourceMigrate:
 		return strings.ToLower(strings.TrimSpace(source))
 	default:
 		return RevisionSourceEdit

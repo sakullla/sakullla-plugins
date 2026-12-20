@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ const (
 	TaskKindAppDelete       = "app.delete"
 	TaskKindAppUpdate       = "app.update"
 	TaskKindAppRollback     = "app.rollback"
+	TaskKindAppMigrate      = "app.migrate"
 	TaskKindAutoUpdate      = "auto.update"
 	TaskKindServiceAction   = "service.action"
 	TaskKindDiskCleanup     = "disk.cleanup"
@@ -55,6 +57,7 @@ type asyncTaskSpec struct {
 	Service    string
 	Summary    string
 	LockAppID  string
+	LockAppIDs []string
 	Cancelable bool
 	Timeout    time.Duration
 }
@@ -179,11 +182,18 @@ func isActivityTerminal(status string) bool {
 // TryLockApp acquires the per-app write lock without blocking. Callers must
 // invoke the returned release function when the write completes.
 func (m *asyncJobManager) TryLockApp(appID, owner string) (release func(), ok bool) {
+	return m.TryLockApps([]string{appID}, owner)
+}
+
+// TryLockApps acquires write locks for one or more app IDs atomically in
+// lexicographical order without blocking. If any requested app is already
+// locked, no locks are held and ok is false.
+func (m *asyncJobManager) TryLockApps(appIDs []string, owner string) (release func(), ok bool) {
 	if m == nil {
 		return func() {}, true
 	}
-	id := strings.TrimSpace(appID)
-	if id == "" {
+	ids := normalizeLockAppIDs(appIDs)
+	if len(ids) == 0 {
 		return func() {}, true
 	}
 	token := strings.TrimSpace(owner)
@@ -192,20 +202,47 @@ func (m *asyncJobManager) TryLockApp(appID, owner string) (release func(), ok bo
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, held := m.appLocks[id]; held {
-		return func() {}, false
+	for _, id := range ids {
+		if _, held := m.appLocks[id]; held {
+			return func() {}, false
+		}
 	}
-	m.appLocks[id] = token
+	for _, id := range ids {
+		m.appLocks[id] = token
+	}
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			m.mu.Lock()
-			if m.appLocks[id] == token {
-				delete(m.appLocks, id)
+			for _, id := range ids {
+				if m.appLocks[id] == token {
+					delete(m.appLocks, id)
+				}
 			}
 			m.mu.Unlock()
 		})
 	}, true
+}
+
+func normalizeLockAppIDs(appIDs []string) []string {
+	if len(appIDs) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(appIDs))
+	ids := make([]string, 0, len(appIDs))
+	for _, raw := range appIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
 }
 
 // IsAppLocked reports whether any mutating operation holds appID's write lock.
@@ -255,11 +292,20 @@ func (m *asyncJobManager) Submit(spec asyncTaskSpec, work func(ctx context.Conte
 	if source == "" {
 		source = ActivitySourceManual
 	}
-	lockAppID := strings.TrimSpace(spec.LockAppID)
+	lockIDs := make([]string, 0, 1+len(spec.LockAppIDs))
+	if lockAppID := strings.TrimSpace(spec.LockAppID); lockAppID != "" {
+		lockIDs = append(lockIDs, lockAppID)
+	}
+	lockIDs = append(lockIDs, spec.LockAppIDs...)
+	lockIDs = normalizeLockAppIDs(lockIDs)
+	lockAppID := ""
+	if len(lockIDs) > 0 {
+		lockAppID = strings.Join(lockIDs, ",")
+	}
 	releaseLock := func() {}
-	if lockAppID != "" {
+	if len(lockIDs) > 0 {
 		var ok bool
-		releaseLock, ok = m.TryLockApp(lockAppID, taskID)
+		releaseLock, ok = m.TryLockApps(lockIDs, taskID)
 		if !ok {
 			return ActivityRecord{}, ErrAppOperationInProgress
 		}

@@ -43,6 +43,10 @@ const (
 	backupDeleteStageRecord      = "backup record could not be removed"
 )
 
+// ErrTargetAppAlreadyExists rejects a renamed restore/migration when the
+// requested target app ID is already managed by the control plane.
+var ErrTargetAppAlreadyExists = errors.New("target app id already exists")
+
 // pluginCallBackupRestoreName is the Agent execution-face restore entry.
 const pluginCallBackupRestoreName = "backup-restore"
 
@@ -84,12 +88,13 @@ func backupDeleteFailure(stage string, args ...any) error {
 // The S3 fields carry reference strings only; credentials material never
 // crosses the call boundary.
 type backupRestoreCallRequest struct {
-	Action  string `json:"action"`
-	AgentID string `json:"agent_id"`
-	AppID   string `json:"app_id"`
-	WorkDir string `json:"workdir,omitempty"`
-	Source  string `json:"source,omitempty"`
-	Path    string `json:"path"`
+	Action      string `json:"action"`
+	AgentID     string `json:"agent_id"`
+	AppID       string `json:"app_id"`
+	TargetAppID string `json:"target_app_id,omitempty"`
+	WorkDir     string `json:"workdir,omitempty"`
+	Source      string `json:"source,omitempty"`
+	Path        string `json:"path"`
 
 	Endpoint          string `json:"endpoint,omitempty"`
 	Region            string `json:"region,omitempty"`
@@ -102,6 +107,20 @@ type backupRestoreCallRequest struct {
 	SizeBytes         int64  `json:"size,omitempty"`
 }
 
+func (request backupRestoreCallRequest) effectiveTargetAppID() (string, error) {
+	if !validID(request.AppID) {
+		return "", backupRestoreFaceFailure(backupRestoreFaceStageInvalid)
+	}
+	target := strings.TrimSpace(request.TargetAppID)
+	if target == "" {
+		return request.AppID, nil
+	}
+	if !validID(target) {
+		return "", backupRestoreFaceFailure(backupRestoreFaceStageInvalid)
+	}
+	return target, nil
+}
+
 // callBackupRestore is the Agent execution-face restore entry. Only S3 restore
 // is supported; legacy node-backup sources and probe actions are rejected.
 func (controller *Controller) callBackupRestore(ctx context.Context, payload []byte) ([]byte, error) {
@@ -112,7 +131,7 @@ func (controller *Controller) callBackupRestore(ctx context.Context, payload []b
 	if err := json.Unmarshal(payload, &request); err != nil {
 		return nil, backupRestoreFaceFailure(backupRestoreFaceStageInvalid)
 	}
-	if !validID(request.AppID) || !sha256Hex(strings.TrimSpace(request.SHA256)) || request.SizeBytes <= 0 {
+	if _, err := request.effectiveTargetAppID(); err != nil || !sha256Hex(strings.TrimSpace(request.SHA256)) || request.SizeBytes <= 0 {
 		return nil, backupRestoreFaceFailure(backupRestoreFaceStageInvalid)
 	}
 	if source := strings.TrimSpace(request.Source); source != "" && source != "s3" {
@@ -127,14 +146,18 @@ func (controller *Controller) callBackupRestore(ctx context.Context, payload []b
 }
 
 // backupRestoreArtifactPath validates the workspace-relative artifact
-// reference and resolves it under the app workspace.
+// reference and resolves it under the destination app workspace.
 func (controller *Controller) backupRestoreArtifactPath(request backupRestoreCallRequest) (root, workdir, artifactPath string, err error) {
+	targetAppID, err := request.effectiveTargetAppID()
+	if err != nil {
+		return "", "", "", err
+	}
 	rel, ok := safeBackupEntryName(strings.TrimSpace(request.Path))
 	if !ok || path.Base(rel) == rel || path.Dir(rel) != backupArtifactDir || !strings.HasSuffix(rel, backupArtifactSuffix) {
 		return "", "", "", backupRestoreFaceFailure(backupRestoreFaceStageInvalid)
 	}
 	root = controller.callWorkDirRoot(request.WorkDir)
-	workdir, workErr := AppWorkDir(root, request.AppID)
+	workdir, workErr := AppWorkDir(root, targetAppID)
 	if workErr != nil {
 		return "", "", "", backupRestoreFaceFailure(backupRestoreFaceStageWorkspace)
 	}
@@ -142,6 +165,10 @@ func (controller *Controller) backupRestoreArtifactPath(request backupRestoreCal
 }
 
 func (controller *Controller) backupRestoreRun(ctx context.Context, request backupRestoreCallRequest) ([]byte, error) {
+	targetAppID, err := request.effectiveTargetAppID()
+	if err != nil {
+		return nil, err
+	}
 	root, workdir, artifactPath, err := controller.backupRestoreArtifactPath(request)
 	if err != nil {
 		return nil, err
@@ -150,18 +177,18 @@ func (controller *Controller) backupRestoreRun(ctx context.Context, request back
 	if _, statErr := os.Lstat(workdir); statErr == nil {
 		workdirExisted = true
 	}
-	if retrieveErr := controller.backupRestoreRetrieve(ctx, request); retrieveErr != nil {
-		controller.backupRestoreCleanResidue(root, request.AppID, artifactPath, workdir, workdirExisted)
+	if retrieveErr := controller.backupRestoreRetrieve(ctx, request, targetAppID); retrieveErr != nil {
+		controller.backupRestoreCleanResidue(root, targetAppID, artifactPath, workdir, workdirExisted)
 		return nil, retrieveErr
 	}
 	digest, size, hashErr := hashFileContents(artifactPath)
 	if hashErr != nil || size != request.SizeBytes || digest != strings.ToLower(strings.TrimSpace(request.SHA256)) {
-		controller.backupRestoreCleanResidue(root, request.AppID, artifactPath, workdir, workdirExisted)
+		controller.backupRestoreCleanResidue(root, targetAppID, artifactPath, workdir, workdirExisted)
 		return nil, backupRestoreFaceFailure(backupRestoreFaceStageChecksum)
 	}
-	compose, rebuildErr := controller.rebuildFromBackupArtifact(ctx, root, request, artifactPath)
+	compose, rebuildErr := controller.rebuildFromBackupArtifact(ctx, root, request, targetAppID, artifactPath)
 	if rebuildErr != nil {
-		controller.backupRestoreCleanResidue(root, request.AppID, artifactPath, workdir, workdirExisted)
+		controller.backupRestoreCleanResidue(root, targetAppID, artifactPath, workdir, workdirExisted)
 		return nil, rebuildErr
 	}
 	// Remove temporary downloaded .tar.zst and staging residue once restore succeeds.
@@ -174,11 +201,11 @@ func (controller *Controller) backupRestoreRun(ctx context.Context, request back
 
 // backupRestoreRetrieve downloads the artifact from S3 through the scoped-secret
 // backed client (which verifies the checksum itself).
-func (controller *Controller) backupRestoreRetrieve(ctx context.Context, request backupRestoreCallRequest) error {
+func (controller *Controller) backupRestoreRetrieve(ctx context.Context, request backupRestoreCallRequest, targetAppID string) error {
 	inner, err := json.Marshal(backupS3CallRequest{
 		Action:            backupS3ActionDownload,
 		AgentID:           request.AgentID,
-		AppID:             request.AppID,
+		AppID:             targetAppID,
 		WorkDir:           request.WorkDir,
 		Endpoint:          request.Endpoint,
 		Region:            request.Region,
@@ -200,9 +227,9 @@ func (controller *Controller) backupRestoreRetrieve(ctx context.Context, request
 }
 
 // rebuildFromBackupArtifact verifies the packed artifact, rebuilds the
-// workspace and compose document, and restores every named volume from the
-// artifact members through the local execution face.
-func (controller *Controller) rebuildFromBackupArtifact(ctx context.Context, root string, request backupRestoreCallRequest, artifactPath string) (string, error) {
+// workspace and compose document under targetAppID, and restores every named
+// volume from the artifact members through the local execution face.
+func (controller *Controller) rebuildFromBackupArtifact(ctx context.Context, root string, request backupRestoreCallRequest, targetAppID, artifactPath string) (string, error) {
 	reader, err := OpenBackupArtifact(artifactPath)
 	if err != nil {
 		return "", backupRestoreFaceFailure(backupRestoreFaceStageCorrupt)
@@ -214,7 +241,7 @@ func (controller *Controller) rebuildFromBackupArtifact(ctx context.Context, roo
 	if err != nil {
 		return "", backupRestoreFaceFailure(backupRestoreFaceStageCorrupt)
 	}
-	workspace, err := PrepareAppWorkspace(root, request.AppID, compose)
+	workspace, err := PrepareAppWorkspace(root, targetAppID, compose)
 	if err != nil {
 		return "", backupRestoreFaceFailure(backupRestoreFaceStageWorkspace)
 	}
@@ -229,11 +256,11 @@ func (controller *Controller) rebuildFromBackupArtifact(ctx context.Context, roo
 		if classifyBindSource(volumeSource(plan.Spec)) != bindNamed {
 			continue
 		}
-		if err := stageBackupVolumeMember(reader, root, request.AppID, plan); err != nil {
+		if err := stageBackupVolumeMember(reader, root, targetAppID, plan); err != nil {
 			return "", err
 		}
 		if _, err := controller.runVolumeOp(ctx, volumeActionRestore, volumeCallRequest{
-			Action: volumeActionRestore, AgentID: request.AgentID, AppID: request.AppID,
+			Action: volumeActionRestore, AgentID: request.AgentID, AppID: targetAppID,
 			WorkDir: root, Volume: plan.Spec,
 		}); err != nil {
 			return "", fmt.Errorf("backup-restore failed: %s (%s): %w", backupRestoreFaceStageVolume, plan.Spec, err)
@@ -255,10 +282,11 @@ func (controller *Controller) backupRestoreCleanResidue(root, appID, artifactPat
 	_ = os.Remove(artifactPath)
 }
 
-// BackupRestoreOptions configures optional stage progress callbacks for one
-// backup restore execution.
+// BackupRestoreOptions configures optional stage progress callbacks and an
+// optional destination TargetAppID for one backup restore execution.
 type BackupRestoreOptions struct {
-	OnStage func(stage string, progress int, summary string)
+	TargetAppID string
+	OnStage     func(stage string, progress int, summary string)
 }
 
 type backupRestoreOptionsRuntime interface {
@@ -313,11 +341,19 @@ func (runtime *hostCapabilityRuntime) RestoreBackupWithOptions(ctx context.Conte
 	if !repo.CredentialsConfigured() {
 		return App{}, ErrBackupS3CredentialsMissing
 	}
+	targetAppID := strings.TrimSpace(opts.TargetAppID)
+	if targetAppID == "" {
+		targetAppID = record.AppID
+	} else if !validID(targetAppID) {
+		return App{}, backupRestoreFailure(backupRestoreStageRecord, "target app id is invalid")
+	}
+	renameTarget := targetAppID != record.AppID
 	apps, _, err := runtime.LoadApps(ctx)
 	if err != nil {
 		return App{}, err
 	}
 	existing := App{}
+	sourceExisting := App{}
 	overwrite := false
 	fallbackGen := ""
 	for index := range apps {
@@ -325,13 +361,19 @@ func (runtime *hostCapabilityRuntime) RestoreBackupWithOptions(ctx context.Conte
 			fallbackGen = apps[index].Generation
 		}
 		if apps[index].ID == record.AppID {
+			sourceExisting = cloneApp(apps[index])
+		}
+		if apps[index].ID == targetAppID {
 			existing, overwrite = cloneApp(apps[index]), true
 		}
+	}
+	if renameTarget && overwrite {
+		return App{}, fmt.Errorf("%w: %s", ErrTargetAppAlreadyExists, targetAppID)
 	}
 	// Overwriting an existing managed app of the same name requires the app id
 	// as the confirm token. Checked before any agent probe, download, or write
 	// so an unconfirmed restore has zero side effects.
-	if overwrite && strings.TrimSpace(confirm) != existing.ID {
+	if !renameTarget && overwrite && strings.TrimSpace(confirm) != existing.ID {
 		return App{}, ErrDeleteUnconfirmed
 	}
 	// Verify target agent is online and Docker-ready (supports zero-app nodes).
@@ -348,6 +390,8 @@ func (runtime *hostCapabilityRuntime) RestoreBackupWithOptions(ctx context.Conte
 	effectiveGen := strings.TrimSpace(generation)
 	if overwrite && strings.TrimSpace(existing.Generation) != "" {
 		effectiveGen = existing.Generation
+	} else if renameTarget && strings.TrimSpace(sourceExisting.Generation) != "" && effectiveGen == "" {
+		effectiveGen = sourceExisting.Generation
 	}
 	if effectiveGen == "" {
 		effectiveGen = fallbackGen
@@ -356,18 +400,18 @@ func (runtime *hostCapabilityRuntime) RestoreBackupWithOptions(ctx context.Conte
 		return App{}, backupRestoreFailure(backupRestoreStageAdopt, "lifecycle generation is unavailable")
 	}
 	reportStage("restoring", 35, "正在从 S3 下载快照并重建工作区与数据卷")
-	result, err := runtime.dispatchAgentBackupRestore(ctx, record, repo, targetAgentID, existing)
+	result, err := runtime.dispatchAgentBackupRestore(ctx, record, repo, targetAgentID, targetAppID, existing)
 	if err != nil {
 		return App{}, err
 	}
 	reportStage("adopting", 75, "正在应用配置并启动恢复的应用")
-	return runtime.adoptRestoredApp(ctx, apps, record, existing, overwrite, targetAgentID, effectiveGen, result.Compose)
+	return runtime.adoptRestoredApp(ctx, apps, record, targetAppID, existing, sourceExisting, overwrite, targetAgentID, effectiveGen, result.Compose)
 }
 
 // adoptRestoredApp applies, starts, and records the restored app. It runs
 // only after the target Agent face reported a verified restore.
-func (runtime *hostCapabilityRuntime) adoptRestoredApp(ctx context.Context, apps []App, record BackupRecord, existing App, overwrite bool, targetAgentID, generation, compose string) (App, error) {
-	restored := App{ID: record.AppID, Generation: generation, Compose: compose}
+func (runtime *hostCapabilityRuntime) adoptRestoredApp(ctx context.Context, apps []App, record BackupRecord, targetAppID string, existing, sourceExisting App, overwrite bool, targetAgentID, generation, compose string) (App, error) {
+	restored := App{ID: targetAppID, Generation: generation, Compose: compose}
 	if overwrite {
 		// Preserve the managed app's generation, environment, bound secrets,
 		// and update policies; replace the compose document.
@@ -379,6 +423,14 @@ func (runtime *hostCapabilityRuntime) adoptRestoredApp(ctx context.Context, apps
 		if strings.TrimSpace(restored.Generation) == "" {
 			restored.Generation = generation
 		}
+	} else if targetAppID != record.AppID && sourceExisting.ID != "" {
+		// Preserve environment and update policies from the source app when
+		// restoring under a renamed target app ID.
+		restored.Env = sourceExisting.Env
+		restored.AutoUpdate = cloneBool(sourceExisting.AutoUpdate)
+		restored.ImageLocks = cloneStringMap(sourceExisting.ImageLocks)
+		restored.IgnoredUpdates = cloneStringSlicesMap(sourceExisting.IgnoredUpdates)
+		restored.SecretRefs = append([]string(nil), sourceExisting.SecretRefs...)
 	}
 	if err := restored.bindCompose(); err != nil {
 		return App{}, backupRestoreFailure(backupRestoreStageWorkspace, err)
@@ -415,12 +467,12 @@ type agentBackupRestoreResult struct {
 
 // dispatchAgentBackupRestore runs the S3 restore pipeline on the target Agent
 // execution face and checks the reported artifact against the record.
-func (runtime *hostCapabilityRuntime) dispatchAgentBackupRestore(ctx context.Context, record BackupRecord, repo BackupS3Repository, targetAgentID string, existing App) (agentBackupRestoreResult, error) {
+func (runtime *hostCapabilityRuntime) dispatchAgentBackupRestore(ctx context.Context, record BackupRecord, repo BackupS3Repository, targetAgentID, targetAppID string, existing App) (agentBackupRestoreResult, error) {
 	if !safeBackupObjectKey(record.ObjectKey) {
 		return agentBackupRestoreResult{}, backupRestoreFailure(backupRunStageObjectReference)
 	}
 	workdir := ""
-	if existing.AgentID == targetAgentID {
+	if targetAppID == record.AppID && existing.AgentID == targetAgentID {
 		workdir = existing.WorkDir
 	}
 	payload := map[string]any{
@@ -439,6 +491,9 @@ func (runtime *hostCapabilityRuntime) dispatchAgentBackupRestore(ctx context.Con
 		"object_key":         record.ObjectKey,
 		"sha256":             record.SHA256,
 		"size":               record.SizeBytes,
+	}
+	if targetAppID != "" && targetAppID != record.AppID {
+		payload["target_app_id"] = targetAppID
 	}
 	var result agentBackupRestoreResult
 	if err := runtime.pluginCall(ctx, targetAgentID, pluginCallBackupRestoreName, payload, &result); err != nil {
