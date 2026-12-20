@@ -2075,4 +2075,3 @@ func (controller *Controller) callImageResourceInspect(ctx context.Context, requ
 	}
 	return json.Marshal(res)
 }
-
