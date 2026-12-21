@@ -904,19 +904,19 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
         sectionRoot,
         panelJSON: () => new Promise(resolve => { resolveRead = resolve; }),
       });
-      const deploy = { id: "A", kind: "app.deploy", status: "running", progress: 12 };
+      const deploy = { id: "A", kind: "app.deploy", status: "running", stage: "pulling", progress: 45 };
       const backup = { id: "B", kind: "backup.run", status: "running", progress: 25 };
       view.trackTask(deploy);
       view.trackTask(backup, { onComplete: () => ++completed });
       view.activate();
-      view.updateTask("A", { progress: 68 });
+      view.updateTask("A", { stage: "starting", log_tail: "Container web Starting" });
       resolveRead({ active_tasks: [deploy], activities: [{ ...backup, status: "succeeded" }] });
       await Promise.resolve();
       const active = sectionRoot.querySelector("#activity-active-list");
       const progress = active.textContent;
       const history = sectionRoot.querySelector("#activity-history-body").textContent;
       const failed = view.refresh();
-      view.updateTask("A", { progress: 77 });
+      view.updateTask("A", { log_tail: "Container web Started" });
       resolveRead(Promise.reject(new Error("offline")));
       await failed;
       const errorVisible = !active.previousElementSibling.hidden;
@@ -925,7 +925,9 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
       return { completed, progress, history, errorVisible };
     })()`);
     assert.equal(result.completed, 1);
-    assert.match(result.progress, /68%/);
+    assert.match(result.progress, /正在创建并启动容器/);
+    assert.match(result.progress, /Container web Starting/);
+    assert.doesNotMatch(result.progress, /拉取新镜像|\d+%/);
     assert.match(result.history, /成功/);
     assert.equal(result.errorVisible, true);
   });
