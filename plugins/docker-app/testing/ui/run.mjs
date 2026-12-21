@@ -467,6 +467,39 @@ try {
     } finally { apps = original; missing.release(); }
   });
 
+  await test("saved CPU and memory sorts apply after delayed stats without reopening rows or refetching", async () => {
+    const original = apps;
+    apps = [makeApp("alpha", "node-a"), makeApp("beta", "node-a")];
+    try {
+      for (const [mode, sort] of [["cards", "cpu"], ["table", "mem"]]) {
+        await page.evaluate(`localStorage.setItem('nre.docker-app.view_mode', '${mode}');
+          localStorage.setItem('nre.docker-app.list_prefs', JSON.stringify({sortMode:'${sort}', sortDir:'desc'}))`);
+        const gate = hold("/api/apps/stats?agent_id=node-a");
+        const firstRequest = requests.length;
+        const order = () => page.evaluate(`[
+          [...document.querySelectorAll('#app-list .app-card')].map(row => row.dataset.id),
+          [...document.querySelectorAll('#app-table-body tr')].map(row => row.dataset.appRow)
+        ]`);
+        const row = mode === "cards" ? '[data-id="beta"]' : '[data-app-row="beta"]';
+        try {
+          await navigate("?agent_id=node-a");
+          await eventually(() => gate.seen, "metrics pending");
+          assert.deepEqual(await order(), [["alpha", "beta"], ["alpha", "beta"]]);
+          await page.click(row + ' [data-action="more"]');
+          await page.evaluate(`document.querySelector('${row} [data-action="restart"]').focus()`);
+        } finally { gate.release(); }
+        await page.waitVisible(row + " .micro-stat");
+        assert.deepEqual(await order(), [["beta", "alpha"], ["beta", "alpha"]], sort);
+        assert.equal(await page.evaluate(`document.activeElement.matches('${row} [data-action="restart"]')`), true);
+        assert.equal(await page.visible(row + ' [data-action="stop"]'), true);
+        assert.equal(requests.slice(firstRequest).filter((r) => r.path === "/api/apps/stats").length, 1);
+      }
+    } finally {
+      apps = original;
+      await page.evaluate("localStorage.removeItem('nre.docker-app.view_mode'); localStorage.removeItem('nre.docker-app.list_prefs')");
+    }
+  });
+
   await test("multi-service rows stay one line and keep images searchable", async () => {
     const original = apps;
     apps = [makeApp("sample", "node-a", {
@@ -882,7 +915,10 @@ try {
         } else if (destination === "beta") {
           // A newer list refresh supplies the next application while the first stays held.
           gates.delete("/api/apps?agent_id=node-a&refresh=1");
-          await page.click("#workspace-refresh"); await page.waitVisible('[data-id="beta"]');
+          await page.evaluate(`window.previousBeta = document.querySelector('[data-id="beta"]')`);
+          await page.click("#workspace-refresh");
+          await eventually(() => page.evaluate("!window.previousBeta.isConnected"), "new list replaces the retained cards");
+          await page.waitVisible('[data-id="beta"]');
           await page.click('[data-id="beta"] [data-action="detail"]'); await page.waitVisible("#app-detail");
         } else if (destination === "node-b") {
           await page.selectAgent("node-b"); await page.waitVisible('[data-id="bravo"]');

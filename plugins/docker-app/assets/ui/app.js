@@ -919,14 +919,40 @@ function clearStatsForAgent(agentID) {
   }
 }
 
+// Metrics arrive after the inventory. Reorder existing nodes so filtering,
+// expanded actions and keyboard focus survive without another stats read.
+function syncMetricOrder() {
+  if (appSortMode !== "cpu" && appSortMode !== "mem") return;
+  const sorted = sortAppsByPreference(lastApps);
+  if (sorted.every((app, index) => app === lastApps[index])) return;
+  lastApps = sorted;
+  const focused = document.activeElement;
+  const reorder = (parent, key) => {
+    if (!parent) return;
+    const rows = new Map(Array.from(parent.children, (row) => [row.dataset[key], row]));
+    let next = parent.firstElementChild;
+    for (const app of sorted) {
+      const row = rows.get(app.id);
+      if (!row) continue;
+      if (row === next) next = next.nextElementSibling;
+      else if (parent.moveBefore) parent.moveBefore(row, next);
+      else parent.insertBefore(row, next);
+    }
+  };
+  reorder(listNode, "id");
+  reorder(appTableBody, "appRow");
+  if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
+}
+
 function patchVisibleStatsUI() {
+  syncMetricOrder();
+  const byID = new Map(lastApps.map((app) => [app.id, app]));
   listNode?.querySelectorAll(".app-card").forEach((card) => {
-    const app = lastApps.find((a) => a && a.id === card.dataset.id);
+    const app = byID.get(card.dataset.id);
     const slot = card.querySelector("[data-app-stats]");
     if (app && slot) renderAppMicroStats(slot, app);
   });
   if (appViewMode === "table") {
-    const byID = new Map(lastApps.map((app) => [app.id, app]));
     appTableBody?.querySelectorAll("tr[data-app-row]").forEach((row) => {
       const app = byID.get(row.dataset.appRow);
       if (app) paintTableStats(row.querySelector(".micro-stats"), app);
