@@ -272,7 +272,7 @@
     let pollInFlight = false;
     let pollFailures = 0;
     let pollQueued = false;
-    let taskRevision = 0;
+    const changedDuringPoll = new Set();
     const cancelPending = new Set();
     const readFeedback = document.createElement("p");
     readFeedback.className = "hint";
@@ -321,7 +321,6 @@
     const cancelTask = async (taskID) => {
       if (!taskID || cancelPending.has(taskID)) return;
       cancelPending.add(taskID);
-      ++taskRevision;
       renderDock();
       if (sectionActive) renderSection();
       try {
@@ -333,7 +332,6 @@
         if (sectionActive) renderSection();
         showStatus(err.message || "取消任务失败", true);
       } finally {
-        ++taskRevision;
         await fetchActivities({ includeDockPoll: true });
       }
     };
@@ -798,8 +796,15 @@
     };
 
     const mergeTaskSnapshots = (active, history) => {
-      activeTasks = Array.isArray(active) ? active : [];
-      historyRecords = Array.isArray(history) ? history : [];
+      // A concurrent deployment can advance every second. Only protect that task,
+      // so even a slow response can settle other callbacks and refresh history.
+      activeTasks = (Array.isArray(active) ? active : []).filter((task) => !changedDuringPoll.has(task.id));
+      for (const id of changedDuringPoll) {
+        const local = dockTasks.get(id);
+        if (local && !isTerminal(local.status)) activeTasks.push(local);
+      }
+      historyRecords = (Array.isArray(history) ? history : []).map((record) =>
+        changedDuringPoll.has(record.id) ? (dockTasks.get(record.id) || record) : record);
 
       const byID = new Map();
       historyRecords.forEach((r) => { if (r && r.id) byID.set(r.id, r); });
@@ -815,6 +820,7 @@
       // Update tracked dock tasks and fire completion callbacks once.
       const missingIDs = [];
       for (const [id, prev] of dockTasks.entries()) {
+        if (changedDuringPoll.has(id)) continue;
         const latest = byID.get(id);
         if (!latest) {
           if (!isTerminal(prev.status)) missingIDs.push(id);
@@ -839,14 +845,14 @@
         try {
           const payload = await panelJSON(`api/tasks/${encodeURIComponent(id)}`);
           const latest = payload && payload.task ? payload.task : null;
-          if (!latest || latest.id !== id) return;
+          if (!latest || latest.id !== id || changedDuringPoll.has(id)) return;
           const prev = dockTasks.get(id);
           if (!prev || isTerminal(prev.status)) return;
           dockTasks.set(id, latest);
           changed = true;
           if (isTerminal(latest.status)) fireTaskComplete(id, latest);
         } catch (err) {
-          if (err && err.status === 404) {
+          if (err && err.status === 404 && !changedDuringPoll.has(id)) {
             const prev = dockTasks.get(id);
             if (prev && !isTerminal(prev.status)) {
               const done = { ...prev, status: "failed", error: prev.error || "任务记录已不存在" };
@@ -884,7 +890,7 @@
         pollQueued = true;
         return;
       }
-      const revision = taskRevision;
+      changedDuringPoll.clear();
       pollInFlight = true;
       clearPollTimer();
       try {
@@ -899,7 +905,7 @@
         }
         const qs = params.toString();
         const payload = await panelJSON(`api/activities${qs ? `?${qs}` : ""}`);
-        if (revision !== taskRevision || pollQueued) return;
+        if (pollQueued) return;
         pollFailures = 0;
         readFeedback.hidden = true;
         if (sectionActive && typeof onFreshness === "function") {
@@ -910,7 +916,7 @@
           await reconcileMissingTasks(missingIDs);
         }
       } catch (_err) {
-        if (revision === taskRevision && !pollQueued) {
+        if (!pollQueued) {
           pollFailures += 1;
           readFeedback.textContent = "任务状态读取失败，当前结果待核实。请刷新重试。";
           readFeedback.hidden = false;
@@ -928,7 +934,7 @@
 
     const trackTask = (task, { onComplete } = {}) => {
       if (!task || !task.id) return;
-      ++taskRevision;
+      if (pollInFlight) changedDuringPoll.add(task.id);
       dockTasks.set(task.id, task);
       if (!isCompactViewport()) {
         dockCollapsed = false;
@@ -1004,7 +1010,7 @@
         if (!taskID) return;
         const prev = dockTasks.get(taskID) || activeTasks.find((t) => t && t.id === taskID);
         if (!prev) return;
-        ++taskRevision;
+        if (pollInFlight) changedDuringPoll.add(taskID);
         const next = { ...prev, ...patch };
         dockTasks.set(taskID, next);
         activeTasks = activeTasks.map((t) => (t && t.id === taskID ? next : t));

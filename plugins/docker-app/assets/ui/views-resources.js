@@ -454,10 +454,36 @@
       return online ? online.id : (agents[0]?.id || "");
     };
 
+    const cancelNodeReads = () => {
+      ++resourcesSeq;
+      ++unmanagedSeq;
+      resourcesAbort?.abort();
+      unmanagedAbort?.abort();
+      resourcesAbort = null;
+      unmanagedAbort = null;
+      resourcesLoading = false;
+      unmanagedLoading = false;
+      syncLoading();
+    };
+
+    const setResourceAgent = (target) => {
+      if (activeAgentID === target) return;
+      activeAgentID = target;
+      cancelNodeReads();
+      resourcesSnap = null;
+      unmanagedSnap = null;
+      selectedImages.clear();
+      setError("");
+      updateFreshness(null);
+      renderDiskMetrics(null);
+      if (legacyBanner) legacyBanner.hidden = true;
+      for (const panel of [imagesPanel, volumesPanel, networksPanel, unmanagedPanel]) panel?.replaceChildren();
+    };
+
     const syncAgentSelect = () => {
       const agents = getAgents();
       const target = resolveTargetAgent();
-      activeAgentID = target;
+      setResourceAgent(target);
       if (nodeSelect) {
         nodeSelect.replaceChildren();
         agents.forEach((agent) => {
@@ -1262,16 +1288,20 @@
     };
 
     const handleImportUnmanaged = async (group) => {
-      if (!activeAgentID || !group) return;
+      const agentID = activeAgentID;
+      const snapshot = unmanagedSnap;
+      if (!agentID || snapshot?.agent_id !== agentID || !snapshot.groups?.includes(group)) return;
+      const current = () => viewActive && agentID === activeAgentID && snapshot === unmanagedSnap;
       const containerIDs = (group.containers || []).map((c) => c.id).filter(Boolean);
       if (!containerIDs.length) return;
       try {
         showStatus("正在生成脱敏 Compose 纳管草案…", false, "running");
         const payload = await sendPluginJSON("api/nodes/unmanaged/draft", {
-          agent_id: activeAgentID,
+          agent_id: agentID,
           container_ids: containerIDs,
           project_name: group.name || "",
         });
+        if (!current()) return;
         const draft = payload.unmanaged_draft;
         if (!draft || draft.supported === false) {
           showStatus("目标节点 Agent 版本较旧，暂不支持此能力，请升级 Agent。", true);
@@ -1279,12 +1309,12 @@
         }
         showStatus("", false);
         openUnmanagedImportDraft({
-          agentID: activeAgentID,
+          agentID,
           group,
           draft,
         });
       } catch (err) {
-        showStatus(err.message || "生成纳管草案失败", true);
+        if (current()) showStatus(err.message || "生成纳管草案失败", true);
       }
     };
 
@@ -1377,7 +1407,7 @@
       header.append(desc, scanBtn);
       unmanagedPanel.append(header);
 
-      if (!unmanagedSnap) return;
+      if (!unmanagedSnap || unmanagedSnap.agent_id !== activeAgentID) return;
       if (unmanagedSnap.supported === false) {
         const notice = document.createElement("div");
         notice.className = "overview-runtime-notice";
@@ -1604,13 +1634,15 @@
       if (resourcesAbort) resourcesAbort.abort();
       resourcesAbort = new AbortController();
       const seq = ++resourcesSeq;
+      const agentID = activeAgentID;
       resourcesLoading = true;
       syncLoading();
       if (!preserveError) setError("");
       try {
-        const qs = `agent_id=${encodeURIComponent(activeAgentID)}${forceRefresh ? "&refresh=1" : ""}`;
+        const qs = `agent_id=${encodeURIComponent(agentID)}${forceRefresh ? "&refresh=1" : ""}`;
         const payload = await panelJSON(`api/nodes/resources?${qs}`, { signal: resourcesAbort.signal });
-        if (seq !== resourcesSeq) return;
+        if (seq !== resourcesSeq || activeAgentID !== agentID) return;
+        if (payload.node_resources?.agent_id !== agentID) throw new Error("读取节点资源失败，请重试。");
         resourcesSnap = payload.node_resources || null;
         selectedImages.clear();
         if (activeTab !== "unmanaged" || !unmanagedSnap) updateFreshness(resourcesSnap);
@@ -1641,13 +1673,15 @@
       if (unmanagedAbort) unmanagedAbort.abort();
       unmanagedAbort = new AbortController();
       const seq = ++unmanagedSeq;
+      const agentID = activeAgentID;
       unmanagedLoading = true;
       syncLoading();
       setError("");
       try {
-        const qs = `agent_id=${encodeURIComponent(activeAgentID)}${forceRefresh ? "&refresh=1" : ""}`;
+        const qs = `agent_id=${encodeURIComponent(agentID)}${forceRefresh ? "&refresh=1" : ""}`;
         const payload = await panelJSON(`api/nodes/unmanaged?${qs}`, { signal: unmanagedAbort.signal });
-        if (seq !== unmanagedSeq) return;
+        if (seq !== unmanagedSeq || activeAgentID !== agentID) return;
+        if (payload.unmanaged?.agent_id !== agentID) throw new Error("扫描未纳管容器失败，请重试。");
         unmanagedSnap = payload.unmanaged || null;
         if (activeTab === "unmanaged") updateFreshness(unmanagedSnap);
         renderUnmanaged();
@@ -1683,13 +1717,7 @@
       setTab(btn.dataset.resourcesTab);
     });
     nodeSelect?.addEventListener("change", () => {
-      activeAgentID = nodeSelect.value;
-      resourcesSnap = null;
-      unmanagedSnap = null;
-      selectedImages.clear();
-      updateFreshness(null);
-      renderDiskMetrics(null);
-      if (legacyBanner) legacyBanner.hidden = true;
+      setResourceAgent(nodeSelect.value);
       renderCurrentTab();
       loadResources({ forceRefresh: false });
       if (activeTab === "unmanaged") loadUnmanaged({ forceRefresh: false });
@@ -1710,37 +1738,15 @@
     return {
       activate() {
         viewActive = true;
-        const prevAgent = activeAgentID;
         syncAgentSelect();
-        if (activeAgentID !== prevAgent) {
-          resourcesSnap = null;
-          unmanagedSnap = null;
-          selectedImages.clear();
-          updateFreshness(null);
-          renderDiskMetrics(null);
-          if (legacyBanner) legacyBanner.hidden = true;
-        } else {
-          updateFreshness(activeTab === "unmanaged" ? (unmanagedSnap || resourcesSnap) : resourcesSnap);
-        }
+        updateFreshness(activeTab === "unmanaged" ? (unmanagedSnap || resourcesSnap) : resourcesSnap);
         renderCurrentTab();
         loadResources({ forceRefresh: false });
         if (activeTab === "unmanaged") loadUnmanaged({ forceRefresh: false });
       },
       deactivate() {
         viewActive = false;
-        ++resourcesSeq;
-        ++unmanagedSeq;
-        if (resourcesAbort) {
-          resourcesAbort.abort();
-          resourcesAbort = null;
-        }
-        if (unmanagedAbort) {
-          unmanagedAbort.abort();
-          unmanagedAbort = null;
-        }
-        resourcesLoading = false;
-        unmanagedLoading = false;
-        syncLoading();
+        cancelNodeReads();
       },
       refresh(forceRefresh = true) {
         if (activeTab === "unmanaged") return Promise.all([loadResources({ forceRefresh }), loadUnmanaged({ forceRefresh })]);

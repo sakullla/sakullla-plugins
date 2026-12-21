@@ -753,6 +753,35 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     assert.equal(state.applied.length, 0, "disk shortcuts never execute cleanup");
   });
 
+  await test("a late unmanaged scan cannot repopulate a different node after its own scan fails", async () => {
+    v050.reset();
+    state.reset();
+    await navigate("?agent_id=__all__");
+    await page.waitVisible('[data-id="single"]');
+    await page.click("#nav-tab-resources");
+    await page.waitVisible("#resources-agent");
+    await page.waitVisible("#resources-panel-images tbody tr");
+    const scan = hold("/api/nodes/unmanaged?agent_id=node-a");
+    try {
+      await page.click("#res-tab-unmanaged");
+      await eventually(() => scan.seen, "node A scan pending");
+      await page.click("#res-tab-images");
+      await choose("#resources-agent", "node-b");
+      await eventually(() => v050.calls.some(c => c.action === "nodes-resources" && c.id === "node-b"), "switched to B");
+      scan.release();
+      await eventually(() => v050.calls.some(c => c.action === "nodes-unmanaged" && c.id === "node-a"), "node A scan returned");
+      v050.unmanagedError = true;
+      await page.click("#res-tab-unmanaged");
+      await page.waitVisible("#resources-error");
+      assert.match(await text("#resources-error"), /扫描未纳管容器失败/);
+      assert.equal(await page.evaluate("document.querySelector('#resources-agent').value"), "node-b");
+      assert.equal(await page.visible("#resources-panel-unmanaged .unmanaged-card"), false);
+    } finally {
+      scan.release();
+      v050.unmanagedError = false;
+    }
+  });
+
   await test("automation schedules and auto-update policies persist and run check-updates", async () => {
     v050.reset();
     state.reset();
@@ -862,6 +891,43 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
       pending.release();
       v050.holdTasks = false;
     }
+  });
+
+  await test("live deploy updates during a slow activity read preserve other completions and error feedback", async () => {
+    await navigate("?agent_id=node-a");
+    await page.waitVisible('[data-id="alpha"]');
+    const result = await page.evaluate(`(async () => {
+      const sectionRoot = document.querySelector("#section-activity").cloneNode(true);
+      let resolveRead;
+      let completed = 0;
+      const view = window.DockerAppActivityView.createActivityView({
+        sectionRoot,
+        panelJSON: () => new Promise(resolve => { resolveRead = resolve; }),
+      });
+      const deploy = { id: "A", kind: "app.deploy", status: "running", progress: 12 };
+      const backup = { id: "B", kind: "backup.run", status: "running", progress: 25 };
+      view.trackTask(deploy);
+      view.trackTask(backup, { onComplete: () => ++completed });
+      view.activate();
+      view.updateTask("A", { progress: 68 });
+      resolveRead({ active_tasks: [deploy], activities: [{ ...backup, status: "succeeded" }] });
+      await Promise.resolve();
+      const active = sectionRoot.querySelector("#activity-active-list");
+      const progress = active.textContent;
+      const history = sectionRoot.querySelector("#activity-history-body").textContent;
+      const failed = view.refresh();
+      view.updateTask("A", { progress: 77 });
+      resolveRead(Promise.reject(new Error("offline")));
+      await failed;
+      const errorVisible = !active.previousElementSibling.hidden;
+      view.updateTask("A", { status: "succeeded" });
+      view.deactivate();
+      return { completed, progress, history, errorVisible };
+    })()`);
+    assert.equal(result.completed, 1);
+    assert.match(result.progress, /68%/);
+    assert.match(result.history, /成功/);
+    assert.equal(result.errorVisible, true);
   });
 
   await test("async backup/restore/batch use non-blocking #task-dock and Activity & Tasks supports filtering and cancel", async () => {
