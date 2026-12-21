@@ -397,7 +397,7 @@
           const ownerLabel = owner.meta?.display_name || owner.name || owner.id;
           btn.dataset.topologyApp = owner.id;
           btn.dataset.topologyAction = "conflict";
-          btn.dataset.topologyPort = item.port;
+          btn.dataset.topologyKey = item.port;
           btn.textContent = ownerLabel;
           btn.title = ownerLabel;
           btn.addEventListener("click", () => onOpenApp && onOpenApp(owner, "compose"));
@@ -471,7 +471,7 @@
         manageBtn.textContent = tr("管理入口");
         manageBtn.dataset.topologyApp = app.id;
         manageBtn.dataset.topologyAction = "manage";
-        manageBtn.dataset.topologyPort = rule.port;
+        manageBtn.dataset.topologyKey = rule.ref || rule.domain;
         manageBtn.addEventListener("click", () => onOpenApp && onOpenApp(app, "http"));
         actions.append(manageBtn);
 
@@ -510,7 +510,7 @@
         bindBtn.textContent = tr("配置入口");
         bindBtn.dataset.topologyApp = app.id;
         bindBtn.dataset.topologyAction = "bind";
-        bindBtn.dataset.topologyPort = port;
+        bindBtn.dataset.topologyKey = port;
         bindBtn.addEventListener("click", () => onConfigureIngress && onConfigureIngress(app, port));
         card.append(iconSpan, copy, bindBtn);
         grid.append(card);

@@ -1138,4 +1138,22 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
       await page.evaluate(`localStorage.removeItem('nre.docker-app.view_mode'); localStorage.removeItem('nre.docker-app.list_prefs');`);
     }
   });
+
+  await test("keyboard returns to the selected route when two domains share a port", async () => {
+    state.reset();
+    await navigate("?agent_id=node-a");
+    await page.waitVisible("#app-list .app-card");
+    await page.click('#view-mode-switch [data-view-mode="topology"]');
+    const route = '[data-topology-app="alpha"][data-topology-action="manage"]';
+    await page.waitVisible(route);
+    const second = route + '[data-topology-key="disabled-entry"]';
+    await page.evaluate(`document.querySelector('${second}').focus()`);
+    assert.ok(await page.evaluate(`document.activeElement.matches('${second}')`));
+    await page.key(" ");
+    await page.waitVisible("#detail-http");
+    await page.evaluate("document.querySelector('#detail-back').focus()");
+    await page.key(" ");
+    await eventually(() => page.evaluate(`document.activeElement.matches('${second}')`), "focus returns to the second route on port 9090");
+    await page.click('#view-mode-switch [data-view-mode="cards"]');
+  });
 }
