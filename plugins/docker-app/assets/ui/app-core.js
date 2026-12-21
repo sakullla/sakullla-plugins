@@ -1852,6 +1852,11 @@ const populateReadyAgentSelect = (select, preferredID = "") => {
   });
   if (preferredID && ready.some((agent) => agent.id === preferredID)) {
     select.value = preferredID;
+  } else if (select === createAgentSelect) {
+    const placeholder = new Option("请选择部署节点", "");
+    placeholder.disabled = true;
+    select.prepend(placeholder);
+    select.value = "";
   } else if (ready.length) {
     select.value = ready[0].id;
   } else {

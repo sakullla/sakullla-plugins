@@ -202,6 +202,47 @@ const syncLocation = () => {
   if (url.href !== window.location.href) window.history.replaceState({}, "", url);
 };
 
+let inventoryReturn = null;
+const inventoryFocus = (id) => {
+  const active = document.activeElement;
+  const row = active?.closest(".app-card, [data-app-row], [data-topology-app]");
+  if (!id && !row) return null;
+  return {
+    id: id || row.dataset.id || row.dataset.appRow || row.dataset.topologyApp,
+    action: active?.dataset.action || active?.dataset.topologyAction || "",
+    checkbox: active?.matches('input[type="checkbox"]'),
+    scroll: window.scrollY,
+  };
+};
+
+const restoreInventoryFocus = (saved, returning = false) => {
+  if (!saved || view !== "list" || primarySection !== "apps") return;
+  const key = CSS.escape(saved.id);
+  const action = CSS.escape(saved.action);
+  let target;
+  if (appViewMode === "topology") {
+    const match = `[data-topology-app="${key}"]`;
+    target = appTopologyWrap.querySelector(`${match}[data-topology-action="${action}"]`) || appTopologyWrap.querySelector(match);
+  } else {
+    const row = appViewMode === "table"
+      ? appTableBody.querySelector(`[data-app-row="${key}"]`)
+      : listNode.querySelector(`.app-card[data-id="${key}"]`);
+    if (row && !row.hidden) {
+      const control = row.querySelector(saved.checkbox ? 'input[type="checkbox"]' : `[data-action="${action}"]`);
+      target = control?.getClientRects().length && !control.disabled ? control : row;
+    }
+  }
+  if (!target?.getClientRects().length) {
+    if (returning) showStatus("原应用已不在当前列表，请检查筛选条件或刷新。", false);
+    searchInput.focus();
+    return;
+  }
+  if (returning) window.scrollTo({ top: saved.scroll, behavior: "instant" });
+  target.focus({ preventScroll: true });
+  const rect = target.getBoundingClientRect();
+  if (returning && (rect.bottom < 90 || rect.top > window.innerHeight - 76)) target.scrollIntoView({ block: "center" });
+};
+
 const leaveDetail = async ({ force } = {}) => {
   if (view === "backup-center" || primarySection === "automation") return false;
   const navigation = navigationSnapshot();
@@ -229,10 +270,12 @@ const leaveDetail = async ({ force } = {}) => {
   showStatus("", false);
   renderIdleOverview(lastApps);
   syncListPanel();
-  if (!force) {
-    const target = listNode.querySelector(`[data-id="${leavingAppID}"] [data-action="detail"]`) || deployToggle;
-    if (target?.getClientRects().length) target.focus();
+  if (!force) restoreInventoryFocus(inventoryReturn || { id: leavingAppID, action: "detail", scroll: 0 }, true);
+  if (force && leavingAppID && !lastApps.some((app) => app.id === leavingAppID) && !listPanel.hidden) {
+    showStatus("应用已不存在。", true);
+    searchInput.focus();
   }
+  inventoryReturn = null;
   return true;
 };
 
@@ -249,6 +292,7 @@ const showDetail = async (appID, section, composeRevision = composeDraft.revisio
   const navigation = navigationSnapshot();
   const request = ++detailRequest;
   const trigger = listNode.querySelector(`[data-id="${appID}"] [data-action="detail"]`);
+  const origin = view === "list" ? inventoryFocus(appID) : null;
   const loadingMessage = `正在读取 ${appID} 的详情…`;
   detailInFlight = appID;
   if (!quiet) {
@@ -267,6 +311,7 @@ const showDetail = async (appID, section, composeRevision = composeDraft.revisio
     const app = payload.app;
     if (!app) throw Object.assign(new Error("应用已不存在。"), { status: 404 });
     if (app.id !== appID || (snapshot.agent !== ALL_NODES_ID && app.agent_id !== snapshot.agent)) throw new Error("应用与当前节点不匹配，请刷新列表。");
+    if (origin) inventoryReturn = origin;
     view = "detail";
     listSelectionID = appID;
     syncLocation();
@@ -396,6 +441,10 @@ const scheduleImageRefresh = (apps) => {
   }, delay);
 };
 
+const statusFilters = [["fault", "异常"], ["publishing", "发布中"], ["unknown", "状态未知"], ["attention", "需关注"]];
+const inventorySelect = document.querySelector("#app-filter");
+for (const [value, label] of statusFilters) inventorySelect.add(new Option(label, value));
+
 const applyInventoryFilter = () => {
   const query = (document.querySelector("#app-search")?.value || "").trim().toLocaleLowerCase();
   const filter = document.querySelector("#app-filter")?.value || "all";
@@ -407,11 +456,9 @@ const applyInventoryFilter = () => {
   let visibleAttention = 0;
   let visibleRunning = 0;
   rows.forEach((row) => {
-    const bucket = row.dataset.bucket || "stopped";
-    const matches = filter === "all"
-      || filter === "running" && bucket === "running"
+    const matches = filter === "all" || filter === row.dataset.bucket
       || filter === "updates" && row.dataset.updateAvailable === "true"
-      || filter === "stopped" && bucket === "stopped";
+      || filter === "attention" && row.dataset.fleetRank === "attention";
     const nodeMatches = nodeFilter === "all" || row.dataset.agentId === nodeFilter;
     const groupMatches = groupFilter === "all" || (row.dataset.group || "") === groupFilter;
     row.hidden = !matches || !nodeMatches || !groupMatches || !(row.dataset.search || "").includes(query);
@@ -455,6 +502,21 @@ const applyInventoryFilter = () => {
 };
 const searchInput = document.querySelector("#app-search");
 const searchClear = document.querySelector("#app-search-clear");
+const clearFilters = document.createElement("button");
+clearFilters.type = "button";
+clearFilters.className = "ui-btn ui-btn--secondary ui-btn--sm";
+clearFilters.textContent = "清除筛选";
+clearFilters.addEventListener("click", () => {
+  searchInput.value = "";
+  syncSearchClear();
+  inventorySelect.value = "all";
+  fleetNodeFilter = "all";
+  appGroupFilter.value = "all";
+  appGroupFilter.dispatchEvent(new Event("change"));
+  searchInput.focus();
+});
+document.querySelector("#app-no-results").append(" ", clearFilters);
+
 const syncSearchClear = () => {
   if (searchClear) searchClear.hidden = !(searchInput && searchInput.value);
 };
@@ -533,30 +595,33 @@ document.addEventListener("keydown", (event) => {
 
 // T1: actionable idle overview for the list view.
 const appBucket = (app) => {
-  const status = String(app && app.status ? app.status : "").trim();
-  if (status === "运行中") return "running";
+  if (isFleetMode() && !isAppNodeReady(app)) return "unknown";
+  const status = String(app?.status || "").trim();
+  if (status === "异常" || status === "部分异常") return "fault";
   if (status === "发布中") return "publishing";
-  return "stopped";
+  if (appRuntimeUnavailable(app)) return "unknown";
+  if (status === "运行中") return "running";
+  if (status === "已停止") return "stopped";
+  return "unknown";
 };
+const appStatusLabel = (app) => appBucket(app) === "unknown" ? "状态未知" : app.status;
 const appHasUpdate = (app) => Boolean(app) && (
   app.notice === "有新版本"
   || app.status === "有新版本"
   || serviceImages(app).some((service) => service.update)
 );
-// 0 updates, 1 stopped or failed, 2 publishing, 3 healthy. The list and the
-// idle stage both use this so the things a person must touch stay together.
+// Rank known faults before optional updates, even on pinned stacks.
 const fleetRank = (app) => {
-  if (appHasUpdate(app)) return 0;
   const bucket = appBucket(app);
-  if (bucket === "stopped") return 1;
-  if (bucket === "publishing") return 2;
-  return 3;
+  if (bucket === "fault") return 0;
+  if (appHasUpdate(app)) return 1;
+  return bucket === "running" ? 3 : 2;
 };
-const sortFleet = (apps) => [...apps].sort((left, right) => {
-  const byRank = fleetRank(left) - fleetRank(right);
-  if (byRank) return byRank;
-  return String(left.name || left.id).localeCompare(String(right.name || right.id), "zh");
-});
+const sortFleet = (apps) => [...apps].sort((left, right) => (
+  fleetRank(left) - fleetRank(right)
+  || Number(Boolean(right.meta?.pinned)) - Number(Boolean(left.meta?.pinned))
+  || String(left.name || left.id).localeCompare(String(right.name || right.id), "zh")
+));
 const attentionApps = (apps) => sortFleet(Array.isArray(apps) ? apps : []).filter((app) => fleetRank(app) < 3);
 
 const renderIdleOverview = (apps) => {
@@ -612,7 +677,7 @@ const renderIdleOverview = (apps) => {
       const dot = document.createElement("span");
       dot.className = "app-signal";
       const rank = fleetRank(app);
-      dot.dataset.tone = rank === 0 ? "update" : rank === 2 ? "publishing" : "stopped";
+      dot.dataset.tone = rank === 1 ? "update" : appBucket(app) === "publishing" ? "publishing" : "stopped";
       const copy = document.createElement("span");
       copy.className = "idle-app__copy";
       const name = document.createElement("strong");
@@ -624,8 +689,8 @@ const renderIdleOverview = (apps) => {
       copy.append(name, meta);
       const flag = document.createElement("span");
       flag.className = "idle-app__flag";
-      flag.dataset.tone = update ? "warning" : (app.status === "异常" ? "danger" : app.status === "部分异常" ? "warning" : "muted");
-      flag.textContent = update ? "可更新" : (app.status || "需处理");
+      flag.dataset.tone = rank === 0 ? "danger" : update ? "warning" : "muted";
+      flag.textContent = update ? `${appStatusLabel(app)} · 可更新` : appStatusLabel(app);
       button.append(dot, copy, flag);
       button.addEventListener("click", () => { if (!busy) showDetail(app.id, "overview"); });
       rows.append(button);
@@ -744,7 +809,8 @@ const renderFleetSummary = (apps) => {
   const runningCount = list.filter((app) => appBucket(app) === "running").length;
   const updateCount = list.filter((app) => appHasUpdate(app)).length;
   const attentionCount = attentionApps(list).length;
-  const anomalyCount = list.filter((app) => app.status === "部分异常" || app.status === "异常" || app.status === "已停止").length;
+  const anomalyCount = list.filter((app) => appBucket(app) === "fault").length;
+  const unknownCount = list.filter((app) => appBucket(app) === "unknown").length;
 
   fleetSummaryNode.replaceChildren();
   const grid = document.createElement("div");
@@ -772,11 +838,11 @@ const renderFleetSummary = (apps) => {
     `${readyList.length} 台 Docker 已就绪`,
     onlineList.length === totalNodes && totalNodes > 0 ? "success" : onlineList.length > 0 ? "warning" : "danger",
   );
-  addMetric("托管应用", String(list.length), `${runningCount} 运行中`, "primary");
+  addMetric("托管应用", String(list.length), `${runningCount} 运行中 · ${unknownCount} 状态未知`, "primary");
   addMetric(
     "需关注应用",
     String(attentionCount),
-    `${updateCount} 可更新 · ${anomalyCount} 异常/已停`,
+    `${updateCount} 可更新 · ${anomalyCount} 异常`,
     attentionCount > 0 ? "warning" : "success",
   );
   addMetric(
@@ -872,8 +938,11 @@ const syncBatchUI = () => {
   });
   if (listPanel) listPanel.dataset.batchMode = String(batchMode);
   if (batchBar) batchBar.hidden = !batchMode || !inList;
-  if (batchCount) batchCount.textContent = `已选 ${batchSelected.size} 项`;
-  const disabled = busy || batchSelected.size === 0;
+  if (batchCount) {
+    const hidden = [...listNode.querySelectorAll(".app-card[hidden]")].filter((row) => batchSelected.has(row.dataset.id)).length;
+    batchCount.textContent = `已选 ${batchSelected.size} 项` + (hidden ? `（含 ${hidden} 项已隐藏）` : "");
+  }
+  const disabled = busy || batchSubmitting || batchSelected.size === 0;
   [batchStart, batchRestart, batchStop].forEach((btn) => {
     if (btn) btn.disabled = disabled;
   });
@@ -1005,7 +1074,21 @@ const renderBatchResult = ({ title, items = [], tone = "info", running = false, 
   batchResult.hidden = false;
 };
 
+let batchSubmitting = false;
 const runBatchLifecycle = async (action, explicitAppIDs = null) => {
+  if (batchSubmitting) return;
+  batchSubmitting = true;
+  syncBatchUI();
+  try {
+    await submitBatchLifecycle(action, explicitAppIDs);
+  } finally {
+    batchSubmitting = false;
+    syncBatchUI();
+  }
+};
+
+const submitBatchLifecycle = async (action, explicitAppIDs) => {
+  const snapshot = contextSnapshot();
   const isRetry = Array.isArray(explicitAppIDs) && explicitAppIDs.length > 0;
   if (busy || (!isRetry && !batchSelected.size)) return;
   const labels = { start: "启动", stop: "停止", restart: "重启" };
@@ -1019,8 +1102,16 @@ const runBatchLifecycle = async (action, explicitAppIDs = null) => {
     showStatus("所选应用所属节点均离线或未就绪，无法执行批量操作。", true);
     return;
   }
+  const skippedItems = skipped.map((app) => ({
+    id: app.id,
+    name: app.meta?.display_name || app.name || app.id,
+    nodeName: agentDisplayName(agentByID(app.agent_id)) || app.agent_id || "",
+    status: "skipped",
+    reason: "所属节点离线或未就绪",
+  }));
+  const hiddenIDs = new Set([...listNode.querySelectorAll(".app-card[hidden]")].map((row) => row.dataset.id));
   const danger = action === "stop";
-  if (!isRetry || danger) {
+  if (!isRetry || danger || picked.some((app) => hiddenIDs.has(app.id))) {
     const names = operable.slice(0, 8).map((app) => app.name || app.id).join("、") + (operable.length > 8 ? ` 等 ${operable.length} 个` : "");
     const detailHint = action === "stop"
       ? "停止后所选应用将暂停提供服务。"
@@ -1030,6 +1121,11 @@ const runBatchLifecycle = async (action, explicitAppIDs = null) => {
     const skipLine = skipped.length ? `\n另外 ${skipped.length} 个应用所属节点不可用，将自动跳过。` : "";
     const ok = await askConfirm({
       title: `确认批量${label}`,
+      impact: picked.map((app) => ({
+        label: `${agentDisplayName(agentByID(app.agent_id)) || app.agent_id} · ${app.id}`,
+        detail: (hiddenIDs.has(app.id) ? "当前筛选已隐藏 · " : "") + (isAppNodeReady(app) ? label : "跳过，节点不可用"),
+        tone: hiddenIDs.has(app.id) || !isAppNodeReady(app) ? "warning" : "info",
+      })),
       body: `将对 ${operable.length} 个应用执行${label}：${names}\n${detailHint}${skipLine}\n单个应用失败不会中断其余应用，取消不会更改应用。`,
       confirm: `批量${label}`,
       cancel: "取消",
@@ -1040,17 +1136,23 @@ const runBatchLifecycle = async (action, explicitAppIDs = null) => {
       return;
     }
   }
+  if (!contextCurrent(snapshot) || operable.some((app) => !lastApps.some((item) => item.id === app.id && item.agent_id === app.agent_id && isAppNodeReady(item)))) {
+    showStatus("操作对象已变化，请重新选择应用。", true);
+    return;
+  }
   try {
     const batchPayload = await sendPluginJSON("api/apps/batch", {
       action,
       app_ids: operable.map((app) => app.id),
     });
     if (batchPayload.task) {
-      exitBatchMode();
+      if (contextCurrent(snapshot)) exitBatchMode();
       trackAsyncTask(batchPayload.task, {
         onComplete: async (done) => {
+          if (!contextCurrent(snapshot) || primarySection !== "apps" || view !== "list" || !createPanel.hidden) return;
           pendingForceRefresh = true;
           await renderWorkspace().catch(() => {});
+          if (!contextCurrent(snapshot)) return;
           const rawItems = Array.isArray(done.items) ? done.items : [];
           const mappedItems = rawItems.map((it) => {
             const found = lastApps.find((a) => a && a.id === it.app_id);
@@ -1063,8 +1165,9 @@ const runBatchLifecycle = async (action, explicitAppIDs = null) => {
               reason: it.error || "",
             };
           });
+          mappedItems.push(...skippedItems);
           const failedCount = mappedItems.filter((r) => r.status === "failed").length;
-          if (mappedItems.length && (failedCount > 0 || done.status !== "succeeded")) {
+          if (mappedItems.length) {
             const succeededCount = mappedItems.filter((r) => r.status === "succeeded").length;
             const skippedCount = mappedItems.filter((r) => r.status === "skipped").length;
             const summaryText = `批量${label}完成：成功 ${succeededCount}，失败 ${failedCount}${skippedCount ? `，跳过 ${skippedCount}` : ""}`;
@@ -1085,20 +1188,17 @@ const runBatchLifecycle = async (action, explicitAppIDs = null) => {
       showStatus("任务已提交至后台执行，可继续操作控制台。", false);
       return;
     }
+    throw new Error("未收到任务确认");
   } catch (batchErr) {
-    if (batchErr?.status && batchErr.status !== 404 && batchErr.status !== 405) {
-      showStatus(batchErr.message || `批量${label}提交失败`, true);
+    // Replay as individual requests only when the old endpoint explicitly rejected the batch.
+    if (batchErr?.status !== 404 && batchErr?.status !== 405) {
+      showStatus(batchErr.status ? batchErr.message : "批量操作结果待核实，请先到活动与任务查看。", true);
       return;
     }
   }
+  if (!contextCurrent(snapshot)) return;
   setScopeBusy("batch", document.querySelector("#batch-bar"), true, `正在批量${label} ${operable.length} 个应用…`);
-  const results = skipped.map((app) => ({
-    id: app.id,
-    name: app.name || app.id,
-    nodeName: agentDisplayName(agentByID(app.agent_id)) || app.agent_id || "",
-    status: "skipped",
-    reason: "所属节点离线或未就绪",
-  }));
+  const results = skippedItems;
   try {
     for (let index = 0; index < operable.length; index += 1) {
       const app = operable[index];
@@ -1796,6 +1896,49 @@ const buildInlineFailureElement = (app, failure, { compact = false } = {}) => {
   return wrap;
 };
 
+// Keep interruption-prone actions in an inline disclosure, never under a clipped popup.
+const groupSecondaryActions = (row, actions, displayName) => {
+  const buttons = actions.querySelectorAll('[data-action="restart"], [data-action="stop"], [data-action="edit-meta"]');
+  if (!buttons.length) return;
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "ui-btn ui-btn--ghost ui-btn--sm";
+  toggle.dataset.action = "more";
+  toggle.textContent = "更多";
+  toggle.setAttribute("aria-label", `${displayName} 更多操作`);
+  const panel = document.createElement("div");
+  panel.className = "app-secondary-actions";
+  panel.setAttribute("role", "group");
+  panel.setAttribute("aria-label", `${displayName} 更多操作`);
+  for (const button of buttons) {
+    if (button.classList.contains("ui-btn--icon")) {
+      button.classList.remove("ui-btn--icon");
+      button.append(document.createTextNode({ restart: "重启", stop: "停止", "edit-meta": "编辑元信息" }[button.dataset.action]));
+    }
+    panel.append(button);
+  }
+  const setExpanded = (open) => {
+    panel.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.textContent = open ? "收起" : "更多";
+  };
+  setExpanded(false);
+  toggle.addEventListener("click", (event) => {
+    event.stopPropagation();
+    setExpanded(panel.hidden);
+  });
+  row.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !panel.hidden) {
+      event.stopPropagation();
+      setExpanded(false);
+      toggle.focus();
+    }
+  });
+  actions.append(toggle);
+  if (row.matches("tr")) actions.parentElement.append(panel);
+  else row.append(panel);
+};
+
 const enhanceAppCard = (card, app) => {
   if (!card || !app) return card;
   const displayName = app.meta?.display_name || app.name || app.id;
@@ -1935,19 +2078,26 @@ const enhanceAppCard = (card, app) => {
     quickOps.append(logsBtn);
     actionsHost.parentNode.insertBefore(footer, actionsHost);
     footer.append(quickOps, actionsHost);
+    groupSecondaryActions(card, actionsHost, displayName);
   }
 
   return card;
 };
 
 const renderApps = (apps) => {
+  const focus = inventoryFocus();
+  const expandedIDs = new Set(Array.from(
+    document.querySelectorAll('[data-action="more"][aria-expanded="true"]'),
+    (button) => button.closest(".app-card, [data-app-row]"),
+  ).map((row) => row.dataset.id || row.dataset.appRow));
   const sorted = typeof sortAppsByPreference === "function"
     ? sortAppsByPreference(Array.isArray(apps) ? apps : [])
     : sortFleet(Array.isArray(apps) ? apps : []);
   const list = sorted;
   lastApps = list;
-  const attention = list.filter((app) => fleetRank(app) < 3);
-  const running = list.filter((app) => fleetRank(app) === 3);
+  const grouped = appSortMode === "attention";
+  const attention = grouped ? list.filter((app) => fleetRank(app) < 3) : [];
+  const running = grouped ? list.filter((app) => fleetRank(app) === 3) : list;
   const nodes = [];
   if (attention.length && running.length) nodes.push(fleetGroup("attention", "需要关注", attention.length));
   nodes.push(...attention.map((app) => enhanceAppCard(renderApp(app), app)));
@@ -1968,7 +2118,12 @@ const renderApps = (apps) => {
   renderIdleOverview(list);
   applyInventoryFilter();
   syncListPanel();
+  for (const id of expandedIDs) {
+    const selector = appViewMode === "table" ? `[data-app-row="${CSS.escape(id)}"]` : `.app-card[data-id="${CSS.escape(id)}"]`;
+    document.querySelector(`${selector} [data-action="more"]`)?.click();
+  }
   busyApps.forEach((id) => applyAppBusyDOM(id, true));
+  restoreInventoryFocus(focus);
   if (typeof hydrateAppStats === "function" && list.length > 0) void hydrateAppStats();
   if (typeof updateWorkspaceFreshness === "function" && list.length > 0) updateWorkspaceFreshness();
 };
@@ -1992,20 +2147,26 @@ const renderInventoryChips = (apps) => {
   const running = list.filter((app) => appBucket(app) === "running").length;
   const updates = list.filter((app) => appHasUpdate(app)).length;
   const stopped = list.filter((app) => appBucket(app) === "stopped").length;
+  const activeFilter = inventorySelect.value;
+  const extra = statusFilters.map(([value, label]) => {
+    const count = list.filter((app) => value === "attention" ? fleetRank(app) < 3 : appBucket(app) === value).length;
+    return [value, value, label, count];
+  }).filter(([, value, , count]) => activeFilter === value || (value !== "attention" && count));
   const groups = [
     ["total", "all", "全部", list.length],
+    ...extra,
     ["running", "running", "运行中", running],
     ["updates", "updates", "可更新", updates],
     ["stopped", "stopped", "已停止", stopped],
   ];
-  const activeFilter = document.querySelector("#app-filter")?.value || "all";
+
   inventoryChipsNode.replaceChildren(...groups.map(([tone, filter, label, value]) => {
     const chip = document.createElement("button");
     chip.type = "button";
     chip.className = "inventory-chip";
     chip.dataset.tone = tone;
     chip.dataset.filter = filter;
-    chip.dataset.hot = (filter === "updates" || filter === "stopped") && value > 0 ? "true" : "false";
+    chip.dataset.hot = (filter === "updates" || filter === "fault") && value > 0 ? "true" : "false";
     chip.setAttribute("aria-pressed", String(filter === activeFilter));
     chip.setAttribute("aria-label", `${label}：${value} 个应用`);
     const count = document.createElement("b");
@@ -2323,6 +2484,7 @@ agentPicker.onChange = async (value) => {
   selectedAgentID = String(value || "");
   listSelectionID = "";
   document.querySelector("#app-search").value = "";
+  syncSearchClear();
   document.querySelector("#app-filter").value = "all";
   syncLocation();
   closeCreate();
@@ -2376,11 +2538,12 @@ const refreshWorkspace = async ({ forceRefresh = true } = {}) => {
   // The refresh clears the list before it reads, so the rows to fall back to
   // have to be captured first.
   const previous = lastApps.slice();
+  const snapshot = contextSnapshot();
   try {
     pendingForceRefresh = forceRefresh;
     await renderWorkspace();
   } catch (error) {
-    if (isAbortError(error)) return;
+    if (isAbortError(error) || !contextCurrent(snapshot)) return;
     // The retained list already carries its own stale banner, so the toast is
     // reserved for the case where there is nothing left to show.
     if (!retainWorkspaceAfterFailure(error, previous)) showStatus(error.message, true);

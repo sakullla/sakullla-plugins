@@ -351,6 +351,11 @@ const submitCompose = async (form, updating) => {
   const targetAgentID = updating
     ? effectiveAgentIDFor(detailApp)
     : (usingCreateSelect ? String(createAgentSelect.value || "").trim() : selectedAgentID);
+  if (usingCreateSelect && !targetAgentID) {
+    showFormFeedback(form, "请选择部署节点。", "failed");
+    createAgentSelect.focus();
+    return;
+  }
   const nextApp = {
     id: updating ? detailApp.id : String(data.get("id") || "").trim(),
     agent_id: targetAgentID,
@@ -743,6 +748,7 @@ bindScrollableTabNavs();
 
 function appStatsFor(app) {
   if (!app) return null;
+  if (isFleetMode() && !isAppNodeReady(app)) return null;
   const key = `${app.agent_id || selectedAgentID || ""}/${app.id}`;
   return appStatsMap.get(key) || appStatsMap.get(`/${app.id}`) || null;
 }
@@ -919,7 +925,13 @@ function patchVisibleStatsUI() {
     const slot = card.querySelector("[data-app-stats]");
     if (app && slot) renderAppMicroStats(slot, app);
   });
-  if (appViewMode === "table") renderAppsTable(lastApps);
+  if (appViewMode === "table") {
+    const byID = new Map(lastApps.map((app) => [app.id, app]));
+    appTableBody?.querySelectorAll("tr[data-app-row]").forEach((row) => {
+      const app = byID.get(row.dataset.appRow);
+      if (app) paintTableStats(row.querySelector(".micro-stats"), app);
+    });
+  }
   if (view === "detail" && detailSection === "overview" && detailApp) {
     renderOverview(detailApp);
   }
@@ -978,14 +990,18 @@ async function hydrateAppStats(forceRefresh = false) {
     if (statsRing && lastApps.length) {
       let totalCpu = 0;
       let totalMemMB = 0;
+      let measured = false;
       lastApps.forEach((a) => {
         const agg = appAggregateStats(a);
         if (!agg) return;
+        measured = true;
         totalCpu += Number(agg.cpu || 0);
         totalMemMB += Number(agg.memBytes || 0) / (1024 * 1024);
       });
-      statsRing.push(`node:${targetKey}:cpu`, totalCpu);
-      statsRing.push(`node:${targetKey}:mem`, totalMemMB);
+      if (measured) {
+        statsRing.push(`node:${targetKey}:cpu`, totalCpu);
+        statsRing.push(`node:${targetKey}:mem`, totalMemMB);
+      }
     }
     patchVisibleStatsUI();
     if (typeof renderNodeHealthStrip === "function") renderNodeHealthStrip(lastApps);
@@ -1002,6 +1018,7 @@ async function hydrateAppStats(forceRefresh = false) {
         });
       });
       patchVisibleStatsUI();
+      renderNodeHealthStrip(lastApps);
     }
   } finally {
     if (reqSeq === statsRequestSeq) {
@@ -1545,26 +1562,21 @@ function syncTableSortHeaders() {
 
 function sortAppsByPreference(apps) {
   const list = [...apps];
-  const pinnedWeight = (a) => (a?.meta?.pinned ? 0 : 1);
   const dir = appSortDir === "desc" ? -1 : 1;
   if (appSortMode === "name") {
-    return list.sort((a, b) => pinnedWeight(a) - pinnedWeight(b)
-      || dir * String(a.meta?.display_name || a.name || a.id).localeCompare(String(b.meta?.display_name || b.name || b.id), "zh"));
+    return list.sort((a, b) => dir * String(a.meta?.display_name || a.name || a.id).localeCompare(String(b.meta?.display_name || b.name || b.id), "zh"));
   }
   if (appSortMode === "status") {
-    return list.sort((a, b) => pinnedWeight(a) - pinnedWeight(b)
-      || dir * (fleetRank(a) - fleetRank(b) || String(a.status || "").localeCompare(String(b.status || ""), "zh"))
+    return list.sort((a, b) => dir * (fleetRank(a) - fleetRank(b) || String(a.status || "").localeCompare(String(b.status || ""), "zh"))
       || String(a.id).localeCompare(String(b.id)));
   }
   if (appSortMode === "cpu") {
-    return list.sort((a, b) => pinnedWeight(a) - pinnedWeight(b)
-      || dir * ((appAggregateStats(a)?.cpu ?? -1) - (appAggregateStats(b)?.cpu ?? -1)));
+    return list.sort((a, b) => dir * ((appAggregateStats(a)?.cpu ?? -1) - (appAggregateStats(b)?.cpu ?? -1)));
   }
   if (appSortMode === "mem") {
-    return list.sort((a, b) => pinnedWeight(a) - pinnedWeight(b)
-      || dir * ((appAggregateStats(a)?.memBytes ?? -1) - (appAggregateStats(b)?.memBytes ?? -1)));
+    return list.sort((a, b) => dir * ((appAggregateStats(a)?.memBytes ?? -1) - (appAggregateStats(b)?.memBytes ?? -1)));
   }
-  return sortFleet(list).sort((a, b) => pinnedWeight(a) - pinnedWeight(b));
+  return sortFleet(list);
 }
 
 function syncAppGroupFilterOptions(apps) {
@@ -1585,6 +1597,17 @@ function syncAppGroupFilterOptions(apps) {
     appGroupFilter.append(opt);
   });
   appGroupFilter.value = groups.includes(preferred) ? preferred : "all";
+}
+
+function paintTableStats(slot, app) {
+  renderAppMicroStats(slot, app);
+  if (slot.hidden) {
+    slot.hidden = false;
+    const na = document.createElement("span");
+    na.className = "micro-stat--na";
+    na.textContent = "—";
+    slot.replaceChildren(na);
+  }
 }
 
 function renderAppsTable(apps) {
@@ -1672,7 +1695,7 @@ function renderAppsTable(apps) {
     const stWrap = document.createElement("div");
     stWrap.className = "app-table__status-wrap";
     const stBadge = document.createElement("span");
-    const st = app.status || "已停止";
+    const st = appStatusLabel(app);
     stBadge.className = st === "运行中" ? "ui-badge ui-badge--success"
       : st === "异常" ? "ui-badge ui-badge--danger"
         : (st === "部分异常" || st === "有新版本") ? "ui-badge ui-badge--warning" : "ui-badge";
@@ -1718,14 +1741,7 @@ function renderAppsTable(apps) {
     resTd.dataset.col = "stats";
     const statsSlot = document.createElement("div");
     statsSlot.className = "micro-stats";
-    renderAppMicroStats(statsSlot, app);
-    if (statsSlot.hidden) {
-      statsSlot.hidden = false;
-      const na = document.createElement("span");
-      na.className = "micro-stat--na";
-      na.textContent = "—";
-      statsSlot.append(na);
-    }
+    paintTableStats(statsSlot, app);
     resTd.append(statsSlot);
 
     const portTd = document.createElement("td");
@@ -1797,20 +1813,6 @@ function renderAppsTable(apps) {
       linkBtn.append(iconNode("external"));
       linkBtn.addEventListener("click", (e) => e.stopPropagation());
       acts.append(linkBtn);
-    }
-    const updateAction = offered.get("update");
-    if (appHasUpdate(app) && updateAction) {
-      const upBtn = document.createElement("button");
-      upBtn.type = "button";
-      upBtn.className = "ui-btn ui-btn--secondary ui-btn--sm app-table__update-btn";
-      upBtn.dataset.action = "update";
-      upBtn.textContent = "更新";
-      if (!nodeOperable) { upBtn.disabled = true; upBtn.title = offlineTitle; }
-      upBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (!busy) runAppAction(app, updateAction);
-      });
-      acts.append(upBtn);
     }
     const startAction = offered.get("start");
     if (startAction) {
@@ -1896,6 +1898,7 @@ function renderAppsTable(apps) {
     });
     acts.append(openBtn);
     actTd.append(acts);
+    groupSecondaryActions(tr, acts, displayName);
 
     tr.addEventListener("click", () => {
       if (!busy) showDetail(app.id, view === "detail" ? detailSection : "overview");
@@ -1927,6 +1930,8 @@ function renderNodeHealthStrip(apps) {
   const running = list.filter((a) => appBucket(a) === "running").length;
   const updates = list.filter((a) => appHasUpdate(a)).length;
   const attention = list.filter((a) => fleetRank(a) < 3).length;
+  const faults = list.filter((a) => appBucket(a) === "fault").length;
+  const unknown = list.filter((a) => appBucket(a) === "unknown").length;
   let totalCpu = 0;
   let totalMemBytes = 0;
   let hasStats = false;
@@ -1947,20 +1952,21 @@ function renderNodeHealthStrip(apps) {
     ? window.DockerAppUX.renderSparklineSVG(memSeries, { width: 64, height: 20, tone: "accent", minPeak: 128 })
     : "";
 
+  const focusedFilter = document.activeElement?.dataset.healthFilter;
   nodeHealthStrip.innerHTML = `
     <div class="health-tile" data-health-filter="running">
       <div class="health-tile__copy">
         <span class="health-tile__label">运行中应用</span>
         <strong class="health-tile__value health-tile__value--success">${running}<small> / ${list.length}</small></strong>
       </div>
-      <span class="health-tile__meta">${running === list.length ? "全部在线" : `${list.length - running} 个未运行`}</span>
+      <span class="health-tile__meta">${unknown ? `${unknown} 个状态未知` : running === list.length ? "全部在线" : `${list.length - running} 个未运行`}</span>
     </div>
-    <div class="health-tile" data-health-filter="${updates ? "updates" : "all"}">
+    <div class="health-tile" data-health-filter="attention">
       <div class="health-tile__copy">
-        <span class="health-tile__label">待关注 / 可更新</span>
+        <span class="health-tile__label">需关注应用</span>
         <strong class="health-tile__value ${attention ? "health-tile__value--warning" : ""}">${attention}</strong>
       </div>
-      <span class="health-tile__meta">${updates ? `${updates} 个有新版本` : "版本与健康正常"}</span>
+      <span class="health-tile__meta">${faults} 异常 · ${updates} 可更新</span>
     </div>
     <div class="health-tile health-tile--metric">
       <div class="health-tile__copy">
@@ -1978,16 +1984,28 @@ function renderNodeHealthStrip(apps) {
     </div>
   `;
   nodeHealthStrip.querySelectorAll("[data-health-filter]").forEach((tile) => {
+    tile.setAttribute("role", "button");
+    tile.setAttribute("aria-pressed", String(inventorySelect.value === tile.dataset.healthFilter));
+    tile.tabIndex = 0;
+    tile.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        tile.click();
+      }
+    });
     tile.addEventListener("click", () => {
       const f = tile.dataset.healthFilter || "all";
       const filterSelect = document.querySelector("#app-filter");
       if (filterSelect) {
         filterSelect.value = f;
+        renderInventoryChips(lastApps);
         applyInventoryFilter();
+        (inventoryChipsNode.querySelector('[aria-pressed="true"]') || searchInput)?.focus();
       }
     });
   });
   nodeHealthStrip.hidden = false;
+  if (focusedFilter) nodeHealthStrip.querySelector(`[data-health-filter="${CSS.escape(focusedFilter)}"]`)?.focus({ preventScroll: true });
 }
 
 function renderAppsTopology(apps) {
@@ -2188,8 +2206,8 @@ function renderCustomTemplatesInto(container) {
     });
     actions.append(editBtn, delBtn);
 
-    const applyCustom = () => {
-      if (!composeInput) return;
+    const applyCustom = async () => {
+      if (!composeInput || !(await allowDraftReplacement("create", ["compose", "env"]))) return;
       composeInput.value = tpl.compose || "";
       if (envInput) {
         const placeholders = window.DockerAppComposeForm
@@ -2206,10 +2224,10 @@ function renderCustomTemplatesInto(container) {
       schedulePreflight("create");
       syncCreateIngressPorts();
       createWizardController?.syncFromYaml();
-      composeInput.focus();
+      finishCreateSource(tpl.name || tpl.id);
     };
     card.addEventListener("click", applyCustom);
-    card.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); applyCustom(); } });
+    card.addEventListener("keydown", (e) => { if (e.target === card && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); applyCustom(); } });
     card.append(copy, actions);
     container.append(card);
   });

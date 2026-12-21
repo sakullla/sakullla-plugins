@@ -608,7 +608,7 @@ const renderApp = (app) => {
   card.className = "ui-card app-card";
   card.dataset.id = app.id;
   card.dataset.agentId = app.agent_id || "";
-  card.dataset.status = app.status || "已停止";
+  card.dataset.status = appStatusLabel(app);
   const nodeAgent = agentByID(app.agent_id);
   const nodeName = agentDisplayName(nodeAgent) || app.agent_id || "";
   const nodeOperable = isAppNodeReady(app);
@@ -684,7 +684,7 @@ const renderApp = (app) => {
   const hasUpdate = appHasUpdate(app);
   const statusHook = card.querySelector("[data-app-status]");
   if (statusHook) {
-    const status = app.status && app.status !== "有新版本" ? app.status : "";
+    const status = appStatusLabel(app);
     delete statusHook.dataset.updateHint;
     statusHook.hidden = !status;
     statusHook.textContent = status;
@@ -882,7 +882,6 @@ const renderApp = (app) => {
     actionsHost.insertBefore(link, detailButton);
   }
   addShortcut(offered.get("start"));
-  if (hasUpdate) addShortcut(offered.get("update"));
   addShortcut(offered.get("restart"));
   addShortcut(offered.get("stop"));
   if (actionsHost && detailButton && typeof openAppMetaDialog === "function") {

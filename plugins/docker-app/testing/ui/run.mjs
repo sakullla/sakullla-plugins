@@ -482,7 +482,7 @@ try {
           const r = card.getBoundingClientRect();
           return {search:card.dataset.search, images:card.querySelectorAll('.app-card-image').length, height:r.height, rem:parseFloat(getComputedStyle(document.documentElement).fontSize),
             actions:[...card.querySelectorAll('.app-card-actions button:not([data-action="edit-meta"])')].filter(n=>n.getClientRects().length).map(n=>n.textContent),
-            hasEditMeta:Boolean(card.querySelector('.app-card-actions button[data-action="edit-meta"]')),
+            hasEditMeta:Boolean(card.querySelector('.app-secondary-actions button[data-action="edit-meta"]')),
             overflow:document.documentElement.scrollWidth > document.documentElement.clientWidth};
         })()`);
         assert.match(layout.search, /example\/gateway:v1\.2\.3/, "gateway image stays searchable from the row");
@@ -491,7 +491,13 @@ try {
         assert.ok(layout.height < layout.rem * 16, `a multi-service app stays one card: ${layout.height}`);
         assert.equal(layout.overflow, false);
         assert.equal(layout.hasEditMeta, true, "quick metadata edit button is present on card");
-        assert.deepEqual(layout.actions, ["重启", "停止", "详情"]);
+        assert.deepEqual(layout.actions, ["详情", "更多"]);
+        await page.click('[data-id="sample"] [data-action="more"]');
+        assert.equal(await page.visible('[data-id="sample"] [data-action="stop"]'), true);
+        assert.equal(await page.visible('[data-id="sample"] [data-action="restart"]'), true);
+        await page.key("Escape");
+        assert.equal(await page.visible('[data-id="sample"] [data-action="stop"]'), false);
+        assert.equal(await page.evaluate("document.activeElement.dataset.action"), "more");
         await capture("multi-service-card", width);
       }
     } finally { apps = original; }
@@ -517,7 +523,7 @@ try {
           primaries:[...document.querySelectorAll('.ui-btn')].filter((node) => node.getClientRects().length && brand(node)).map((node) => node.textContent.trim()),
         };
       })()`);
-      assert.deepEqual(snapshot.rows.map((row) => row.actions), [["更新","停止","详情"],["打开","启动","详情"],["打开","重启","停止","详情"]], `cards keep the shortcut for the state they are in: ${JSON.stringify(snapshot.rows)}`);
+      assert.deepEqual(snapshot.rows.map((row) => row.actions), [["详情","更多"],["打开","启动","详情","更多"],["打开","详情","更多"]], `cards keep the shortcut for the state they are in: ${JSON.stringify(snapshot.rows)}`);
       assert.deepEqual(snapshot.rows.map((row) => row.primaries), [0,0,0], `rows never carry a filled primary: ${JSON.stringify(snapshot.rows)}`);
       assert.deepEqual(snapshot.rows.map((row) => row.bucket), ["running","stopped","running"]);
       assert.equal(snapshot.rows.find((row) => row.id === "row-stopped").updateHint, false, "a stopped app without candidates shows no update hint");
@@ -532,8 +538,8 @@ try {
       makeApp("state-running", "node-a"),
       makeApp("state-publishing", "node-a", { status:"发布中", actions:[{id:"delete",label:"删除"}] }),
       makeApp("state-stopped", "node-a", { status:"已停止", actions:[{id:"start",label:"启动"}] }),
-      makeApp("state-updatable", "node-a", { notice:"有新版本", actions:[{id:"update",label:"更新"}] }),
-      makeApp("state-anomaly", "node-a", { status:"异常" }),
+      makeApp("state-updatable", "node-a", { meta: { pinned: true }, notice:"有新版本", actions:[{id:"update",label:"更新"}] }),
+      makeApp("state-anomaly", "node-a", { status:"异常", notice:"有新版本" }),
     ];
     try {
       await navigate("?agent_id=node-a"); await page.waitVisible('[data-id="state-running"]');
@@ -546,9 +552,10 @@ try {
         return read();
       };
       const all = await read();
-      assert.deepEqual(all.chips, {all:5, running:2, updates:1, stopped:2}, `counts cover the applications without filing publishing as stopped: ${JSON.stringify(all.chips)}`);
+      assert.deepEqual(all.chips, {all:5, running:2, updates:2, stopped:1, fault:1, publishing:1}, `counts cover the applications without filing publishing as stopped: ${JSON.stringify(all.chips)}`);
       assert.deepEqual(all.rows.filter((row) => row.bucket === "publishing").map((row) => row.id), ["state-publishing"], "a publishing app gets its own bucket");
-      for (const filter of ["running","updates","stopped"]) {
+      assert.equal(all.rows[0].id, "state-anomaly", "a pinned update does not bury an active fault");
+      for (const filter of ["running","updates","stopped","fault","publishing"]) {
         const state = await pick(filter);
         const shown = state.rows.filter((row) => row.visible).map((row) => row.id);
         assert.equal(shown.length, state.chips[filter], `the ${filter} chip (${state.chips[filter]}) matches ${shown.length} filtered rows`);
@@ -573,7 +580,37 @@ try {
       assert.deepEqual(await search("beta.example.test"), ["domain-beta"], "a disabled entry's domain stays searchable");
       assert.deepEqual(await search("nginx"), ["domain-beta","domain-alpha"], "image text stays searchable, with the app that needs attention first");
       assert.deepEqual(await search("missing-image"), []);
+      await page.click("#app-no-results button");
+      assert.equal(await page.evaluate("document.activeElement.id"), "app-search");
+      assert.equal(await page.evaluate("document.querySelector('#app-search').value"), "");
+      await page.click("#batch-mode-toggle");
+      await page.click("#batch-select-all");
+      await search("domain-alpha");
+      assert.match(await page.evaluate("document.querySelector('#batch-count').textContent"), /已选 2 项.*1 项已隐藏/);
+      await page.click("#batch-restart");
+      await page.waitVisible("#confirm-dialog");
+      assert.match(await page.evaluate("document.querySelector('#confirm-impact').textContent"), /domain-beta.*隐藏/);
+      await page.click("#confirm-cancel");
+      await page.click("#batch-exit");
       await search("");
+      await page.evaluate(`(() => { const sort = document.querySelector('#app-sort'); sort.value = 'name'; sort.dispatchEvent(new Event('change')); })()`);
+      assert.deepEqual(await search("nginx"), ["domain-alpha", "domain-beta"], "manual card sort is not regrouped by attention");
+      for (const width of [1440, 768, 390]) {
+        await page.send("Emulation.setDeviceMetricsOverride", { width, height:900, deviceScaleFactor:1, mobile:false });
+        await search("domain-alpha");
+        await page.click('[data-view-mode="table"]');
+        const target = '[data-app-row="domain-alpha"] [data-action="detail"]';
+        await page.click(target);
+        await page.waitVisible("#detail-back");
+        await page.click("#detail-back");
+        await page.waitVisible(target);
+        assert.equal(await page.evaluate(`document.activeElement.matches('${target}')`), true);
+        assert.equal(await page.evaluate("document.querySelector('#app-search').value"), "domain-alpha");
+        assert.equal(await page.visible('[data-app-row="domain-beta"]'), false);
+        await page.click('[data-view-mode="cards"]');
+      }
+      await page.evaluate("localStorage.removeItem('nre.docker-app.list_prefs')");
+      await page.send("Emulation.setDeviceMetricsOverride", { width:1440, height:900, deviceScaleFactor:1, mobile:false });
     } finally { apps = original; }
   });
 
@@ -802,7 +839,7 @@ try {
         });
         return {labels:rects('.app-card-title-row, .app-card-meta, .app-port, .app-card-url'), buttons:rects('.app-card-actions button, .app-card-actions a')};
       })()`);
-      assert.deepEqual(contents.buttons.filter((button) => button.action !== "edit-meta").map((button) => button.text), ["打开", "停止", "详情"]);
+      assert.deepEqual(contents.buttons.filter((button) => button.action !== "edit-meta").map((button) => button.text), ["打开", "详情", "更多"]);
       const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
       for (const label of contents.labels) {
         for (const button of contents.buttons) assert.equal(overlaps(label, button), false, `label/action overlap at ${width}: ${JSON.stringify({ label, button })}`);
@@ -1121,11 +1158,11 @@ try {
           stoppedChip: document.querySelector('.inventory-chip[data-filter="stopped"] b')?.textContent?.trim() || '',
         };
       })()`);
-      assert.equal(unavailableCard.status, "运行中", "transient probe unavailable preserves running status");
-      assert.equal(unavailableCard.bucket, "running", "transient probe unavailable does not count as stopped");
-      assert.equal(unavailableCard.fleetRank, "running", "transient probe unavailable does not inflate attention");
+      assert.equal(unavailableCard.status, "状态未知", "an unavailable probe is not counted as healthy");
+      assert.equal(unavailableCard.bucket, "unknown", "transient probe unavailable does not count as stopped");
+      assert.equal(unavailableCard.fleetRank, "attention", "a stale report is visible for investigation");
       assert.equal(unavailableCard.tone, "muted", "transient probe unavailable uses neutral muted tone");
-      assert.equal(unavailableCard.stoppedChip, "1", "only truly degraded app counts outside running");
+      assert.equal(unavailableCard.stoppedChip, "0", "neither faults nor stale reports are counted as stopped");
 
       // Retry probe clears the banner once the node responds with ok.
       apps[1] = { ...apps[1], runtime_probe: "ok", runtime_summary: "1/1 服务运行中", runtime_error: "" };
@@ -1251,6 +1288,7 @@ try {
     await page.waitVisible("#create-form");
     assert.equal(await page.visible("#create-agent-wrap"), true);
     const deployTargets = await page.evaluate(`Array.from(document.querySelectorAll('#create-agent option:not([disabled])')).map((o) => o.value)`);
+    assert.equal(await page.evaluate('document.querySelector("#create-agent").value'), "", "never silently default to the first node");
     assert.deepEqual(deployTargets, ["node-a", "node-b"], "deploy target picker offers only online ready nodes");
     assert.equal(await page.evaluate(`document.querySelector('#create-agent option[value="offline"]')?.disabled`), true, "offline node is disabled in deploy target picker");
     await closeDraft();
@@ -1261,7 +1299,8 @@ try {
     assert.equal(await page.visible("#disk-cleanup-agent-wrap"), true);
     await page.evaluate(`(() => { const sel = document.querySelector('#disk-cleanup-agent'); sel.value = 'node-b'; sel.dispatchEvent(new Event('change', {bubbles:true})); })()`);
     await eventually(() => page.evaluate(`document.querySelector('#disk-cleanup-context')?.textContent?.includes('节点 B')`), "disk cleanup switches target node");
-    assert.ok(requests.some((r) => r.path === "/api/disk-cleanup" && r.agent === "node-b"));
+    await eventually(() => requests.some((r) => r.path === "/api/disk-cleanup" && r.agent === "node-b"), "disk cleanup preview request reaches node B");
+    await eventually(() => page.evaluate("!diskCleanupState.loading && diskCleanupState.agentID === 'node-b'"), "node B preview settles before clicking its footer");
     await page.click("#disk-cleanup-cancel");
     await eventually(async () => !(await page.visible("#disk-cleanup-dialog")), "disk cleanup closed");
     } finally {

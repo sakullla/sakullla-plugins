@@ -2843,3 +2843,104 @@ main.deck {
   font-size: 0.78rem;
   line-height: 1.55;
 }
+
+/* Keep operational controls discoverable without a clipped flyout. */
+#app-list .app-card[data-bucket="fault"] { --card-tone: var(--ui-danger); }
+#app-list .app-card:hover { transform: none; }
+#app-list .app-card,
+#app-table-body tr,
+#app-topology-wrap button { scroll-margin-block: 7rem; }
+
+#app-list .app-card-footer {
+  flex-wrap: wrap;
+  overflow: visible;
+}
+
+#app-list .app-card-footer .app-card-actions {
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  overflow: visible;
+}
+
+#app-list .app-card-actions [data-action="detail"] {
+  margin-inline-start: auto;
+  color: var(--ui-primary);
+  font-weight: 600;
+}
+
+#app-list .app-card-actions [data-action="more"][aria-expanded="true"] {
+  background: var(--ui-subtle);
+  color: var(--ui-text);
+}
+
+.app-secondary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.25rem;
+  padding-top: 0.4rem;
+  margin-top: 0.35rem;
+  border-top: 1px solid var(--ui-border-subtle);
+}
+
+.app-secondary-actions [data-action="stop"] { color: var(--ui-danger-text); }
+.app-secondary-actions [data-action="stop"]:hover { background: var(--ui-danger-soft); }
+.app-secondary-actions .ui-btn { min-height: 2rem; }
+#app-no-results .ui-btn { margin: 0.5rem; }
+#node-health-strip [role="button"]:focus-visible { outline: 2px solid var(--ui-primary); outline-offset: 2px; }
+#inventory-chips .inventory-chip[data-tone="fault"] b { background: var(--ui-danger-soft); color: var(--ui-danger-text); }
+#inventory-chips .inventory-chip[data-tone="fault"] .inventory-chip__label::before { background: var(--ui-danger); }
+#inventory-chips .inventory-chip[data-tone="stopped"] .inventory-chip__label::before { background: var(--ui-text-tertiary); }
+#inventory-chips { flex-wrap: wrap; max-width: 100%; }
+@media (max-width: 768px) {
+  #inventory-chips { grid-template-columns: repeat(auto-fit, minmax(min(4.5rem, 100%), 1fr)); }
+  #inventory-chips .inventory-chip { white-space: normal; }
+  .app-secondary-actions .ui-btn { min-height: 44px; min-width: 44px; }
+  #app-list .app-card-footer .app-card-actions { gap: 0.1rem; }
+}
+
+/* One compact band keeps the first application in reach on phones. */
+#node-health-strip {
+  gap: 0;
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-xl);
+}
+#node-health-strip .health-tile {
+  min-width: 0;
+  min-height: 44px;
+  padding: 0.75rem 1rem;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  transform: none;
+}
+#node-health-strip .health-tile[data-health-filter]:hover,
+#node-health-strip .health-tile[aria-pressed="true"] { background: var(--ui-hover); }
+#node-health-strip .health-tile__meta { white-space: normal; }
+@media (max-width: 900px) {
+  #node-health-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-bottom: 0.65rem;
+  }
+  #node-health-strip .health-tile {
+    flex-direction: row;
+    align-items: center;
+    padding: 0.5rem 0.7rem;
+  }
+  #node-health-strip .health-tile__meta,
+  #node-health-strip .health-tile__spark { display: none; }
+  #node-health-strip .health-tile__copy {
+    flex-direction: row;
+    align-items: baseline;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    width: 100%;
+    gap: 0.2rem;
+  }
+  #node-health-strip .health-tile__value { font-size: 1rem; }
+  #app-list-panel .inventory-toolbar { padding: 0; background: transparent; border: none; box-shadow: none; }
+  #app-list-panel .inventory-controls-row { margin-block: 0.5rem; }
+  #app-list-panel .fleet-group { margin-top: 0; }
+  #app-list-panel :is(button, a, input, select) { scroll-margin-block: 7rem; }
+}
