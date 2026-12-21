@@ -86,14 +86,29 @@ class Page {
     return result.result.value;
   }
   async click(selector) {
-    const point = await this.evaluate(`(() => {
-      const node = document.querySelector(${JSON.stringify(selector)});
-      if (!node || node.disabled || !node.getClientRects().length) throw new Error('Unreachable control: ' + ${JSON.stringify(selector)});
-      node.scrollIntoView({block:'center'});
-      const r = node.getBoundingClientRect();
-      const hit = document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
-      if (hit && !node.contains(hit)) throw new Error('Covered control: ' + ${JSON.stringify(selector)} + ' by ' + hit.tagName + '#' + hit.id + '.' + hit.className);
-      return {x:r.x+r.width/2, y:r.y+r.height/2};
+    // Drawer transitions and async refreshes can move or replace the target.
+    // Wait for two stable frames before dispatching a single real click.
+    const point = await this.evaluate(`(async () => {
+      const selector = ${JSON.stringify(selector)};
+      const deadline = performance.now() + 4000;
+      let previous, x, y, hit;
+      do {
+        await new Promise(requestAnimationFrame);
+        const node = document.querySelector(selector);
+        if (node && !node.disabled && node.getClientRects().length) {
+          if (previous !== node) node.scrollIntoView({block: "center", behavior: "instant"});
+          const rect = node.getBoundingClientRect();
+          const cx = rect.x + rect.width / 2, cy = rect.y + rect.height / 2;
+          hit = document.elementFromPoint(cx, cy);
+          if (previous === node && x === cx && y === cy && node.contains(hit)) return {x, y};
+          previous = node;
+          x = cx;
+          y = cy;
+        } else {
+          previous = null;
+        }
+      } while (performance.now() < deadline);
+      throw new Error("Unstable or unreachable control: " + selector + " (hit " + hit?.tagName + "#" + hit?.id + ")");
     })()`);
     await this.send("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...point });
     await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...point });
