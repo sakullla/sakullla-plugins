@@ -48,6 +48,7 @@ const quickLogsDone = document.querySelector("#quick-logs-done");
 const quickLogsState = {
   app: null,
   rawText: "",
+  readAt: "",
   level: "all",
   abort: null,
   timer: null,
@@ -129,20 +130,26 @@ const fetchQuickLogs = async () => {
       { signal: controller.signal },
     );
     if (seq !== quickLogsState.seq || !quickLogsDialog?.open) return;
-    quickLogsState.rawText = payload.logs || "";
-    paintQuickLogs();
-    if (quickLogsView?.parentElement) {
-      quickLogsView.parentElement.scrollTop = quickLogsView.parentElement.scrollHeight;
+    const shell = quickLogsView?.parentElement;
+    const top = shell?.scrollTop || 0;
+    const following = shell && shell.scrollHeight - top - shell.clientHeight <= 48;
+    if (quickLogsState.rawText !== payload.logs || !quickLogsState.readAt) {
+      quickLogsState.rawText = payload.logs || "";
+      paintQuickLogs();
+      if (shell) shell.scrollTop = following ? shell.scrollHeight : top;
     }
     if (quickLogsStatus) {
       const time = typeof formatCompactTime === "function"
         ? formatCompactTime(new Date(), { timeOnly: true, seconds: true })
         : "";
+      quickLogsState.readAt = time;
       quickLogsStatus.textContent = `最近读取 ${time}${payload.logs_truncated ? " · 已按预算截断" : ""}`;
     }
   } catch (err) {
     if (isAbortError(err) || seq !== quickLogsState.seq || !quickLogsDialog?.open) return;
-    if (quickLogsStatus) quickLogsStatus.textContent = err?.message || "读取日志失败，请重试";
+    if (quickLogsStatus) quickLogsStatus.textContent = quickLogsState.readAt
+      ? `刷新失败，已保留上次快照 · 最近读取 ${quickLogsState.readAt}`
+      : "读取日志失败，请重试";
   } finally {
     if (quickLogsState.abort === controller) quickLogsState.abort = null;
     if (seq === quickLogsState.seq && quickLogsDialog?.open) {
@@ -167,6 +174,7 @@ const openQuickLogsDrawer = async (app, initialService = "") => {
   if (!app || !quickLogsDialog) return;
   stopQuickLogsPolling();
   quickLogsState.app = app;
+  quickLogsState.readAt = "";
   quickLogsState.rawText = "";
   quickLogsState.level = "all";
   if (quickLogsSearch) quickLogsSearch.value = "";
@@ -219,6 +227,9 @@ quickLogsClose?.addEventListener("click", closeQuickLogsDrawer);
 quickLogsDone?.addEventListener("click", closeQuickLogsDrawer);
 quickLogsService?.addEventListener("change", () => {
   stopQuickLogsPolling();
+  quickLogsState.rawText = "";
+  quickLogsState.readAt = "";
+  quickLogsView?.replaceChildren();
   fetchQuickLogs();
 });
 quickLogsSearch?.addEventListener("input", paintQuickLogs);
@@ -306,7 +317,14 @@ const renderComposeLintAndEngine = (scope, { lintFindings = [], engineCheck = nu
   let appended = false;
 
   if (engineCheck) {
-    if (engineCheck.supported && engineCheck.valid === false) {
+    if (!engineCheck.supported) {
+      const notice = document.createElement("p");
+      notice.dataset.kind = "engine-check-unsupported";
+      notice.className = "hint";
+      notice.textContent = "节点引擎校验不可用，仅显示本地检查结果。";
+      container.append(notice);
+      appended = true;
+    } else if (engineCheck.valid === false) {
       const alert = document.createElement("div");
       alert.className = "preflight-alert";
       alert.dataset.tone = "danger";
@@ -1159,11 +1177,14 @@ const importComposeFromUrl = async () => {
   }
   if (urlImportBtn) urlImportBtn.disabled = true;
   try {
+    const current = beginImport("create");
     const payload = await sendPluginJSON("api/compose/import-url", { url: rawUrl });
     const imported = payload.imported_compose;
     if (!imported || !imported.compose) {
       throw new Error("远程文件未包含有效 Compose 内容。");
     }
+    if (!urlImportPanel.open || urlImportInput.value.trim() !== rawUrl ||
+      !(await allowDraftReplacement("create", ["compose"], current))) return;
     if (composeInput) {
       composeInput.value = imported.compose;
       paintCodeEditor(composeInput);
@@ -1176,12 +1197,7 @@ const importComposeFromUrl = async () => {
     schedulePreflight("create", true);
     if (typeof syncCreateIngressPorts === "function") syncCreateIngressPorts();
     if (typeof renderTemplateAssistant === "function") renderTemplateAssistant();
-    if (urlImportInfo) {
-      urlImportInfo.textContent = imported.normalized_url && imported.normalized_url !== imported.source_url
-        ? `已从 ${imported.normalized_url} 填充草稿（不会自动部署，请审阅后再提交）。`
-        : "已填充远程 Compose 草稿（不会自动部署，请审阅后再提交）。";
-      urlImportInfo.hidden = false;
-    }
+    finishCreateSource("远程 URL", "url");
     showStatus("已导入远程 Compose 草稿，请核对配置后部署。", false);
   } catch (err) {
     if (urlImportError) {
@@ -2404,9 +2420,8 @@ const arrayBufferToBase64 = (buffer) => {
 
 const importLocalBundleFile = async (file) => {
   if (!file || busy) return;
-  clearPendingBundleMeta();
+  const current = beginImport("create");
   if (bundleImportError) { bundleImportError.textContent = ""; bundleImportError.hidden = true; }
-  if (bundleImportInfo) { bundleImportInfo.replaceChildren(); bundleImportInfo.hidden = true; }
   if (file.size > 2 * 1024 * 1024) {
     if (bundleImportError) {
       bundleImportError.textContent = "配置包文件超过 2 MiB 上限，无法导入。";
@@ -2426,6 +2441,9 @@ const importLocalBundleFile = async (file) => {
     if (!imported || !imported.compose) {
       throw new Error("配置包未返回有效的 Compose 配置。");
     }
+    const replaced = ["compose", "env", "auto_update"];
+    if (imported.app_id) replaced.push("id");
+    if (!bundleImportPanel.open || !(await allowDraftReplacement("create", replaced, current))) return;
     if (typeof createWizardController !== "undefined" && createWizardController?.setMode) {
       createWizardController.setMode("yaml");
     }
@@ -2456,10 +2474,10 @@ const importLocalBundleFile = async (file) => {
     if (typeof schedulePreflight === "function") schedulePreflight("create", true);
     if (typeof updateDraftIndicators === "function") updateDraftIndicators();
 
+    finishCreateSource("配置包 .zip", "bundle");
     renderBundleImportInfo(imported, pendingBundleMeta);
     showStatus("本地配置包已填充至部署编辑器草稿。", false);
   } catch (err) {
-    clearPendingBundleMeta();
     if (bundleImportError) {
       bundleImportError.textContent = err?.message || "导入本地配置包失败。";
       bundleImportError.hidden = false;

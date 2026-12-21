@@ -51,9 +51,34 @@ const stopLogPolling = () => {
   logsInFlight = false;
 };
 
+let logsLastRead = "";
+const logsOptionsToggle = document.querySelector("#logs-options-toggle");
+const logsOptions = document.querySelector("#logs-options");
+const logsOptionsSummary = document.querySelector("#logs-options-summary");
+const syncLogOptions = () => {
+  const active = [];
+  if (logsTail !== 200) active.push(logsTailSelect.selectedOptions[0]?.textContent);
+  if (logsSince) active.push(logsSinceSelect.selectedOptions[0]?.textContent);
+  if (logsUntil) active.push(`截止 ${logsUntilSelect.selectedOptions[0]?.textContent}`);
+  if (logsTimestamps) active.push(logsTimestampsBtn.textContent);
+  if (logsColor) active.push(logsColorBtn.textContent);
+  if (logsJsonMode) active.push(logsJsonBtn.textContent);
+  if (logsRefreshMs !== LOG_REFRESH_MS) active.push(logsRefreshIntervalSelect.selectedOptions[0]?.textContent);
+  if (logsExcludeQuery) active.push(`排除：${logsExcludeQuery}`);
+  logsOptionsSummary.textContent = active.join(" · ");
+  logsOptionsSummary.hidden = !logsOptions.hidden || !active.length;
+};
+logsOptionsToggle.addEventListener("click", () => {
+  logsOptions.hidden = !logsOptions.hidden;
+  logsOptionsToggle.setAttribute("aria-expanded", String(!logsOptions.hidden));
+  logsOptionsToggle.textContent = logsOptions.hidden ? "更多选项" : "收起选项";
+  syncLogOptions();
+});
+
 const setLogsState = (text, isError) => {
   if (!logsStatus) return;
-  logsStatus.textContent = text;
+  syncLogOptions();
+  logsStatus.textContent = logsLastRead && isError ? `${text} · 最近读取 ${logsLastRead}` : text;
   logsStatus.dataset.error = isError ? "true" : "false";
 };
 
@@ -623,6 +648,7 @@ const jumpLogsMatch = (delta) => {
 };
 
 const syncLogsFilterControls = (totalLines, shownLines) => {
+  syncLogOptions();
   const filtered = logsFilterActive();
   if (logsTruncatedBanner) logsTruncatedBanner.hidden = !logsTruncated;
   if (logsFilterBanner && logsFilterSummary) {
@@ -901,6 +927,8 @@ const syncLogsUntilControl = () => {
 const resetLogsTerminal = () => {
   logsSeq += 1;
   logsLoaded = false;
+  logsLastRead = "";
+  if (logsLegacyBanner) logsLegacyBanner.hidden = true;
   logsSnapshotKey = "";
   logsRawText = "";
   logsTruncated = false;
@@ -939,6 +967,10 @@ const scheduleNextLogPoll = () => {
     fetchLogs();
   }, delay);
 };
+const currentLogSnapshotKey = () => [
+  detailApp?.agent_id || selectedAgentID, detailApp?.id, logsService?.value,
+  logsTail, logsSince, logsUntil, logsTimestamps, logsColor,
+].join("/");
 const fetchLogs = async () => {
   if (!logsContextCurrent() || document.visibilityState === "hidden" || logsInFlight) return;
   const service = logsService ? logsService.value : "";
@@ -951,7 +983,7 @@ const fetchLogs = async () => {
   const appID = detailApp.id;
   const agentID = detailApp.agent_id || selectedAgentID || "";
   syncLogsUntilControl();
-  const key = `${selectedAgentID}/${appID}/${service}/${logsTail}/${logsSince}/${logsUntil}/${logsTimestamps}/${logsColor}`;
+  const key = currentLogSnapshotKey();
   if (logsSnapshotKey !== key) { resetLogsTerminal(); logsSnapshotKey = key; }
   const serviceLabel = service === ALL_SERVICES_LOG_TARGET ? "全部服务" : service;
   const interval = effectiveLogRefreshMs();
@@ -976,12 +1008,14 @@ const fetchLogs = async () => {
     const payload = await sendPluginJSON(`api/apps/${encodeURIComponent(appID)}/logs`, reqBody, { signal: logsAbortController.signal });
     if (!current()) return;
     logsFailures = 0;
+    logsLastRead = formatCompactTime(new Date(), { timeOnly: true, seconds: true });
     const nextRaw = payload.logs || "";
     const nextTruncated = Boolean(payload.logs_truncated);
     if (logsLegacyBanner) logsLegacyBanner.hidden = !payload.logs_legacy_fallback;
     if (payload.logs_until_unsupported && agentID) {
       logsUntilUnsupportedAgents.add(agentID);
       syncLogsUntilControl();
+      logsSnapshotKey = currentLogSnapshotKey();
     }
     const prevRaw = logsPendingRawText !== null ? logsPendingRawText : logsRawText;
     const lineDelta = Math.max(0, countLogLines(nextRaw) - countLogLines(prevRaw));
@@ -996,14 +1030,19 @@ const fetchLogs = async () => {
       setLogsState("已选中文本，暂停自动滚动", false);
       return;
     }
-    if (logsLoaded && !logsFollowing && changed) {
-      logsUnreadCount += lineDelta || 1;
+    if (logsLoaded && !logsFollowing) {
+      if (changed) logsUnreadCount += lineDelta || 1;
+      logsPendingRawText = nextRaw;
+      logsPendingTruncated = nextTruncated;
+      syncLogsJumpLatest();
+      setLogsState(`已暂停跟随 · 最近读取 ${logsLastRead}`, false);
+      return;
     }
     logsPendingRawText = null;
     logsPendingTruncated = false;
     logsRawText = payload.logs || "";
     logsTruncated = nextTruncated;
-    logsView.textContent = payload.logs || "";
+    if (!logsLoaded) logsView.textContent = payload.logs || "";
     logsView.dataset.error = "false";
     logsLoaded = true;
     paintLogsView();
@@ -1014,7 +1053,7 @@ const fetchLogs = async () => {
     }
     syncLogsJumpLatest();
     const modeLabel = interval <= 0 ? "手动刷新模式" : (logsPaused ? "已暂停自动刷新" : "自动刷新");
-    setLogsState(`${modeLabel} · 最近读取 ${formatCompactTime(new Date(), { timeOnly: true, seconds: true })}`, false);
+    setLogsState(`${modeLabel} · 最近读取 ${logsLastRead}`, false);
   } catch (error) {
     if (isAbortError(error) || !current()) return;
     logsFailures += 1;
@@ -1032,7 +1071,9 @@ const fetchLogs = async () => {
 const startLogPolling = () => {
   stopLogPolling();
   if (view !== "detail" || detailSection !== "logs" || document.visibilityState === "hidden") return;
-  if (logsPaused && effectiveLogRefreshMs() > 0) return;
+  // A deliberate service or range change requests one new snapshot even when
+  // automatic polling is paused. scheduleNextLogPoll respects the pause.
+  if (logsPaused && logsSnapshotKey === currentLogSnapshotKey()) return;
   logsFailures = 0;
   fetchLogs();
 };
@@ -1045,6 +1086,7 @@ const syncLogPrefsControls = () => {
   if (logsJsonBtn) logsJsonBtn.setAttribute("aria-pressed", String(logsJsonMode));
   if (logsRefreshIntervalSelect) logsRefreshIntervalSelect.value = String(logsRefreshMs);
   syncLogsWrap();
+  syncLogOptions();
 };
 syncLogPrefsControls();
 

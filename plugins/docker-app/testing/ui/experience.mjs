@@ -48,7 +48,8 @@ export async function runExperience({page,test,navigate,capture,eventually,origi
     await eventually(() => page.evaluate(`document.querySelector('iframe')?.contentDocument?.querySelector('#app-loading')?.hidden === true`),"embedded fixture loaded");
     const theme = () => page.evaluate(`document.querySelector('iframe').contentDocument.documentElement.dataset.theme`);
     assert.equal(await theme(),"sakura-night");
-    for (const [host,expected] of [["business","business"],["neko-dark","neko-dark"],["unknown-host-theme","light"],["sakura-night","sakura-night"]]) {
+    const fallback = await page.evaluate(`matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"`);
+    for (const [host,expected] of [["business","business"],["neko-dark","neko-dark"],["unknown-host-theme",fallback],["sakura-night","sakura-night"]]) {
       await page.evaluate(`localStorage.setItem('theme',${JSON.stringify(host)}); document.documentElement.dataset.theme=${JSON.stringify(host)}`);
       await eventually(async () => await theme() === expected,`dynamic ${host} theme`);
     }
@@ -92,6 +93,39 @@ export async function runExperience({page,test,navigate,capture,eventually,origi
     assert.equal(await page.evaluate(`document.activeElement.dataset.action`),"delete");
     await page.click("#detail-back"); await page.waitVisible("#app-list");
     assert.ok(await page.evaluate(`document.querySelector('#app-workspace').contains(document.activeElement) && document.activeElement.getClientRects().length > 0`),"returning to list restores visible focus");
+  });
+
+  await test("deployment and service logs show useful content above the fold", async () => {
+    for (const width of [1440, 768, 390]) {
+      await page.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      await navigate("?agent_id=node-a");
+      await page.click("#deploy-toggle");
+      await page.waitVisible("#create-form");
+      const editor = await page.evaluate(`(() => {
+        const body = document.querySelector("#app-create .create-body");
+        const input = document.querySelector('#create-form textarea[name="compose"]').getBoundingClientRect();
+        return { top: input.top, bottom: body.getBoundingClientRect().bottom, scroll: body.scrollTop,
+          templatesClosed: document.querySelector("#create-templates-body").hidden };
+      })()`);
+      assert.ok(editor.templatesClosed && editor.scroll === 0 && editor.top + 40 < editor.bottom, `YAML editor visible on open at ${width}: ${JSON.stringify(editor)}`);
+      await page.click("#create-cancel");
+      await page.click('[data-id="alpha"] [data-action="detail"]');
+      await page.waitVisible("#app-detail");
+      await page.click('#detail-nav [data-section="logs"]');
+      await page.waitVisible("#logs-view .log-line");
+      const firstLine = await page.evaluate(`(() => {
+        const line = document.querySelector("#logs-view .log-line").getBoundingClientRect();
+        const nav = document.querySelector(".console-sidebar").getBoundingClientRect();
+        return { top: line.top, bottom: line.bottom, service: document.querySelector("#logs-service").value,
+          limit: nav.width > innerWidth / 2 ? nav.top : innerHeight };
+      })()`);
+      assert.ok(firstLine.service && firstLine.top > 0 && firstLine.bottom <= firstLine.limit, `first log line visible at ${width}: ${JSON.stringify(firstLine)}`);
+      await capture("first-log-line", width);
+      await page.click("#logs-options-toggle");
+      await page.waitVisible("#logs-tail");
+      assert.equal(await page.evaluate(`document.documentElement.scrollWidth - document.documentElement.clientWidth`), 0);
+    }
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   });
 
   await test("log toolbar controls stay readable on the toolbar background", async () => {

@@ -64,10 +64,14 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await reset(); await create();
     assert.match(await text("#create-context"), /节点 A/);
     assert.equal(await page.evaluate(`document.querySelector('#create-form input[name="auto_update"]').checked`), false);
+    await page.click("#create-templates-toggle");
     await page.click('[data-template="site"]');
     assert.match(await value('#create-form textarea[name="compose"]'), /nginx/);
     await fill('#create-form input[name="id"]', "draft-template");
     await fill('#create-form textarea[name="compose"]', draftYAML);
+    assert.equal(await page.visible("#create-templates-body"), false);
+    assert.match(await text("#create-source-note"), /静态站点/);
+    await page.click("#create-templates-toggle");
     await page.click('[data-template="media"]'); await confirm(false);
     assert.equal(await value('#create-form textarea[name="compose"]'), draftYAML);
     await page.click('[data-template="media"]'); await confirm(true);
@@ -129,6 +133,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
 
   await test("template deployment succeeds with automatic updates off", async () => {
     await reset(); await create();
+    await page.click("#create-templates-toggle");
     await page.click('[data-template="site"]');
     await fill('#create-form input[name="id"]', "template-site");
     const saves = state.saveCount;
@@ -345,7 +350,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
       if (outcome === "success") {
         assert.equal(await value('#compose-form textarea[name="env"]'), draftEnv, `successful env restore with old ${oldPath} during ${phase}`);
         assert.equal(await page.visible("#compose-dirty"), false);
-        assert.equal(await page.evaluate(`document.querySelector('#app-status').dataset.state`), "succeeded");
+        await eventually(() => page.evaluate(`document.querySelector('#app-status').dataset.state === "succeeded"`), "save feedback after list refresh");
         assert.match(await text("#app-status"), /已更新/);
       } else {
         assert.equal(await value('#compose-form textarea[name="env"]'), draftEnv);
@@ -446,6 +451,11 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     ].join("\n");
     await fill("#docker-run-input", cmd);
     await page.click("#docker-run-convert");
+    await confirm(false);
+    assert.equal(await value('#create-form textarea[name="compose"]'), draftYAML);
+    await page.click("#docker-run-convert");
+    await confirm(true);
+    await eventually(() => page.evaluate(`!document.querySelector('#docker-run-panel').open`), "successful conversion collapses the source");
     await eventually(async () => (await value('#create-form input[name="id"]')) === "demo-run", "app_id auto-filled from --name");
     const convertedCompose = await value('#create-form textarea[name="compose"]');
     const convertedEnv = await value('#create-form textarea[name="env"]');
@@ -501,6 +511,8 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await page.waitVisible('#compose-preflight .preflight-alert[data-kind="yaml-error"]');
     assert.match(await text('#compose-preflight .preflight-alert[data-kind="yaml-error"]'), /第 4 行/);
 
+    await page.click('#compose-preflight [data-kind="yaml-error"] button');
+    assert.equal(await page.evaluate(`document.activeElement.value.slice(document.activeElement.selectionStart, document.activeElement.selectionEnd).trim()`), "bad: : yaml");
     // 2) Same-node port conflict pre-flight (port 8080 conflicts with beta on node-a) without blocking submit.
     state.yamlError = null;
     await fill('#compose-form textarea[name="compose"]', 'services:\n  web:\n    image: nginx:1.28\n    ports:\n      - "8080:80"\n');
@@ -541,6 +553,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
   await test("categorized offline templates, app clone to target node, local file import and export", async () => {
     await reset(); await create();
     // Categorized offline templates retain classic IDs and offer extra offline categories.
+    await page.click("#create-templates-toggle");
     await page.click('#create-template-categories [data-template-category="data"]');
     const dataCount = await page.evaluate(`document.querySelectorAll('#create-template-list [data-template]').length`);
     assert.ok(dataCount >= 1, "database/cache category renders offline starter templates");
@@ -593,6 +606,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await create();
 
     // 1. Multi-service template (Immich) & Vaultwarden work seamlessly in Visual Form / Split mode + Template Assistant!
+    await page.click("#create-templates-toggle");
     await page.click('#create-template-categories [data-template-category="media"]');
     await page.waitVisible('#create-template-list [data-template="immich"]');
     await page.click('#create-template-list [data-template="immich"]');
@@ -685,8 +699,8 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     assert.match(assistantText, /未纳管容器.*legacy-nginx/, "template assistant identifies unmanaged container port conflict");
     await page.waitVisible('[data-suggest-port-from="8089"]');
     const unmanagedSuggested = await page.evaluate(`document.querySelector('[data-suggest-port-from="8089"]').dataset.suggestPortTo`);
-    state.portConflicts = [];
     await page.click('[data-suggest-port-from="8089"]');
+    state.portConflicts = [];
     assert.match(await value('#create-form textarea[name="compose"]'), new RegExp(`"${unmanagedSuggested}:80"`), "clicking unmanaged suggestion rewrites host port");
 
     // Verify en-US translation has no shadowed patterns or CJK leakage for advanced YAML warning (including anchor labels) & unmanaged port conflict.
@@ -732,11 +746,14 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
 
     await fill('#create-form textarea[name="compose"]', "");
     await fill('#create-form textarea[name="env"]', "");
+    await page.click("#create-templates-toggle");
     await page.click('#create-template-categories [data-template-category="custom"]');
     await page.waitVisible('#create-template-list [data-custom-template-id="my-node-api"]');
     await page.click('#create-template-list [data-custom-template-id="my-node-api"] .template-card-copy');
     assert.match(await value('#create-form textarea[name="compose"]'), /node:22-alpine/);
     assert.equal(await value('#create-form textarea[name="env"]'), "API_SECRET=", "applying custom template inserts key-only placeholder");
+    assert.equal(await page.visible("#create-templates-body"), false);
+    await page.click("#create-templates-toggle");
     // Edit custom template via edit mode (PUT /api/templates/:id).
     await page.click('#create-template-list [data-custom-template-id="my-node-api"] .custom-template-edit');
     await page.waitVisible("#save-template-dialog");

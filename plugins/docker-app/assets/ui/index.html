@@ -699,9 +699,8 @@
                 </div>
               </div>
               <div id="logs-panel" class="logs-panel">
-                <div class="logs-chrome">
-                  <span class="logs-chrome__title"><svg class="ui-icon" aria-hidden="true"><use href="#i-terminal"></use></svg><span>容器日志</span></span>
-                  <span class="logs-chrome__live"><i></i>实时</span>
+                <div class="logs-chrome logs-toolbar">
+                  <label class="logs-service-label">服务 <select id="logs-service" class="ui-select" name="service"></select></label>
                   <div class="logs-chrome__actions">
                     <button id="logs-copy" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">复制</button>
                     <button id="logs-copy-full" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" hidden>复制完整</button>
@@ -714,44 +713,46 @@
                   </div>
                 </div>
                 <div class="logs-toolbar">
-                  <label>服务 <select id="logs-service" class="ui-select" name="service"></select></label>
-                  <div class="logs-options-group">
-                    <select id="logs-tail" class="ui-select" aria-label="尾部行数">
-                      <option value="100">最近 100 行</option>
-                      <option value="200" selected>最近 200 行</option>
-                      <option value="500">最近 500 行</option>
-                      <option value="1000">最近 1000 行</option>
-                      <option value="2000">最近 2000 行</option>
-                    </select>
-                    <select id="logs-since" class="ui-select" aria-label="时间范围">
-                      <option value="">全部时间</option>
-                      <option value="15m">最近 15 分钟</option>
-                      <option value="1h">最近 1 小时</option>
-                      <option value="6h">最近 6 小时</option>
-                      <option value="24h">最近 24 小时</option>
-                    </select>
-                    <select id="logs-until" class="ui-select" aria-label="截止时间">
-                      <option value="">截止至今</option>
-                      <option value="5m">5 分钟前</option>
-                      <option value="15m">15 分钟前</option>
-                      <option value="1h">1 小时前</option>
-                      <option value="6h">6 小时前</option>
-                      <option value="24h">24 小时前</option>
-                    </select>
-                    <button id="logs-timestamps" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">时间戳</button>
-                    <button id="logs-color" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">ANSI 彩色</button>
-                    <button id="logs-json" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">JSON 格式化</button>
-                  </div>
+                  <button id="logs-refresh" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">刷新快照</button>
+                  <button id="logs-pause" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">暂停</button>
+                  <button id="logs-follow" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="true">跟随最新</button>
+                  <button type="button" id="logs-options-toggle" class="ui-btn ui-btn--secondary ui-btn--sm" aria-expanded="false" aria-controls="logs-options">更多选项</button>
+                  <p id="logs-status" class="hint">自动刷新</p>
+                </div>
+                <p id="logs-options-summary" class="hint" hidden></p>
+                <div class="logs-toolbar logs-options-group" id="logs-options" hidden>
+                  <select id="logs-tail" class="ui-select" aria-label="尾部行数">
+                    <option value="100">最近 100 行</option>
+                    <option value="200" selected>最近 200 行</option>
+                    <option value="500">最近 500 行</option>
+                    <option value="1000">最近 1000 行</option>
+                    <option value="2000">最近 2000 行</option>
+                  </select>
+                  <select id="logs-since" class="ui-select" aria-label="时间范围">
+                    <option value="">全部时间</option>
+                    <option value="15m">最近 15 分钟</option>
+                    <option value="1h">最近 1 小时</option>
+                    <option value="6h">最近 6 小时</option>
+                    <option value="24h">最近 24 小时</option>
+                  </select>
+                  <select id="logs-until" class="ui-select" aria-label="截止时间">
+                    <option value="">截止至今</option>
+                    <option value="5m">5 分钟前</option>
+                    <option value="15m">15 分钟前</option>
+                    <option value="1h">1 小时前</option>
+                    <option value="6h">6 小时前</option>
+                    <option value="24h">24 小时前</option>
+                  </select>
+                  <button id="logs-timestamps" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">时间戳</button>
+                  <button id="logs-color" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">ANSI 彩色</button>
+                  <button id="logs-json" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">JSON 格式化</button>
                   <select id="logs-refresh-interval" class="ui-select" aria-label="自动刷新周期">
                     <option value="2000">每 2 秒</option>
                     <option value="4000" selected>每 4 秒</option>
                     <option value="10000">每 10 秒</option>
                     <option value="0">手动刷新</option>
                   </select>
-                  <button id="logs-refresh" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">刷新快照</button>
-                  <button id="logs-pause" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">暂停</button>
-                  <button id="logs-follow" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="true">跟随最新</button>
-                  <p id="logs-status" class="hint">自动刷新</p>
+                  <input id="logs-exclude" class="ui-input logs-exclude-input" type="search" placeholder="排除关键词或正则…" aria-label="排除日志内容" autocomplete="off">
                 </div>
                 <div class="logs-diagnostics-bar">
                   <div class="logs-search-area">
@@ -759,7 +760,6 @@
                       <input id="logs-search" class="ui-input" type="search" placeholder="搜索日志关键词或正则…" aria-label="搜索日志" autocomplete="off">
                       <button id="logs-regex" class="ui-input-group__btn logs-regex-btn" type="button" aria-pressed="false" aria-label="切换正则表达式模式" title="切换正则表达式模式">.*</button>
                     </div>
-                    <input id="logs-exclude" class="ui-input logs-exclude-input" type="search" placeholder="排除关键词或正则…" aria-label="排除日志内容" autocomplete="off">
                     <span id="logs-match-count" class="logs-match-count" role="status" hidden></span>
                     <button id="logs-match-prev" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-label="上一条匹配" title="上一条匹配" hidden>上一条</button>
                     <button id="logs-match-next" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-label="下一条匹配" title="下一条匹配" hidden>下一条</button>
@@ -1220,63 +1220,57 @@
         <label class="ui-field">应用 ID
           <input class="ui-input" name="id" required autocomplete="off" spellcheck="false" placeholder="media" pattern="^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$">
         </label>
-        <details id="docker-run-panel" class="ui-help docker-run-panel">
-          <summary id="docker-run-summary">从 docker run 命令快速转换</summary>
-          <div class="ui-help__body docker-run-body">
-            <label class="ui-field">
-              <span class="ui-label">docker run 命令 <span class="ui-label__optional">支持多行 \ 续行、sudo 与敏感变量自动拆离到 .env</span></span>
-              <textarea id="docker-run-input" class="ui-textarea docker-run-input" rows="4" spellcheck="false" autocomplete="off" placeholder="docker run -d --name demo -p 8080:80 -e DB_PASSWORD=secret --restart unless-stopped nginx:1.27"></textarea>
-            </label>
-            <div class="docker-run-actions">
-              <button id="docker-run-convert" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">转换为 Compose</button>
-              <button id="docker-run-clear" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">清空命令</button>
+        <div class="create-sources" role="group" aria-label="配置来源">
+          <button type="button" id="create-templates-toggle" class="ui-btn ui-btn--secondary create-templates-toggle" aria-expanded="false" aria-controls="create-templates-body">应用模板</button>
+          <details name="create-import-source" id="docker-run-panel" class="ui-help docker-run-panel">
+            <summary id="docker-run-summary">docker run</summary>
+            <div class="ui-help__body docker-run-body">
+              <label class="ui-field">
+                <span class="ui-label">docker run 命令 <span class="ui-label__optional">支持多行 \ 续行、sudo 与敏感变量自动拆离到 .env</span></span>
+                <textarea id="docker-run-input" class="ui-textarea docker-run-input" rows="4" spellcheck="false" autocomplete="off" placeholder="docker run -d --name demo -p 8080:80 -e DB_PASSWORD=secret --restart unless-stopped nginx:1.27"></textarea>
+              </label>
+              <div class="docker-run-actions">
+                <button id="docker-run-convert" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">转换为 Compose</button>
+                <button id="docker-run-clear" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">清空命令</button>
+              </div>
+              <p id="docker-run-error" class="form-feedback" role="alert" hidden></p>
             </div>
-            <p id="docker-run-error" class="form-feedback" role="alert" hidden></p>
-            <div id="docker-run-warnings" class="docker-run-warnings" role="status" hidden></div>
-          </div>
-        </details>
-        <details id="url-import-panel" class="ui-help url-import-panel">
-          <summary id="url-import-summary">从远程 URL 导入 Compose</summary>
-          <div class="ui-help__body url-import-body">
-            <label class="ui-field">
-              <span class="ui-label">公开 HTTPS Compose 链接 <span class="ui-label__optional">支持 GitHub blob/raw 与 Gitea raw 链接，导入后仅填充编辑器草稿</span></span>
-              <input id="url-import-input" class="ui-input" type="url" spellcheck="false" autocomplete="off" placeholder="https://raw.githubusercontent.com/owner/repo/main/docker-compose.yml">
-            </label>
-            <div class="url-import-actions">
-              <button id="url-import-btn" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">获取并填充</button>
-              <button id="url-import-clear" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">清空</button>
+          </details>
+          <details name="create-import-source" id="url-import-panel" class="ui-help url-import-panel">
+            <summary id="url-import-summary">远程 URL</summary>
+            <div class="ui-help__body url-import-body">
+              <label class="ui-field">
+                <span class="ui-label">公开 HTTPS Compose 链接 <span class="ui-label__optional">支持 GitHub blob/raw 与 Gitea raw 链接，导入后仅填充编辑器草稿</span></span>
+                <input id="url-import-input" class="ui-input" type="text" inputmode="url" spellcheck="false" autocomplete="off" placeholder="https://raw.githubusercontent.com/owner/repo/main/docker-compose.yml">
+              </label>
+              <div class="url-import-actions">
+                <button id="url-import-btn" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">获取并填充</button>
+                <button id="url-import-clear" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">清空</button>
+              </div>
+              <p id="url-import-error" class="form-feedback" role="alert" hidden></p>
             </div>
-            <p id="url-import-error" class="form-feedback" role="alert" hidden></p>
-            <p id="url-import-info" class="hint" role="status" hidden></p>
-          </div>
-        </details>
-        <details id="bundle-import-panel" class="ui-help bundle-import-panel">
-          <summary id="bundle-import-summary">导入本地配置包（.zip）</summary>
-          <div class="ui-help__body bundle-import-body">
-            <p class="hint">支持导入不超过 2 MiB 的 Docker 应用配置包（.zip），自动校验路径穿越与 UTF-8 格式；导入后仅填充草稿，不会自动部署。</p>
-            <div class="bundle-import-actions">
-              <input id="bundle-import-file" type="file" accept=".zip,application/zip" class="ui-sr-only" tabindex="-1" aria-hidden="true">
-              <button id="bundle-import-btn" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
-                <svg class="ui-icon" aria-hidden="true"><use href="#i-upload"></use></svg><span>选择配置包并导入</span>
-              </button>
-              <button id="bundle-import-clear" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">清空提示</button>
+          </details>
+          <details name="create-import-source" id="bundle-import-panel" class="ui-help bundle-import-panel">
+            <summary id="bundle-import-summary">配置包 .zip</summary>
+            <div class="ui-help__body bundle-import-body">
+              <p class="hint">支持导入不超过 2 MiB 的 Docker 应用配置包（.zip），自动校验路径穿越与 UTF-8 格式；导入后仅填充草稿，不会自动部署。</p>
+              <div class="bundle-import-actions">
+                <input id="bundle-import-file" type="file" accept=".zip,application/zip" class="ui-sr-only" tabindex="-1" aria-hidden="true">
+                <button id="bundle-import-btn" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+                  <svg class="ui-icon" aria-hidden="true"><use href="#i-upload"></use></svg><span>选择配置包并导入</span>
+                </button>
+                <button id="bundle-import-clear" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">清空提示</button>
+              </div>
+              <p id="bundle-import-error" class="form-feedback" role="alert" hidden></p>
             </div>
-            <p id="bundle-import-error" class="form-feedback" role="alert" hidden></p>
-            <p id="bundle-import-info" class="hint" role="status" hidden></p>
-          </div>
-        </details>
-        <div class="create-templates" id="create-templates">
-          <div class="create-templates-head">
-            <div class="create-templates-head__copy">
+          </details>
+        </div>
+        <div class="create-templates" id="create-templates" data-collapsed="true">
+          <div id="create-templates-body" class="create-templates-body" hidden>
+            <div class="create-templates-head">
               <span class="create-templates-label">精选应用模板库</span>
-              <span class="hint create-templates-sub">点选自动填充 Compose 与 .env</span>
-            </div>
-            <div class="create-templates-head-actions">
               <input id="create-template-search" class="ui-input create-template-search" type="search" placeholder="搜索模板（如 Emby、Redis、OpenList）…" aria-label="搜索应用模板" autocomplete="off">
-              <button type="button" id="create-templates-toggle" class="ui-btn ui-btn--ghost ui-btn--sm create-templates-toggle" aria-expanded="true" aria-controls="create-templates-body">收起模板</button>
             </div>
-          </div>
-          <div id="create-templates-body" class="create-templates-body">
             <div id="create-template-categories" class="ui-segmented create-template-categories" role="group" aria-label="起步模板分类">
               <button type="button" class="ui-segmented__btn" data-template-category="all" aria-pressed="true">精选常用</button>
               <button type="button" class="ui-segmented__btn" data-template-category="web" aria-pressed="false">Web 与建站</button>
@@ -1303,6 +1297,10 @@
             <div id="create-template-preview" class="template-preview" hidden></div>
           </div>
         </div>
+        <p id="create-source-note" class="hint" role="status" hidden></p>
+        <div id="docker-run-warnings" class="docker-run-warnings" role="status" hidden></div>
+        <p id="url-import-info" class="hint" role="status" hidden></p>
+        <p id="bundle-import-info" class="hint" role="status" hidden></p>
         <section id="create-template-assistant" class="template-assistant" aria-label="模板安装向导" hidden></section>
         <div class="create-mode-row">
           <div id="create-mode-switch" class="ui-segmented" role="group" aria-label="编辑模式">

@@ -103,6 +103,25 @@ const clearPreflight = (scope) => {
   }
 };
 
+const preflightJump = (scope, field, line = 0) => {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "ui-btn ui-btn--secondary ui-btn--sm";
+  button.textContent = "转入 YAML 编辑";
+  button.addEventListener("click", () => {
+    if (scope === "create") createWizardController?.setMode("yaml");
+    field.focus();
+    if (line > 0) {
+      const rows = field.value.split("\n");
+      const offset = rows.slice(0, line - 1).reduce((total, row) => total + row.length + 1, 0);
+      field.setSelectionRange(offset, offset + (rows[line - 1]?.length || 0));
+      field.scrollTop = Math.max(0, (line - 3) * parseFloat(getComputedStyle(field).lineHeight));
+    }
+    field.scrollIntoView({ block: "nearest" });
+  });
+  return button;
+};
+
 const renderPreflight = (scope, { yamlError = null, portConflicts = null, lintFindings = null, engineCheck = null } = {}) => {
   const targetField = scope === "create" ? composeInput : detailComposeInput;
   setEditorErrorLine(targetField, yamlError && yamlError.line > 0 ? yamlError.line : 0);
@@ -119,7 +138,7 @@ const renderPreflight = (scope, { yamlError = null, portConflicts = null, lintFi
     return;
   }
   node.replaceChildren();
-  const hasEngineCheck = Boolean(engineCheck && engineCheck.supported);
+  const hasEngineCheck = Boolean(engineCheck);
   if (!yamlError && !conflicts.length && !findings.length && !hasEngineCheck) {
     node.hidden = true;
     if (scope === "create" && typeof renderTemplateAssistant === "function") renderTemplateAssistant();
@@ -139,7 +158,7 @@ const renderPreflight = (scope, { yamlError = null, portConflicts = null, lintFi
       : "YAML 语法预检异常";
     const msg = document.createElement("span");
     msg.textContent = yamlError.message || "请检查 Compose YAML 缩进与结构。";
-    body.append(strong, msg);
+    body.append(strong, msg, preflightJump(scope, targetField, yamlError.line));
     alert.append(body);
     node.append(alert);
   }
@@ -163,7 +182,7 @@ const renderPreflight = (scope, { yamlError = null, portConflicts = null, lintFi
         : `端口 ${conflict.port} 已被同节点应用 ${conflict.app_id}（${statusLabel}）声明占用`;
       list.append(li);
     });
-    body.append(strong, list);
+    body.append(strong, list, preflightJump(scope, targetField));
     alert.append(body);
     node.append(alert);
   }
@@ -246,6 +265,8 @@ const schedulePreflight = (scope, immediate = false) => {
   if (!state) return;
   clearTimeout(state.timer);
   state.timer = 0;
+  state.seq += 1;
+  state.controller?.abort();
   const composeField = scope === "create" ? composeInput : detailComposeInput;
   if (!composeField || !composeField.value.trim()) {
     clearPreflight(scope);
@@ -550,6 +571,7 @@ const envEditors = {
   const scope = form === createForm ? "create" : "compose";
   const changed = (event) => {
     const field = event?.target;
+    if (field?.type === "file") return; // File reads touch the draft only after replacement.
     // KV inputs commit directly to textarea and already call touch/preflight.
     if (field instanceof HTMLElement && field.closest('[data-env-pane="kv"]')) return;
     (form === createForm ? createDraft : composeDraft).touch();
@@ -807,19 +829,64 @@ createTemplateSearch?.addEventListener("input", () => {
 
 const createTemplatesToggle = document.querySelector("#create-templates-toggle");
 const createTemplatesBody = document.querySelector("#create-templates-body");
-let createTemplatesManualToggle = false;
+const createSourceNote = document.querySelector("#create-source-note");
+const createImportPanels = document.querySelectorAll(".create-sources details");
+const beginImport = (scope) => {
+  const revision = (scope === "create" ? createDraft : composeDraft).revision;
+  const navigation = navigationVersion;
+  return () => !busy && navigationVersion === navigation &&
+    (scope === "create" ? createDraft : composeDraft).revision === revision;
+};
+
+const allowDraftReplacement = async (scope, fields, current = beginImport(scope)) => {
+  if (!current()) return false;
+  const form = scope === "create" ? createForm : composeForm;
+  const draft = scope === "create" ? createDraft : composeDraft;
+  const labels = { compose: "Compose YAML", env: ".env", id: "应用 ID", auto_update: "自动更新" };
+  const values = readComposeForm(form);
+  if (!fields.some((key) => values[key] !== draft.baseline[key])) return true;
+  const ok = await askConfirm({
+    title: "替换当前配置？",
+    body: `将替换 ${fields.map((key) => labels[key]).join("、")}。取消可保留当前输入。`,
+    confirm: "替换", cancel: "取消", danger: true,
+  });
+  return ok && current();
+};
+
+const finishCreateSource = (source, keep = "") => {
+  syncCreateTemplatesCollapsed(true);
+  for (const panel of createImportPanels) panel.open = false;
+  if (keep !== "bundle") resetBundleImportPanel();
+  if (keep !== "run") resetDockerRunPanel();
+  if (keep !== "url") resetUrlImportPanel();
+  if (keep !== "template") markCreateTemplate("blank");
+  renderTemplatePreviewPanel("");
+  createSourceNote.textContent = `已填充：${source} · 请核对配置后部署`;
+  createSourceNote.hidden = false;
+  createWizardController?.setMode("yaml");
+  createWizardController?.syncFromYaml();
+  composeInput.focus({ preventScroll: true });
+  createSourceNote.scrollIntoView({ block: "nearest" });
+  composeInput.scrollIntoView({ block: "nearest" });
+};
 const syncCreateTemplatesCollapsed = (collapsed) => {
   if (!createTemplatesBody || !createTemplatesToggle) return;
   const isCollapsed = Boolean(collapsed);
   createTemplatesBody.hidden = isCollapsed;
   if (createTemplates) createTemplates.dataset.collapsed = String(isCollapsed);
   createTemplatesToggle.setAttribute("aria-expanded", String(!isCollapsed));
-  createTemplatesToggle.textContent = isCollapsed ? "展开模板" : "收起模板";
+  createTemplatesToggle.textContent = isCollapsed ? "应用模板" : "收起模板";
+  if (!isCollapsed) for (const panel of createImportPanels) panel.open = false;
 };
 if (createTemplatesToggle && createTemplatesBody) {
   createTemplatesToggle.addEventListener("click", () => {
-    createTemplatesManualToggle = true;
     syncCreateTemplatesCollapsed(!createTemplatesBody.hidden);
+  });
+}
+
+for (const panel of createImportPanels) {
+  panel.addEventListener("toggle", () => {
+    if (panel.open) syncCreateTemplatesCollapsed(true);
   });
 }
 
@@ -834,7 +901,7 @@ if (createTemplateCategories) {
 const applyCreateTemplate = async (name) => {
   const template = COMPOSE_TEMPLATES[name];
   if (!template || !composeInput || busy) return;
-  if (composeInput.value !== createDraft.baseline.compose && !(await confirmDiscardDrafts(["create"], { discard: false }))) return;
+  if (!(await allowDraftReplacement("create", template.env === undefined ? ["compose"] : ["compose", "env"]))) return;
   if (idInput && !idInput.value.trim() && template.defaultAppId) {
     idInput.value = template.defaultAppId;
   }
@@ -852,8 +919,7 @@ const applyCreateTemplate = async (name) => {
   schedulePreflight("create", true);
   if (typeof syncCreateIngressPorts === "function") syncCreateIngressPorts();
   if (typeof renderTemplateAssistant === "function") renderTemplateAssistant();
-  createWizardController?.syncFromYaml();
-  composeInput.focus();
+  finishCreateSource(template.name || name, "template");
 };
 
 // docker run -> Compose/.env converter panel inside Deploy drawer.
@@ -899,7 +965,10 @@ const convertDockerRunCommand = async () => {
   }
   if (dockerRunConvert) dockerRunConvert.disabled = true;
   try {
+    const current = beginImport("create");
     const res = await sendPluginJSON("api/compose/convert-run", { command });
+    if (!dockerRunPanel.open || command !== dockerRunInput.value ||
+      !(await allowDraftReplacement("create", ["compose", "env"], current))) return;
     if (composeInput) {
       composeInput.value = res.compose || "";
       paintCodeEditor(composeInput);
@@ -921,6 +990,7 @@ const convertDockerRunCommand = async () => {
     if (typeof renderTemplateAssistant === "function") renderTemplateAssistant();
     schedulePreflight("create", true);
     if (typeof syncCreateIngressPorts === "function") syncCreateIngressPorts();
+    finishCreateSource("docker run", "run");
     showStatus("已将 docker run 转换为 Compose 配置。", false);
   } catch (error) {
     // Preserve existing editor inputs on conversion error.
@@ -963,12 +1033,14 @@ const bindLocalFileImport = (button, input, targetField, scope, label) => {
       return;
     }
     try {
+      const current = beginImport(scope);
       const buffer = await file.arrayBuffer();
       const text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
       if (text.includes("\u0000")) {
         showFormFeedback(form, `${label}文件包含无效二进制控制字符，无法导入。`);
         return;
       }
+      if (!(await allowDraftReplacement(scope, [targetField.name], current))) return;
       targetField.value = text;
       paintCodeEditor(targetField);
       if (targetField === envInput || targetField === detailEnvInput) {
@@ -979,6 +1051,10 @@ const bindLocalFileImport = (button, input, targetField, scope, label) => {
       (scope === "create" ? createDraft : composeDraft).touch();
       updateDraftIndicators();
       schedulePreflight(scope, true);
+      if (scope === "create" && targetField === composeInput) {
+        finishCreateSource(file.name);
+        syncCreateIngressPorts();
+      }
       showFormFeedback(form, `已导入 ${file.name}。`, "info");
     } catch (_error) {
       showFormFeedback(form, `${label}文件不是有效的 UTF-8 文本，无法导入。`);
@@ -1068,8 +1144,10 @@ const openCreate = async (options = {}) => {
   if (typeof resetUrlImportPanel === "function") resetUrlImportPanel();
   if (typeof resetBundleImportPanel === "function") resetBundleImportPanel();
   renderTemplatePreviewPanel("");
-  createTemplatesManualToggle = false;
-  syncCreateTemplatesCollapsed(Boolean(cloneSource));
+  createSourceNote.hidden = true;
+  createSourceNote.textContent = "";
+  if (createTemplateSearch) createTemplateSearch.value = "";
+  syncCreateTemplatesCollapsed(true);
   renderCreateTemplates("all");
   markCreateTemplate("blank");
   envEditors.create.setMode("raw");

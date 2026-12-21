@@ -109,6 +109,8 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
     assert.equal(state.files.get("docs/config.txt"), "changed text\n");
     await capture("file-editor", 1440); await capture("file-editor", 375);
     await page.click("#files-editor-close"); await page.waitVisible("#files-browser");
+    // Closing refreshes the list asynchronously. Wait for the new row before clicking it.
+    await page.waitVisible('#files-status[data-state="ready"]');
     await page.click(rowAction("docs/config.txt", "download"));
     await eventually(async () => { try { return (await readFile(join(downloads, "config.txt"), "utf8")) === "changed text\n"; } catch { return false; } }, "downloaded actual file content");
     // Navigate up and verify search filter + multi-language syntax highlight.
@@ -437,13 +439,20 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
     const previous = await text("#logs-view");
     state.logsError = true; await page.click("#logs-refresh"); await eventually(() => page.evaluate(`document.querySelector('#logs-status').dataset.error === 'true'`),"failed snapshot");
     assert.equal(await text("#logs-view"),previous);
-    assert.match(await text("#logs-status"),/保留上次快照/);
+    assert.match(await text("#logs-status"),/保留上次快照.*最近读取.*\d{2}:\d{2}/);
     state.logsError = false;
     const old = hold("/api/apps/alpha/logs"); await page.click("#logs-refresh"); await eventually(() => old.seen,"held old web snapshot"); old.detach();
     await choose("#logs-service","worker"); await eventually(() => text("#logs-view").then((value) => value.includes("worker ready")),"new worker snapshot");
     old.release(); await delay(150); assert.match(await text("#logs-view"),/worker ready/); assert.doesNotMatch(await text("#logs-view"),/web ready/);
     state.logs.worker = ""; await page.click("#logs-refresh"); await page.waitVisible("#logs-empty");
     assert.equal(await text("#logs-view"),"");
+    await page.click("#logs-pause");
+    await choose("#logs-service", "web");
+    await eventually(() => text("#logs-view").then((value) => value.includes("web ready")), "service refreshes once even while paused");
+    assert.equal(await page.evaluate(`document.querySelector("#logs-pause").getAttribute("aria-pressed")`), "true");
+    await page.click("#logs-pause");
+    await choose("#logs-service", "worker");
+    await page.waitVisible("#logs-empty");
     state.logs.worker = "worker ready\n"; await page.click("#logs-refresh"); await eventually(() => text("#logs-view").then((value) => value.includes("worker ready")),"snapshot restored");
     await capture("logs",1440); await capture("logs",375);
     await reset("logs","alpha",() => {state.logsError = true;});
@@ -699,6 +708,7 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
       state.logs.web = "\x1b[32m<script>alert(1)</script> ok\x1b[0m\n";
     });
     await eventually(() => state.logsCalls.length >= 1, "initial logs loaded");
+    await page.click("#logs-options-toggle");
     await choose("#logs-tail", "500");
     await choose("#logs-since", "1h");
     await page.click("#logs-timestamps");
@@ -717,6 +727,8 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
     assert.equal(safeCheck.hasTimestamp, true, "timestamps rendered");
 
     // Legacy Agent fallback displays banner cleanly.
+    await page.click("#logs-options-toggle");
+    assert.match(await text("#logs-options-summary"), /500.*1 小时.*时间戳.*ANSI/);
     state.logsLegacyFallback = true;
     await page.click("#logs-refresh");
     await page.waitVisible("#logs-legacy-banner");
@@ -895,6 +907,7 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
       await eventually(() => page.evaluate(`document.querySelector('#logs-view').textContent.includes('heartbeat ping')`), "sample logs loaded");
 
       // Enable JSON formatting + ANSI color together: ANSI-prefixed JSON lines still render as structured DOM, zero XSS
+      await page.click("#logs-options-toggle");
       await page.click("#logs-color");
       await page.click("#logs-json");
       assert.equal(await page.evaluate(`document.querySelector('#logs-color')?.getAttribute('aria-pressed')`), "true", "ANSI color enabled");
@@ -1098,6 +1111,7 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
       const nestedInteractive = await page.evaluate(`document.querySelectorAll('#create-template-list button button, #create-template-list button [role="button"]').length`);
       assert.equal(nestedInteractive, 0, "template cards must not nest interactive controls inside buttons");
       assert.equal(await page.evaluate(`document.querySelector('[data-template-preview="site"]')?.tagName`), "BUTTON", "template preview control is a native sibling button");
+      await page.click("#create-templates-toggle");
       await page.click('[data-template-preview="site"]');
       await page.waitVisible("#create-template-preview");
       assert.match(await text("#create-template-preview"), /:8080/, "template preview shows default port");
