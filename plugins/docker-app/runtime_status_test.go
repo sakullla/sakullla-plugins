@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -1019,10 +1020,10 @@ func TestObserveComposeRuntimeStatusBatchFallbackIsolatesPerAppFailuresAndBounds
 			inFlight.Add(-1)
 
 			svc := args[4]
-			switch {
-			case strings.HasSuffix(dir, "/uninit-b"):
+			switch filepath.Base(dir) {
+			case "uninit-b":
 				return []byte("Docker compose workspace is not initialized\n"), errors.New("exit status 1")
-			case strings.HasSuffix(dir, "/broken-c"):
+			case "broken-c":
 				return []byte("services.web must be a mapping\n"), errors.New("exit status 1")
 			default:
 				return []byte(`{"Service":"` + svc + `","State":"running","Health":"healthy","Status":"Up 2m (healthy)"}`), nil

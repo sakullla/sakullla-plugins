@@ -25,6 +25,12 @@ export async function runExperience({page,test,navigate,capture,eventually,origi
     })()`);
     assert.ok(topologyBadge && topologyBadge.cls.includes("ui-badge--success") && topologyBadge.key === "running", `running app in topology must use success badge, got ${JSON.stringify(topologyBadge)}`);
     await capture("ingress-topology",1440);
+    const route = '#app-topology-wrap [data-topology-action="manage"]';
+    const appID = await page.evaluate(`document.querySelector('${route}').dataset.topologyApp`);
+    await page.click(route);
+    await page.waitVisible("#detail-http");
+    await page.click("#detail-back");
+    await eventually(() => page.evaluate(`document.activeElement.matches('${route}') && document.activeElement.dataset.topologyApp === ${JSON.stringify(appID)}`), "focus returns to the original ingress");
     await page.click('#view-mode-switch [data-view-mode="cards"]');
     await eventually(()=>page.evaluate(`!document.querySelector('#app-list').hidden`),"cards view restored");
   });

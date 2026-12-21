@@ -35,12 +35,6 @@ const deployPollDelayMs = (failures) => {
   if (!failures || failures <= 0) return deployMinimized ? 1500 : 1000;
   return Math.min(10000, 1500 * Math.pow(2, Math.min(failures, 3)));
 };
-const deployDockProgressPercent = (phase) => {
-  if (phase === "succeeded") return 100;
-  if (phase === "starting") return 80;
-  if (phase === "pulling") return 45;
-  return 15;
-};
 const stopDeployTick = () => {
   if (deployTickTimer) {
     clearInterval(deployTickTimer);
@@ -64,7 +58,6 @@ const syncDeployActivityTask = (watch, deploy) => {
   const terminal = deployTerminalPhase(deploy.phase);
   const patch = {
     stage: deploy.phase || "running",
-    progress: deployDockProgressPercent(deploy.phase),
     updated_at: new Date().toISOString(),
   };
   if (typeof deploy.logs === "string" && deploy.logs.trim()) {
@@ -485,7 +478,6 @@ const submitCompose = async (form, updating) => {
         source: "manual",
         status: "running",
         stage: deploy.phase || "pulling",
-        progress: deployDockProgressPercent(deploy.phase),
         app_id: payload.id,
         agent_id: payload.agent_id,
         summary: `部署应用 ${payload.id}`,

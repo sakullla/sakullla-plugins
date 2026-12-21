@@ -65,7 +65,13 @@ const syncLogOptions = () => {
   if (logsJsonMode) active.push(logsJsonBtn.textContent);
   if (logsRefreshMs !== LOG_REFRESH_MS) active.push(logsRefreshIntervalSelect.selectedOptions[0]?.textContent);
   if (logsExcludeQuery) active.push(`排除：${logsExcludeQuery}`);
-  logsOptionsSummary.textContent = active.join(" · ");
+  logsOptionsSummary.replaceChildren();
+  for (const label of active) {
+    if (logsOptionsSummary.childNodes.length) logsOptionsSummary.append(" · ");
+    const option = document.createElement("span");
+    option.textContent = label;
+    logsOptionsSummary.append(option);
+  }
   logsOptionsSummary.hidden = !logsOptions.hidden || !active.length;
 };
 logsOptionsToggle.addEventListener("click", () => {

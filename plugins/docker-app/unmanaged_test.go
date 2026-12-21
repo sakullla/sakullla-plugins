@@ -17,6 +17,10 @@ func TestUnmanagedContainerDiscoveryGroupsAndExcludesManaged(t *testing.T) {
 
 	// Create a real external directory with a secret file to prove discovery NEVER reads it.
 	externalDir := t.TempDir()
+	labels, err := json.Marshal("com.docker.compose.project=extstack,com.docker.compose.service=app,com.docker.compose.project.working_dir=" + externalDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(externalDir, ".env"), []byte("EXT_SECRET=must_never_be_read\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +34,7 @@ func TestUnmanagedContainerDiscoveryGroupsAndExcludesManaged(t *testing.T) {
 		}
 		return []byte(
 			`{"ID":"111111111111aaaa","Names":"managed-app-web-1","Image":"nginx:1.27","State":"running","Status":"Up 1h","Ports":"0.0.0.0:8080->80/tcp","Labels":"com.docker.compose.project=managed-app,com.docker.compose.service=web"}` + "\n" +
-				`{"ID":"222222222222bbbb","Names":"extstack-app-1","Image":"ghcr.io/example/app:1.2","State":"running","Status":"Up 2h (healthy)","Ports":"0.0.0.0:9000->8080/tcp, [::]:9000->8080/tcp","Networks":"ext_net","Mounts":"ext_data","Labels":"com.docker.compose.project=extstack,com.docker.compose.service=app,com.docker.compose.project.working_dir=` + externalDir + `"}` + "\n" +
+				`{"ID":"222222222222bbbb","Names":"extstack-app-1","Image":"ghcr.io/example/app:1.2","State":"running","Status":"Up 2h (healthy)","Ports":"0.0.0.0:9000->8080/tcp, [::]:9000->8080/tcp","Networks":"ext_net","Mounts":"ext_data","Labels":` + string(labels) + `}` + "\n" +
 				`{"ID":"333333333333cccc","Names":"extstack-db-1","Image":"postgres:16","State":"running","Status":"Up 2h","Ports":"5432/tcp","Networks":"ext_net","Mounts":"ext_pg","Labels":"com.docker.compose.project=extstack,com.docker.compose.service=db"}` + "\n" +
 				`{"ID":"444444444444dddd","Names":"standalone-redis","Image":"redis:7","State":"exited","Status":"Exited (0) 3m ago","Ports":"127.0.0.1:6379->6379/tcp","Networks":"bridge"}` + "\n",
 		), nil

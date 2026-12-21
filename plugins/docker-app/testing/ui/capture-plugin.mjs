@@ -170,7 +170,7 @@ export const scenes = [
     title: "服务日志诊断",
     run: async (ui) => {
       await openDetail(ui, "logs");
-      await ui.waitFor("#logs-tail");
+      await ui.waitFor("#logs-service");
       await ui.waitFor("#logs-view .log-line");
     },
   },

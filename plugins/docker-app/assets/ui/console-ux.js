@@ -395,6 +395,9 @@
           btn.type = "button";
           btn.className = "ui-btn ui-btn--secondary ui-btn--sm";
           const ownerLabel = owner.meta?.display_name || owner.name || owner.id;
+          btn.dataset.topologyApp = owner.id;
+          btn.dataset.topologyAction = "conflict";
+          btn.dataset.topologyPort = item.port;
           btn.textContent = ownerLabel;
           btn.title = ownerLabel;
           btn.addEventListener("click", () => onOpenApp && onOpenApp(owner, "compose"));
@@ -466,6 +469,9 @@
         manageBtn.type = "button";
         manageBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
         manageBtn.textContent = tr("管理入口");
+        manageBtn.dataset.topologyApp = app.id;
+        manageBtn.dataset.topologyAction = "manage";
+        manageBtn.dataset.topologyPort = rule.port;
         manageBtn.addEventListener("click", () => onOpenApp && onOpenApp(app, "http"));
         actions.append(manageBtn);
 
@@ -502,6 +508,9 @@
         bindBtn.type = "button";
         bindBtn.className = "ui-btn ui-btn--secondary ui-btn--sm";
         bindBtn.textContent = tr("配置入口");
+        bindBtn.dataset.topologyApp = app.id;
+        bindBtn.dataset.topologyAction = "bind";
+        bindBtn.dataset.topologyPort = port;
         bindBtn.addEventListener("click", () => onConfigureIngress && onConfigureIngress(app, port));
         card.append(iconSpan, copy, bindBtn);
         grid.append(card);

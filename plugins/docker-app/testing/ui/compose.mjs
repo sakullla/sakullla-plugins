@@ -853,6 +853,8 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await page.waitVisible("#task-dock");
     await page.waitVisible('#task-dock-list .task-dock-item[data-task-kind="app.deploy"][data-app-id="alpha"]');
     const dockText = await text("#task-dock-list");
+    const deployProgressBar = '#task-dock-list [data-task-kind="app.deploy"] .task-dock-progress';
+    assert.equal(await page.visible(deployProgressBar), false, "deployment phases are not measured percentages");
     assert.match(dockText, /alpha/);
     assert.match(dockText, /web (Pulling|Downloading)/, "task dock displays deploy log tail");
     assert.equal(await page.evaluate(`document.querySelector('#workspace-refresh').disabled`), false, "minimizing deploy releases local busy state");
@@ -867,6 +869,7 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     await navigate("?agent_id=node-a");
     await page.waitVisible('#task-dock-list .task-dock-item[data-task-kind="app.deploy"][data-app-id="alpha"]');
     // Reopen deploy progress dialog directly from unified #task-dock and allow completion.
+    assert.equal(await page.visible(deployProgressBar), false, "reconnected deployment also shows its phase only");
     await page.click('#task-dock-list [data-open-deploy-task="alpha"]');
     await page.waitVisible("#deploy-progress");
     allowFinish = true;

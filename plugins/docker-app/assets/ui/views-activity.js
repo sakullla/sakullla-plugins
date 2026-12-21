@@ -199,6 +199,8 @@
   };
 
   const addProgress = (container, badge, task) => {
+    // Deployment snapshots carry phase estimates, never measured completion.
+    if (task.kind === "app.deploy") return;
     const pct = task.progress;
     if (!Number.isFinite(pct) || pct < 0 || pct > 100) return;
     if (!TERMINAL_STATUSES.has(task.status)) badge.append(` · ${pct}%`);

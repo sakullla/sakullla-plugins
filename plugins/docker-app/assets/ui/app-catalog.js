@@ -210,6 +210,7 @@ const inventoryFocus = (id) => {
   return {
     id: id || row.dataset.id || row.dataset.appRow || row.dataset.topologyApp,
     action: active?.dataset.action || active?.dataset.topologyAction || "",
+    port: active?.dataset.topologyPort,
     checkbox: active?.matches('input[type="checkbox"]'),
     scroll: window.scrollY,
   };
@@ -222,7 +223,8 @@ const restoreInventoryFocus = (saved, returning = false) => {
   let target;
   if (appViewMode === "topology") {
     const match = `[data-topology-app="${key}"]`;
-    target = appTopologyWrap.querySelector(`${match}[data-topology-action="${action}"]`) || appTopologyWrap.querySelector(match);
+    const port = saved.port ? `[data-topology-port="${CSS.escape(saved.port)}"]` : "";
+    target = appTopologyWrap.querySelector(`${match}[data-topology-action="${action}"]${port}`) || appTopologyWrap.querySelector(match);
   } else {
     const row = appViewMode === "table"
       ? appTableBody.querySelector(`[data-app-row="${key}"]`)

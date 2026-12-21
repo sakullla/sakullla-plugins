@@ -63,6 +63,18 @@ private Host wire contract substitutes for the remaining public grants.
 
 ## UI validation
 
+The Apps view separates runtime health from available updates. With attention
+sorting, faults appear before optional upgrades. CPU and memory sorting also
+applies when metrics arrive after the list. Use **More** on a card for lifecycle
+actions. When deploying from **All Nodes**, choose a ready target explicitly.
+
+The deployment drawer opens with the Compose editor available. Expand one
+source to use a template, convert a command or import configuration. Review
+the affected fields before replacing edits. In Logs, **Options** contains
+the time range, tail size, formatting and exclusion filters. Active options
+remain visible when collapsed. Deployment tasks report their current phase
+without an estimated completion percentage.
+
 For an interactive local preview, run:
 
 ```sh
