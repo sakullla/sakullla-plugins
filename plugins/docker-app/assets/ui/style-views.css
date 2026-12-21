@@ -1146,11 +1146,51 @@
   flex-wrap: wrap;
 }
 
+#resources-disk-metrics {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.resources-disk-card .ui-metric__label {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--ui-space-1);
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.resources-metric-action {
+  color: var(--ui-primary);
+  font-size: var(--ui-text-xs);
+  font-weight: 600;
+}
+
+.resources-disk-card:hover .resources-metric-action {
+  text-decoration: underline;
+}
+
+@media (max-width: 1100px) {
+  #resources-disk-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .resources-disk-card.ui-metric {
+    padding: var(--ui-space-3);
+    overflow-wrap: anywhere;
+  }
+
+  .resources-disk-card .ui-metric__value {
+    font-size: 1.25rem;
+  }
+}
+
 .resources-metric-meter-wrap {
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 0.28rem;
-  margin-top: 0.45rem;
+  margin-top: auto;
+  padding-top: var(--ui-space-1);
 }
 
 .resources-metric-legend {
@@ -1174,6 +1214,7 @@
 }
 
 .resources-metric-meter {
+  display: block;
   width: 100%;
   height: 0.3rem;
   border-radius: var(--ui-radius-full);
@@ -1650,10 +1691,9 @@
   gap: 0.28rem;
 }
 
-.auto-diff-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
+.auto-policy-cell .hint {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .auto-row-actions {
@@ -1699,6 +1739,84 @@
 
 .activity-detail-toggle {
   flex-shrink: 0;
+}
+
+/* Keep the result, affected app and next action together at narrow widths. */
+@media (max-width: 768px) {
+  #section-activity .ui-table,
+  .auto-table:has(.auto-policy-cell),
+  #activity-history-body,
+  .auto-table:has(.auto-policy-cell) tbody {
+    display: block;
+    min-width: 0;
+    width: 100%;
+  }
+
+  #section-activity .ui-table thead,
+  .auto-table:has(.auto-policy-cell) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  #activity-history-body tr[data-activity-row],
+  .auto-table:has(.auto-policy-cell) tbody tr {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--ui-space-2);
+    padding: var(--ui-space-3);
+    border-bottom: 1px solid var(--ui-border-subtle);
+  }
+
+  #activity-history-body tr[data-activity-row] td,
+  .auto-table:has(.auto-policy-cell) tbody td {
+    padding: 0;
+    border: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  #activity-history-body .activity-col-time,
+  .auto-table:has(.auto-policy-cell) tbody td:first-child {
+    flex: 1 1 8rem;
+  }
+
+  #activity-history-body .activity-col-target,
+  #activity-history-body .activity-col-summary,
+  .auto-table td:has(.auto-policy-cell) {
+    flex-basis: 100%;
+  }
+
+  #activity-history-body .activity-col-duration {
+    order: -1;
+    margin-left: auto;
+  }
+
+  #activity-history-body .activity-col-time {
+    order: -2;
+  }
+
+  #activity-history-body tr[data-activity-row] td:nth-child(5) {
+    order: -1;
+  }
+
+  #activity-history-body .activity-detail-row,
+  #activity-history-body .activity-detail-row td {
+    display: block;
+  }
+
+  .auto-table .auto-row-actions {
+    margin-left: auto;
+  }
+
+  .auto-table .auto-row-actions .ui-btn,
+  #section-activity .ui-btn {
+    min-height: var(--app-touch);
+  }
 }
 
 .activity-detail-row td {
@@ -1771,6 +1889,8 @@
 }
 
 .activity-active-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 0.95rem 1.05rem;
   display: flex;
   flex-direction: column;
@@ -1779,6 +1899,7 @@
 
 .activity-active-card__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
@@ -1787,6 +1908,8 @@
 .activity-active-card__actions {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
 }
 
 .activity-item-details {

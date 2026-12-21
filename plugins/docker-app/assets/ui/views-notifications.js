@@ -186,8 +186,10 @@
         return;
       }
       testResultEl.dataset.tone = result.ok ? "ok" : "error";
-      testResultEl.textContent = result.message || "";
+      const saved = editingChannel ? "仍使用上次保存的配置。" : "此渠道尚未保存。";
+      testResultEl.textContent = [result.message, saved].join(" ");
       testResultEl.hidden = !result.message;
+      testResultEl.scrollIntoView({ block: "nearest" });
     };
 
     const syncTypeFields = () => {
@@ -416,6 +418,7 @@
 
     const setDialogBusy = (busyFlag) => {
       dialogBusy = Boolean(busyFlag);
+      if (closeBtn) closeBtn.disabled = dialogBusy;
       if (saveBtn) saveBtn.disabled = dialogBusy;
       if (testBtn) testBtn.disabled = dialogBusy;
       if (cancelBtn) cancelBtn.disabled = dialogBusy;
@@ -470,6 +473,12 @@
       else if (typeof dialog.showModal === "function") dialog.showModal();
     };
 
+    let draftRevision = 0;
+    const invalidateTest = () => {
+      ++draftRevision;
+      setTestResult(null);
+    };
+    form?.addEventListener("input", invalidateTest);
     typeSelect?.addEventListener("change", syncTypeFields);
     allowPrivateInput?.addEventListener("change", syncPrivateWarning);
     filterModeSelect?.addEventListener("change", syncFilterScope);
@@ -480,9 +489,11 @@
       if (!dialogBusy) closeChannelDialog();
     });
     eventsSelectAllBtn?.addEventListener("click", () => {
+      invalidateTest();
       eventsGrid?.querySelectorAll('input[name="notify_event"]').forEach((el) => { el.checked = true; });
     });
     eventsClearBtn?.addEventListener("click", () => {
+      invalidateTest();
       eventsGrid?.querySelectorAll('input[name="notify_event"]').forEach((el) => { el.checked = false; });
     });
 
@@ -496,18 +507,28 @@
         built.focusEl?.focus();
         return;
       }
+      const revision = draftRevision;
+      const reportFailure = (reason) => {
+        if (revision !== draftRevision) return;
+        // Delivery errors can include a remote URL or a credential. Show only known categories.
+        const message = /安全策略拒绝|SSRF|私网|元数据/i.test(reason || "")
+          ? "安全策略拒绝了通知地址，请检查目标主机。"
+          : "测试通知发送失败，请检查目标地址、凭据与网络。";
+        setTestResult({ ok: false, message });
+      };
       setDialogBusy(true);
       try {
         const res = await sendPluginJSON("api/notifications/test", built.payload);
+        if (revision !== draftRevision) return;
         const ok = Boolean(res?.test_ok ?? res?.notify_test?.ok);
         if (ok) {
-          const code = res?.notify_test?.status_code ? `（HTTP ${res.notify_test.status_code}）` : "";
+          const code = Number.isInteger(res?.notify_test?.status_code) ? `（HTTP ${res.notify_test.status_code}）` : "";
           setTestResult({ ok: true, message: `测试通知发送成功${code}。` });
         } else {
-          setTestResult({ ok: false, message: res?.notify_test?.error || res?.error || "测试通知发送失败。" });
+          reportFailure(res?.notify_test?.error || res?.error);
         }
       } catch (err) {
-        setTestResult({ ok: false, message: err?.message || "测试通知发送失败。" });
+        reportFailure(err?.message);
       } finally {
         setDialogBusy(false);
       }

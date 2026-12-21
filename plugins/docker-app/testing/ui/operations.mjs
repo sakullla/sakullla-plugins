@@ -726,15 +726,50 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     assert.match(await text("#batch-result"), /成功 1，跳过 3，失败 0/);
   });
 
+  await test("disk metrics link to the actual lists and open read-only cleanup preview", async () => {
+    v050.reset();
+    state.reset();
+    await navigate("?agent_id=node-a");
+    await page.waitVisible("#nav-tab-resources");
+    await page.click("#nav-tab-resources");
+    await page.waitVisible('[data-resource-target="images"]');
+    for (const width of [390, 768, 1440]) {
+      await page.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      await fill("#resources-search", "no-such-image");
+      await page.evaluate(`document.querySelector('[data-resource-target="volumes"]').focus()`);
+      assert.equal(await page.evaluate("document.activeElement.dataset.resourceTarget"), "volumes");
+      await page.key(" ");
+      await page.waitVisible("#resources-panel-volumes tbody tr");
+      assert.equal(await page.evaluate("document.activeElement.id"), "res-tab-volumes");
+      assert.equal(await page.evaluate("document.documentElement.scrollWidth > innerWidth"), false, "resources overflow at " + width);
+      await page.click('[data-resource-target="images"]');
+      await page.waitVisible("#resources-panel-images .resources-protected-btn[disabled]");
+    }
+    await page.click('[data-resource-target="unmanaged"]');
+    await page.waitVisible("#resources-panel-unmanaged .unmanaged-card");
+    await page.click('[data-resource-target="cleanup"]');
+    await waitCleanupLoaded();
+    await closeCleanup();
+    assert.equal(state.applied.length, 0, "disk shortcuts never execute cleanup");
+  });
+
   await test("automation schedules and auto-update policies persist and run check-updates", async () => {
     v050.reset();
     state.reset();
+    v050.schedules.auto_update_apps.alpha = { last_check_at: "2026-01-02T01:00:00Z" };
+    v050.schedules.auto_update_apps.single = { enabled: true, delay_hours: 12 };
     await navigate("?agent_id=node-a");
     await page.waitVisible("#nav-tab-automation");
     await page.click("#nav-tab-automation");
     await page.waitVisible("#backup-tab-schedules");
     await page.click("#backup-tab-schedules");
     await page.waitVisible("#schedule-backup-default-form");
+    const policyRow = (selector) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).closest("tr").textContent`);
+    assert.match(await policyRow('[data-schedule-edit-backup="alpha"]'), /继承全局策略.*每天 03:00 执行.*不停机备份/);
+    for (const width of [390, 768, 1440]) {
+      await page.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      assert.ok(await page.evaluate(`document.querySelector('[data-schedule-edit-backup="alpha"]').getBoundingClientRect().right <= innerWidth`), "visible policy action at " + width);
+    }
     await page.evaluate(`(() => {
       const form = document.querySelector('#schedule-backup-default-form');
       form.querySelector('input[name="cron"]').value = '0 4 * * *';
@@ -753,14 +788,19 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
       form.querySelector('input[name="cron"]').value = '30 2 * * *';
       form.querySelector('input[name="cron"]').dispatchEvent(new Event('input', { bubbles: true }));
       form.querySelector('input[name="keep_last"]').value = '5';
+      form.querySelector('input[name="stop_for_consistency"]').checked = false;
     })()`);
     await page.click("#schedule-override-submit");
     await eventually(async () => !(await page.visible("#schedule-app-override-dialog[open]")), "override dialog closed");
     assert.ok(v050.calls.some((c) => c.action === "schedule-backup-app" && c.id === "alpha" && c.body.cron === "30 2 * * *" && c.body.keep_last === 5), "PUT /api/schedules/backup/apps/alpha saved");
+    assert.match(await policyRow('[data-schedule-edit-backup="alpha"]'), /自定义策略.*每天 02:30 执行.*不停机备份/);
+    assert.match(await policyRow('[data-schedule-edit-backup="single"]'), /继承全局策略.*每天 04:00 执行.*备份前暂停应用/);
 
     // Switch to Background Auto-Update tab, save policy and run Check Updates Now.
     await page.click("#backup-tab-autoupdate");
     await page.waitVisible("#schedule-autoupdate-form");
+    assert.match(await policyRow('[data-schedule-edit-autoupdate="alpha"]'), /继承全局策略/, "recording a check alone does not create an override");
+    assert.match(await policyRow('[data-schedule-edit-autoupdate="single"]'), /已开启.*自定义策略.*02:00 – 05:00.*延迟 12 小时/);
     await delay(150);
     await page.evaluate(`(() => {
       const form = document.querySelector('#schedule-autoupdate-form');
@@ -774,6 +814,54 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     await page.click("#automation-check-updates");
     await page.waitVisible("#automation-check-report");
     assert.match(await text("#automation-check-report"), /巡检完成/);
+  });
+
+  await test("unknown progress, pending cancellation and partial results are consistent across task surfaces", async () => {
+    v050.reset();
+    state.reset();
+    v050.holdTasks = true;
+    const task = v050.createTask({ kind: "backup.run", summary: "Backup alpha" });
+    delete v050.activeTasks[0].progress;
+    v050.activities.unshift({
+      id: "partial-batch", kind: "apps.batch", status: "failed", source: "manual",
+      items: [{ app_id: "alpha", status: "succeeded" }, { app_id: "single", status: "failed", error: "节点离线" }, { app_id: "steady", status: "skipped" }],
+    });
+    const pending = hold("/api/tasks/" + task.id + "/cancel");
+    try {
+      await navigate("?agent_id=node-a");
+      await page.waitVisible("#task-dock [data-cancel-task]");
+      assert.equal(await page.visible("#task-dock .task-dock-progress"), false);
+      await page.click("#task-dock [data-cancel-task]");
+      await eventually(() => pending.seen, "cancel in flight");
+      await page.click("#task-dock-all");
+      await page.waitVisible("#activity-active-list [data-cancel-task][disabled]");
+      assert.doesNotMatch(await text("#activity-active-list"), /%|已取消/);
+      assert.match(await text("#activity-active-list"), /正在取消/);
+      await page.evaluate("document.querySelector('#activity-active-list [data-cancel-task]').click()");
+      pending.release();
+      await eventually(() => page.evaluate("document.querySelector('#activity-active-list').textContent.includes('没有正在执行')"), "cancel confirmed by server");
+      assert.equal(v050.calls.filter((c) => c.action === "task-cancel").length, 1);
+      assert.match(await text('[data-activity-row="partial-batch"]'), /部分失败/);
+      for (const width of [390, 768, 1440]) {
+        await page.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        assert.ok(await page.evaluate(`document.querySelector('[data-activity-detail="partial-batch"]').getBoundingClientRect().right <= innerWidth`), "visible result action at " + width);
+      }
+      await page.click('[data-activity-detail="partial-batch"]');
+      assert.match(await text('[data-detail-for="partial-batch"]'), /成功 1.*失败 1.*已跳过 1.*节点离线/);
+      const slow = hold("/api/activities?source=schedule&limit=100");
+      try {
+        await choose("#activity-filter-source", "schedule");
+        await eventually(() => slow.seen, "schedule filter request held");
+        await choose("#activity-filter-source", "manual");
+        slow.release();
+        await eventually(() => page.evaluate(`document.querySelectorAll('#activity-history-body tr[data-activity-row]').length > 0 && Array.from(document.querySelectorAll('#activity-history-body tr[data-activity-row]')).every(row => row.textContent.includes("手动"))`), "latest filter wins during a slow refresh");
+      } finally {
+        slow.release();
+      }
+    } finally {
+      pending.release();
+      v050.holdTasks = false;
+    }
   });
 
   await test("async backup/restore/batch use non-blocking #task-dock and Activity & Tasks supports filtering and cancel", async () => {
@@ -907,11 +995,16 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     await page.click("#notify-dialog-test");
     await eventually(() => page.evaluate(`!document.querySelector('#notify-test-feedback').hidden && document.querySelector('#notify-test-feedback').dataset.tone === 'error'`), "metadata URL rejected by SSRF check");
     assert.match(await text("#notify-test-feedback"), /安全策略拒绝|169\.254/);
+    assert.match(await text("#notify-test-feedback"), /尚未保存/);
+    assert.equal(await page.evaluate("document.querySelector('#notify-name').value"), "Alert Bot");
 
     // Valid HTTPS URL passes pre-save test and saves channel with zero secret echo on re-edit.
     await fill("#notify-webhook-url", "https://hooks.alerts.example/v1/super-secret-token-7788");
+    assert.equal(await page.visible("#notify-test-feedback"), false, "editing the draft clears obsolete test feedback");
     await page.click("#notify-dialog-test");
     await eventually(() => page.evaluate(`!document.querySelector('#notify-test-feedback').hidden && document.querySelector('#notify-test-feedback').dataset.tone === 'ok'`), "valid webhook pre-save test succeeds");
+    assert.match(await text("#notify-test-feedback"), /尚未保存/);
+    assert.doesNotMatch(await text("#notify-test-feedback"), /super-secret-token/);
 
     await page.click("#notify-dialog-save");
     await eventually(async () => !(await page.visible("#notify-channel-dialog[open]")), "channel dialog closed after save");

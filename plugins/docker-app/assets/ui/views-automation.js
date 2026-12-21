@@ -710,11 +710,30 @@
       else overrideDialog.showModal();
     };
 
+    // A last-check record can exist without any policy override.
+    const hasUpdatePolicy = (entry) => entry && [
+      "enabled", "interval_hours", "cron", "window_start", "window_end", "delay_hours", "backup_before_update",
+    ].some((key) => entry[key] != null && entry[key] !== "");
+
+    // Mirrors appAutoUpdateEnabled and ScheduleState.EffectiveAutoUpdatePolicy.
+    const effectiveUpdate = (app, policy, override) => {
+      const enabled = override?.enabled ?? Boolean(policy.enabled && app.auto_update);
+      const cron = override?.cron || (override?.interval_hours == null && policy.cron);
+      const interval = override?.interval_hours ?? policy.interval_hours;
+      const schedule = cron || `每 ${interval || 6} 小时`;
+      const win = override?.window_start && override?.window_end ? override : policy;
+      const windowText = win.window_start && win.window_end ? `${win.window_start} – ${win.window_end}` : "全天允许";
+      const delay = override?.delay_hours ?? policy.delay_hours ?? 0;
+      const backup = override?.backup_before_update ?? policy.backup_before_update;
+      return { enabled, schedule, windowText, delay, backup };
+    };
+
     const openAutoUpdateOverrideDialog = (app, opener) => {
       if (!overrideDialog || !overrideFields) return;
       const state = scheduleState || { auto_update: {}, auto_update_apps: {} };
       const policy = state.auto_update || {};
-      const ov = (state.auto_update_apps || {})[app.id] || null;
+      const entry = state.auto_update_apps?.[app.id];
+      const ov = hasUpdatePolicy(entry) ? entry : null;
       const display = app.meta?.display_name || app.name || app.id;
       const repos = typeof getRepositories === "function" ? (getRepositories() || []) : [];
 
@@ -732,8 +751,8 @@
       appFlagBox.className = "auto-compose-flag-banner";
       const flagCopy = document.createElement("span");
       flagCopy.textContent = app.auto_update
-        ? `应用 Compose 自动更新开关：已开启（${app.id}）`
-        : `应用 Compose 自动更新开关：已关闭（需开启后后台自动更新才会对该应用生效）`;
+        ? "应用开关已开启。保存独立策略后，以此处的开关为准。"
+        : "应用开关已关闭。独立启用后，即使全局或应用开关关闭也会参与更新。";
       appFlagBox.append(flagCopy);
       if (typeof onOpenAppCompose === "function") {
         const linkBtn = document.createElement("button");
@@ -749,7 +768,7 @@
 
       const { wrap: enWrap, input: enInput } = makeSwitch({
         name: "enabled",
-        checked: ov ? (ov.enabled !== false) : true,
+        checked: effectiveUpdate(app, policy, ov).enabled,
         label: "允许此应用参与后台自动更新",
       });
 
@@ -813,6 +832,10 @@
             endpoint: `api/schedules/auto-update/apps/${encodeURIComponent(app.id)}`,
             payload: {
               enabled: enInput.checked,
+              cron: ov?.cron,
+              interval_hours: ov?.interval_hours,
+              window_start: ov?.window_start,
+              window_end: ov?.window_end,
               delay_hours: delayCheck.value,
               backup_before_update: backupInput.checked,
             },
@@ -1174,33 +1197,15 @@
           cfgWrap.className = "auto-policy-cell";
           const mainText = document.createElement("span");
           const retText = eff.max_age_days > 0 ? `保留 ${eff.keep_last || 7} 份 / ${eff.max_age_days} 天` : `保留 ${eff.keep_last || 7} 份`;
-          mainText.textContent = eff.enabled ? `${eff.cron || CRON_PRESETS.daily} · ${retText}` : "已关闭";
+          const cron = eff.cron || CRON_PRESETS.daily;
+          mainText.textContent = eff.enabled ? (describeCron(cron).description || cron) : "已关闭";
           cfgWrap.append(mainText);
-
-          const diffs = [];
-          if (ov) {
-            if (!ov.enabled) diffs.push({ text: "独立禁用", tone: "muted" });
-            if (ov.cron && ov.cron !== (def.cron || CRON_PRESETS.daily)) diffs.push({ text: "自定义计划" });
-            if (ov.repository_id && ov.repository_id !== (def.repository_id || "")) {
-              diffs.push({ text: `仓库 ${repoNameByID(ov.repository_id)}` });
-            }
-            if ((ov.keep_last || 7) !== (def.keep_last || 7) || (ov.max_age_days || 0) !== (def.max_age_days || 0)) {
-              diffs.push({ text: "独立保留" });
-            }
-            if (Boolean(ov.stop_for_consistency)) diffs.push({ text: "停服一致" });
-          } else if (eff.enabled && eff.stop_for_consistency) {
-            diffs.push({ text: "停服一致" });
-          }
-          if (diffs.length) {
-            const diffStrip = document.createElement("div");
-            diffStrip.className = "auto-diff-chips";
-            diffs.forEach((d) => {
-              const chip = document.createElement("span");
-              chip.className = d.tone === "muted" ? "app-meta-chip" : "app-meta-chip app-meta-chip--group";
-              chip.textContent = d.text;
-              diffStrip.append(chip);
-            });
-            cfgWrap.append(diffStrip);
+          if (eff.enabled) {
+            const details = document.createElement("span");
+            details.className = "hint";
+            details.textContent = [eff.stop_for_consistency ? "备份前暂停应用" : "不停机备份",
+              eff.repository_id ? repoNameByID(eff.repository_id) : "默认仓库", retText].join(" · ");
+            cfgWrap.append(details);
           }
           cfgTd.append(cfgWrap);
 
@@ -1314,9 +1319,9 @@
 
       const cards = [
         {
-          label: "调度器状态",
+          label: "全局自动更新",
           value: policy.enabled ? "已开启" : "已关闭",
-          sub: policy.enabled ? `每 ${intervalHours} 小时巡检一次` : "仅支持手动触发巡检",
+          sub: policy.enabled ? (policy.cron || `每 ${intervalHours} 小时巡检一次`) : "独立启用的应用仍会巡检",
           tone: policy.enabled ? "success" : "muted",
         },
         {
@@ -1683,7 +1688,7 @@
       appH3.textContent = "按应用自动更新覆盖";
       const appHint = document.createElement("span");
       appHint.className = "hint";
-      appHint.textContent = "可针对单个应用自定义参与态、延迟防雷小时数与更新前备份";
+      appHint.textContent = "独立开关优先。继承时需同时开启全局和应用开关。";
       appHead.append(appH3, appHint);
       appCard.append(appHead);
 
@@ -1699,7 +1704,7 @@
         table.className = "ui-table auto-table";
         table.innerHTML = `<thead><tr>
           <th>应用</th>
-          <th>应用开关</th>
+          <th>实际状态</th>
           <th>覆盖策略与差异</th>
           <th>最近检查</th>
           <th>操作</th>
@@ -1707,57 +1712,34 @@
         const tbody = document.createElement("tbody");
         apps.forEach((app) => {
           const tr = document.createElement("tr");
-          const ov = overrides[app.id];
+          const entry = overrides[app.id];
+          const ov = hasUpdatePolicy(entry) ? entry : null;
+          const effective = effectiveUpdate(app, policy, ov);
           const appTd = appLabelCell(app);
 
           const flagTd = document.createElement("td");
           flagTd.className = "resources-col-nowrap";
           const fb = document.createElement("span");
-          fb.className = app.auto_update ? "ui-badge ui-badge--success" : "ui-badge";
-          fb.textContent = app.auto_update ? "已开启" : "已关闭";
+          fb.className = effective.enabled ? "ui-badge ui-badge--success" : "ui-badge";
+          fb.textContent = effective.enabled ? "已开启" : "已关闭";
           flagTd.append(fb);
 
           const ovTd = document.createElement("td");
           const ovWrap = document.createElement("div");
           ovWrap.className = "auto-policy-cell";
           const mainText = document.createElement("span");
-          if (ov) {
-            const delayHours = ov.delay_hours != null ? Number(ov.delay_hours) : globalDelayHours;
-            mainText.textContent = `${ov.enabled === false ? "独立禁用" : "独立启用"} · 延迟 ${delayHours} 小时`;
-          } else {
-            mainText.textContent = "继承全局策略";
-          }
-          ovWrap.append(mainText);
-          if (ov) {
-            const diffStrip = document.createElement("div");
-            diffStrip.className = "auto-diff-chips";
-            if (ov.enabled === false) {
-              const chip = document.createElement("span");
-              chip.className = "app-meta-chip";
-              chip.textContent = "已禁用自动更新";
-              diffStrip.append(chip);
-            }
-            if (ov.delay_hours != null && Number(ov.delay_hours) !== globalDelayHours) {
-              const chip = document.createElement("span");
-              chip.className = "app-meta-chip app-meta-chip--group";
-              chip.textContent = `自定义延迟 ${ov.delay_hours}h`;
-              diffStrip.append(chip);
-            }
-            if (ov.backup_before_update) {
-              const chip = document.createElement("span");
-              chip.className = "app-meta-chip app-meta-chip--group";
-              chip.textContent = "更新前备份";
-              diffStrip.append(chip);
-            }
-            if (diffStrip.childElementCount > 0) ovWrap.append(diffStrip);
-          }
+          mainText.textContent = ov ? "自定义策略" : "继承全局策略";
+          const details = document.createElement("span");
+          details.className = "hint";
+          details.textContent = effective.enabled
+            ? [effective.schedule, effective.windowText, `延迟 ${effective.delay} 小时`, effective.backup ? "更新前备份" : "更新前不备份"].join(" · ")
+            : (ov?.enabled === false ? "独立禁用" : (!policy.enabled ? "全局开关已关闭" : "应用开关已关闭"));
+          ovWrap.append(mainText, details);
           ovTd.append(ovWrap);
 
           const chkTd = document.createElement("td");
           chkTd.className = "resources-col-nowrap";
-          chkTd.textContent = ov?.last_check_at
-            ? formatTimestamp(ov.last_check_at)
-            : (policy.last_check_at ? formatTimestamp(policy.last_check_at) : "—");
+          chkTd.textContent = entry?.last_check_at ? formatTimestamp(entry.last_check_at) : "—";
 
           const actTd = document.createElement("td");
           actTd.className = "auto-row-actions";

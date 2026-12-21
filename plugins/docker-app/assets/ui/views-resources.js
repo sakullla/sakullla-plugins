@@ -546,17 +546,38 @@
         return;
       }
       const items = [
-        { label: "镜像", cat: usage.images },
-        { label: "构建缓存", cat: usage.build_cache },
-        { label: "容器", cat: usage.containers },
-        { label: "本地卷", cat: usage.local_volumes },
+        { label: "镜像", cat: usage.images, tab: "images", action: "查看镜像" },
+        { label: "构建缓存", cat: usage.build_cache, action: "预览清理" },
+        { label: "容器", cat: usage.containers, tab: "unmanaged", action: "发现未纳管" },
+        { label: "本地卷", cat: usage.local_volumes, tab: "volumes", action: "查看命名卷" },
       ];
-      items.forEach(({ label, cat }) => {
-        const card = document.createElement("div");
+      items.forEach(({ label, cat, tab, action }) => {
+        const available = tab ? snap.details_supported !== false : typeof openDiskCleanup === "function";
+        const card = document.createElement(available ? "button" : "div");
         card.className = "ui-metric resources-disk-card";
         const term = document.createElement("span");
         term.className = "ui-metric__label";
         term.textContent = label;
+        if (available) {
+          card.type = "button";
+          card.dataset.resourceTarget = tab || "cleanup";
+          const link = document.createElement("span");
+          link.className = "resources-metric-action";
+          link.textContent = action;
+          term.append(link);
+          card.addEventListener("click", () => {
+            if (!tab) {
+              openDiskCleanup(activeAgentID);
+              return;
+            }
+            if (searchInput) searchInput.value = "";
+            if (tab === "images" && imageFilterSelect) imageFilterSelect.value = "all";
+            setTab(tab);
+            const target = tabsEl?.querySelector('[aria-selected="true"]');
+            target?.focus({ preventScroll: true });
+            target?.scrollIntoView({ block: "center", inline: "nearest" });
+          });
+        }
         const val = document.createElement("strong");
         val.className = "ui-metric__value";
         val.textContent = cat ? (cat.size || formatFileSize(cat.size_bytes || 0)) : "—";
@@ -573,19 +594,21 @@
         }
         card.append(term, val, sub);
 
-        let pct = 0;
+        let pct = null;
         if (cat) {
-          if (Number(cat.size_bytes || 0) > 0 && Number(cat.reclaimable_bytes || 0) >= 0) {
+          if (Number(cat.size_bytes) > 0 && Number(cat.reclaimable_bytes) >= 0) {
             pct = Math.max(0, Math.min(100, Math.round((Number(cat.reclaimable_bytes) / Number(cat.size_bytes)) * 100)));
           } else if (typeof cat.reclaimable === "string") {
             const m = cat.reclaimable.match(/(\d+(?:\.\d+)?)\s*%/);
             if (m) pct = Math.max(0, Math.min(100, Math.round(Number(m[1]))));
           }
         }
-        const meterWrap = document.createElement("div");
+        diskGrid.append(card);
+        if (pct == null) return;
+        const meterWrap = document.createElement("span");
         meterWrap.className = "resources-metric-meter-wrap";
 
-        const legend = document.createElement("div");
+        const legend = document.createElement("span");
         legend.className = "resources-metric-legend";
         const legendLabel = document.createElement("span");
         legendLabel.textContent = "可回收占比";
@@ -595,7 +618,7 @@
         legendVal.textContent = `${pct}%`;
         legend.append(legendLabel, legendVal);
 
-        const meter = document.createElement("div");
+        const meter = document.createElement("span");
         meter.className = "resources-metric-meter";
         meter.setAttribute("role", "progressbar");
         meter.setAttribute("aria-label", `${label} 可回收占比`);
@@ -611,7 +634,6 @@
 
         meterWrap.append(legend, meter);
         card.append(meterWrap);
-        diskGrid.append(card);
       });
       diskGrid.hidden = false;
     };
@@ -1600,6 +1622,10 @@
       } catch (err) {
         if (err && err.name === "AbortError") return;
         if (seq !== resourcesSeq) return;
+        if (resourcesSnap) {
+          resourcesSnap = { ...resourcesSnap, stale: true, refreshing: false };
+          if (activeTab !== "unmanaged") updateFreshness(resourcesSnap);
+        }
         setError(err.message || "读取节点资源失败，请重试。");
       } finally {
         if (seq === resourcesSeq) {
@@ -1628,6 +1654,10 @@
       } catch (err) {
         if (err && err.name === "AbortError") return;
         if (seq !== unmanagedSeq) return;
+        if (unmanagedSnap) {
+          unmanagedSnap = { ...unmanagedSnap, stale: true, refreshing: false };
+          if (activeTab === "unmanaged") updateFreshness(unmanagedSnap);
+        }
         setError(err.message || "扫描未纳管容器失败，请重试。");
       } finally {
         if (seq === unmanagedSeq) {
@@ -1698,6 +1728,8 @@
       },
       deactivate() {
         viewActive = false;
+        ++resourcesSeq;
+        ++unmanagedSeq;
         if (resourcesAbort) {
           resourcesAbort.abort();
           resourcesAbort = null;

@@ -193,6 +193,26 @@
     return "ui-badge";
   };
 
+  const taskLabel = (task) => {
+    if (task.status === "failed" && task.items?.some((item) => item.status === "succeeded")) return "部分失败";
+    return STATUS_LABELS[task.status] || task.status || "—";
+  };
+
+  const addProgress = (container, badge, task) => {
+    const pct = task.progress;
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) return;
+    if (!TERMINAL_STATUSES.has(task.status)) badge.append(` · ${pct}%`);
+    const bar = document.createElement("div");
+    bar.className = "task-dock-progress";
+    bar.setAttribute("aria-hidden", "true");
+    const fill = document.createElement("div");
+    fill.className = "task-dock-progress__fill";
+    fill.dataset.status = task.status;
+    fill.style.width = `${pct}%`;
+    bar.append(fill);
+    container.append(bar);
+  };
+
   const formatDuration = (ms) => {
     const n = Number(ms || 0);
     if (!Number.isFinite(n) || n <= 0) return "—";
@@ -251,6 +271,14 @@
     let pollTimer = 0;
     let pollInFlight = false;
     let pollFailures = 0;
+    let pollQueued = false;
+    let taskRevision = 0;
+    const cancelPending = new Set();
+    const readFeedback = document.createElement("p");
+    readFeedback.className = "hint";
+    readFeedback.setAttribute("role", "status");
+    readFeedback.hidden = true;
+    activeListEl?.before(readFeedback);
 
     const resolveAppDisplayName = (appID) => {
       if (!appID) return "";
@@ -288,15 +316,56 @@
       navBadge.hidden = count === 0;
     };
 
+    const isCanceling = (task) => task.stage === "canceling" || cancelPending.has(task.id);
+
     const cancelTask = async (taskID) => {
-      if (!taskID) return;
+      if (!taskID || cancelPending.has(taskID)) return;
+      cancelPending.add(taskID);
+      ++taskRevision;
+      renderDock();
+      if (sectionActive) renderSection();
       try {
         await sendPluginJSON(`api/tasks/${encodeURIComponent(taskID)}/cancel`, {});
         showStatus("已请求取消后台任务。", false);
-        await fetchActivities({ includeDockPoll: true });
       } catch (err) {
+        cancelPending.delete(taskID);
+        renderDock();
+        if (sectionActive) renderSection();
         showStatus(err.message || "取消任务失败", true);
+      } finally {
+        ++taskRevision;
+        await fetchActivities({ includeDockPoll: true });
       }
+    };
+
+    const addCancelAction = (actions, task, variant) => {
+      if (!task.id || isTerminal(task.status) || (!task.cancelable && !isCanceling(task))) return;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `ui-btn ui-btn--${variant} ui-btn--sm`;
+      btn.dataset.cancelTask = task.id;
+      btn.disabled = isCanceling(task);
+      btn.textContent = btn.disabled ? "正在取消" : "取消任务";
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (!btn.disabled) cancelTask(task.id);
+      });
+      actions.append(btn);
+    };
+
+    const rememberAction = (root) => {
+      const el = document.activeElement;
+      if (!root.contains(el)) return null;
+      const task = el.closest("[data-task-id]");
+      if (!task) return null;
+      return { id: task.dataset.taskId, index: Array.from(task.querySelectorAll("button")).indexOf(el) };
+    };
+
+    const restoreAction = (root, action, fallback) => {
+      if (!action) return;
+      const row = Array.from(root.children).find((el) => el.dataset.taskId === action.id);
+      const target = row?.querySelectorAll("button")[action.index];
+      (target && !target.disabled ? target : fallback)?.focus({ preventScroll: true });
     };
 
     const renderDock = () => {
@@ -335,6 +404,7 @@
         dockClearBtn.hidden = !list.some((t) => isTerminal(t.status));
       }
 
+      const focused = rememberAction(dockListEl);
       dockListEl.replaceChildren();
       list.slice(0, 8).forEach((task) => {
         const item = document.createElement("article");
@@ -351,19 +421,8 @@
         title.textContent = localizeActivitySummary(task.summary, task, resolveAppDisplayName);
         const badge = document.createElement("span");
         badge.className = statusBadgeClass(task.status);
-        badge.textContent = STATUS_LABELS[task.status] || task.status || "进行中";
+        badge.textContent = taskLabel(task);
         top.append(title, badge);
-
-        const pct = isTerminal(task.status)
-          ? (task.status === "succeeded" ? 100 : (task.progress || 0))
-          : Math.max(5, Math.min(99, Number(task.progress || 15)));
-        const barWrap = document.createElement("div");
-        barWrap.className = "task-dock-progress";
-        const barFill = document.createElement("div");
-        barFill.className = "task-dock-progress__fill";
-        barFill.dataset.status = task.status || "running";
-        barFill.style.width = `${pct}%`;
-        barWrap.append(barFill);
 
         const foot = document.createElement("div");
         foot.className = "task-dock-item__foot";
@@ -387,18 +446,8 @@
           });
           footActions.append(openBtn);
         }
-        if (!isTerminal(task.status) && task.cancelable) {
-          const cancelBtn = document.createElement("button");
-          cancelBtn.type = "button";
-          cancelBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
-          cancelBtn.dataset.cancelTask = task.id;
-          cancelBtn.textContent = "取消任务";
-          cancelBtn.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            cancelTask(task.id);
-          });
-          footActions.append(cancelBtn);
-        } else if (isTerminal(task.status)) {
+        addCancelAction(footActions, task, "ghost");
+        if (isTerminal(task.status)) {
           const dismissBtn = document.createElement("button");
           dismissBtn.type = "button";
           dismissBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
@@ -412,7 +461,8 @@
         }
         if (footActions.childElementCount) foot.append(footActions);
 
-        item.append(top, barWrap);
+        item.append(top);
+        addProgress(item, badge, task);
         if (task.log_tail) {
           const tailLines = String(task.log_tail).trim().split("\n").slice(-2).join("\n");
           if (tailLines) {
@@ -426,6 +476,7 @@
         item.append(foot);
         dockListEl.append(item);
       });
+      restoreAction(dockListEl, focused, dockHeaderBtn);
     };
 
     const matchesSearchQuery = (rec, query) => {
@@ -485,7 +536,10 @@
       if (Array.isArray(rec.items) && rec.items.length) {
         const itemsHead = document.createElement("div");
         itemsHead.className = "activity-detail-subhead";
-        itemsHead.textContent = `逐应用明细（共 ${rec.items.length} 项）`;
+        const counts = new Map();
+        rec.items.forEach(({ status }) => counts.set(status, (counts.get(status) || 0) + 1));
+        const totals = Array.from(counts, ([status, count]) => `${STATUS_LABELS[status] || status} ${count}`);
+        itemsHead.textContent = [`逐应用明细（共 ${rec.items.length} 项）`, ...totals].join(" · ");
         const ul = document.createElement("ul");
         ul.className = "activity-batch-items";
         rec.items.forEach((it) => {
@@ -544,8 +598,9 @@
     const renderSection = () => {
       if (!sectionRoot) return;
       if (activeListEl) {
+        const focused = rememberAction(activeListEl);
         const running = activeTasks.filter((t) => !isTerminal(t.status));
-        const sig = running.map((t) => `${t.id}|${t.status}|${t.progress}|${t.stage}|${t.summary}|${t.cancelable}|${t.log_tail || ""}`).join(";;");
+        const sig = running.map((t) => `${t.id}|${t.status}|${t.progress}|${t.stage}|${t.summary}|${t.cancelable}|${isCanceling(t)}|${t.log_tail || ""}`).join(";;");
         if (sig !== lastActiveSignature || activeListEl.childElementCount === 0) {
           lastActiveSignature = sig;
           activeListEl.replaceChildren();
@@ -566,7 +621,7 @@
               title.textContent = localizeActivitySummary(task.summary, task, resolveAppDisplayName);
               const badge = document.createElement("span");
               badge.className = statusBadgeClass(task.status);
-              badge.textContent = `${STATUS_LABELS[task.status] || task.status} · ${task.progress || 0}%`;
+              badge.textContent = taskLabel(task);
               head.append(title, badge);
 
               const meta = document.createElement("p");
@@ -585,14 +640,8 @@
                 meta.append(span);
               });
 
-              const bar = document.createElement("div");
-              bar.className = "task-dock-progress";
-              const fill = document.createElement("div");
-              fill.className = "task-dock-progress__fill";
-              fill.style.width = `${Math.max(5, Math.min(99, Number(task.progress || 10)))}%`;
-              bar.append(fill);
-
-              card.append(head, meta, bar);
+              card.append(head, meta);
+              addProgress(card, badge, task);
               if (task.log_tail) {
                 const logPre = document.createElement("pre");
                 logPre.className = "activity-active-card__log";
@@ -611,23 +660,17 @@
                 openBtn.addEventListener("click", () => onOpenDeployTask(task));
                 actions.append(openBtn);
               }
-              if (task.cancelable) {
-                const btn = document.createElement("button");
-                btn.type = "button";
-                btn.className = "ui-btn ui-btn--danger-soft ui-btn--sm";
-                btn.dataset.cancelTask = task.id || "";
-                btn.textContent = "取消任务";
-                btn.addEventListener("click", () => cancelTask(task.id));
-                actions.append(btn);
-              }
+              addCancelAction(actions, task, "danger-soft");
               if (actions.childElementCount) card.append(actions);
               activeListEl.append(card);
             });
           }
+          restoreAction(activeListEl, focused, refreshBtn);
         }
       }
 
       if (historyBodyEl) {
+        const focused = document.activeElement?.dataset.activityDetail;
         historyBodyEl.replaceChildren();
         const query = String(searchInput?.value || "").trim().toLowerCase();
         const allList = Array.isArray(historyRecords) ? historyRecords : [];
@@ -696,7 +739,7 @@
           statusTd.className = "resources-col-nowrap";
           const stBadge = document.createElement("span");
           stBadge.className = statusBadgeClass(rec.status);
-          stBadge.textContent = STATUS_LABELS[rec.status] || rec.status || "—";
+          stBadge.textContent = taskLabel(rec);
           statusTd.append(stBadge);
 
           const sumTd = document.createElement("td");
@@ -735,10 +778,15 @@
             historyBodyEl.append(buildDetailRow(rec));
           }
         });
+        if (focused) {
+          const next = Array.from(historyBodyEl.querySelectorAll("[data-activity-detail]")).find((btn) => btn.dataset.activityDetail === focused);
+          (next || searchInput)?.focus({ preventScroll: true });
+        }
       }
     };
 
     const fireTaskComplete = (id, latest) => {
+      cancelPending.delete(id);
       const cb = callbacks.get(id);
       if (!cb) return;
       callbacks.delete(id);
@@ -791,14 +839,12 @@
         try {
           const payload = await panelJSON(`api/tasks/${encodeURIComponent(id)}`);
           const latest = payload && payload.task ? payload.task : null;
-          if (!latest || !latest.id) return;
+          if (!latest || latest.id !== id) return;
           const prev = dockTasks.get(id);
-          if (!prev) return;
+          if (!prev || isTerminal(prev.status)) return;
           dockTasks.set(id, latest);
           changed = true;
-          if (!isTerminal(prev.status) && isTerminal(latest.status)) {
-            fireTaskComplete(id, latest);
-          }
+          if (isTerminal(latest.status)) fireTaskComplete(id, latest);
         } catch (err) {
           if (err && err.status === 404) {
             const prev = dockTasks.get(id);
@@ -833,7 +879,12 @@
     };
 
     const fetchActivities = async ({ includeDockPoll = false } = {}) => {
-      if (pollInFlight) return;
+      // Coalesce filter changes and cancellation refreshes into a single follow-up read.
+      if (pollInFlight) {
+        pollQueued = true;
+        return;
+      }
+      const revision = taskRevision;
       pollInFlight = true;
       clearPollTimer();
       try {
@@ -848,7 +899,9 @@
         }
         const qs = params.toString();
         const payload = await panelJSON(`api/activities${qs ? `?${qs}` : ""}`);
+        if (revision !== taskRevision || pollQueued) return;
         pollFailures = 0;
+        readFeedback.hidden = true;
         if (sectionActive && typeof onFreshness === "function") {
           onFreshness(new Date());
         }
@@ -857,10 +910,17 @@
           await reconcileMissingTasks(missingIDs);
         }
       } catch (_err) {
-        pollFailures += 1;
+        if (revision === taskRevision && !pollQueued) {
+          pollFailures += 1;
+          readFeedback.textContent = "任务状态读取失败，当前结果待核实。请刷新重试。";
+          readFeedback.hidden = false;
+        }
       } finally {
         pollInFlight = false;
-        if (includeDockPoll || sectionActive || hasActiveTasks()) {
+        if (pollQueued) {
+          pollQueued = false;
+          await fetchActivities({ includeDockPoll: true });
+        } else if (includeDockPoll || sectionActive || hasActiveTasks()) {
           scheduleNextPoll();
         }
       }
@@ -868,6 +928,7 @@
 
     const trackTask = (task, { onComplete } = {}) => {
       if (!task || !task.id) return;
+      ++taskRevision;
       dockTasks.set(task.id, task);
       if (!isCompactViewport()) {
         dockCollapsed = false;
@@ -943,6 +1004,7 @@
         if (!taskID) return;
         const prev = dockTasks.get(taskID) || activeTasks.find((t) => t && t.id === taskID);
         if (!prev) return;
+        ++taskRevision;
         const next = { ...prev, ...patch };
         dockTasks.set(taskID, next);
         activeTasks = activeTasks.map((t) => (t && t.id === taskID ? next : t));
