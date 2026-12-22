@@ -710,26 +710,40 @@ const renderTemplatePreviewPanel = (templateId) => {
   createTemplatePreview.hidden = false;
 };
 
-const syncTemplateCategoryCounts = () => {
+const templateMatches = (template, query) => {
+  if (!query) return true;
+  const text = [template.id, template.name, template.desc, template.description, template.category]
+    .filter(Boolean).join(" ").toLowerCase();
+  return query.split(/\s+/).every((term) => text.includes(term));
+};
+
+const templateIDs = (category, query) => {
+  const ids = query && category === "all" ? Object.keys(COMPOSE_TEMPLATES) : TEMPLATE_CATEGORY_ORDER[category];
+  return ids.filter((id) => COMPOSE_TEMPLATES[id] && templateMatches(COMPOSE_TEMPLATES[id], query));
+};
+
+const syncTemplateCategoryCounts = (query) => {
   if (!createTemplateCategories) return;
   createTemplateCategories.querySelectorAll("[data-template-category]").forEach((button) => {
     const cat = button.dataset.templateCategory;
     const count = cat === "custom"
-      ? (Array.isArray(customTemplatesCache) ? customTemplatesCache.length : 0)
-      : (TEMPLATE_CATEGORY_ORDER[cat]?.length || 0);
+      ? (customTemplatesCache || []).filter((tpl) => templateMatches(tpl, query)).length
+      : templateIDs(cat, query).length;
     let badge = button.querySelector(".ui-segmented__count");
     if (!badge) {
       badge = document.createElement("span");
       badge.className = "ui-segmented__count";
       button.append(badge);
     }
+    badge.hidden = cat === "custom" && !customTemplatesLoaded;
     badge.textContent = String(count);
   });
 };
 
 const renderCreateTemplates = (category = activeTemplateCategory) => {
   activeTemplateCategory = (category === "custom" || TEMPLATE_CATEGORY_ORDER[category]) ? category : "all";
-  syncTemplateCategoryCounts();
+  const query = String(createTemplateSearch?.value || "").trim().toLowerCase();
+  syncTemplateCategoryCounts(query);
   if (createTemplateCategories) {
     createTemplateCategories.querySelectorAll("[data-template-category]").forEach((button) => {
       button.setAttribute("aria-pressed", String(button.dataset.templateCategory === activeTemplateCategory));
@@ -739,22 +753,11 @@ const renderCreateTemplates = (category = activeTemplateCategory) => {
   createTemplateList.replaceChildren();
   if (activeTemplateCategory === "custom") {
     if (typeof renderCustomTemplatesInto === "function") {
-      renderCustomTemplatesInto(createTemplateList);
+      renderCustomTemplatesInto(createTemplateList, query);
     }
     return;
   }
-  const query = String(createTemplateSearch?.value || "").trim().toLowerCase();
-  const baseIds = query
-    ? Object.keys(COMPOSE_TEMPLATES)
-    : (TEMPLATE_CATEGORY_ORDER[activeTemplateCategory] || TEMPLATE_CATEGORY_ORDER.all);
-  const filteredIds = query
-    ? baseIds.filter((id) => {
-      const tpl = COMPOSE_TEMPLATES[id];
-      if (!tpl) return false;
-      const hay = `${tpl.id} ${tpl.name} ${tpl.desc} ${tpl.category}`.toLowerCase();
-      return hay.includes(query);
-    })
-    : baseIds;
+  const filteredIds = templateIDs(activeTemplateCategory, query);
   if (!filteredIds.length) {
     const empty = document.createElement("p");
     empty.className = "hint";
@@ -824,7 +827,13 @@ createTemplateSearch?.addEventListener("input", () => {
   if (createTemplatesBody?.hidden && createTemplateSearch.value.trim()) {
     syncCreateTemplatesCollapsed(false);
   }
+  renderTemplatePreviewPanel("");
   renderCreateTemplates(activeTemplateCategory);
+});
+createTemplateSearch?.addEventListener("keydown", (event) => {
+  if (event.isComposing || event.key !== "Enter") return;
+  event.preventDefault();
+  createTemplateList.querySelector("[data-template], [data-custom-template-id]")?.focus();
 });
 
 const createTemplatesToggle = document.querySelector("#create-templates-toggle");
@@ -881,6 +890,7 @@ const syncCreateTemplatesCollapsed = (collapsed) => {
 if (createTemplatesToggle && createTemplatesBody) {
   createTemplatesToggle.addEventListener("click", () => {
     syncCreateTemplatesCollapsed(!createTemplatesBody.hidden);
+    if (!createTemplatesBody.hidden && window.matchMedia("(pointer: fine)").matches) createTemplateSearch.focus();
   });
 }
 
@@ -894,6 +904,7 @@ if (createTemplateCategories) {
   createTemplateCategories.addEventListener("click", (event) => {
     const btn = event.target instanceof HTMLElement ? event.target.closest("[data-template-category]") : null;
     if (!btn || busy) return;
+    renderTemplatePreviewPanel("");
     renderCreateTemplates(btn.dataset.templateCategory);
   });
 }

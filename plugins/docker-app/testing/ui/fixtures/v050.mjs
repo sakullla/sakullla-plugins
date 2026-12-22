@@ -460,6 +460,7 @@ export function createV050State() {
         },
         schedules: seedSchedules(),
         templates: seedTemplates(),
+        templateReadError: false,
         notifications: seedNotifications(),
         _notificationSecrets: new Map([["ch-ops-webhook", { webhook_url: "https://hooks.example.test/secret/9f2a" }]]),
         appMeta: {},
@@ -1011,7 +1012,8 @@ export async function handleV050Request({ url, request, response, json, state, a
   // 14) /api/templates and /api/templates/{id}
   if (path === "/api/templates") {
     if (method === "GET") {
-      json({ templates: state.templates });
+      if (state.templateReadError) json({ error: "template read failed" }, 503);
+      else json({ templates: state.templates });
       return true;
     }
     if (method === "POST") {

@@ -627,6 +627,14 @@ try {
       assert.deepEqual(await search("alpha.example.test"), ["domain-alpha"], "an enabled HTTP domain is searchable");
       assert.deepEqual(await search("beta.example.test"), ["domain-beta"], "a disabled entry's domain stays searchable");
       assert.deepEqual(await search("nginx"), ["domain-beta","domain-alpha"], "image text stays searchable, with the app that needs attention first");
+      assert.deepEqual(await search("NGINX   :8080 alpha"), ["domain-alpha"]);
+      assert.equal(await page.evaluate("document.querySelector('#inventory-chips [data-filter=stopped] b').textContent"), "0");
+      await page.click("#app-search");
+      await page.key("Enter");
+      assert.equal(await page.evaluate("document.activeElement.dataset.id"), "domain-alpha");
+      await page.click("#inventory-reset");
+      assert.equal(await page.evaluate("document.activeElement.id"), "app-search");
+      assert.equal(await page.evaluate("document.querySelector('#inventory-chips [data-filter=stopped] b').textContent"), "1");
       assert.deepEqual(await search("missing-image"), []);
       await page.click("#app-no-results button");
       assert.equal(await page.evaluate("document.activeElement.id"), "app-search");

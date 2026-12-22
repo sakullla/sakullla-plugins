@@ -51,7 +51,7 @@
 | cloudflare-dns | mappings | #mapping-add | Enter | 通过：打开 #mapping-create，焦点进入对话框（input.ui-input（:focus-visible=真，box-shadow）） |
 | cloudflare-dns | mappings | #mapping-add | Esc | 通过：关闭 #mapping-create，焦点回到 button#mapping-add.ui-btn（:focus-visible=真，outline 2px，box-shadow） |
 | docker-app | apps | #deploy-toggle | Tab | 通过：Tab ×5 → button#deploy-toggle.ui-btn.topbar__deploy（:focus-visible=真，outline 2px，box-shadow） |
-| docker-app | apps | #deploy-toggle | Enter | 通过：打开 #app-create，焦点进入对话框（input.ui-input（:focus-visible=真，box-shadow）） |
+| docker-app | apps | #deploy-toggle | Enter | 通过：打开 #app-create，焦点进入对话框（input#create-app-id.ui-input（:focus-visible=真，box-shadow）） |
 | docker-app | apps | #deploy-toggle | Esc | 通过：关闭 #app-create，焦点回到 button#deploy-toggle.ui-btn.topbar__deploy（:focus-visible=真，outline 2px，box-shadow） |
 | doh | endpoint | #qr-open-btn | Tab | 通过：Tab ×5 → button#qr-open-btn.ui-btn.ui-btn--secondary.ui-btn--lg.doh-qr-btn（:focus-visible=真，outline 2px，box-shadow） |
 | doh | endpoint | #qr-open-btn | Enter | 通过：打开 #qr-dialog，焦点进入对话框（button#qr-close-btn.ui-btn（:focus-visible=真，outline 2px，box-shadow）） |

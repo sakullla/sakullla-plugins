@@ -3597,7 +3597,8 @@ dialog.ui-dialog--drawer > .ui-dialog__footer { flex: 0 0 auto; }
   color: #fef08a;
 }
 
-.log-line.is-current-match {
+.log-line.is-current-match,
+.log-line.is-latest-error {
   background: rgb(250 204 21 / 0.16);
   box-shadow: inset 2px 0 0 #facc15;
 }
@@ -4517,6 +4518,17 @@ dialog#app-create.ui-dialog--drawer #create-yaml-pane .code-editor__highlight {
 }
 
 /* Keep the editor and the current service in view before optional tools. */
+#app-create .create-identity {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: baseline;
+  gap: 0.4rem 0.75rem;
+}
+.create-identity .hint { font-size: var(--ui-text-xs); font-weight: 400; }
+.create-identity .ui-input { flex: 1 0 100%; }
+.create-identity:has(input:invalid:not(:placeholder-shown)) .hint { color: var(--ui-danger-text); }
+.create-identity input:invalid:not(:placeholder-shown) { border-color: var(--ui-danger); }
+
 #app-create .create-sources {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -4535,6 +4547,7 @@ dialog#app-create.ui-dialog--drawer #create-yaml-pane .code-editor__highlight {
 
 #create-form .create-sources > details > summary,
 #create-form #create-templates-toggle {
+  justify-content: center;
   padding: 0.45rem 0.75rem;
   min-height: 2.4rem;
   font-size: 0.8125rem;
@@ -4595,6 +4608,18 @@ dialog#app-create.ui-dialog--drawer #create-yaml-pane .code-editor__highlight {
 #logs-panel.is-fullscreen .logs-viewport-wrap { min-height: 12rem; }
 
 @media (max-width: 720px) {
+  #app-create .create-mode-row { gap: 0.4rem; }
+  #create-mode-switch { flex: 1; min-width: 0; }
+  #create-mode-switch button { flex: 1 1 auto; padding-inline: 0.35rem; font-size: var(--ui-text-xs); }
+  #create-save-template { width: var(--app-touch); min-height: var(--app-touch); padding: 0; }
+  #create-save-template span { display: none; }
+  #app-create .create-footer {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    padding: 0.65rem 0.85rem max(0.65rem, env(safe-area-inset-bottom));
+  }
+  .create-footer-switch .ui-switch__label { font-size: var(--ui-text-xs); white-space: normal; }
+  #app-create .create-footer .ui-btn { padding-inline: 0.75rem; }
   #app-create .create-sources {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -4616,7 +4641,24 @@ dialog#app-create.ui-dialog--drawer #create-yaml-pane .code-editor__highlight {
   #detail-logs .logs-diagnostics-bar { padding: 0.45rem 0.55rem; gap: 0.4rem; }
   #detail-logs .logs-chrome__actions { margin-left: 0; }
   #detail-logs .logs-toolbar .ui-btn { padding-inline: 0.55rem; }
-  #detail-logs .logs-search-group { flex-basis: 100%; }
+  #detail-logs .logs-search-group { flex: 1 1 11rem; min-width: 0; max-width: none; }
+  #detail-logs .logs-search-area { flex: 1 1 100%; }
+  #detail-logs .logs-search-area:has(#logs-match-count:not([hidden])) .logs-search-group { flex-basis: 100%; }
+  #detail-logs .logs-level-filter { flex: 1 1 auto; }
+  #detail-logs .logs-level-filter button { flex: 1; justify-content: center; }
+  #detail-logs #logs-regex { width: var(--app-touch); height: var(--app-touch); }
+  #detail-logs #logs-search { padding-right: var(--app-touch); }
+  #detail-logs #logs-matches-only { padding-inline: 0.55rem; }
+  #detail-logs .logs-filter-banner { padding: 0.25rem 0.6rem; }
   #detail-logs #logs-status { width: 100%; font-size: 0.8rem; }
   #detail-logs .logs-terminal { font-size: 0.8125rem; }
+}
+@media (max-width: 374px) {
+  #create-form .create-sources > details > summary { padding-inline: 0.25rem; gap: 0.3rem; }
+  #create-form .create-sources > details > summary::before { display: none; }
+  #create-mode-switch button { padding-inline: 0.2rem; }
+  #create-mode-switch { gap: 0; }
+  #app-create .create-footer-switch { min-width: 0; }
+  #app-create .create-body { padding-inline: 0.75rem; }
+  .console-main-wrap .app-card .micro-stat__bar { width: 1.6rem; }
 }

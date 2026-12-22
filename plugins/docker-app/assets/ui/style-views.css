@@ -2539,7 +2539,8 @@
 }
 
 .console-main-wrap .workspace-head {
-  margin-bottom: 1rem;
+  align-items: center;
+  margin-bottom: 0.8rem;
   padding: 0;
 }
 
@@ -2549,9 +2550,11 @@
   letter-spacing: -0.02em;
 }
 
-.console-main-wrap .workspace-head-note {
-  font-size: 0.84rem;
-  color: var(--ui-text-tertiary);
+.workspace-title-line .count {
+  font-size: var(--ui-text-sm);
+  font-weight: 500;
+  background: transparent;
+  padding: 0;
 }
 
 /* ── 4. Node Health & Live Metrics Band + Sparklines ───────────────────── */
@@ -2575,14 +2578,24 @@
   transition: transform var(--ui-duration) var(--ui-ease), border-color var(--ui-duration) var(--ui-ease), box-shadow var(--ui-duration) var(--ui-ease);
 }
 
-.health-tile[data-health-filter] {
+.health-tile[data-health-key] {
+  font: inherit;
+  text-align: start;
   cursor: pointer;
+  transition: background var(--ui-duration) var(--ui-ease);
 }
 
-.health-tile[data-health-filter]:hover {
-  transform: translateY(-1px);
-  border-color: var(--app-line-strong);
-  box-shadow: var(--app-shadow-card);
+@media (min-width: 901px) {
+  #node-health-strip .health-tile {
+    position: relative;
+    padding: 0.9rem 1.15rem;
+  }
+  .health-tile + .health-tile::before {
+    content: "";
+    position: absolute;
+    inset: 20% auto 20% 0;
+    border-left: 1px solid var(--ui-border-subtle);
+  }
 }
 
 .health-tile__copy {
@@ -2665,15 +2678,38 @@
 }
 
 /* ── 5. Compact Streamlined Inventory Toolbar ──────────────────────────── */
-.console-main-wrap .inventory-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 0.65rem;
-  padding: 0.5rem 0.65rem;
-  margin-bottom: 0.65rem;
-  border: 1px solid var(--ui-border-subtle);
-  border-radius: var(--ui-radius-xl);
+.inventory-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  margin-bottom: 1rem;
   background: var(--ui-surface);
+  border-radius: var(--ui-radius-xl);
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--ui-border-subtle);
+  box-shadow: var(--app-shadow-xs);
+}
+.inventory-tools:has(#inventory-chips[hidden]) { display: none; }
+.console-main-wrap .inventory-toolbar {
+  gap: 0.75rem;
+  padding: 0;
+}
+.inventory-results {
+  display: inline-flex;
+  gap: 0.35rem;
+  align-items: center;
+}
+.inventory-results .inventory-summary { display: inline; }
+.inventory-results .ui-btn { color: var(--ui-primary); }
+.inventory-tools .ui-segmented__btn {
+  display: inline-flex;
+  gap: 0.4rem;
+  align-items: center;
+  justify-content: center;
+}
+.inventory-tools .ui-segmented__btn[aria-pressed="true"] {
+  background: var(--ui-surface);
+  color: var(--ui-primary);
   box-shadow: var(--app-shadow-xs);
 }
 
@@ -2690,30 +2726,106 @@
   justify-content: space-between;
   gap: 0.65rem;
   padding: 0;
-  margin-bottom: 1rem;
+  margin-bottom: 0;
   border: 0;
   background: transparent;
 }
 
 .console-main-wrap .inventory-controls-row .ui-select {
   background: var(--ui-surface);
-  border-color: var(--ui-border-subtle);
-  box-shadow: var(--app-shadow-xs);
-  min-height: 2.15rem;
+  border-color: var(--ui-border);
+  min-height: 2.35rem;
+  font-size: var(--ui-text-sm);
 }
 
 .console-main-wrap .view-mode-switch {
-  border: 1px solid var(--ui-border-subtle);
-  background: var(--ui-surface);
-  padding: 0.18rem;
+  border: 0;
+  background: var(--ui-sunken);
+  padding: 0.2rem;
   border-radius: var(--ui-radius-lg);
-  box-shadow: var(--app-shadow-xs);
+}
+
+@media (max-width: 1120px) {
+  .inventory-tools .view-mode-switch .ui-segmented__btn > span { display: none; }
+  .inventory-tools .view-mode-switch .ui-segmented__btn { min-width: 2.75rem; padding-inline: 0; }
+}
+
+@media (max-width: 900px) {
+  .inventory-tools {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+  }
+  .console-main-wrap .inventory-toolbar { gap: 0.5rem; }
+  .console-main-wrap .inventory-controls-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.4rem;
+  }
+  .inventory-controls-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.4rem;
+  }
+  .inventory-tools .inventory-controls-row .ui-select {
+    min-width: 0;
+    max-width: none;
+    white-space: nowrap;
+    overflow: hidden;
+    width: 100%;
+    min-height: var(--app-touch);
+    padding-inline: 0.5rem 1.6rem;
+    background-position: right 0.4rem center;
+    text-overflow: ellipsis;
+    font-size: var(--ui-text-xs);
+  }
+  @supports (appearance: base-select) {
+    .inventory-tools .inventory-controls-row .ui-select {
+      gap: 0.25rem;
+      padding-inline-end: 0.5rem;
+    }
+  }
+  .inventory-results { grid-column: 1 / -1; grid-row: 2; justify-content: space-between; }
+  .inventory-tools .view-mode-switch { width: auto; padding: 0; gap: 0; }
+  .inventory-tools .view-mode-switch .ui-segmented__btn { min-height: var(--app-touch); }
+  .console-main-wrap .workspace-head-actions { width: auto; margin-left: auto; }
+  .console-main-wrap .workspace-head { gap: 0.35rem; margin-bottom: 0.5rem; }
+}
+
+@media (max-width: 560px) {
+  .workspace-head-actions .ui-btn:not(#disk-cleanup) .ui-icon,
+  .workspace-head-actions #disk-cleanup span,
+  .workspace-title-line .count { display: none; }
+  .workspace-head-actions .ui-btn { padding-inline: 0.55rem; font-size: var(--ui-text-sm); }
+  .workspace-head-actions #disk-cleanup { min-width: var(--app-touch); padding-inline: 0; }
+  .console-main-wrap .workspace-head-actions { gap: 0.3rem; }
+  .console-main-wrap .workspace-head h2 { font-size: 1.15rem; }
+  .inventory-results .ui-btn { min-height: var(--app-touch); }
+}
+@media (max-width: 374px) {
+  #inventory-chips { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #inventory-chips .inventory-chip { min-width: 0; }
+  .inventory-tools .inventory-controls-row .ui-select { padding-inline-start: 0.35rem; }
+  .inventory-tools .inventory-controls-group { grid-template-columns: minmax(0, 1fr); }
+  .inventory-tools .inventory-controls-group:has(#app-group-filter option:only-child) #app-group-filter { display: none; }
+  .inventory-tools .inventory-controls-group:has(#app-group-filter option + option) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-column: 1 / -1;
+  }
+  .inventory-tools .inventory-controls-group:has(#app-group-filter option + option) ~ .view-mode-switch { grid-column: 1 / -1; width: 100%; }
+  .inventory-tools .inventory-controls-group:has(#app-group-filter option + option) ~ .view-mode-switch .ui-segmented__btn > span {
+    display: inline;
+    font-size: var(--ui-text-xs);
+  }
 }
 
 /* ── 6. Equal-Height 3-Segment App Cards & Smart Vector Icons ──────────── */
 .console-main-wrap .app-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(23.5rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr));
   gap: 0.9rem;
   align-items: stretch;
 }
@@ -2731,7 +2843,7 @@
 }
 
 .console-main-wrap .app-card.ui-card:hover {
-  transform: translateY(-2px);
+  transform: none;
   border-color: color-mix(in srgb, var(--ui-primary) 38%, var(--ui-border-subtle));
   box-shadow: var(--app-shadow-card);
 }
@@ -2819,9 +2931,9 @@
 }
 
 .console-main-wrap .app-card .app-card-image-row {
-  min-height: 1.4rem;
-  padding: 0.1rem 0.45rem;
-  gap: 0.35rem;
+  min-height: 1.65rem;
+  padding: 0.14rem 0.5rem;
+  gap: 0.45rem;
   min-width: 0;
 }
 
@@ -2830,7 +2942,7 @@
 }
 
 .console-main-wrap .app-card .app-card-image {
-  font-size: 0.72rem;
+  font-size: 0.78rem;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2850,13 +2962,21 @@
 }
 
 .console-main-wrap .app-card .micro-stats {
+  order: 1;
   margin-top: auto;
-  padding-top: 0.15rem;
+  padding-top: 0.35rem;
   display: flex;
   flex-wrap: wrap;
   gap: 0.35rem;
 }
 
+.console-main-wrap .app-card .micro-stat {
+  background: transparent;
+  border: 0;
+  padding: 0.12rem 0.5rem 0.12rem 0;
+}
+.console-main-wrap .app-card .micro-stat__value { font-size: 0.78rem; }
+.console-main-wrap .app-card .micro-stat__bar { width: 2.75rem; }
 .console-main-wrap .micro-stat {
   border-color: var(--ui-border-subtle);
   background: var(--ui-sunken);
@@ -3744,9 +3864,18 @@
     flex-wrap: wrap;
   }
 
-  .cmdk-trigger {
-    display: none;
+  .page-head.app-commandbar .cmdk-trigger {
+    position: absolute;
+    right: 0.85rem;
+    top: 0.25rem;
+    min-width: var(--app-touch);
+    min-height: var(--app-touch);
+    justify-content: center;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
   }
+  .cmdk-trigger__kbd { display: none; }
 
   .workspace-region[data-view="detail"] #app-detail.ui-card.panel {
     padding: 0;
@@ -4566,7 +4695,12 @@ button.app-update-trigger:disabled {
   }
 
   .app-card-title-row h3 {
-    flex: 1 1 8rem;
+    flex: 1 1 6rem;
+  }
+  .app-card-badges { max-width: 100%; flex-wrap: wrap; }
+  .app-card .app-card-version[data-state="outdated"] {
+    display: block;
+    max-width: 42%;
   }
 
   .app-update-trigger__delta {
@@ -4593,7 +4727,7 @@ button.app-update-trigger:disabled {
   }
 
   .console-main-wrap .app-card-footer .app-card-actions {
-    flex: 0 0 auto;
+    flex: 1 0 auto;
     flex-wrap: nowrap;
     overflow: visible;
   }

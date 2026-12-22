@@ -35,6 +35,24 @@ export async function runExperience({page,test,navigate,capture,eventually,origi
     await eventually(()=>page.evaluate(`!document.querySelector('#app-list').hidden`),"cards view restored");
   });
 
+  await test("health shortcuts toggle filters and sorting, keeping focus and selection in sync", async () => {
+    await navigate("?agent_id=node-a");
+    await page.waitVisible("[data-health-key=cpu]");
+    await page.click("[data-health-key=cpu]");
+    assert.equal(await page.evaluate("document.querySelector('#app-sort').value"), "cpu");
+    assert.equal(await page.evaluate("document.activeElement.dataset.healthKey"), "cpu");
+    // Native button activation needs the carriage return in the CDP key event.
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    assert.equal(await page.evaluate("document.querySelector('#app-sort').value"), "attention");
+    await page.click("[data-health-key=attention]");
+    assert.equal(await page.evaluate("document.querySelector('#app-filter').value"), "attention");
+    await page.click("#inventory-chips [data-filter=running]");
+    assert.equal(await page.evaluate("document.querySelector('#node-health-strip [aria-pressed=true]').dataset.healthKey"), "running");
+    await page.click("[data-health-key=running]");
+    assert.equal(await page.evaluate("document.querySelector('#app-filter').value"), "all");
+  });
+
   await test("mobile header keeps node names on one line and bottom nav docks cleanly",async () => {
     await navigate("?agent_id=node-a");
     await page.evaluate(`(() => {const label=document.querySelector('.agent-search-select__label');label.textContent='debian-jnp12（预览）';})()`);
@@ -45,6 +63,11 @@ export async function runExperience({page,test,navigate,capture,eventually,origi
       assert.ok(bounds.line<=bounds.lineHeight+1,`node name remains one line at ${width}`);
       assert.ok(bounds.height<260,`header remains compact at ${width}`);
       assert.equal(bounds.overflow,false);
+      assert.ok(await page.visible("#cmdk-trigger"));
+      await page.click("#cmdk-trigger");
+      await page.waitVisible("#command-palette-dialog");
+      await page.key("Escape");
+      await eventually(async () => !(await page.visible("#command-palette-dialog")), "mobile command palette closed");
       await capture("mobile-header",width);
     }
   });

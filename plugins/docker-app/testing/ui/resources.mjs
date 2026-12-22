@@ -629,6 +629,13 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
 
     // Regex mode handles invalid regex gracefully without crashing, and supports valid regex.
     await page.click("#logs-regex");
+    await page.click("#logs-options-toggle");
+    await fill("#logs-exclude", "[invalid");
+    await page.click("#logs-options-toggle");
+    assert.match(await text("#logs-regex-error"), /排除/);
+    await page.click("#logs-options-toggle");
+    await page.evaluate("(() => {const input = document.querySelector('#logs-exclude'); input.value = ''; input.dispatchEvent(new Event('input'));})()");
+    await page.click("#logs-options-toggle");
     await fill("#logs-search", "[invalid");
     assert.equal(await page.visible("#logs-regex-error"), true, "invalid regex shows inline alert");
     assert.equal(await page.evaluate(`document.querySelector('#logs-search').getAttribute('aria-invalid')`), "true");

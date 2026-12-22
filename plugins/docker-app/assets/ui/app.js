@@ -607,6 +607,8 @@ const saveTemplateCancel = document.querySelector("#save-template-cancel");
 let saveTemplateSource = { compose: "", env: "" };
 let customTemplatesCache = [];
 let customTemplatesLoaded = false;
+let customTemplatesLoading = false;
+let customTemplatesFailed = false;
 
 const ingressRetryBanner = document.querySelector("#ingress-retry-banner");
 const ingressRetryCopy = document.querySelector("#ingress-retry-copy");
@@ -1970,68 +1972,72 @@ function renderNodeHealthStrip(apps) {
     ? window.DockerAppUX.renderSparklineSVG(memSeries, { width: 64, height: 20, tone: "accent", minPeak: 128 })
     : "";
 
-  const focusedFilter = document.activeElement?.dataset.healthFilter;
+  const focusedTile = nodeHealthStrip.contains(document.activeElement) ? document.activeElement.dataset.healthKey : null;
   nodeHealthStrip.innerHTML = `
-    <div class="health-tile" data-health-filter="running">
-      <div class="health-tile__copy">
+    <button type="button" class="health-tile" data-health-key="running">
+      <span class="health-tile__copy">
         <span class="health-tile__label">运行中应用</span>
         <strong class="health-tile__value health-tile__value--success">${running}<small> / ${list.length}</small></strong>
-      </div>
+      </span>
       <span class="health-tile__meta">${unknown ? `${unknown} 个状态未知` : running === list.length ? "全部在线" : `${list.length - running} 个未运行`}</span>
-    </div>
-    <div class="health-tile" data-health-filter="attention">
-      <div class="health-tile__copy">
+    </button>
+    <button type="button" class="health-tile" data-health-key="attention">
+      <span class="health-tile__copy">
         <span class="health-tile__label">需关注应用</span>
         <strong class="health-tile__value ${attention ? "health-tile__value--warning" : ""}">${attention}</strong>
-      </div>
+      </span>
       <span class="health-tile__meta">${faults} 异常 · ${updates} 可更新</span>
-    </div>
-    <div class="health-tile health-tile--metric">
-      <div class="health-tile__copy">
+    </button>
+    <button type="button" class="health-tile health-tile--metric" data-health-key="cpu" title="按 CPU 占用">
+      <span class="health-tile__copy">
         <span class="health-tile__label">容器聚合 CPU</span>
         <strong class="health-tile__value">${hasStats ? `${totalCpu.toFixed(1)}%` : "—"}</strong>
-      </div>
-      ${cpuSpark ? `<div class="health-tile__spark">${cpuSpark}</div>` : ""}
-    </div>
-    <div class="health-tile health-tile--metric">
-      <div class="health-tile__copy">
+      </span>
+      ${cpuSpark ? `<span class="health-tile__spark">${cpuSpark}</span>` : ""}
+    </button>
+    <button type="button" class="health-tile health-tile--metric" data-health-key="mem" title="按内存占用">
+      <span class="health-tile__copy">
         <span class="health-tile__label">容器聚合内存</span>
         <strong class="health-tile__value">${hasStats ? formatFileSize(totalMemBytes) : "—"}</strong>
-      </div>
-      ${memSpark ? `<div class="health-tile__spark">${memSpark}</div>` : ""}
-    </div>
+      </span>
+      ${memSpark ? `<span class="health-tile__spark">${memSpark}</span>` : ""}
+    </button>
   `;
-  nodeHealthStrip.querySelectorAll("[data-health-filter]").forEach((tile) => {
-    tile.setAttribute("role", "button");
-    tile.setAttribute("aria-pressed", String(inventorySelect.value === tile.dataset.healthFilter));
-    tile.tabIndex = 0;
-    tile.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        tile.click();
-      }
-    });
-    tile.addEventListener("click", () => {
-      const f = tile.dataset.healthFilter || "all";
-      const filterSelect = document.querySelector("#app-filter");
-      if (filterSelect) {
-        filterSelect.value = f;
-        renderInventoryChips(lastApps);
-        applyInventoryFilter();
-        (inventoryChipsNode.querySelector('[aria-pressed="true"]') || searchInput)?.focus();
-      }
-    });
-  });
   nodeHealthStrip.hidden = false;
-  if (focusedFilter) nodeHealthStrip.querySelector(`[data-health-filter="${CSS.escape(focusedFilter)}"]`)?.focus({ preventScroll: true });
+  syncHealthSelection();
+  if (focusedTile) {
+    nodeHealthStrip.querySelector('[data-health-key="' + focusedTile + '"]')?.focus({ preventScroll: true });
+  }
 }
+
+function syncHealthSelection() {
+  nodeHealthStrip.querySelectorAll("[data-health-key]").forEach((tile) => {
+    const key = tile.dataset.healthKey;
+    const metric = key === "cpu" || key === "mem";
+    const selected = metric ? appSortMode === key : inventorySelect.value === key;
+    tile.setAttribute("aria-pressed", String(selected));
+    if (metric) tile.dataset.direction = selected ? appSortDir : "";
+  });
+}
+
+nodeHealthStrip.addEventListener("click", (event) => {
+  const tile = event.target.closest("[data-health-key]");
+  if (!tile) return;
+  const key = tile.dataset.healthKey;
+  if (key === "cpu" || key === "mem") {
+    appSortSelect.value = appSortMode === key ? "attention" : key;
+    appSortSelect.dispatchEvent(new Event("change"));
+    return;
+  }
+  inventorySelect.value = inventorySelect.value === key ? "all" : key;
+  renderInventoryChips(lastApps);
+  applyInventoryFilter();
+});
 
 function renderAppsTopology(apps) {
   if (!appTopologyWrap || !window.DockerAppUX) return;
-  const visibleApps = (apps || []).filter((app) => {
-    const card = listNode?.querySelector(`.app-card[data-id="${CSS.escape(app.id)}"]`);
-    return !card || !card.hidden;
-  });
+  const visibleIDs = new Set(Array.from(listNode.querySelectorAll(".app-card:not([hidden])"), (card) => card.dataset.id));
+  const visibleApps = (apps || []).filter((app) => visibleIDs.has(app.id));
   window.DockerAppUX.renderTopologyView(appTopologyWrap, {
     apps: visibleApps,
     agentName: (id) => agentDisplayName(agentByID(id)) || id,
@@ -2072,7 +2078,8 @@ function syncAppsViewMode(hasVisible = true) {
     if (showTopology || appViewMode === "topology") {
       nodeHealthStrip.hidden = true;
     } else if (lastApps.length && !isFleetMode() && view !== "detail") {
-      renderNodeHealthStrip(lastApps);
+      if (nodeHealthStrip.hidden) renderNodeHealthStrip(lastApps);
+      else syncHealthSelection();
     }
   }
 }
@@ -2084,7 +2091,6 @@ viewModeSwitch?.addEventListener("click", (event) => {
   appViewMode = next === "table" ? "table" : (next === "topology" ? "topology" : "cards");
   try { localStorage.setItem(VIEW_MODE_KEY, appViewMode); } catch (_err) { /* ignore */ }
   if (appViewMode === "table") renderAppsTable(lastApps);
-  if (appViewMode === "topology") renderAppsTopology(lastApps);
   applyInventoryFilter();
 });
 appGroupFilter?.addEventListener("change", () => {
@@ -2132,14 +2138,19 @@ document.querySelector("#app-table-select-all")?.addEventListener("change", (eve
 
 // ── Custom Template Library (R9) ──────────────────────────────────────────
 async function loadCustomTemplates() {
+  if (customTemplatesLoading) return;
+  customTemplatesLoading = true;
   try {
     const payload = await panelJSON("api/templates");
-    customTemplatesCache = Array.isArray(payload.templates) ? payload.templates : [];
+    if (!customTemplatesLoaded) customTemplatesCache = Array.isArray(payload.templates) ? payload.templates : [];
     customTemplatesLoaded = true;
-    if (activeTemplateCategory === "custom") renderCreateTemplates("custom");
   } catch (_err) {
-    customTemplatesLoaded = true;
+    customTemplatesFailed = true;
+  } finally {
+    customTemplatesLoading = false;
   }
+  if (activeTemplateCategory === "custom") renderCreateTemplates("custom");
+  else syncTemplateCategoryCounts(createTemplateSearch.value.trim().toLowerCase());
 }
 
 const CUSTOM_TEMPLATE_CATEGORY_LABELS = {
@@ -2151,7 +2162,20 @@ const CUSTOM_TEMPLATE_CATEGORY_LABELS = {
 };
 let editingCustomTemplateID = "";
 
-function renderCustomTemplatesInto(container) {
+function renderCustomTemplatesInto(container, query) {
+  if (!customTemplatesLoaded && customTemplatesFailed) {
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "ui-btn ui-btn--secondary";
+    retry.textContent = "模板加载失败，点击重试";
+    retry.addEventListener("click", () => {
+      customTemplatesFailed = false;
+      renderCreateTemplates("custom");
+      createTemplateSearch.focus();
+    });
+    container.append(retry);
+    return;
+  }
   if (!customTemplatesLoaded) {
     const loading = document.createElement("p");
     loading.className = "hint";
@@ -2167,7 +2191,15 @@ function renderCustomTemplatesInto(container) {
     container.append(empty);
     return;
   }
-  customTemplatesCache.forEach((tpl) => {
+  const matches = customTemplatesCache.filter((tpl) => templateMatches(tpl, query));
+  if (!matches.length) {
+    const empty = document.createElement("p");
+    empty.className = "hint";
+    empty.textContent = "没有匹配的应用模板，试试其他关键词或直接手写 YAML。";
+    container.append(empty);
+    return;
+  }
+  matches.forEach((tpl) => {
     const card = document.createElement("div");
     card.className = "template-card custom-template-card";
     card.dataset.customTemplateId = tpl.id;
@@ -2352,6 +2384,7 @@ saveTemplateForm?.addEventListener("submit", async (event) => {
     if (saveTemplateDialog?.open) saveTemplateDialog.close();
     showStatus(isEditing ? `已更新自定义模板「${name}」（敏感变量值已自动剥离）。` : `已保存自定义模板「${name}」（敏感变量值已自动剥离）。`, false);
     if (activeTemplateCategory === "custom") renderCreateTemplates("custom");
+    else syncTemplateCategoryCounts(createTemplateSearch.value.trim().toLowerCase());
   } catch (err) {
     if (saveTemplateFeedback) {
       saveTemplateFeedback.textContent = err.message || "保存模板失败";
@@ -3237,6 +3270,9 @@ const shortcutHelpModal = window.DockerAppUX && typeof window.DockerAppUX.create
   })
   : null;
 
+if (!/Mac|iPhone|iPad/.test(navigator.platform)) {
+  document.querySelector(".cmdk-trigger__kbd").textContent = "Ctrl K";
+}
 document.querySelector("#cmdk-trigger")?.addEventListener("click", () => commandPalette?.open());
 document.querySelector("#sidebar-cmdk")?.addEventListener("click", () => commandPalette?.open());
 document.addEventListener("keydown", (event) => {

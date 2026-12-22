@@ -448,7 +448,10 @@ const inventorySelect = document.querySelector("#app-filter");
 for (const [value, label] of statusFilters) inventorySelect.add(new Option(label, value));
 
 const applyInventoryFilter = () => {
-  const query = (document.querySelector("#app-search")?.value || "").trim().toLocaleLowerCase();
+  const query = searchInput.value.trim().toLocaleLowerCase();
+  const terms = query ? query.split(/\s+/) : [];
+  const counts = new Map();
+  const count = (key) => counts.set(key, (counts.get(key) || 0) + 1);
   const filter = document.querySelector("#app-filter")?.value || "all";
   const groupFilter = document.querySelector("#app-group-filter")?.value || "all";
   const nodeFilter = isFleetMode() ? fleetNodeFilter : "all";
@@ -463,7 +466,15 @@ const applyInventoryFilter = () => {
       || filter === "attention" && row.dataset.fleetRank === "attention";
     const nodeMatches = nodeFilter === "all" || row.dataset.agentId === nodeFilter;
     const groupMatches = groupFilter === "all" || (row.dataset.group || "") === groupFilter;
-    row.hidden = !matches || !nodeMatches || !groupMatches || !(row.dataset.search || "").includes(query);
+    const text = row.dataset.search || "";
+    const inScope = nodeMatches && groupMatches && terms.every((term) => text.includes(term));
+    if (inScope) {
+      count("all");
+      count(row.dataset.bucket);
+      if (row.dataset.updateAvailable === "true") count("updates");
+      if (row.dataset.fleetRank === "attention") count("attention");
+    }
+    row.hidden = !matches || !inScope;
     if (!row.hidden) {
       visible += 1;
       visibleIDs.add(row.dataset.id);
@@ -488,7 +499,15 @@ const applyInventoryFilter = () => {
   if (typeof syncAppsViewMode === "function") syncAppsViewMode(rows.length > 0 && visible > 0);
   if (inventoryChipsNode) {
     inventoryChipsNode.querySelectorAll("[data-filter]").forEach((chip) => {
-      chip.setAttribute("aria-pressed", String(chip.dataset.filter === filter));
+      const key = chip.dataset.filter;
+      const value = counts.get(key) || 0;
+      const number = chip.querySelector("b");
+      if (number.textContent !== String(value)) {
+        number.textContent = String(value);
+        chip.setAttribute("aria-label", `${chip.dataset.label}：${value} 个应用`);
+        chip.dataset.hot = String((key === "updates" || key === "fault") && value > 0);
+      }
+      chip.setAttribute("aria-pressed", String(key === filter));
     });
   }
   if (fleetSummaryNode) {
@@ -497,9 +516,8 @@ const applyInventoryFilter = () => {
     });
   }
   const summary = document.querySelector("#inventory-summary");
-  if (query || filter !== "all" || nodeFilter !== "all" || groupFilter !== "all") summary.textContent = `${visible} / ${rows.length}`;
-  else if (visibleAttention) summary.textContent = `${visibleAttention} 个需要关注`;
-  else summary.textContent = `${rows.length} 个应用`;
+  summary.parentElement.hidden = grouped || !visible;
+  summary.textContent = grouped ? "" : `${visible} / ${rows.length}`;
   if (typeof syncBatchUI === "function") syncBatchUI();
 };
 const searchInput = document.querySelector("#app-search");
@@ -508,7 +526,7 @@ const clearFilters = document.createElement("button");
 clearFilters.type = "button";
 clearFilters.className = "ui-btn ui-btn--secondary ui-btn--sm";
 clearFilters.textContent = "清除筛选";
-clearFilters.addEventListener("click", () => {
+const resetInventoryFilters = () => {
   searchInput.value = "";
   syncSearchClear();
   inventorySelect.value = "all";
@@ -516,13 +534,29 @@ clearFilters.addEventListener("click", () => {
   appGroupFilter.value = "all";
   appGroupFilter.dispatchEvent(new Event("change"));
   searchInput.focus();
-});
+};
+clearFilters.addEventListener("click", resetInventoryFilters);
+document.querySelector("#inventory-reset").addEventListener("click", resetInventoryFilters);
 document.querySelector("#app-no-results").append(" ", clearFilters);
 
 const syncSearchClear = () => {
   if (searchClear) searchClear.hidden = !(searchInput && searchInput.value);
 };
 searchInput?.addEventListener("input", () => { syncSearchClear(); applyInventoryFilter(); });
+searchInput.addEventListener("keydown", (event) => {
+  if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+  if (event.key !== "Enter" && event.key !== "ArrowDown") return;
+  event.preventDefault();
+  const first = appViewMode === "topology"
+    ? appTopologyWrap.querySelector("[data-topology-app]:not(:disabled)")
+    : appViewMode === "table"
+      ? appTableBody.querySelector("tr[data-app-row]:not([hidden])")
+      : listNode.querySelector(".app-card:not([hidden])");
+  if (first?.getClientRects().length) {
+    first.focus({ preventScroll: true });
+    first.scrollIntoView({ block: "nearest" });
+  }
+});
 searchClear?.addEventListener("click", () => {
   if (!searchInput) return;
   searchInput.value = "";
@@ -546,6 +580,7 @@ document.addEventListener("keydown", (event) => {
   if (view !== "list") {
     if (isJK || !target.closest("#app-list")) return;
   }
+  if (appViewMode === "topology") return;
   const inTable = typeof appViewMode !== "undefined" && appViewMode === "table";
   const items = inTable
     ? [...document.querySelectorAll("#app-table-body tr[data-app-row]")].filter((row) => !row.hidden)
@@ -568,11 +603,11 @@ document.addEventListener("keydown", (event) => {
   const target = event.target;
   const editable = target instanceof HTMLElement
     && (target.matches("input, textarea, select") || target.isContentEditable);
-  // The search box is only visible on the list and in the wide-screen rail.
-  if (editable || !searchInput?.getClientRects().length) return;
+  const input = view === "detail" && detailSection === "logs" ? logsSearchInput : searchInput;
+  if (editable || !input?.getClientRects().length) return;
   event.preventDefault();
-  searchInput.focus();
-  searchInput.select();
+  input.focus();
+  input.select();
 });
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
@@ -1964,7 +1999,7 @@ const enhanceAppCard = (card, app) => {
     lbl.className = "app-update-trigger__label";
     lbl.textContent = "可更新";
     btn.append(lbl);
-    if (deltaInfo.shortDelta) {
+    if (deltaInfo.shortDelta && !card.querySelector(".app-card-version[data-state=outdated]")) {
       const deltaSpan = document.createElement("span");
       deltaSpan.className = "app-update-trigger__delta";
       deltaSpan.textContent = deltaInfo.shortDelta;
@@ -2097,7 +2132,8 @@ const renderApps = (apps) => {
     : sortFleet(Array.isArray(apps) ? apps : []);
   const list = sorted;
   lastApps = list;
-  const grouped = appSortMode === "attention";
+  // A short list already fits one wide row. Keep its priority order without splitting it.
+  const grouped = appSortMode === "attention" && list.length > 3;
   const attention = grouped ? list.filter((app) => fleetRank(app) < 3) : [];
   const running = grouped ? list.filter((app) => fleetRank(app) === 3) : list;
   const nodes = [];
@@ -2168,6 +2204,7 @@ const renderInventoryChips = (apps) => {
     chip.className = "inventory-chip";
     chip.dataset.tone = tone;
     chip.dataset.filter = filter;
+    chip.dataset.label = label;
     chip.dataset.hot = (filter === "updates" || filter === "fault") && value > 0 ? "true" : "false";
     chip.setAttribute("aria-pressed", String(filter === activeFilter));
     chip.setAttribute("aria-label", `${label}：${value} 个应用`);
@@ -2180,7 +2217,7 @@ const renderInventoryChips = (apps) => {
     chip.addEventListener("click", () => {
       const select = document.querySelector("#app-filter");
       if (!select) return;
-      select.value = filter;
+      select.value = select.value === filter ? "all" : filter;
       applyInventoryFilter();
     });
     return chip;
@@ -3309,6 +3346,7 @@ if (logsFilterClear) {
   logsFilterClear.addEventListener("click", () => {
     resetLogsFilters();
     paintLogsView();
+    logsSearchInput.focus();
   });
 }
 
@@ -3357,7 +3395,7 @@ const showFormFeedback = (form, message, state = "failed") => {
 // control that failed, and the control points at it through aria-describedby.
 // Unknown submission failures keep the form-level alert.
 const fieldErrorMessage = (field) => field.name === "id"
-  ? "填写有效的应用 ID：小写字母、数字及连字符。"
+  ? (field.validity.valueMissing ? "请填写应用 ID。" : "应用 ID 需为 1–64 位小写字母或数字，连字符只能用于中间。")
   : "请填写 Compose YAML。";
 const fieldErrorID = (form, field) => `field-error-${form.id || "form"}-${field.name}`;
 const clearFieldFeedback = (field) => {
@@ -3366,15 +3404,14 @@ const clearFieldFeedback = (field) => {
   const id = fieldErrorID(form, field);
   document.getElementById(id)?.remove();
   field.removeAttribute("aria-invalid");
-  if (field.getAttribute("aria-describedby") === id) field.removeAttribute("aria-describedby");
+  if (field.getAttribute("aria-describedby") === id) {
+    if (field === idInput) field.setAttribute("aria-describedby", "create-id-hint");
+    else field.removeAttribute("aria-describedby");
+  }
 };
 const clearFormFieldFeedback = (form) => {
   if (!form) return;
-  form.querySelectorAll(".ui-error-text").forEach((node) => node.remove());
-  form.querySelectorAll('[aria-invalid="true"]').forEach((field) => field.removeAttribute("aria-invalid"));
-  form.querySelectorAll("[aria-describedby]").forEach((field) => {
-    if ((field.getAttribute("aria-describedby") || "").startsWith("field-error-")) field.removeAttribute("aria-describedby");
-  });
+  form.querySelectorAll('[aria-describedby^="field-error-"]').forEach(clearFieldFeedback);
 };
 const showFieldFeedback = (field, message) => {
   const form = field.form;

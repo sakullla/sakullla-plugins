@@ -400,7 +400,6 @@
             <p id="fleet-focus" hidden></p>
             <p id="app-count" class="count" hidden></p>
           </div>
-          <p class="workspace-head-note">需要处理的应用排在最前，点开卡片查看详情</p>
         </div>
         <div class="workspace-head-actions">
           <button id="batch-update-toggle" class="ui-btn ui-btn--secondary" type="button" hidden>
@@ -409,7 +408,7 @@
           <button id="batch-mode-toggle" class="ui-btn ui-btn--secondary" type="button" aria-pressed="false" hidden>
             <svg class="ui-icon" aria-hidden="true"><use href="#i-check"></use></svg><span>批量操作</span>
           </button>
-          <button id="disk-cleanup" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">
+          <button id="disk-cleanup" aria-label="清理磁盘" title="清理磁盘" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">
             <svg class="ui-icon" aria-hidden="true"><use href="#i-trash"></use></svg><span>清理磁盘</span>
           </button>
         </div>
@@ -426,42 +425,47 @@
               <svg class="ui-icon" aria-hidden="true"><use href="#i-refresh"></use></svg><span>重试探测</span>
             </button>
           </div>
-          <div class="ui-toolbar inventory-toolbar">
-            <div id="inventory-chips" class="inventory-chips" role="group" aria-label="应用状态概览" hidden></div>
-            <div class="inventory-search ui-toolbar__grow">
-              <span class="inventory-search__icon" aria-hidden="true"><svg class="ui-icon"><use href="#i-search"></use></svg></span>
-              <input class="ui-input" id="app-search" type="search" placeholder="搜索应用、服务、镜像或域名" aria-label="搜索应用、服务、镜像或域名" autocomplete="off">
-              <kbd class="inventory-search__kbd" aria-hidden="true">/</kbd>
-              <button id="app-search-clear" class="inventory-search__clear" type="button" aria-label="清空搜索" hidden>
-                <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
-              </button>
+          <div class="inventory-tools">
+            <div class="ui-toolbar inventory-toolbar">
+              <div id="inventory-chips" class="inventory-chips" role="group" aria-label="应用状态概览" hidden></div>
+              <div class="inventory-search ui-toolbar__grow">
+                <span class="inventory-search__icon" aria-hidden="true"><svg class="ui-icon"><use href="#i-search"></use></svg></span>
+                <input class="ui-input" id="app-search" type="search" placeholder="搜索应用、镜像、端口或域名" aria-label="搜索应用、服务、镜像、端口或域名" aria-describedby="app-search-hint" aria-keyshortcuts="/" autocomplete="off" enterkeyhint="search">
+                <span class="ui-sr-only" id="app-search-hint">空格分隔多个关键词，按回车定位首个结果。</span>
+                <kbd class="inventory-search__kbd" aria-hidden="true">/</kbd>
+                <button id="app-search-clear" class="inventory-search__clear" type="button" aria-label="清空搜索" hidden>
+                  <svg class="ui-icon" aria-hidden="true"><use href="#i-close"></use></svg>
+                </button>
+              </div>
+              <label class="inventory-filter ui-sr-only">
+                <span class="ui-sr-only">应用状态</span>
+                <select class="ui-select" id="app-filter" tabindex="-1" aria-label="应用状态"><option value="all">全部状态</option><option value="running">运行中</option><option value="updates">有更新</option><option value="stopped">已停止</option></select>
+              </label>
             </div>
-            <span id="inventory-summary" class="inventory-summary ui-toolbar__meta" role="status"></span>
-            <label class="inventory-filter ui-sr-only">
-              <span class="ui-sr-only">应用状态</span>
-              <select class="ui-select" id="app-filter" tabindex="-1" aria-label="应用状态"><option value="all">全部状态</option><option value="running">运行中</option><option value="updates">有更新</option><option value="stopped">已停止</option></select>
-            </label>
+            <div id="inventory-controls-row" class="inventory-controls-row">
+              <div class="inventory-controls-group">
+                <select id="app-group-filter" class="ui-select" aria-label="按分组筛选">
+                  <option value="all">全部分组</option>
+                </select>
+                <select id="app-sort" class="ui-select" aria-label="排序方式">
+                  <option value="attention">需关注优先</option>
+                  <option value="name">按名称排序</option>
+                  <option value="status">按状态排序</option>
+                  <option value="cpu">按 CPU 占用</option>
+                  <option value="mem">按内存占用</option>
+                </select>
+              </div>
+              <div class="inventory-results" hidden>
+                <span id="inventory-summary" class="inventory-summary" role="status"></span>
+                <button id="inventory-reset" type="button" class="ui-btn ui-btn--ghost ui-btn--sm">清除筛选</button>
+              </div>
+              <div id="view-mode-switch" class="ui-segmented view-mode-switch" role="group" aria-label="视图切换">
+                <button type="button" class="ui-segmented__btn" data-view-mode="cards" aria-label="卡片视图" title="卡片视图" aria-pressed="true"><svg class="ui-icon" aria-hidden="true"><use href="#i-grid"></use></svg><span>卡片视图</span></button>
+                <button type="button" class="ui-segmented__btn" data-view-mode="table" aria-label="表格视图" title="表格视图" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-list"></use></svg><span>表格视图</span></button>
+                <button type="button" class="ui-segmented__btn" data-view-mode="topology" aria-label="入口拓扑" title="入口拓扑" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><use href="#i-route"></use></svg><span>入口拓扑</span></button>
+              </div>
+            </div>
           </div>
-          <div id="inventory-controls-row" class="inventory-controls-row">
-            <div class="inventory-controls-group">
-              <select id="app-group-filter" class="ui-select" aria-label="按分组筛选">
-                <option value="all">全部分组</option>
-              </select>
-              <select id="app-sort" class="ui-select" aria-label="排序方式">
-                <option value="attention">需关注优先</option>
-                <option value="name">按名称排序</option>
-                <option value="status">按状态排序</option>
-                <option value="cpu">按 CPU 占用</option>
-                <option value="mem">按内存占用</option>
-              </select>
-            </div>
-            <div id="view-mode-switch" class="ui-segmented view-mode-switch" role="group" aria-label="视图切换">
-              <button type="button" class="ui-segmented__btn" data-view-mode="cards" aria-pressed="true">卡片视图</button>
-              <button type="button" class="ui-segmented__btn" data-view-mode="table" aria-pressed="false">表格视图</button>
-              <button type="button" class="ui-segmented__btn" data-view-mode="topology" aria-pressed="false">入口拓扑</button>
-            </div>
-          </div>
-          <div class="inventory-meta" hidden></div>
           <div id="batch-bar" class="batch-bar" role="region" aria-label="批量操作栏" hidden>
             <div class="batch-bar__left">
               <span id="batch-count" class="batch-bar__count">已选 0 项</span>
@@ -752,17 +756,17 @@
                     <option value="10000">每 10 秒</option>
                     <option value="0">手动刷新</option>
                   </select>
-                  <input id="logs-exclude" class="ui-input logs-exclude-input" type="search" placeholder="排除关键词或正则…" aria-label="排除日志内容" autocomplete="off">
+                  <input id="logs-exclude" aria-errormessage="logs-regex-error" class="ui-input logs-exclude-input" type="search" placeholder="排除关键词或正则…" aria-label="排除日志内容" autocomplete="off">
                 </div>
                 <div class="logs-diagnostics-bar">
                   <div class="logs-search-area">
                     <div class="ui-input-group logs-search-group">
-                      <input id="logs-search" class="ui-input" type="search" placeholder="搜索日志关键词或正则…" aria-label="搜索日志" autocomplete="off">
+                      <input id="logs-search" aria-keyshortcuts="/" aria-errormessage="logs-regex-error" class="ui-input" type="search" placeholder="搜索日志关键词或正则…" aria-label="搜索日志" autocomplete="off">
                       <button id="logs-regex" class="ui-input-group__btn logs-regex-btn" type="button" aria-pressed="false" aria-label="切换正则表达式模式" title="切换正则表达式模式">.*</button>
                     </div>
                     <span id="logs-match-count" class="logs-match-count" role="status" hidden></span>
-                    <button id="logs-match-prev" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-label="上一条匹配" title="上一条匹配" hidden>上一条</button>
-                    <button id="logs-match-next" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-label="下一条匹配" title="下一条匹配" hidden>下一条</button>
+                    <button id="logs-match-prev" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-label="上一条匹配" title="上一条匹配 (Shift + Enter)" hidden>上一条</button>
+                    <button id="logs-match-next" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-label="下一条匹配" title="下一条匹配 (Enter)" hidden>下一条</button>
                     <button id="logs-matches-only" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">仅看匹配</button>
                     <select id="logs-context-lines" class="ui-select logs-context-select" aria-label="匹配上下文行数" hidden>
                       <option value="0">上下文 0 行</option>
@@ -1217,9 +1221,11 @@
         <label id="create-agent-wrap" class="ui-field" hidden>目标节点（在线就绪）
           <select id="create-agent" class="ui-select" name="agent_id"></select>
         </label>
-        <label class="ui-field">应用 ID
-          <input class="ui-input" name="id" required autocomplete="off" spellcheck="false" placeholder="media" pattern="^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$">
-        </label>
+        <div class="ui-field create-identity">
+          <label for="create-app-id">应用 ID</label>
+          <span id="create-id-hint" class="hint">1–64 位小写字母或数字，可在中间使用连字符</span>
+          <input class="ui-input" id="create-app-id" name="id" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="create-id-hint" placeholder="media" pattern="^[a-z0-9](?:[a-z0-9\-]{0,62}[a-z0-9])?$">
+        </div>
         <div class="create-sources" role="group" aria-label="配置来源">
           <button type="button" id="create-templates-toggle" class="ui-btn ui-btn--secondary create-templates-toggle" aria-expanded="false" aria-controls="create-templates-body">应用模板</button>
           <details name="create-import-source" id="docker-run-panel" class="ui-help docker-run-panel">
@@ -1308,7 +1314,7 @@
             <button type="button" class="ui-segmented__btn" data-create-mode="yaml" aria-pressed="true">Compose YAML</button>
             <button type="button" class="ui-segmented__btn" data-create-mode="form" aria-pressed="false">可视化表单</button>
           </div>
-          <button id="create-save-template" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+          <button aria-label="保存为模板" title="保存为模板" id="create-save-template" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
             <svg class="ui-icon" aria-hidden="true"><use href="#i-tag"></use></svg><span>保存为模板</span>
           </button>
         </div>
@@ -1527,7 +1533,7 @@
             <input class="ui-input" id="backup-repo-name" name="name" required maxlength="64" autocomplete="off" spellcheck="false" placeholder="主存储 MinIO">
           </label>
           <label class="ui-field">仓库标识（ID）
-            <input class="ui-input" id="backup-repo-id" name="id" required maxlength="48" autocomplete="off" spellcheck="false" placeholder="primary-minio" pattern="^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$">
+            <input class="ui-input" id="backup-repo-id" name="id" required maxlength="48" autocomplete="off" spellcheck="false" placeholder="primary-minio" pattern="^[a-z0-9](?:[a-z0-9\-]{0,46}[a-z0-9])?$">
           </label>
           <label class="ui-field ui-field--full">S3 端点 URL
             <input class="ui-input" id="backup-repo-endpoint" name="endpoint" type="url" required autocomplete="off" spellcheck="false" placeholder="https://s3.example.com 或 http://192.168.1.10:9000">

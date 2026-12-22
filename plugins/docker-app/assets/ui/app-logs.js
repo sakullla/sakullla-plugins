@@ -616,7 +616,7 @@ const syncLogsMatchNav = () => {
   const hasQuery = Boolean(logsSearchQuery);
   const total = logsMatchedRows.length;
   if (logsMatchCount) {
-    if (!hasQuery || (logsRegexError && !logsRegexError.hidden)) {
+    if (!hasQuery || logsSearchInput?.getAttribute("aria-invalid") === "true") {
       logsMatchCount.hidden = true;
       logsMatchCount.textContent = "";
     } else {
@@ -627,13 +627,26 @@ const syncLogsMatchNav = () => {
     }
   }
   if (logsMatchPrev) {
-    logsMatchPrev.hidden = !hasQuery;
+    logsMatchPrev.hidden = total === 0;
     logsMatchPrev.disabled = total === 0;
   }
   if (logsMatchNext) {
-    logsMatchNext.hidden = !hasQuery;
+    logsMatchNext.hidden = total === 0;
     logsMatchNext.disabled = total === 0;
   }
+};
+
+// Scroll the terminal independently so the search controls stay in reach.
+const revealLogRow = (row) => {
+  logsScrollingByReader = false;
+  logsFollowing = false;
+  if (logsShell) {
+    const viewport = logsShell.getBoundingClientRect();
+    const line = row.getBoundingClientRect();
+    logsShell.scrollTop += line.top - viewport.top - Math.max(0, (viewport.height - line.height) / 2);
+  }
+  syncLogsFollow();
+  row.scrollIntoView({ block: "nearest", inline: "nearest" });
 };
 
 const jumpLogsMatch = (delta) => {
@@ -645,10 +658,7 @@ const jumpLogsMatch = (delta) => {
   const target = logsMatchedRows[logsActiveMatchIndex];
   if (target) {
     target.classList.add("is-current-match");
-    logsScrollingByReader = false;
-    logsFollowing = false;
-    syncLogsFollow();
-    if (typeof target.scrollIntoView === "function") target.scrollIntoView({ block: "center" });
+    revealLogRow(target);
   }
   syncLogsMatchNav();
 };
@@ -658,8 +668,8 @@ const syncLogsFilterControls = (totalLines, shownLines) => {
   const filtered = logsFilterActive();
   if (logsTruncatedBanner) logsTruncatedBanner.hidden = !logsTruncated;
   if (logsFilterBanner && logsFilterSummary) {
-    if (filtered && totalLines > 0) {
-      logsFilterSummary.textContent = `当前已启用筛选（展示 ${shownLines} / ${totalLines} 行），可按需复制或下载筛选视图或完整快照。`;
+    if (filtered) {
+      logsFilterSummary.textContent = `已筛选 ${shownLines} / ${totalLines} 行`;
       logsFilterBanner.hidden = false;
     } else {
       logsFilterSummary.textContent = "";
@@ -699,7 +709,14 @@ const paintLogsView = () => {
   const { regex: excludeRegex, invalid: excludeInvalid } = compileLogsExcludeMatcher();
   const kvQuery = parseKeyValueQuery(logsSearchQuery);
   const anyInvalid = invalid || excludeInvalid;
-  if (logsRegexError) logsRegexError.hidden = !anyInvalid;
+  if (logsRegexError) {
+    logsRegexError.hidden = !anyInvalid;
+    if (anyInvalid) {
+      const message = invalid && excludeInvalid ? "搜索和排除的正则表达式均无效"
+        : excludeInvalid ? "排除正则表达式无效，请检查更多选项" : "搜索正则表达式无效";
+      if (logsRegexError.textContent !== message) logsRegexError.textContent = message;
+    }
+  }
   if (logsSearchInput) {
     if (invalid) logsSearchInput.setAttribute("aria-invalid", "true");
     else logsSearchInput.removeAttribute("aria-invalid");
@@ -862,11 +879,9 @@ const paintLogsView = () => {
     jumpErrorBtn.hidden = !lastErrorRow;
     jumpErrorBtn.onclick = () => {
       if (!lastErrorRow || !lastErrorRow.isConnected) return;
-      logsFollowing = false;
-      syncLogsFollow();
-      lastErrorRow.scrollIntoView({ block: "center" });
-      lastErrorRow.classList.add("is-current-match");
-      setTimeout(() => lastErrorRow?.classList.remove("is-current-match"), 1600);
+      revealLogRow(lastErrorRow);
+      lastErrorRow.classList.add("is-latest-error");
+      setTimeout(() => lastErrorRow.classList.remove("is-latest-error"), 1600);
     };
   }
   if (logsMatchedRows.length) {

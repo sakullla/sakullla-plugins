@@ -1134,7 +1134,6 @@ main.deck {
   line-height: 1.4;
 }
 
-#app-count,
 #fleet-focus { display: none; }
 
 .count {
@@ -1358,6 +1357,7 @@ main.deck {
   cursor: pointer;
 }
 
+#app-search::-webkit-search-cancel-button { display: none; }
 .inventory-search__clear:hover { background: var(--ui-hover); color: var(--ui-text); }
 .inventory-search__clear .ui-icon { width: 0.9rem; height: 0.9rem; }
 
@@ -2887,7 +2887,7 @@ main.deck {
 .app-secondary-actions [data-action="stop"]:hover { background: var(--ui-danger-soft); }
 .app-secondary-actions .ui-btn { min-height: 2rem; }
 #app-no-results .ui-btn { margin: 0.5rem; }
-#node-health-strip [role="button"]:focus-visible { outline: 2px solid var(--ui-primary); outline-offset: 2px; }
+#node-health-strip button:focus-visible { outline: 2px solid var(--ui-primary); outline-offset: -3px; }
 #inventory-chips .inventory-chip[data-tone="fault"] b { background: var(--ui-danger-soft); color: var(--ui-danger-text); }
 #inventory-chips .inventory-chip[data-tone="fault"] .inventory-chip__label::before { background: var(--ui-danger); }
 #inventory-chips .inventory-chip[data-tone="stopped"] .inventory-chip__label::before { background: var(--ui-text-tertiary); }
@@ -2915,8 +2915,13 @@ main.deck {
   box-shadow: none;
   transform: none;
 }
-#node-health-strip .health-tile[data-health-filter]:hover,
-#node-health-strip .health-tile[aria-pressed="true"] { background: var(--ui-hover); }
+#node-health-strip .health-tile:hover { background: var(--ui-hover); }
+#node-health-strip .health-tile[aria-pressed="true"] {
+  background: var(--ui-primary-soft);
+  box-shadow: inset 0 -2px var(--ui-primary);
+}
+#node-health-strip .health-tile[data-direction="desc"] .health-tile__label::after { content: " ↓"; }
+#node-health-strip .health-tile[data-direction="asc"] .health-tile__label::after { content: " ↑"; }
 #node-health-strip .health-tile__meta { white-space: normal; }
 @media (max-width: 900px) {
   #node-health-strip {
@@ -2939,8 +2944,7 @@ main.deck {
     gap: 0.2rem;
   }
   #node-health-strip .health-tile__value { font-size: 1rem; }
-  #app-list-panel .inventory-toolbar { padding: 0; background: transparent; border: none; box-shadow: none; }
-  #app-list-panel .inventory-controls-row { margin-block: 0.5rem; }
+  #app-list-panel .inventory-toolbar { padding: 0; }
   #app-list-panel .fleet-group { margin-top: 0; }
   #app-list-panel :is(button, a, input, select) { scroll-margin-block: 7rem; }
 }

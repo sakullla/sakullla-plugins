@@ -104,6 +104,23 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     assert.equal(await page.visible("#create-form"), false);
   });
 
+  await test("template search respects category and Enter focuses a result without deploying", async () => {
+    await reset(); await create();
+    const previews = state.previewCount;
+    await page.click("#create-templates-toggle");
+    await fill("#create-template-search", "immich");
+    await page.click('[data-template-category="data"]');
+    assert.equal(await page.visible('[data-template="immich"]'), false);
+    assert.equal(await text('[data-template-category="data"] .ui-segmented__count'), "0");
+    await page.click('[data-template-category="media"]');
+    await page.click("#create-template-search");
+    await page.key("Enter");
+    assert.equal(await page.evaluate("document.activeElement.dataset.template"), "immich");
+    assert.equal(await value('#create-form textarea[name="compose"]'), "");
+    assert.equal(state.previewCount, previews);
+    await page.click("#create-cancel");
+  });
+
   await test("required and invalid Compose feedback preserves inputs", async () => {
     await reset(); await create();
     const previews = state.previewCount;
@@ -119,6 +136,15 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
     assert.equal(composeError.described, true, "Compose YAML points at its inline error");
     assert.equal(composeError.adjacent, true, "Compose YAML error renders beside the field");
     assert.match(composeError.message, /Compose YAML/);
+    for (const id of ["Bad_Name", "-bad", "bad-", "a".repeat(65)]) {
+      await fill("#create-app-id", id);
+      await page.click("#create-submit");
+      assert.equal((await fieldState("#create-form", "id")).invalid, "true");
+      assert.equal(state.previewCount, previews);
+    }
+    await fill("#create-app-id", "a".repeat(64));
+    assert.equal(await page.evaluate("document.querySelector('#create-app-id').checkValidity()"), true);
+    assert.equal(await page.evaluate("document.querySelector('#create-app-id').getAttribute('aria-describedby')"), "create-id-hint");
     await fill('#create-form input[name="id"]', "invalid-compose");
     await fill('#create-form textarea[name="compose"]', "invalid yaml");
     await page.click("#create-submit"); await formState("#create-form", "failed");
@@ -725,6 +751,27 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
 
     await page.click("#create-cancel");
     await confirm(true);
+  });
+
+  await test("custom template load failures offer retry and preserve the search", async () => {
+    v050.reset();
+    await reset(); await create();
+    await page.click("#create-templates-toggle");
+    await fill("#create-template-search", "sample");
+    v050.templateReadError = true;
+    try {
+      await page.click('[data-template-category="custom"]');
+      await page.waitVisible("#create-template-list button");
+      assert.match(await text("#create-template-list"), /重试/);
+    } finally {
+      v050.templateReadError = false;
+    }
+    v050.templates = [{id: "first", name: "Sample"}, {id: "other", name: "Other"}];
+    await page.click("#create-template-list button");
+    await page.waitVisible('[data-custom-template-id="first"]');
+    assert.equal(await page.visible('[data-custom-template-id="other"]'), false);
+    assert.equal(await value("#create-template-search"), "sample");
+    await page.click("#create-cancel");
   });
 
   await test("custom templates strip secret values on save, apply placeholders, and delete cleanly", async () => {

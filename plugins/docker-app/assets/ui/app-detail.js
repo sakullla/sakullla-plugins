@@ -615,7 +615,13 @@ const renderApp = (app) => {
   if (isFleetMode() && !nodeOperable) card.dataset.nodeOffline = "true";
   const ruleDomains = (Array.isArray(app.rules) ? app.rules : []).flatMap((rule) => [rule && rule.domain, rule && rule.host, publicURLFromRule(rule)]).filter(Boolean);
   const metaParts = app.meta ? [app.meta.display_name, app.meta.group, app.meta.note, ...(Array.isArray(app.meta.tags) ? app.meta.tags : [])] : [];
-  card.dataset.search = [app.name, app.id, nodeName, app.agent_id, ...metaParts, ...serviceImages(app).flatMap((service) => [service.name, service.image]), ...ruleDomains, app.version].filter(Boolean).join(" ").toLocaleLowerCase();
+  const ports = appPorts(app);
+  const services = serviceImages(app);
+  card.dataset.search = [
+    app.name, app.id, nodeName, app.agent_id, ...metaParts, ...ruleDomains, app.version,
+    ...ports.map((port) => ":" + port),
+    ...services.flatMap((service) => [service.name, service.image]),
+  ].filter(Boolean).join(" ").toLocaleLowerCase();
   card.dataset.group = String(app.meta?.group || "");
   card.dataset.updateAvailable = String(appHasUpdate(app));
   card.dataset.bucket = appBucket(app);
@@ -663,6 +669,7 @@ const renderApp = (app) => {
   if (noteNode) {
     const noteText = String(app.meta?.note || "").trim();
     noteNode.textContent = noteText;
+    noteNode.title = noteText;
     noteNode.hidden = !noteText;
   }
   const statsNode = card.querySelector("[data-app-stats]");
@@ -703,7 +710,6 @@ const renderApp = (app) => {
     }
   }
   const openURL = firstEnabledRuleURL(app);
-  const services = serviceImages(app);
   const serviceCount = services.length || (Array.isArray(app.services) ? app.services.filter(Boolean).length : 0);
   const showRuntimeNotice = appRuntimeUnavailable(app)
     || Boolean(app.runtime_summary && (app.status === "部分异常" || app.status === "异常"));
@@ -783,7 +789,6 @@ const renderApp = (app) => {
       nodeBadge.title = `所属节点：${nodeName}`;
       portNode.append(nodeBadge);
     }
-    const ports = appPorts(app);
     const shownPorts = ports.slice(0, 3);
     shownPorts.forEach((port) => {
       const bit = document.createElement("span");
