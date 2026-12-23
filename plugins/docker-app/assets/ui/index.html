@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="style-workspace.css">
   <link rel="stylesheet" href="style-views.css">
+  <link rel="stylesheet" href="style-console.css">
 </head>
 <body>
   <svg class="ui-sprite" aria-hidden="true" focusable="false">
@@ -703,25 +704,25 @@
                 </div>
               </div>
               <div id="logs-panel" class="logs-panel">
-                <div class="logs-chrome logs-toolbar">
+                <div class="logs-toolbar logs-toolbar--main">
                   <label class="logs-service-label">服务 <select id="logs-service" class="ui-select" name="service"></select></label>
-                  <div class="logs-chrome__actions">
+                  <div class="logs-toolbar__group">
+                    <button id="logs-pause" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" aria-pressed="false">暂停</button>
+                    <button id="logs-follow" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" aria-pressed="true">跟随最新</button>
+                    <button id="logs-wrap" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" aria-pressed="true">自动换行</button>
+                    <button id="logs-refresh" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">刷新快照</button>
+                    <button type="button" id="logs-options-toggle" class="ui-btn ui-btn--ghost ui-btn--sm" aria-expanded="false" aria-controls="logs-options">更多选项</button>
+                  </div>
+                  <p id="logs-status" class="hint">自动刷新</p>
+                  <div class="logs-toolbar__actions">
                     <button id="logs-copy" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">复制</button>
                     <button id="logs-copy-full" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" hidden>复制完整</button>
                     <button id="logs-download" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">下载</button>
                     <button id="logs-download-full" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" hidden>下载完整</button>
-                    <button id="logs-wrap" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="true">自动换行</button>
                     <button id="logs-fullscreen" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false" aria-label="全屏查看日志" title="全屏查看日志">
                       <svg class="ui-icon" aria-hidden="true"><use href="#i-maximize"></use></svg><span>全屏</span>
                     </button>
                   </div>
-                </div>
-                <div class="logs-toolbar">
-                  <button id="logs-refresh" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">刷新快照</button>
-                  <button id="logs-pause" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="false">暂停</button>
-                  <button id="logs-follow" class="ui-btn ui-btn--secondary ui-btn--sm" type="button" aria-pressed="true">跟随最新</button>
-                  <button type="button" id="logs-options-toggle" class="ui-btn ui-btn--secondary ui-btn--sm" aria-expanded="false" aria-controls="logs-options">更多选项</button>
-                  <p id="logs-status" class="hint">自动刷新</p>
                 </div>
                 <p id="logs-options-summary" class="hint" hidden></p>
                 <div class="logs-toolbar logs-options-group" id="logs-options" hidden>
@@ -826,7 +827,7 @@
         <div class="backup-center-head__left">
           <div class="backup-center-head__copy">
             <h2 id="backup-center-title" class="ui-title" tabindex="-1">自动化与备份</h2>
-            <p class="backup-center-head__sub">统一管理 S3 备份仓库、快照恢复、定时备份计划与后台自动更新</p>
+            <p class="backup-center-head__sub">管理备份快照、S3 仓库、定时计划、自动更新和通知</p>
           </div>
         </div>
         <div class="backup-center-head__actions">
@@ -874,7 +875,7 @@
       <header class="section-header-bar">
         <div>
           <h2 id="resources-title" class="ui-title">节点与资源</h2>
-          <p class="hint">查看节点引擎状态、磁盘 4 分类占用、镜像/卷/网络只读明细与未纳管容器安全导入</p>
+          <p class="hint">查看磁盘占用，管理镜像、数据卷和网络，导入未纳管容器</p>
         </div>
         <div class="section-header-bar__actions">
           <label id="resources-agent-wrap" class="backup-center-agent" hidden>
@@ -1227,9 +1228,9 @@
           <input class="ui-input" id="create-app-id" name="id" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="create-id-hint" placeholder="media" pattern="^[a-z0-9](?:[a-z0-9\-]{0,62}[a-z0-9])?$">
         </div>
         <div class="create-sources" role="group" aria-label="配置来源">
-          <button type="button" id="create-templates-toggle" class="ui-btn ui-btn--secondary create-templates-toggle" aria-expanded="false" aria-controls="create-templates-body">应用模板</button>
+          <button type="button" id="create-templates-toggle" class="ui-btn ui-btn--secondary create-templates-toggle" aria-expanded="false" aria-controls="create-templates-body"><span class="create-source__icon" aria-hidden="true"><svg class="ui-icon" aria-hidden="true"><use href="#i-grid"></use></svg></span><span class="create-source__copy"><strong>应用模板</strong><span>从模板库一键开始</span></span></button>
           <details name="create-import-source" id="docker-run-panel" class="ui-help docker-run-panel">
-            <summary id="docker-run-summary">docker run</summary>
+            <summary id="docker-run-summary"><span class="create-source__icon" aria-hidden="true"><svg class="ui-icon" aria-hidden="true"><use href="#i-terminal"></use></svg></span><span class="create-source__copy"><strong>docker run</strong><span>粘贴命令自动转换</span></span></summary>
             <div class="ui-help__body docker-run-body">
               <label class="ui-field">
                 <span class="ui-label">docker run 命令 <span class="ui-label__optional">支持多行 \ 续行、sudo 与敏感变量自动拆离到 .env</span></span>
@@ -1243,7 +1244,7 @@
             </div>
           </details>
           <details name="create-import-source" id="url-import-panel" class="ui-help url-import-panel">
-            <summary id="url-import-summary">远程 URL</summary>
+            <summary id="url-import-summary"><span class="create-source__icon" aria-hidden="true"><svg class="ui-icon" aria-hidden="true"><use href="#i-globe"></use></svg></span><span class="create-source__copy"><strong>远程 URL</strong><span>导入公开 Compose 链接</span></span></summary>
             <div class="ui-help__body url-import-body">
               <label class="ui-field">
                 <span class="ui-label">公开 HTTPS Compose 链接 <span class="ui-label__optional">支持 GitHub blob/raw 与 Gitea raw 链接，导入后仅填充编辑器草稿</span></span>
@@ -1257,7 +1258,7 @@
             </div>
           </details>
           <details name="create-import-source" id="bundle-import-panel" class="ui-help bundle-import-panel">
-            <summary id="bundle-import-summary">配置包 .zip</summary>
+            <summary id="bundle-import-summary"><span class="create-source__icon" aria-hidden="true"><svg class="ui-icon" aria-hidden="true"><use href="#i-upload"></use></svg></span><span class="create-source__copy"><strong>配置包 .zip</strong><span>还原导出的应用配置</span></span></summary>
             <div class="ui-help__body bundle-import-body">
               <p class="hint">支持导入不超过 2 MiB 的 Docker 应用配置包（.zip），自动校验路径穿越与 UTF-8 格式；导入后仅填充草稿，不会自动部署。</p>
               <div class="bundle-import-actions">

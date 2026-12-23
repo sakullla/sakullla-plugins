@@ -829,60 +829,6 @@ button.files-mount-chip--relative[aria-current="true"] {
   box-shadow: var(--app-shadow-card);
 }
 
-.logs-chrome {
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  min-height: 2.75rem;
-  padding: 0.3rem 0.6rem 0.3rem 0.85rem;
-  border-bottom: 1px solid var(--app-line);
-  background: var(--ui-surface);
-  color: var(--ui-text-secondary);
-  font-size: 0.75rem;
-}
-
-.logs-chrome__title {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  color: var(--ui-text);
-  font-weight: 700;
-}
-
-.logs-chrome__title .ui-icon {
-  width: 0.95rem;
-  height: 0.95rem;
-  color: var(--ui-text-secondary);
-}
-
-.logs-chrome__live {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  margin-left: 0.3rem;
-  padding: 0.15rem 0.5rem;
-  border-radius: var(--ui-radius-full);
-  background: var(--ui-success-soft);
-  color: var(--ui-success-text);
-  font-size: 0.6875rem;
-  font-weight: 700;
-}
-
-.logs-chrome__live i {
-  width: 0.4rem;
-  height: 0.4rem;
-  border-radius: 50%;
-  background: var(--ui-success);
-  animation: deck-pulse 1.8s ease-in-out infinite;
-}
-
-.logs-chrome__actions {
-  display: flex;
-  align-items: center;
-  gap: 0.3rem;
-  margin-left: auto;
-}
-
 .logs-toolbar {
   display: flex;
   align-items: center;
@@ -2932,7 +2878,6 @@ dialog.ui-dialog--drawer > .ui-dialog__footer { flex: 0 0 auto; }
   .files-mtime { display: none; }
   .files-row-actions { opacity: 1; }
 
-  .logs-chrome { flex-wrap: wrap; }
   .logs-toolbar .hint { margin-left: 0; }
   .logs-terminal-shell { height: clamp(16rem, 60vh, 32rem); }
 
@@ -3456,13 +3401,6 @@ dialog.ui-dialog--drawer > .ui-dialog__footer { flex: 0 0 auto; }
 }
 
 /* Logs diagnostics console */
-.logs-chrome {
-  flex-wrap: wrap;
-}
-
-.logs-chrome__actions {
-  flex-wrap: wrap;
-}
 
 .logs-diagnostics-bar {
   display: flex;
@@ -3684,7 +3622,6 @@ body.logs-fullscreen-open {
   .env-kv-footer .ui-btn,
   .env-kv-row .ui-btn,
   .env-vars-strip .ui-btn,
-  .logs-chrome__actions .ui-btn,
   .logs-diagnostics-bar .ui-btn,
   .logs-filter-banner .ui-btn,
   .risk-dialog .ui-btn,
@@ -4501,7 +4438,6 @@ dialog#app-create.ui-dialog--drawer #create-yaml-pane .code-editor__highlight {
   dialog.ui-dialog--drawer[open],
   .agent-search-select__dropdown,
   .ui-skeleton,
-  .logs-chrome__live i,
   .app-card-status::before,
   .app-status::before {
     animation: none !important;
@@ -4585,11 +4521,6 @@ dialog#app-create.ui-dialog--drawer #create-yaml-pane .code-editor__highlight {
   margin-bottom: 0.5rem;
 }
 
-#detail-logs .logs-chrome {
-  background: var(--ui-surface);
-  color: var(--ui-text);
-}
-
 #detail-logs .logs-service-label { min-width: 0; }
 #logs-panel #logs-service { min-width: 0; max-width: min(16rem, 58vw); }
 #logs-panel #logs-options { display: flex; }
@@ -4639,7 +4570,6 @@ dialog#app-create.ui-dialog--drawer #create-yaml-pane .code-editor__highlight {
   #detail-logs .logs-section-head { display: none; }
   #detail-logs .logs-toolbar,
   #detail-logs .logs-diagnostics-bar { padding: 0.45rem 0.55rem; gap: 0.4rem; }
-  #detail-logs .logs-chrome__actions { margin-left: 0; }
   #detail-logs .logs-toolbar .ui-btn { padding-inline: 0.55rem; }
   #detail-logs .logs-search-group { flex: 1 1 11rem; min-width: 0; max-width: none; }
   #detail-logs .logs-search-area { flex: 1 1 100%; }

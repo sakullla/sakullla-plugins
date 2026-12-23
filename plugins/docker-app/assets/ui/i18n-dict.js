@@ -2,6 +2,13 @@
 // Consumed by app.js via window.NREUI.i18n.registerPhrases(window.DockerAppI18n).
 window.DockerAppI18n = {
   exact: {
+    "从模板库一键开始": "Start from the library",
+    "粘贴命令自动转换": "Paste and convert a command",
+    "导入公开 Compose 链接": "Import a public Compose link",
+    "还原导出的应用配置": "Restore an exported bundle",
+    "配置与维护": "Configuration & Maintenance",
+    "查看磁盘占用，管理镜像、数据卷和网络，导入未纳管容器": "Review disk usage, manage images, volumes and networks, and import unmanaged containers",
+    "管理备份快照、S3 仓库、定时计划、自动更新和通知": "Manage backup snapshots, S3 repositories, schedules, auto-updates and notifications",
     "替换当前配置？": "Replace current configuration?",
     "状态未知": "Unknown",
     "需关注": "Needs attention",
@@ -637,7 +644,6 @@ window.DockerAppI18n = {
 
     // Nodes & Resources + Unmanaged Discovery (R5, R10)
     "节点与资源概览": "Nodes & Resources Overview",
-    "查看节点引擎状态、磁盘 4 分类占用、镜像/卷/网络只读明细与未纳管容器安全导入": "Inspect node engine health, 4-category disk usage, images/volumes/networks, and safely import unmanaged containers.",
     "资源子分区": "Resource tabs",
     "镜像列表": "Images",
     "命名卷列表": "Volumes",
@@ -840,7 +846,6 @@ window.DockerAppI18n = {
     "可为单个应用配置独立 Cron、目标仓库、保留份数与停服一致性": "Configure per-app Cron, repository, retention, and stop-for-consistency overrides",
     "在用镜像受保护，不可勾选删除": "In-use image is protected and cannot be selected",
     "在用镜像受保护，禁止强制删除": "In-use image is protected against force removal",
-    "统一管理 S3 备份仓库、快照恢复、定时备份计划与后台自动更新": "Manage S3 repositories, snapshot restores, scheduled backups, and automatic updates",
     "复制启动命令": "Copy command",
     "复制容器 ID": "Copy container ID",
     "复制工作目录": "Copy working directory",

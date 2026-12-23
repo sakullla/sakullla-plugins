@@ -21,6 +21,7 @@ export const UI_ASSETS = [
   "style.css",
   "style-workspace.css",
   "style-views.css",
+  "style-console.css",
   "ui-kit.css",
   "ui-kit.js",
 ];

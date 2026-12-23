@@ -55,6 +55,7 @@ assets:
   - assets/ui/style.css
   - assets/ui/style-workspace.css
   - assets/ui/style-views.css
+  - assets/ui/style-console.css
   - assets/ui/ui-kit.css
   - assets/ui/ui-kit.js
 permissions:

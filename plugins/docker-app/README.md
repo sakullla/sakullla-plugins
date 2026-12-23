@@ -129,7 +129,9 @@ zero-build native modular assets (`index.html`, `i18n-dict.js`,
 `views-activity.js`, `app-core.js`, `app-authoring.js`, `app-files.js`,
 `app-detail.js`, `app-backup.js`, `app-logs.js`, `app-ops-extra.js`,
 `app-catalog.js`, `app.js`, `style.css`, `style-workspace.css`,
-`style-views.css`, `ui-kit.css`, and `ui-kit.js`). A sticky command bar carries
+`style-views.css`, `style-console.css`, `ui-kit.css`, and `ui-kit.js`). `style-console.css`
+loads last and owns the shared page rhythm: heads, metric bands, toolbars, cards
+and tables. A sticky command bar carries
 the brand, the searchable target-node picker (with a cross-node **All Nodes** /
 `全部节点` option when two or more deployed nodes exist, live engine badge, and
 force refresh), the `Cmd/Ctrl+K` command palette trigger, and the single primary

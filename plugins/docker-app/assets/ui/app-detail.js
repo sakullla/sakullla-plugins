@@ -671,6 +671,12 @@ const renderApp = (app) => {
     noteNode.textContent = noteText;
     noteNode.title = noteText;
     noteNode.hidden = !noteText;
+    // The note closes the metadata line, so a described application is not
+    // taller than its neighbours.
+    if (noteText && metaStrip) {
+      metaStrip.append(noteNode);
+      metaStrip.hidden = false;
+    }
   }
   const statsNode = card.querySelector("[data-app-stats]");
   if (statsNode && typeof renderAppMicroStats === "function") {
@@ -1488,17 +1494,6 @@ const renderDetailServiceActionBar = (app, service, nodeOperable, handlers = {})
   logsJump.addEventListener("click", () => { if (!busy) openServiceLogs(service.name); });
   primaryCluster.append(logsJump);
 
-  if (typeof openQuickLogsDrawer === "function") {
-    const qLogsBtn = document.createElement("button");
-    qLogsBtn.type = "button";
-    qLogsBtn.className = "ui-btn ui-btn--ghost ui-btn--sm";
-    qLogsBtn.dataset.action = "quick-logs";
-    qLogsBtn.dataset.service = service.name;
-    qLogsBtn.append(iconNode("terminal"), document.createTextNode("快速日志"));
-    qLogsBtn.addEventListener("click", () => { if (!busy) openQuickLogsDrawer(app, service.name); });
-    primaryCluster.append(qLogsBtn);
-  }
-
   const inspectBtn = document.createElement("button");
   inspectBtn.type = "button";
   inspectBtn.className = "ui-btn ui-btn--secondary ui-btn--sm overview-service-inspect-btn";
@@ -1565,7 +1560,6 @@ const renderOverview = (app) => {
   const user = parseComposeScalar(app.compose, "user");
   const hasUpdate = app.notice === "有新版本" || app.status === "有新版本";
   const statusValue = app.status && app.status !== "有新版本" ? app.status : (hasUpdate ? "有新版本" : "已停止");
-  const statusTone = statusValue === "运行中" ? "success" : statusValue === "异常" ? "danger" : (statusValue === "部分异常" || statusValue === "有新版本") ? "warning" : statusValue === "发布中" ? "primary" : "muted";
   const actions = Array.isArray(app.actions) ? app.actions : [];
   const actionFor = (id) => actions.find((action) => action.id === id) || null;
 
@@ -1657,15 +1651,41 @@ const renderOverview = (app) => {
     const detail = document.createElement("dd");
     if (options.node) detail.append(options.node);
     else detail.textContent = value;
-    if (options.status) {
-      fact.dataset.status = options.status;
-      detail.dataset.tone = options.tone || "muted";
-    }
     fact.append(term, detail);
     facts.append(fact);
   };
-  addFact("状态", statusValue, { status: statusValue, tone: statusTone });
-  addFact("服务", String(services.length || 1));
+  // Status and service count already sit in the header and the service list, so
+  // the band carries live usage and the ways into the application instead.
+  const usage = typeof appAggregateStats === "function" ? appAggregateStats(app) : null;
+  const usageKey = `${app.agent_id || selectedAgentID || ""}/${app.id}`;
+  const usageNode = (value, limit, series, tone, minPeak) => {
+    const wrap = document.createElement("span");
+    wrap.className = "overview-usage";
+    const text = document.createElement("span");
+    text.textContent = value;
+    wrap.append(text);
+    if (limit) {
+      const note = document.createElement("small");
+      note.textContent = `/ ${limit}`;
+      wrap.append(note);
+    }
+    const samples = statsRing ? statsRing.get(`${usageKey}:${series}`) : [];
+    if (window.DockerAppUX && samples.length >= 2) {
+      const spark = document.createElement("span");
+      spark.className = "overview-usage__spark";
+      spark.innerHTML = window.DockerAppUX.renderSparklineSVG(samples, { width: 72, height: 22, tone, minPeak });
+      wrap.append(spark);
+    }
+    return wrap;
+  };
+  addFact("CPU", "—", usage ? { node: usageNode(`${usage.cpu.toFixed(1)}%`, "", "cpu", "primary", 15) } : {});
+  addFact("内存", "—", usage ? {
+    node: usageNode(
+      usage.memBytes > 0 ? formatFileSize(usage.memBytes) : `${usage.memPct.toFixed(1)}%`,
+      usage.memBytes > 0 && usage.memLimit > 0 ? formatFileSize(usage.memLimit) : "",
+      "mem", "accent", 64,
+    ),
+  } : {});
   addFact("发布端口", ports.length ? ports.map((port) => `:${port}`).join(" ") : "无");
   addFact("HTTP 入口", app.rules_error ? "读取失败" : String(rules.length));
   overviewPanel.append(facts);
@@ -2004,21 +2024,10 @@ const renderOverview = (app) => {
   }
   mainColumn.append(servicesBlock);
 
-  const run = addBlock("运行参数", mainColumn, "pulse");
-  addRow(rows(run), "节点", agentDisplayName(agent) || app.agent_id || "未绑定节点");
+  const maintain = addBlock("配置与维护", mainColumn, "edit");
+  rows(maintain).remove();
+  const run = addBlock("运行参数", railColumn, "pulse");
   if (app.runtime_summary) addRow(rows(run), "容器状态", app.runtime_summary);
-  if (ports.length) {
-    const list = document.createElement("div");
-    list.className = "overview-chips";
-    ports.forEach((port) => {
-      const bit = chip(String(port));
-      bit.className = "app-port";
-      list.append(bit);
-    });
-    addRow(rows(run), "端口", "", { node: list });
-  } else {
-    addRow(rows(run), "端口", "无发布端口");
-  }
   if (restart) addRow(rows(run), "重启策略", restart);
   if (user) addRow(rows(run), "容器用户", user);
   addRow(rows(run), "自动更新", app.auto_update === true ? "已开启" : "默认关闭");
@@ -2103,7 +2112,7 @@ const renderOverview = (app) => {
     migrateBtn.addEventListener("click", () => { if (!busy) openMigrateWizard(app); });
     configActions.append(migrateBtn);
   }
-  run.append(configActions);
+  maintain.append(configActions);
 
   const net = addBlock("HTTP 入口", railColumn, "globe");
   if (app.rules_error) addRow(rows(net), "读取状态", app.rules_error);

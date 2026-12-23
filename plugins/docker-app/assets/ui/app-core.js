@@ -247,6 +247,22 @@ const updateConfirm = document.querySelector("#update-confirm");
 
 // All native dialogs reset their result and return focus to the caller.
 const dialogClosures = new WeakMap();
+// Escape in an open select closes its picker. Browsers with stylable selects
+// pass the same key press on to the dialog, which would drop the user's edits.
+let pickerEscape = false;
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  const field = event.target instanceof Element ? event.target.closest("select") : null;
+  pickerEscape = Boolean(field && CSS.supports("selector(:open)") && field.matches(":open"));
+}, true);
+document.addEventListener("keyup", () => { pickerEscape = false; }, true);
+document.addEventListener("cancel", (event) => {
+  if (!pickerEscape || !(event.target instanceof HTMLDialogElement)) return;
+  pickerEscape = false;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
+
 const openDialog = (dialog, initialFocus) => {
   if (dialog.open) return false;
   let closed;

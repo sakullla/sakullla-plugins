@@ -2088,6 +2088,14 @@ const enhanceAppCard = (card, app) => {
       });
       urlNode.append(copyBtn);
       urlNode.hidden = false;
+      // The way in belongs beside the ports, not on a row of its own.
+      const portNode = card.querySelector("[data-app-ports]");
+      if (portNode) {
+        const endpoints = document.createElement("div");
+        endpoints.className = "app-card-endpoints";
+        portNode.replaceWith(endpoints);
+        endpoints.append(portNode, urlNode);
+      }
     }
   }
 
@@ -2105,7 +2113,7 @@ const enhanceAppCard = (card, app) => {
     logsBtn.title = "快速日志";
     logsBtn.setAttribute("aria-label", `快速查看 ${displayName} 日志`);
     const logsLabel = document.createElement("span");
-    logsLabel.textContent = "快速日志";
+    logsLabel.textContent = "日志";
     logsBtn.append(iconNode("terminal"), logsLabel);
     logsBtn.addEventListener("click", (event) => {
       event.stopPropagation();

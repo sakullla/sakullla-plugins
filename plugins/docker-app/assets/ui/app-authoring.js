@@ -884,7 +884,8 @@ const syncCreateTemplatesCollapsed = (collapsed) => {
   createTemplatesBody.hidden = isCollapsed;
   if (createTemplates) createTemplates.dataset.collapsed = String(isCollapsed);
   createTemplatesToggle.setAttribute("aria-expanded", String(!isCollapsed));
-  createTemplatesToggle.textContent = isCollapsed ? "应用模板" : "收起模板";
+  const toggleLabel = createTemplatesToggle.querySelector("strong") || createTemplatesToggle;
+  toggleLabel.textContent = isCollapsed ? "应用模板" : "收起模板";
   if (!isCollapsed) for (const panel of createImportPanels) panel.open = false;
 };
 if (createTemplatesToggle && createTemplatesBody) {
@@ -1598,7 +1599,8 @@ const formatFileSize = (size) => {
   if (!Number.isFinite(value) || value < 0) return "";
   if (value < 1024) return `${value} B`;
   if (value < 1024 ** 2) return `${(value / 1024).toFixed(1)} KiB`;
-  return `${(value / 1024 ** 2).toFixed(1)} MiB`;
+  if (value < 1024 ** 3) return `${(value / 1024 ** 2).toFixed(1)} MiB`;
+  return `${(value / 1024 ** 3).toFixed(1)} GiB`;
 };
 
 const formatFileTime = (value) => {

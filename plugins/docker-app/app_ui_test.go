@@ -40,6 +40,7 @@ var appCoreModularCSSFiles = []string{
 	"style.css",
 	"style-workspace.css",
 	"style-views.css",
+	"style-console.css",
 }
 
 func readAppJSBundle(t *testing.T) []byte {
@@ -101,7 +102,7 @@ func TestAppUIShipsModularConsoleAssets(t *testing.T) {
 		"views-resources.js", "views-automation.js", "views-notifications.js", "views-activity.js",
 		"app-core.js", "app-authoring.js", "app-files.js", "app-detail.js",
 		"app-backup.js", "app-logs.js", "app-ops-extra.js", "app-catalog.js", "app.js",
-		"style.css", "style-workspace.css", "style-views.css",
+		"style.css", "style-workspace.css", "style-views.css", "style-console.css",
 	}
 	for _, name := range allModular {
 		t.Run(name, func(t *testing.T) {
@@ -9283,6 +9284,7 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 		"style.css",
 		"style-workspace.css",
 		"style-views.css",
+		"style-console.css",
 	}
 	controller := newUIController(t)
 	for _, name := range modularAssets {
