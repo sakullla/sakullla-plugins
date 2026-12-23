@@ -14,11 +14,11 @@
     <header class="ui-page-head accel-head">
       <div class="ui-page-head__copy accel-brand">
         <span class="accel-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none"><path d="M13.4 2.6 5.6 13.3h5.2l-.8 8.1 7.8-10.7h-5.2l.8-8.1Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+          <svg viewBox="0 0 24 24" fill="none"><path d="M13.4 2.6 5.6 13.3h5.2l-.8 8.1 7.8-10.7h-5.2l.8-8.1Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
         </span>
         <div class="accel-brand__copy">
           <h1 class="ui-title accel-title" data-i18n="page_title">资源加速</h1>
-          <p class="ui-lede accel-lede" data-i18n="hero_lede">把 Docker 镜像、GitHub、Hugging Face、npm、PyPI、Go 与 Cargo，全部走你自己的域名。</p>
+          <p class="ui-lede accel-lede" data-i18n="hero_lede">一处入口，加速镜像、代码仓库与常用包管理。</p>
         </div>
       </div>
       <div class="ui-page-actions accel-head-actions">
@@ -35,15 +35,14 @@
     </header>
 
     <section class="accel-endpoint" aria-label="加速入口" data-i18n-aria-label="endpoint_aria">
-      <div class="accel-endpoint__top">
+      <div class="accel-endpoint__row">
         <div class="accel-endpoint__lead">
-          <div class="accel-endpoint__meta">
-            <span class="accel-endpoint__dot" id="endpoint-dot" data-status="idle" aria-hidden="true"></span>
-            <span class="accel-endpoint__label" id="endpoint-status-label" data-i18n="endpoint_label">当前域名即加速入口 · 点击测速查看上游连通性</span>
-          </div>
-          <div class="accel-endpoint__address">
+          <span class="accel-endpoint__dot" id="endpoint-dot" data-status="idle" aria-hidden="true"></span>
+          <span class="accel-endpoint__address">
             <span class="accel-endpoint__scheme" id="current-scheme" aria-hidden="true"></span><code class="accel-endpoint__host" id="current-host"></code>
-          </div>
+          </span>
+          <span class="accel-endpoint__sep" aria-hidden="true">·</span>
+          <span class="accel-endpoint__label" id="endpoint-status-label" data-i18n="endpoint_label">当前域名即加速入口</span>
         </div>
         <div class="accel-endpoint__actions">
           <button type="button" class="ui-btn ui-btn--secondary ui-btn--sm accel-endpoint__probe" id="probe-btn">
@@ -57,34 +56,21 @@
           </button>
         </div>
       </div>
-      <div class="accel-endpoint__bottom">
-        <ul class="accel-endpoint__caps" id="endpoint-caps" aria-label="支持的服务" data-i18n-aria-label="supported_services">
-          <li>Docker</li>
-          <li>GitHub</li>
-          <li>Hugging Face</li>
-          <li>npm</li>
-          <li>PyPI</li>
-          <li>Go Proxy</li>
-          <li>Cargo</li>
-        </ul>
-        <div class="accel-probe-results" id="probe-results" hidden></div>
-      </div>
+      <div class="accel-probe-results" id="probe-results" hidden></div>
     </section>
 
     <section class="accel-view" id="usage" data-panel="usage" role="tabpanel" aria-labelledby="view-usage">
       <div class="accel-workbench">
         <section class="ui-card accel-pane accel-paste" aria-labelledby="paste-heading">
-          <div class="ui-card__head accel-pane-head">
-            <div>
+          <div class="accel-converter-head">
+            <div class="accel-converter-title">
               <h2 class="ui-card__title" id="paste-heading" data-i18n="paste_heading">粘贴链接、命令或镜像名</h2>
-              <p class="ui-card__desc" data-i18n="paste_desc">支持 GitHub、Hugging Face、npm、PyPI、Go、Cargo 链接，完整命令或容器镜像引用。</p>
-            </div>
-            <div class="accel-paste-tools">
-              <div class="segmented" id="convert-mode-switch" role="group" aria-label="转换模式" data-i18n-aria-label="convert_mode_aria">
-                <button type="button" id="mode-single" data-convert-mode="single" aria-pressed="true" data-i18n="mode_single">单条</button>
-                <button type="button" id="mode-batch" data-convert-mode="batch" aria-pressed="false" data-i18n="mode_batch">批量</button>
-              </div>
               <span class="accel-shortcut"><kbd>/</kbd><span data-i18n="shortcut_focus">聚焦</span></span>
+              <span class="accel-shortcut"><kbd>Enter</kbd><span data-i18n="copy">复制</span></span>
+            </div>
+            <div class="segmented" id="convert-mode-switch" role="group" aria-label="转换模式" data-i18n-aria-label="convert_mode_aria">
+              <button type="button" id="mode-single" data-convert-mode="single" aria-pressed="true" data-i18n="mode_single">单条</button>
+              <button type="button" id="mode-batch" data-convert-mode="batch" aria-pressed="false" data-i18n="mode_batch">批量</button>
             </div>
           </div>
 
@@ -118,7 +104,7 @@
 
           <div id="batch-mode-pane" class="batch-pane" hidden>
             <label for="batch-input" class="ui-sr-only" data-i18n="batch_input_label">批量原始链接或命令（每行一条）</label>
-            <textarea id="batch-input" class="ui-textarea batch-textarea" rows="5" spellcheck="false" autocomplete="off" placeholder="每行粘贴一条链接、命令或镜像名，例如：&#10;github.com/cli/cli&#10;ghcr.io/home-assistant/home-assistant:stable&#10;huggingface.co/bert-base-uncased/resolve/main/config.json" data-i18n-placeholder="batch_placeholder"></textarea>
+            <textarea id="batch-input" class="ui-textarea batch-textarea" rows="4" spellcheck="false" autocomplete="off" placeholder="每行粘贴一条链接、命令或镜像名，例如：&#10;github.com/cli/cli&#10;ghcr.io/home-assistant/home-assistant:stable&#10;huggingface.co/bert-base-uncased/resolve/main/config.json" data-i18n-placeholder="batch_placeholder"></textarea>
             <div class="batch-toolbar">
               <div class="segmented" id="batch-format-switch" role="group" aria-label="批量输出格式" data-i18n-aria-label="batch_format_aria">
                 <button type="button" data-batch-format="auto" aria-pressed="true" data-i18n="batch_fmt_auto">自动命令</button>
@@ -132,404 +118,410 @@
             </div>
           </div>
 
-          <p class="convert-support" id="convert-support-text" data-i18n="convert_support">自动识别 git clone、curl、wget、docker pull、npm/pnpm/yarn、pip/uv 命令；支持 GitHub、Hugging Face、npm、PyPI、Go Proxy、Cargo 与 10 大公共容器镜像仓。</p>
-        </section>
-
-        <section class="ui-card accel-pane accel-output" aria-labelledby="output-heading">
-          <div class="ui-card__head accel-pane-head">
-            <div>
-              <h2 class="ui-card__title" id="output-heading" data-i18n="output_heading">加速结果</h2>
-              <p class="ui-card__desc" data-i18n="output_desc">实时生成当前域名前缀后的完整地址或命令。</p>
+          <div class="accel-output-stage">
+            <div class="accel-output__idle" id="convert-idle">
+              <span class="accel-output__idle-dot" aria-hidden="true"></span>
+              <p class="accel-output__idle-title" data-i18n="idle_title">自动识别 git clone、curl、wget、docker pull、npm、pip、go、cargo 与 10 大公共容器镜像仓</p>
             </div>
-            <span class="accel-shortcut"><kbd>Enter</kbd><span data-i18n="copy">复制</span></span>
-          </div>
 
-          <div class="accel-output__idle" id="convert-idle">
-            <div class="accel-output__idle-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none"><path d="M5 12h14m0 0-4.5-4.5M19 12l-4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </div>
-            <p class="accel-output__idle-title" data-i18n="idle_title">粘贴任意链接或镜像名，立刻生成加速命令</p>
-            <ul class="accel-idle-hints" aria-hidden="true">
-              <li><span>GitHub</span><code>blob → raw</code> / <code>git clone</code></li>
-              <li><span>Hugging Face</span><code>HF_ENDPOINT</code> / <code>LFS</code></li>
-              <li><span>PyPI / npm / Go</span><code>pip</code> / <code>GOPROXY</code></li>
-              <li><span data-i18n="idle_image_ref">镜像引用</span><code>docker pull</code> / <code data-i18n="offline_pack">离线包</code></li>
-            </ul>
-          </div>
-
-          <div class="snippet convert-result" id="convert-snippet" hidden>
-            <div class="snippet-chrome">
-              <span class="kind-badge" id="convert-kind" data-kind="file" data-i18n="convert_kind_default">GitHub 文件</span>
-              <div class="segmented" id="convert-formats" role="group" aria-label="输出格式" data-i18n-aria-label="output_format"></div>
-              <div class="snippet-actions">
-                <a class="snippet-action" id="convert-open" href="#" target="_blank" rel="noreferrer noopener" hidden>
-                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M14 4h6v6M20 4l-8.5 8.5M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                  <span data-i18n="open">打开</span>
-                </a>
-                <button type="button" class="snippet-action" id="convert-add" hidden>
-                  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-                  <span data-i18n="add_offline">加入离线包</span>
+            <div class="snippet convert-result" id="convert-snippet" hidden>
+              <div class="snippet-chrome">
+                <span class="kind-badge" id="convert-kind" data-kind="file" data-i18n="convert_kind_default">GitHub 文件</span>
+                <div class="segmented" id="convert-formats" role="group" aria-label="输出格式" data-i18n-aria-label="output_format"></div>
+                <div class="snippet-actions">
+                  <a class="snippet-action" id="convert-open" href="#" target="_blank" rel="noreferrer noopener" hidden>
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M14 4h6v6M20 4l-8.5 8.5M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    <span data-i18n="open">打开</span>
+                  </a>
+                  <button type="button" class="snippet-action" id="convert-add" hidden>
+                    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                    <span data-i18n="add_offline">加入离线包</span>
+                  </button>
+                </div>
+              </div>
+              <pre class="snippet-body" id="convert-result"></pre>
+              <div class="convert-foot">
+                <p class="convert-note" id="convert-note" hidden></p>
+                <button type="button" class="snippet-copy convert-copy" id="convert-copy" disabled>
+                  <svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg>
+                  <svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span data-i18n="copy">复制</span>
                 </button>
               </div>
             </div>
-            <pre class="snippet-body" id="convert-result"></pre>
-            <div class="convert-foot">
-              <p class="convert-note" id="convert-note" hidden></p>
-              <button type="button" class="snippet-copy convert-copy" id="convert-copy" disabled>
-                <svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg>
-                <svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                <span data-i18n="copy">复制</span>
-              </button>
-            </div>
-          </div>
 
-          <div class="snippet convert-result" id="batch-snippet" hidden>
-            <div class="snippet-chrome">
-              <span class="ui-badge ui-badge--info" id="batch-summary"></span>
-              <span class="ui-badge ui-badge--warning" id="batch-skipped-badge" hidden></span>
-            </div>
-            <pre class="snippet-body batch-result-body" id="batch-result"></pre>
-            <div class="convert-foot">
-              <p class="convert-note" id="batch-skipped-note" hidden></p>
-              <button type="button" class="snippet-copy convert-copy" id="batch-copy" disabled>
-                <svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg>
-                <svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                <span data-i18n="copy_all">复制全部</span>
-              </button>
+            <div class="snippet convert-result" id="batch-snippet" hidden>
+              <div class="snippet-chrome">
+                <span class="ui-badge ui-badge--info" id="batch-summary"></span>
+                <span class="ui-badge ui-badge--warning" id="batch-skipped-badge" hidden></span>
+              </div>
+              <pre class="snippet-body batch-result-body" id="batch-result"></pre>
+              <div class="convert-foot">
+                <p class="convert-note" id="batch-skipped-note" hidden></p>
+                <button type="button" class="snippet-copy convert-copy" id="batch-copy" disabled>
+                  <svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg>
+                  <svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span data-i18n="copy_all">复制全部</span>
+                </button>
+              </div>
             </div>
           </div>
         </section>
       </div>
 
-      <div class="ui-section-head accel-caps-head">
-        <div>
-          <h2 class="ui-section-title" data-i18n="quick_ref_title">常用速查</h2>
-          <p class="ui-section-desc" data-i18n="quick_ref_desc">所有命令已自动带上当前域名，支持一键换源与恢复默认配置。</p>
+      <section class="accel-ref-section" aria-labelledby="quick-ref-heading">
+        <div class="accel-caps-head">
+          <div class="accel-caps-head__copy">
+            <h2 class="ui-section-title" id="quick-ref-heading" data-i18n="quick_ref_title">常用速查</h2>
+            <p class="ui-section-desc" data-i18n="quick_ref_desc">选择需要加速的生态，所有命令已自动填入当前域名。</p>
+          </div>
+          <div class="accel-eco-bar" id="cap-tabs" role="tablist" aria-label="支持的服务" data-i18n-aria-label="supported_services">
+            <button type="button" class="accel-eco-tab" role="tab" data-cap-tab="docker" aria-selected="true">Docker</button>
+            <button type="button" class="accel-eco-tab" role="tab" data-cap-tab="github" aria-selected="false">GitHub</button>
+            <button type="button" class="accel-eco-tab" role="tab" data-cap-tab="hf" aria-selected="false">Hugging Face</button>
+            <button type="button" class="accel-eco-tab" role="tab" data-cap-tab="npm" aria-selected="false">npm</button>
+            <button type="button" class="accel-eco-tab" role="tab" data-cap-tab="pypi" aria-selected="false">PyPI</button>
+            <button type="button" class="accel-eco-tab" role="tab" data-cap-tab="goproxy" aria-selected="false">Go Proxy</button>
+            <button type="button" class="accel-eco-tab" role="tab" data-cap-tab="cargo" aria-selected="false">Cargo</button>
+            <button type="button" class="accel-eco-tab accel-eco-tab--all" role="tab" data-cap-tab="all" aria-selected="false" data-i18n="all">全部</button>
+          </div>
         </div>
-      </div>
 
-      <div class="accel-caps">
-        <section class="ui-card accel-cap" data-service="docker" aria-labelledby="cap-docker">
-          <div class="accel-cap__head">
-            <span class="accel-cap__icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none"><path d="M4 8.5h16v8.8A2.2 2.2 0 0 1 17.8 19.5H6.2A2.2 2.2 0 0 1 4 17.3V8.5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m4 8.5 2.4-3.6h13.2L20 8.5M9.2 12.2h5.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </span>
-            <div class="accel-cap__copy">
-              <h3 class="accel-cap__title" id="cap-docker">Docker</h3>
-              <p class="accel-cap__desc" data-i18n="docker_desc">拉取镜像与配置全局镜像源</p>
+        <div class="accel-caps" id="accel-caps">
+          <section class="ui-card accel-cap" data-service="docker" aria-labelledby="cap-docker">
+            <div class="accel-cap__head">
+              <span class="accel-cap__icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none"><path d="M4 8.5h16v8.8A2.2 2.2 0 0 1 17.8 19.5H6.2A2.2 2.2 0 0 1 4 17.3V8.5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m4 8.5 2.4-3.6h13.2L20 8.5M9.2 12.2h5.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+              <div class="accel-cap__copy">
+                <h3 class="accel-cap__title" id="cap-docker">Docker</h3>
+                <p class="accel-cap__desc" data-i18n="docker_desc">拉取镜像与配置全局镜像源</p>
+              </div>
+              <div class="segmented os-switch" role="group" aria-label="操作系统" data-i18n-aria-label="os_aria">
+                <button type="button" data-os="linux" aria-pressed="true">Linux</button>
+                <button type="button" data-os="windows" aria-pressed="false">Windows</button>
+                <button type="button" data-os="macos" aria-pressed="false">macOS</button>
+              </div>
             </div>
-            <div class="segmented os-switch" role="group" aria-label="操作系统" data-i18n-aria-label="os_aria">
-              <button type="button" data-os="linux" aria-pressed="true">Linux</button>
-              <button type="button" data-os="windows" aria-pressed="false">Windows</button>
-              <button type="button" data-os="macos" aria-pressed="false">macOS</button>
+            <div class="accel-cap__snippets">
+              <div class="snippet">
+                <div class="snippet-chrome">
+                  <p class="snippet-label" data-i18n="docker_pull_label">直接拉取镜像</p>
+                  <button type="button" class="snippet-copy" data-copy="docker-pull"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+                </div>
+                <pre class="snippet-body" data-example="docker-pull"></pre>
+              </div>
+              <div class="snippet">
+                <div class="snippet-chrome">
+                  <p class="snippet-label"><span data-i18n="docker_mirror_label">镜像源配置</span> · <code id="daemon-path">/etc/docker/daemon.json</code></p>
+                  <button type="button" class="snippet-copy" data-copy="docker-mirror"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+                </div>
+                <pre class="snippet-body" data-example="docker-mirror"></pre>
+              </div>
             </div>
-          </div>
-          <div class="snippet">
-            <div class="snippet-chrome">
-              <p class="snippet-label" data-i18n="docker_pull_label">直接拉取镜像</p>
-              <button type="button" class="snippet-copy" data-copy="docker-pull"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+            <div class="accel-cap__notes">
+              <p class="pane-note" id="daemon-apply"></p>
+              <p class="pane-note" id="docker-registries-note"><span id="docker-other-registries-list">ghcr.io、gcr.io、quay.io、registry.k8s.io、mcr.microsoft.com、nvcr.io、lscr.io、public.ecr.aws、registry.gitlab.com</span><span data-i18n="docker_other_registries_suffix"> 在前缀后保留原域名，如 </span><code data-example="docker-ghcr"></code><span data-i18n="period">。</span></p>
             </div>
-            <pre class="snippet-body" data-example="docker-pull"></pre>
-          </div>
-          <div class="snippet">
-            <div class="snippet-chrome">
-              <p class="snippet-label"><span data-i18n="docker_mirror_label">镜像源配置</span> · <code id="daemon-path">/etc/docker/daemon.json</code></p>
-              <button type="button" class="snippet-copy" data-copy="docker-mirror"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
-            </div>
-            <pre class="snippet-body" data-example="docker-mirror"></pre>
-          </div>
-          <p class="pane-note" id="daemon-apply"></p>
-          <p class="pane-note" id="docker-registries-note"><span id="docker-other-registries-list">ghcr.io、gcr.io、quay.io、registry.k8s.io、mcr.microsoft.com、nvcr.io、lscr.io、public.ecr.aws、registry.gitlab.com</span><span data-i18n="docker_other_registries_suffix"> 在前缀后保留原域名，如 </span><code data-example="docker-ghcr"></code><span data-i18n="period">。</span></p>
-        </section>
+          </section>
 
-        <section class="ui-card accel-cap" data-service="github" aria-labelledby="cap-github">
-          <div class="accel-cap__head">
-            <span class="accel-cap__icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none"><circle cx="7" cy="6.2" r="2.4" stroke="currentColor" stroke-width="1.7"/><circle cx="7" cy="17.8" r="2.4" stroke="currentColor" stroke-width="1.7"/><circle cx="17" cy="9.4" r="2.4" stroke="currentColor" stroke-width="1.7"/><path d="M7 8.6v6.8M17 11.8c0 3.3-2.7 4.6-6.2 4.9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-            </span>
-            <div class="accel-cap__copy">
-              <h3 class="accel-cap__title" id="cap-github">GitHub</h3>
-              <p class="accel-cap__desc" data-i18n="github_desc">发行包下载、脚本改写、仓库克隆与全局 Git 换源</p>
+          <section class="ui-card accel-cap" data-service="github" aria-labelledby="cap-github" hidden>
+            <div class="accel-cap__head">
+              <span class="accel-cap__icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none"><circle cx="7" cy="6.2" r="2.4" stroke="currentColor" stroke-width="1.7"/><circle cx="7" cy="17.8" r="2.4" stroke="currentColor" stroke-width="1.7"/><circle cx="17" cy="9.4" r="2.4" stroke="currentColor" stroke-width="1.7"/><path d="M7 8.6v6.8M17 11.8c0 3.3-2.7 4.6-6.2 4.9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+              </span>
+              <div class="accel-cap__copy">
+                <h3 class="accel-cap__title" id="cap-github">GitHub</h3>
+                <p class="accel-cap__desc" data-i18n="github_desc">发行包下载、脚本改写、仓库克隆与全局 Git 换源</p>
+              </div>
             </div>
-          </div>
-          <div class="snippet">
-            <div class="snippet-chrome">
-              <p class="snippet-label" data-i18n="github_file_label">下载发行包或文件</p>
-              <button type="button" class="snippet-copy" data-copy="file-sample"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+            <div class="accel-cap__snippets">
+              <div class="snippet">
+                <div class="snippet-chrome">
+                  <p class="snippet-label" data-i18n="github_file_label">下载发行包或文件</p>
+                  <button type="button" class="snippet-copy" data-copy="file-sample"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+                </div>
+                <pre class="snippet-body" data-example="file-sample"></pre>
+              </div>
+              <div class="snippet">
+                <div class="snippet-chrome">
+                  <p class="snippet-label" data-i18n="github_script_label">运行安装脚本</p>
+                  <button type="button" class="snippet-copy" data-copy="script-sample"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+                </div>
+                <pre class="snippet-body" data-example="script-sample"></pre>
+              </div>
+              <div class="snippet">
+                <div class="snippet-chrome">
+                  <p class="snippet-label" data-i18n="github_clone_label">克隆仓库</p>
+                  <button type="button" class="snippet-copy" data-copy="clone-sample"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+                </div>
+                <pre class="snippet-body" data-example="clone-sample"></pre>
+              </div>
+              <div class="snippet">
+                <div class="snippet-chrome">
+                  <p class="snippet-label" data-i18n="git_insteadof_label">全局 Git 透明换源与恢复</p>
+                  <button type="button" class="snippet-copy" data-copy="git-insteadof"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+                </div>
+                <pre class="snippet-body" data-example="git-insteadof"></pre>
+              </div>
             </div>
-            <pre class="snippet-body" data-example="file-sample"></pre>
-          </div>
-          <div class="snippet">
-            <div class="snippet-chrome">
-              <p class="snippet-label" data-i18n="github_script_label">运行安装脚本</p>
-              <button type="button" class="snippet-copy" data-copy="script-sample"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
-            </div>
-            <pre class="snippet-body" data-example="script-sample"></pre>
-          </div>
-          <div class="snippet">
-            <div class="snippet-chrome">
-              <p class="snippet-label" data-i18n="github_clone_label">克隆仓库</p>
-              <button type="button" class="snippet-copy" data-copy="clone-sample"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
-            </div>
-            <pre class="snippet-body" data-example="clone-sample"></pre>
-          </div>
-          <div class="snippet">
-            <div class="snippet-chrome">
-              <p class="snippet-label" data-i18n="git_insteadof_label">全局 Git 透明换源与恢复</p>
-              <button type="button" class="snippet-copy" data-copy="git-insteadof"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
-            </div>
-            <pre class="snippet-body" data-example="git-insteadof"></pre>
-          </div>
-          <p class="pane-note" data-i18n="github_note">下载 .sh 与 .ps1 脚本时，内含的 GitHub、Hugging Face、npm、PyPI、Go 与 Cargo 直链会自动改写为当前域名；支持 Git LFS 对象下载。</p>
-        </section>
+            <p class="pane-note" data-i18n="github_note">下载 .sh 与 .ps1 脚本时，内含的 GitHub、Hugging Face、npm、PyPI、Go 与 Cargo 直链会自动改写为当前域名；支持 Git LFS 对象下载。</p>
+          </section>
 
-        <section class="ui-card accel-cap" data-service="hf" aria-labelledby="cap-hf">
-          <div class="accel-cap__head">
-            <span class="accel-cap__icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none"><path d="M10.4 3.6 11.7 7l3.4 1.3-3.4 1.3-1.3 3.4-1.3-3.4L5.7 8.3 9.1 7l1.3-3.4Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="m17.2 13.6.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8.8-2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
-            </span>
-            <div class="accel-cap__copy">
-              <h3 class="accel-cap__title" id="cap-hf">Hugging Face</h3>
-              <p class="accel-cap__desc" data-i18n="hf_desc">模型权重、数据集与 Git LFS</p>
+          <section class="ui-card accel-cap" data-service="hf" aria-labelledby="cap-hf" hidden>
+            <div class="accel-cap__head">
+              <span class="accel-cap__icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none"><path d="M10.4 3.6 11.7 7l3.4 1.3-3.4 1.3-1.3 3.4-1.3-3.4L5.7 8.3 9.1 7l1.3-3.4Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="m17.2 13.6.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8.8-2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+              </span>
+              <div class="accel-cap__copy">
+                <h3 class="accel-cap__title" id="cap-hf">Hugging Face</h3>
+                <p class="accel-cap__desc" data-i18n="hf_desc">模型权重、数据集与 Git LFS</p>
+              </div>
+              <div class="segmented shell-switch" role="group" aria-label="命令行环境" data-i18n-aria-label="shell_aria">
+                <button type="button" data-shell="sh" aria-pressed="true">Bash</button>
+                <button type="button" data-shell="pwsh" aria-pressed="false">PowerShell</button>
+                <button type="button" data-shell="cmd" aria-pressed="false">CMD</button>
+              </div>
             </div>
-            <div class="segmented shell-switch" role="group" aria-label="命令行环境" data-i18n-aria-label="shell_aria">
-              <button type="button" data-shell="sh" aria-pressed="true">Bash</button>
-              <button type="button" data-shell="pwsh" aria-pressed="false">PowerShell</button>
-              <button type="button" data-shell="cmd" aria-pressed="false">CMD</button>
+            <div class="accel-cap__snippets">
+              <div class="snippet">
+                <div class="snippet-chrome">
+                  <p class="snippet-label" data-i18n="hf_endpoint_label">hf / huggingface-cli 走加速</p>
+                  <button type="button" class="snippet-copy" data-copy="hf-endpoint"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+                </div>
+                <pre class="snippet-body" data-example="hf-endpoint"></pre>
+              </div>
+              <div class="snippet">
+                <div class="snippet-chrome">
+                  <p class="snippet-label" data-i18n="hf_download_label">下载模型文件</p>
+                  <button type="button" class="snippet-copy" data-copy="hf-download"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+                </div>
+                <pre class="snippet-body" data-example="hf-download"></pre>
+              </div>
+              <div class="snippet">
+                <div class="snippet-chrome">
+                  <p class="snippet-label" data-i18n="hf_clone_label">克隆模型仓库（Git LFS）</p>
+                  <button type="button" class="snippet-copy" data-copy="hf-clone"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+                </div>
+                <pre class="snippet-body" data-example="hf-clone"></pre>
+              </div>
             </div>
-          </div>
-          <div class="snippet">
-            <div class="snippet-chrome">
-              <p class="snippet-label" data-i18n="hf_endpoint_label">hf / huggingface-cli 走加速</p>
-              <button type="button" class="snippet-copy" data-copy="hf-endpoint"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
-            </div>
-            <pre class="snippet-body" data-example="hf-endpoint"></pre>
-          </div>
-          <div class="snippet">
-            <div class="snippet-chrome">
-              <p class="snippet-label" data-i18n="hf_download_label">下载模型文件</p>
-              <button type="button" class="snippet-copy" data-copy="hf-download"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
-            </div>
-            <pre class="snippet-body" data-example="hf-download"></pre>
-          </div>
-          <div class="snippet">
-            <div class="snippet-chrome">
-              <p class="snippet-label" data-i18n="hf_clone_label">克隆模型仓库（Git LFS）</p>
-              <button type="button" class="snippet-copy" data-copy="hf-clone"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
-            </div>
-            <pre class="snippet-body" data-example="hf-clone"></pre>
-          </div>
-          <p class="pane-note" data-i18n="hf_note">设置 HF_ENDPOINT 指向 /huggingface.co 后，hf download、huggingface-cli、transformers 与 Git LFS 拉取均自动走当前域名。</p>
-        </section>
+            <p class="pane-note" data-i18n="hf_note">设置 HF_ENDPOINT 指向 /huggingface.co 后，hf download、huggingface-cli、transformers 与 Git LFS 拉取均自动走当前域名。</p>
+          </section>
 
-        <section class="ui-card accel-cap" data-service="npm" aria-labelledby="cap-npm">
-          <div class="accel-cap__head">
-            <span class="accel-cap__icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none"><path d="M4 4h16v16H9.6l-3.2-3.2V8.8L4 6.4V4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9.6 8.8h3.2v6.4l3.2-3.2v3.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </span>
-            <div class="accel-cap__copy">
-              <h3 class="accel-cap__title" id="cap-npm">npm</h3>
-              <p class="accel-cap__desc" data-i18n="npm_desc">JavaScript 包管理器 registry（含 tarball 加速重写）</p>
+          <section class="ui-card accel-cap" data-service="npm" aria-labelledby="cap-npm" hidden>
+            <div class="accel-cap__head">
+              <span class="accel-cap__icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none"><path d="M4 4h16v16H9.6l-3.2-3.2V8.8L4 6.4V4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9.6 8.8h3.2v6.4l3.2-3.2v3.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+              <div class="accel-cap__copy">
+                <h3 class="accel-cap__title" id="cap-npm">npm</h3>
+                <p class="accel-cap__desc" data-i18n="npm_desc">JavaScript 包管理器 registry（含 tarball 加速重写）</p>
+              </div>
+              <div class="segmented pm-switch" role="group" aria-label="包管理器" data-i18n-aria-label="pm_aria">
+                <button type="button" data-pm="npm" aria-pressed="true">npm</button>
+                <button type="button" data-pm="pnpm" aria-pressed="false">pnpm</button>
+                <button type="button" data-pm="yarn" aria-pressed="false">yarn</button>
+              </div>
             </div>
-            <div class="segmented pm-switch" role="group" aria-label="包管理器" data-i18n-aria-label="pm_aria">
-              <button type="button" data-pm="npm" aria-pressed="true">npm</button>
-              <button type="button" data-pm="pnpm" aria-pressed="false">pnpm</button>
-              <button type="button" data-pm="yarn" aria-pressed="false">yarn</button>
+            <div class="accel-cap__snippets">
+              <div class="snippet">
+                <div class="snippet-chrome">
+                  <p class="snippet-label" data-i18n="npm_registry_label">设置全局 registry</p>
+                  <button type="button" class="snippet-copy" data-copy="npm-registry"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+                </div>
+                <pre class="snippet-body" data-example="npm-registry"></pre>
+              </div>
+              <div class="snippet">
+                <div class="snippet-chrome">
+                  <p class="snippet-label" data-i18n="npm_once_label">单次临时加速安装</p>
+                  <button type="button" class="snippet-copy" data-copy="npm-once"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+                </div>
+                <pre class="snippet-body" data-example="npm-once"></pre>
+              </div>
+              <div class="snippet">
+                <div class="snippet-chrome">
+                  <p class="snippet-label" data-i18n="npm_reset_label">恢复默认官方源</p>
+                  <button type="button" class="snippet-copy" data-copy="npm-reset"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+                </div>
+                <pre class="snippet-body" data-example="npm-reset"></pre>
+              </div>
             </div>
-          </div>
-          <div class="snippet">
-            <div class="snippet-chrome">
-              <p class="snippet-label" data-i18n="npm_registry_label">设置全局 registry</p>
-              <button type="button" class="snippet-copy" data-copy="npm-registry"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
-            </div>
-            <pre class="snippet-body" data-example="npm-registry"></pre>
-          </div>
-          <div class="snippet">
-            <div class="snippet-chrome">
-              <p class="snippet-label" data-i18n="npm_once_label">单次临时加速安装</p>
-              <button type="button" class="snippet-copy" data-copy="npm-once"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
-            </div>
-            <pre class="snippet-body" data-example="npm-once"></pre>
-          </div>
-          <div class="snippet">
-            <div class="snippet-chrome">
-              <p class="snippet-label" data-i18n="npm_reset_label">恢复默认官方源</p>
-              <button type="button" class="snippet-copy" data-copy="npm-reset"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
-            </div>
-            <pre class="snippet-body" data-example="npm-reset"></pre>
-          </div>
-          <p class="pane-note" data-i18n="npm_note">自动重写包元数据中的 dist.tarball 地址并完整保留 @scope%2fpkg 作用域包路径。</p>
-        </section>
+            <p class="pane-note" data-i18n="npm_note">自动重写包元数据中的 dist.tarball 地址并完整保留 @scope%2fpkg 作用域包路径。</p>
+          </section>
 
-        <section class="ui-card accel-cap" data-service="pypi" aria-labelledby="cap-pypi">
-          <div class="accel-cap__head">
-            <span class="accel-cap__icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none"><path d="M9 5.5A2.5 2.5 0 0 1 11.5 3h3A2.5 2.5 0 0 1 17 5.5V9H9.5A2.5 2.5 0 0 0 7 11.5V15H5.5A2.5 2.5 0 0 1 3 12.5v-3A2.5 2.5 0 0 1 5.5 7H9V5.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M15 18.5A2.5 2.5 0 0 1 12.5 21h-3A2.5 2.5 0 0 1 7 18.5V15h7.5a2.5 2.5 0 0 0 2.5-2.5V9h1.5A2.5 2.5 0 0 1 21 11.5v3a2.5 2.5 0 0 1-2.5 2.5H15v1.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
-            </span>
-            <div class="accel-cap__copy">
-              <h3 class="accel-cap__title" id="cap-pypi">PyPI</h3>
-              <p class="accel-cap__desc" data-i18n="pypi_desc">Python 包索引与 wheel/sdist 加速下载</p>
+          <section class="ui-card accel-cap" data-service="pypi" aria-labelledby="cap-pypi" hidden>
+            <div class="accel-cap__head">
+              <span class="accel-cap__icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none"><path d="M9 5.5A2.5 2.5 0 0 1 11.5 3h3A2.5 2.5 0 0 1 17 5.5V9H9.5A2.5 2.5 0 0 0 7 11.5V15H5.5A2.5 2.5 0 0 1 3 12.5v-3A2.5 2.5 0 0 1 5.5 7H9V5.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M15 18.5A2.5 2.5 0 0 1 12.5 21h-3A2.5 2.5 0 0 1 7 18.5V15h7.5a2.5 2.5 0 0 0 2.5-2.5V9h1.5A2.5 2.5 0 0 1 21 11.5v3a2.5 2.5 0 0 1-2.5 2.5H15v1.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+              </span>
+              <div class="accel-cap__copy">
+                <h3 class="accel-cap__title" id="cap-pypi">PyPI</h3>
+                <p class="accel-cap__desc" data-i18n="pypi_desc">Python 包索引与 wheel/sdist 加速下载</p>
+              </div>
+              <div class="segmented" role="group" aria-label="Python 工具" data-i18n-aria-label="py_tool_aria">
+                <button type="button" data-py="pip" aria-pressed="true">pip</button>
+                <button type="button" data-py="uv" aria-pressed="false">uv</button>
+              </div>
             </div>
-            <div class="segmented" role="group" aria-label="Python 工具" data-i18n-aria-label="py_tool_aria">
-              <button type="button" data-py="pip" aria-pressed="true">pip</button>
-              <button type="button" data-py="uv" aria-pressed="false">uv</button>
+            <div class="accel-cap__snippets">
+              <div class="snippet">
+                <div class="snippet-chrome">
+                  <p class="snippet-label" data-i18n="pypi_global_label">设置全局镜像源</p>
+                  <button type="button" class="snippet-copy" data-copy="pypi-global"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+                </div>
+                <pre class="snippet-body" data-example="pypi-global"></pre>
+              </div>
+              <div class="snippet">
+                <div class="snippet-chrome">
+                  <p class="snippet-label" data-i18n="pypi_once_label">单次临时加速安装</p>
+                  <button type="button" class="snippet-copy" data-copy="pypi-once"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+                </div>
+                <pre class="snippet-body" data-example="pypi-once"></pre>
+              </div>
+              <div class="snippet">
+                <div class="snippet-chrome">
+                  <p class="snippet-label" data-i18n="pypi_reset_label">恢复默认官方源</p>
+                  <button type="button" class="snippet-copy" data-copy="pypi-reset"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+                </div>
+                <pre class="snippet-body" data-example="pypi-reset"></pre>
+              </div>
             </div>
-          </div>
-          <div class="snippet">
-            <div class="snippet-chrome">
-              <p class="snippet-label" data-i18n="pypi_global_label">设置全局镜像源</p>
-              <button type="button" class="snippet-copy" data-copy="pypi-global"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
-            </div>
-            <pre class="snippet-body" data-example="pypi-global"></pre>
-          </div>
-          <div class="snippet">
-            <div class="snippet-chrome">
-              <p class="snippet-label" data-i18n="pypi_once_label">单次临时加速安装</p>
-              <button type="button" class="snippet-copy" data-copy="pypi-once"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
-            </div>
-            <pre class="snippet-body" data-example="pypi-once"></pre>
-          </div>
-          <div class="snippet">
-            <div class="snippet-chrome">
-              <p class="snippet-label" data-i18n="pypi_reset_label">恢复默认官方源</p>
-              <button type="button" class="snippet-copy" data-copy="pypi-reset"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
-            </div>
-            <pre class="snippet-body" data-example="pypi-reset"></pre>
-          </div>
-          <p class="pane-note" data-i18n="pypi_note">自动重写 /simple/ 索引内的 files.pythonhosted.org 包下载地址，元数据与包文件均走当前域名。</p>
-        </section>
+            <p class="pane-note" data-i18n="pypi_note">自动重写 /simple/ 索引内的 files.pythonhosted.org 包下载地址，元数据与包文件均走当前域名。</p>
+          </section>
 
-        <section class="ui-card accel-cap" data-service="goproxy" aria-labelledby="cap-goproxy">
-          <div class="accel-cap__head">
-            <span class="accel-cap__icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none"><path d="M4 12h6M5.5 8.5h4M5.5 15.5h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="15.5" cy="12" r="4.5" stroke="currentColor" stroke-width="1.7"/></svg>
-            </span>
-            <div class="accel-cap__copy">
-              <h3 class="accel-cap__title" id="cap-goproxy">Go Proxy</h3>
-              <p class="accel-cap__desc" data-i18n="go_desc">Go 模块代理与校验和数据库</p>
+          <section class="ui-card accel-cap" data-service="goproxy" aria-labelledby="cap-goproxy" hidden>
+            <div class="accel-cap__head">
+              <span class="accel-cap__icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none"><path d="M4 12h6M5.5 8.5h4M5.5 15.5h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="15.5" cy="12" r="4.5" stroke="currentColor" stroke-width="1.7"/></svg>
+              </span>
+              <div class="accel-cap__copy">
+                <h3 class="accel-cap__title" id="cap-goproxy">Go Proxy</h3>
+                <p class="accel-cap__desc" data-i18n="go_desc">Go 模块代理与校验和数据库</p>
+              </div>
+              <div class="segmented" role="group" aria-label="Go 命令环境" data-i18n-aria-label="shell_aria">
+                <button type="button" data-go-shell="env" aria-pressed="true">go env</button>
+                <button type="button" data-go-shell="sh" aria-pressed="false">Bash</button>
+                <button type="button" data-go-shell="pwsh" aria-pressed="false">PowerShell</button>
+              </div>
             </div>
-            <div class="segmented" role="group" aria-label="Go 命令环境" data-i18n-aria-label="shell_aria">
-              <button type="button" data-go-shell="env" aria-pressed="true">go env</button>
-              <button type="button" data-go-shell="sh" aria-pressed="false">Bash</button>
-              <button type="button" data-go-shell="pwsh" aria-pressed="false">PowerShell</button>
+            <div class="accel-cap__snippets">
+              <div class="snippet">
+                <div class="snippet-chrome">
+                  <p class="snippet-label" data-i18n="go_proxy_label">配置 GOPROXY 加速</p>
+                  <button type="button" class="snippet-copy" data-copy="go-proxy"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+                </div>
+                <pre class="snippet-body" data-example="go-proxy"></pre>
+              </div>
+              <div class="snippet">
+                <div class="snippet-chrome">
+                  <p class="snippet-label" data-i18n="go_reset_label">恢复默认配置</p>
+                  <button type="button" class="snippet-copy" data-copy="go-reset"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+                </div>
+                <pre class="snippet-body" data-example="go-reset"></pre>
+              </div>
             </div>
-          </div>
-          <div class="snippet">
-            <div class="snippet-chrome">
-              <p class="snippet-label" data-i18n="go_proxy_label">配置 GOPROXY 加速</p>
-              <button type="button" class="snippet-copy" data-copy="go-proxy"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
-            </div>
-            <pre class="snippet-body" data-example="go-proxy"></pre>
-          </div>
-          <div class="snippet">
-            <div class="snippet-chrome">
-              <p class="snippet-label" data-i18n="go_reset_label">恢复默认配置</p>
-              <button type="button" class="snippet-copy" data-copy="go-reset"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
-            </div>
-            <pre class="snippet-body" data-example="go-reset"></pre>
-          </div>
-          <p class="pane-note" data-i18n="go_note">同时代理 proxy.golang.org 与 sum.golang.org，保留 direct 回退以兼容私有模块。</p>
-        </section>
+            <p class="pane-note" data-i18n="go_note">同时代理 proxy.golang.org 与 sum.golang.org，保留 direct 回退以兼容私有模块。</p>
+          </section>
 
-        <section class="ui-card accel-cap" data-service="cargo" aria-labelledby="cap-cargo">
-          <div class="accel-cap__head">
-            <span class="accel-cap__icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none"><path d="M12 3.2 19.5 7.5v9L12 20.8 4.5 16.5v-9L12 3.2Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M12 12 19.5 7.5M12 12 4.5 7.5M12 12v8.8" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
-            </span>
-            <div class="accel-cap__copy">
-              <h3 class="accel-cap__title" id="cap-cargo">Rust Cargo</h3>
-              <p class="accel-cap__desc" data-i18n="cargo_desc">crates.io Sparse 稀疏索引与 crate 归档加速</p>
+          <section class="ui-card accel-cap" data-service="cargo" aria-labelledby="cap-cargo" hidden>
+            <div class="accel-cap__head">
+              <span class="accel-cap__icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none"><path d="M12 3.2 19.5 7.5v9L12 20.8 4.5 16.5v-9L12 3.2Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M12 12 19.5 7.5M12 12 4.5 7.5M12 12v8.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </span>
+              <div class="accel-cap__copy">
+                <h3 class="accel-cap__title" id="cap-cargo">Rust Cargo</h3>
+                <p class="accel-cap__desc" data-i18n="cargo_desc">crates.io Sparse 稀疏索引与 crate 归档加速</p>
+              </div>
             </div>
-          </div>
-          <div class="snippet">
-            <div class="snippet-chrome">
-              <p class="snippet-label"><span data-i18n="cargo_config_label">写入配置文件</span> · <code>~/.cargo/config.toml</code></p>
-              <button type="button" class="snippet-copy" data-copy="cargo-config"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+            <div class="accel-cap__snippets accel-cap__snippets--single">
+              <div class="snippet">
+                <div class="snippet-chrome">
+                  <p class="snippet-label"><span data-i18n="cargo_config_label">写入配置文件</span> · <code>~/.cargo/config.toml</code></p>
+                  <button type="button" class="snippet-copy" data-copy="cargo-config"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" stroke="currentColor" stroke-width="1.8"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="copy">复制</span></button>
+                </div>
+                <pre class="snippet-body" data-example="cargo-config"></pre>
+              </div>
             </div>
-            <pre class="snippet-body" data-example="cargo-config"></pre>
-          </div>
-          <p class="pane-note" data-i18n="cargo_note">自动改写 sparse index 的 config.json 下载基址指向当前域名的 static.crates.io 代理；移除该配置段即可恢复官方源。</p>
-        </section>
-      </div>
+            <p class="pane-note" data-i18n="cargo_note">自动改写 sparse index 的 config.json 下载基址指向当前域名的 static.crates.io 代理；移除该配置段即可恢复官方源。</p>
+          </section>
+        </div>
+      </section>
     </section>
 
     <section class="accel-view" id="mirrors" data-panel="mirrors" role="tabpanel" aria-labelledby="view-mirrors" hidden>
       <div class="ui-section-head accel-mirror-head">
         <div>
           <h2 class="ui-section-title" data-i18n="mirrors_title">镜像工作台</h2>
-          <p class="ui-section-desc" data-i18n="mirrors_desc">搜索 Docker Hub 并点选标签，或直接填写镜像引用，生成可用 docker load 导入的离线包。</p>
+          <p class="ui-section-desc" data-i18n="mirrors_desc">搜索镜像并点选标签，或直接填写引用，生成可用 docker load 导入的离线包。</p>
         </div>
         <span class="ui-badge ui-badge--plain" data-i18n="max_images_badge">最多 16 个镜像</span>
       </div>
 
       <div class="accel-mirror-grid">
-        <section class="ui-card accel-pane accel-pane-search" aria-labelledby="search-heading">
-          <div class="ui-card__head accel-pane-head">
-            <div>
+        <div class="ui-card accel-explorer">
+          <section class="accel-pane accel-pane-search" aria-labelledby="search-heading">
+            <div class="accel-pane-head">
               <h2 class="ui-card__title" id="search-heading">搜索</h2>
-              <p class="ui-card__desc" data-i18n="search_desc">按名称查找 Docker Hub 仓库。</p>
+              <span class="ui-badge ui-badge--plain" id="results-meta"></span>
             </div>
-            <span class="ui-badge ui-badge--plain" id="results-meta"></span>
-          </div>
-          <form id="search-form" role="search" class="ui-toolbar accel-search-toolbar">
-            <label for="query" class="ui-sr-only" data-i18n="image_name">镜像名称</label>
-            <input id="query" name="q" class="ui-input ui-toolbar__grow accel-grow" type="search" required maxlength="128" autocomplete="off" spellcheck="false" placeholder="搜索 Docker Hub，如 nginx" data-i18n-placeholder="search_placeholder">
-            <button type="submit" class="ui-btn" data-i18n="search_heading">搜索</button>
-          </form>
-          <div id="results" class="result-list">
-            <div class="ui-empty">
-              <span class="ui-empty__icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none"><circle cx="10.5" cy="10.5" r="6.5" stroke="currentColor" stroke-width="1.8"/><path d="m15.5 15.5 4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-              </span>
-              <p class="ui-empty__title" data-i18n="no_search_title">还没有搜索结果</p>
-              <p class="ui-empty__desc" data-i18n="no_search_desc">输入镜像名后搜索，或直接点选常用官方仓库。</p>
-              <div class="ui-empty__actions">
-                <button type="button" class="sample-chip" data-quick-search="nginx">nginx</button>
-                <button type="button" class="sample-chip" data-quick-search="alpine">alpine</button>
-                <button type="button" class="sample-chip" data-quick-search="redis">redis</button>
+            <form id="search-form" role="search" class="ui-toolbar accel-search-toolbar">
+              <label for="query" class="ui-sr-only" data-i18n="image_name">镜像名称</label>
+              <input id="query" name="q" class="ui-input ui-toolbar__grow accel-grow" type="search" required maxlength="128" autocomplete="off" spellcheck="false" placeholder="搜索 Docker Hub，如 nginx" data-i18n-placeholder="search_placeholder">
+              <button type="submit" class="ui-btn" data-i18n="search_heading">搜索</button>
+            </form>
+            <div id="results" class="result-list">
+              <div class="ui-empty">
+                <span class="ui-empty__icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none"><circle cx="10.5" cy="10.5" r="6.5" stroke="currentColor" stroke-width="1.8"/><path d="m15.5 15.5 4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                </span>
+                <p class="ui-empty__title" data-i18n="no_search_title">还没有搜索结果</p>
+                <p class="ui-empty__desc" data-i18n="no_search_desc">输入镜像名后搜索，或点选常用官方仓库。</p>
+                <div class="ui-empty__actions">
+                  <button type="button" class="sample-chip" data-quick-search="nginx">nginx</button>
+                  <button type="button" class="sample-chip" data-quick-search="alpine">alpine</button>
+                  <button type="button" class="sample-chip" data-quick-search="redis">redis</button>
+                </div>
               </div>
             </div>
-          </div>
-          <button type="button" class="ui-btn ui-btn--secondary ui-btn--block" id="results-more" hidden data-i18n="load_more">加载更多</button>
-        </section>
+            <button type="button" class="ui-btn ui-btn--secondary ui-btn--block" id="results-more" hidden data-i18n="load_more">加载更多</button>
+          </section>
 
-        <section class="ui-card accel-pane accel-pane-tags" aria-labelledby="tags-heading">
-          <div class="ui-card__head accel-pane-head">
-            <div>
+          <section class="accel-pane accel-pane-tags" aria-labelledby="tags-heading">
+            <div class="accel-pane-head">
               <h2 class="ui-card__title" id="tags-heading">标签</h2>
-              <p class="ui-card__desc" data-i18n="tags_desc">点选标签加入离线包。</p>
+              <span class="ui-badge ui-badge--plain" id="tag-meta"></span>
             </div>
-            <span class="ui-badge ui-badge--plain" id="tag-meta"></span>
-          </div>
-          <form id="tags-form" class="ui-toolbar accel-search-toolbar">
-            <label for="tag-image" class="ui-sr-only" data-i18n="image_label">镜像</label>
-            <input id="tag-image" name="image" class="ui-input ui-toolbar__grow accel-grow" required autocomplete="off" spellcheck="false" placeholder="如 alpine 或 bitnami/redis" data-i18n-placeholder="tag_image_placeholder">
-            <button type="submit" class="ui-btn ui-btn--secondary" data-i18n="view_tags">查看标签</button>
-          </form>
-          <div class="tag-tools" id="tag-tools" hidden>
-            <label for="tag-filter" class="ui-sr-only" data-i18n="filter_tags_label">筛选标签</label>
-            <input id="tag-filter" class="ui-input accel-grow" type="search" autocomplete="off" spellcheck="false" placeholder="筛选已加载的标签" data-i18n-placeholder="filter_tags_placeholder">
-            <div class="segmented tag-arch-switch" id="tag-arch-filter" role="group" aria-label="按架构筛选" data-i18n-aria-label="filter_arch_aria">
-              <button type="button" data-arch="" aria-pressed="true" data-i18n="all">全部</button>
-              <button type="button" data-arch="amd64" aria-pressed="false">amd64</button>
-              <button type="button" data-arch="arm64" aria-pressed="false">arm64</button>
-              <button type="button" data-arch="arm/v7" aria-pressed="false">arm/v7</button>
+            <form id="tags-form" class="ui-toolbar accel-search-toolbar">
+              <label for="tag-image" class="ui-sr-only" data-i18n="image_label">镜像</label>
+              <input id="tag-image" name="image" class="ui-input ui-toolbar__grow accel-grow" required autocomplete="off" spellcheck="false" placeholder="如 alpine 或 bitnami/redis" data-i18n-placeholder="tag_image_placeholder">
+              <button type="submit" class="ui-btn ui-btn--secondary" data-i18n="view_tags">查看标签</button>
+            </form>
+            <div class="tag-tools" id="tag-tools" hidden>
+              <label for="tag-filter" class="ui-sr-only" data-i18n="filter_tags_label">筛选标签</label>
+              <input id="tag-filter" class="ui-input accel-grow" type="search" autocomplete="off" spellcheck="false" placeholder="筛选已加载的标签" data-i18n-placeholder="filter_tags_placeholder">
+              <div class="segmented tag-arch-switch" id="tag-arch-filter" role="group" aria-label="按架构筛选" data-i18n-aria-label="filter_arch_aria">
+                <button type="button" data-arch="" aria-pressed="true" data-i18n="all">全部</button>
+                <button type="button" data-arch="amd64" aria-pressed="false">amd64</button>
+                <button type="button" data-arch="arm64" aria-pressed="false">arm64</button>
+                <button type="button" data-arch="arm/v7" aria-pressed="false">arm/v7</button>
+              </div>
             </div>
-          </div>
-          <div id="tag-results" class="tag-board">
-            <div class="ui-empty">
-              <span class="ui-empty__icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none"><path d="M4 5h16v14H4z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M4 9h16" stroke="currentColor" stroke-width="1.8"/></svg>
-              </span>
-              <p class="ui-empty__title" data-i18n="no_tags_title">还没有标签</p>
-              <p class="ui-empty__desc" data-i18n="no_tags_desc">选择一个搜索结果，或直接输入镜像名查看标签。</p>
+            <div id="tag-results" class="tag-board">
+              <div class="ui-empty">
+                <span class="ui-empty__icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none"><path d="M4 5h16v14H4z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M4 9h16" stroke="currentColor" stroke-width="1.8"/></svg>
+                </span>
+                <p class="ui-empty__title" data-i18n="no_tags_title">还没有标签</p>
+                <p class="ui-empty__desc" data-i18n="no_tags_desc">点击左侧仓库，或直接输入镜像名查看标签。</p>
+              </div>
             </div>
-          </div>
-          <button type="button" class="ui-btn ui-btn--secondary ui-btn--block" id="tags-more" hidden data-i18n="load_more_tags">加载更多标签</button>
-        </section>
+            <button type="button" class="ui-btn ui-btn--secondary ui-btn--block" id="tags-more" hidden data-i18n="load_more_tags">加载更多标签</button>
+          </section>
+        </div>
 
         <section class="ui-card accel-pane accel-pane-offline" aria-labelledby="offline-heading">
-          <div class="ui-card__head accel-pane-head">
+          <div class="accel-pane-head">
             <div>
               <h2 class="ui-card__title" id="offline-heading">离线包</h2>
               <p class="ui-card__desc" data-i18n="offline_desc">生成可导入的 images.tar。</p>
@@ -567,7 +559,7 @@
               <label class="ui-label" for="platform-custom" data-i18n="platform_custom_label">自定义目标平台</label>
               <input id="platform-custom" class="ui-input" type="text" autocomplete="off" spellcheck="false" placeholder="如 linux/arm64/v8 或 linux/s390x" data-i18n-placeholder="platform_custom_placeholder">
             </div>
-            <p class="ui-help-text" data-i18n="platform_help">所选架构不存在时使用多架构索引中的第一个可用平台。关闭压缩层会输出未压缩的层，兼容性更好但体积更大。</p>
+            <p class="ui-help-text" data-i18n="platform_help">所选架构不存在时自动回退至首个可用平台；关闭压缩层兼容性更好但体积更大。</p>
             <div class="form-actions">
               <button type="submit" class="ui-btn" id="pack-submit" data-i18n="pack_submit">生成离线包</button>
               <button type="button" class="ui-btn ui-btn--secondary" id="pack-clear" disabled data-i18n="clear">清空</button>

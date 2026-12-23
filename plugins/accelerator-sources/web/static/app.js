@@ -8,16 +8,16 @@ if (i18n && typeof i18n.register === "function") {
   i18n.register({
     page_title: ["资源加速", "Resource Accelerator"],
     hero_lede: [
-      "把 Docker 镜像、GitHub、Hugging Face、npm、PyPI、Go 与 Cargo，全部走你自己的域名。",
-      "Route Docker registries, GitHub, Hugging Face, npm, PyPI, Go, and Cargo through your own domain."
+      "一处入口，加速镜像、代码仓库与常用包管理。",
+      "One domain to accelerate container registries, repositories, and package managers."
     ],
     tab_usage: ["用法", "Usage"],
     tab_mirrors: ["镜像", "Mirrors"],
     theme_toggle: ["切换深浅色", "Toggle light/dark theme"],
     endpoint_aria: ["加速入口", "Accelerator endpoint"],
     endpoint_label: [
-      "当前域名即加速入口 · 点击测速查看上游连通性",
-      "Current domain is your accelerator endpoint · Run probe to check upstream reachability"
+      "当前域名即加速入口",
+      "Current domain is your accelerator endpoint"
     ],
     supported_services: ["支持的服务", "Supported services"],
     probe_button: ["连通性测速", "Probe latency"],
@@ -64,7 +64,10 @@ if (i18n && typeof i18n.register === "function") {
     output_desc: ["实时生成当前域名前缀后的完整地址或命令。", "Generates the prefixed URL or command in real time."],
     copy: ["复制", "Copy"],
     copy_all: ["复制全部", "Copy all"],
-    idle_title: ["粘贴任意链接或镜像名，立刻生成加速命令", "Paste any link or image name to generate an accelerated command"],
+    idle_title: [
+      "自动识别 git clone、curl、wget、docker pull、npm、pip、go、cargo 与 10 大公共容器镜像仓",
+      "Auto-detects git clone, curl, wget, docker pull, npm, pip, go, cargo, and 10 public container registries"
+    ],
     idle_image_ref: ["镜像引用", "Image ref"],
     offline_pack: ["离线包", "Offline Pack"],
     convert_kind_default: ["GitHub 文件", "GitHub File"],
@@ -72,7 +75,7 @@ if (i18n && typeof i18n.register === "function") {
     open: ["打开", "Open"],
     add_offline: ["加入离线包", "Add to pack"],
     quick_ref_title: ["常用速查", "Quick Reference"],
-    quick_ref_desc: ["所有命令已自动带上当前域名，支持一键换源与恢复默认配置。", "All commands include your current domain with one-click mirror setup and reset."],
+    quick_ref_desc: ["选择需要加速的生态，所有命令已自动填入当前域名。", "Pick an ecosystem below; every command already includes your domain."],
     docker_desc: ["拉取镜像与配置全局镜像源", "Pull images and configure a global registry mirror"],
     os_aria: ["操作系统", "Operating system"],
     docker_pull_label: ["直接拉取镜像", "Pull image directly"],
@@ -130,8 +133,8 @@ if (i18n && typeof i18n.register === "function") {
     ],
     mirrors_title: ["镜像工作台", "Mirror Workbench"],
     mirrors_desc: [
-      "搜索 Docker Hub 并点选标签，或直接填写镜像引用，生成可用 docker load 导入的离线包。",
-      "Search Docker Hub and pick tags, or enter image refs directly to build an offline tar archive for docker load."
+      "搜索镜像并点选标签，或直接填写引用，生成可用 docker load 导入的离线包。",
+      "Search images and pick tags, or enter refs directly to build an offline tar archive for docker load."
     ],
     max_images_badge: ["最多 16 个镜像", "Up to 16 images"],
     search_heading: ["搜索", "Search"],
@@ -139,7 +142,7 @@ if (i18n && typeof i18n.register === "function") {
     image_name: ["镜像名称", "Image name"],
     search_placeholder: ["搜索 Docker Hub，如 nginx", "Search Docker Hub, e.g. nginx"],
     no_search_title: ["还没有搜索结果", "No search results yet"],
-    no_search_desc: ["输入镜像名后搜索，或直接点选常用官方仓库。", "Enter an image name to search, or pick a popular official repo."],
+    no_search_desc: ["输入镜像名后搜索，或点选常用官方仓库。", "Enter an image name to search, or pick a popular official repo."],
     load_more: ["加载更多", "Load more"],
     tags_heading: ["标签", "Tags"],
     tags_desc: ["点选标签加入离线包。", "Click tags to add them to the offline pack."],
@@ -151,7 +154,7 @@ if (i18n && typeof i18n.register === "function") {
     filter_arch_aria: ["按架构筛选", "Filter by architecture"],
     all: ["全部", "All"],
     no_tags_title: ["还没有标签", "No tags loaded"],
-    no_tags_desc: ["选择一个搜索结果，或直接输入镜像名查看标签。", "Select a search result or enter an image name to view tags."],
+    no_tags_desc: ["点击左侧仓库，或直接输入镜像名查看标签。", "Click a repository on the left or enter an image name to view tags."],
     load_more_tags: ["加载更多标签", "Load more tags"],
     offline_desc: ["生成可导入的 images.tar。", "Build a portable images.tar archive."],
     images_label: ["镜像引用，每行一个", "Image references, one per line"],
@@ -163,8 +166,8 @@ if (i18n && typeof i18n.register === "function") {
     platform_custom_placeholder: ["如 linux/arm64/v8 或 linux/s390x", "e.g. linux/arm64/v8 or linux/s390x"],
     keep_compressed: ["保留压缩层", "Keep compressed layers"],
     platform_help: [
-      "所选架构不存在时使用多架构索引中的第一个可用平台。关闭压缩层会输出未压缩的层，兼容性更好但体积更大。",
-      "Falls back to the first available platform in a multi-arch manifest if the selected one is missing. Disabling compression improves compatibility at the cost of larger size."
+      "所选架构不存在时自动回退至首个可用平台；关闭压缩层兼容性更好但体积更大。",
+      "Falls back to the first available platform if missing; disabling compression improves compatibility at larger size."
     ],
     pack_submit: ["生成离线包", "Build offline pack"],
     clear: ["清空", "Clear"],
@@ -567,8 +570,8 @@ const renderEndpointStatus = () => {
   endpointDot.dataset.status = probeState.status;
   if (probeState.status === "idle") {
     endpointStatusLabel.textContent = pick(
-      "当前域名即加速入口 · 点击测速查看上游连通性",
-      "Current domain is your accelerator endpoint · Run probe to check upstream reachability"
+      "当前域名即加速入口",
+      "Current domain is your accelerator endpoint"
     );
     return;
   }
@@ -725,6 +728,53 @@ const loadSourcesManifest = async () => {
     // Keep built-in defaults if /api/sources is unavailable.
   }
 };
+
+/* ---------- Ecosystem Quick-Reference Tabs ---------- */
+
+const capGrid = $("#accel-caps");
+const capTabs = $$("[data-cap-tab]");
+const capSections = $$(".accel-cap[data-service]");
+
+const showCapTab = (service, persist = true) => {
+  const valid = ["docker", "github", "hf", "npm", "pypi", "goproxy", "cargo", "all"];
+  const chosen = valid.includes(service) ? service : "docker";
+  capTabs.forEach((btn) => {
+    const active = btn.dataset.capTab === chosen;
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+    btn.setAttribute("tabindex", active ? "0" : "-1");
+  });
+  if (capGrid) {
+    capGrid.classList.toggle("is-all", chosen === "all");
+  }
+  capSections.forEach((sec) => {
+    sec.hidden = chosen !== "all" && sec.dataset.service !== chosen;
+  });
+  if (persist) {
+    store.set("eco", chosen);
+  }
+};
+
+capTabs.forEach((btn, idx) => {
+  btn.addEventListener("click", () => showCapTab(btn.dataset.capTab, true));
+  btn.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft" && event.key !== "Home" && event.key !== "End") {
+      return;
+    }
+    event.preventDefault();
+    const nextIdx = event.key === "Home"
+      ? 0
+      : event.key === "End"
+        ? capTabs.length - 1
+        : (idx + (event.key === "ArrowRight" ? 1 : -1) + capTabs.length) % capTabs.length;
+    const next = capTabs[nextIdx];
+    if (next) {
+      showCapTab(next.dataset.capTab, true);
+      next.focus();
+    }
+  });
+});
+
+showCapTab(store.get("eco") || "docker", false);
 
 /* ---------- Usage examples ---------- */
 

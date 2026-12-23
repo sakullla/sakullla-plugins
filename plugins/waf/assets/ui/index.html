@@ -12,16 +12,18 @@
     <main id="waf-app" class="ui-page ui-page--wide" data-ready="false">
       <!-- Top Command Bar -->
       <header class="ui-page-head waf-topbar">
-        <div class="ui-page-head__copy">
-          <p class="ui-eyebrow">安全 / 请求防护</p>
+        <div class="ui-page-head__copy waf-brand">
+          <span class="waf-brand__mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M12 3 19.5 6v5.2c0 4.6-3.1 8-7.5 9.8-4.4-1.8-7.5-5.2-7.5-9.8V6L12 3Z" stroke-linejoin="round" />
+              <path d="m9 12.2 2 2 4.2-4.4" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
           <div class="waf-title-row">
-            <h1 class="ui-title">Web 防火墙</h1>
+            <h1 class="ui-title waf-title">Web 防火墙</h1>
             <span id="header-posture" class="ui-badge" hidden>仅观察</span>
-            <span id="header-scope-pill" class="waf-scope-chip" hidden></span>
+            <span id="header-scope-pill" class="waf-scope-chip ui-sr-only" hidden></span>
           </div>
-          <p class="ui-lede">
-            集中观测节点防护态势，精细编排站点覆盖、规则引擎、频控封禁与在线模拟调试。
-          </p>
         </div>
 
         <div class="ui-page-actions waf-topbar__controls">
@@ -32,7 +34,7 @@
           </div>
           <button
             id="open-settings-btn"
-            class="ui-btn ui-btn--secondary"
+            class="ui-btn ui-btn--secondary ui-btn--sm"
             type="button"
             title="调整全局防护设置与场景预设"
           >
@@ -216,17 +218,18 @@
             <div class="waf-hero-card__main">
               <div class="waf-hero-card__eyebrow">
                 <span id="protection-badge" class="ui-badge ui-badge--info">观察中</span>
-                <span id="hero-profile-pill" class="waf-meta-pill">平衡档位 · 阈值 5</span>
-                <span id="hero-body-pill" class="waf-meta-pill">请求体 8 KiB</span>
+                <span id="hero-profile-pill" class="waf-meta-text">平衡档位 · 阈值 5</span>
+                <span class="waf-meta-sep" aria-hidden="true">·</span>
+                <span id="hero-body-pill" class="waf-meta-text">请求体 8 KiB</span>
               </div>
               <h2 id="protection-title" class="waf-hero-card__title">正在确认节点防护状态</h2>
               <p id="protection-desc" class="waf-hero-card__desc">
                 基于当前节点的入口挂载与实例全局策略评估实时防护覆盖。
               </p>
               <div class="waf-hero-card__actions">
-                <button id="hero-open-settings" class="ui-btn" type="button">调整防护与预设</button>
-                <button id="hero-open-scope" class="ui-btn ui-btn--secondary" type="button">检查站点</button>
-                <button id="hero-open-simulator" class="ui-btn ui-btn--ghost" type="button">在线模拟调试</button>
+                <button id="hero-open-settings" class="ui-btn ui-btn--sm" type="button">调整防护与预设</button>
+                <button id="hero-open-scope" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">检查站点</button>
+                <button id="hero-open-simulator" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">在线模拟调试</button>
               </div>
             </div>
 
@@ -242,7 +245,6 @@
                 aria-label="入口防护覆盖分布"
               ></div>
               <div id="coverage-legend" class="waf-coverage-legend"></div>
-              <div class="waf-hero-divider"></div>
               <div class="waf-policy-footprint">
                 <span class="waf-policy-footprint__label">当前策略资产</span>
                 <span id="policy-counts-summary" class="waf-policy-footprint__value">正在统计…</span>
@@ -350,14 +352,9 @@
         <!-- ==================== VIEW 2: SCOPE (SITES) ==================== -->
         <section id="view-scope" class="waf-view" role="tabpanel" aria-labelledby="tab-scope" hidden>
           <div class="waf-view-head">
-            <div>
-              <div class="waf-view-head__title-row">
-                <h2 class="ui-section-title">防护站点</h2>
-                <span class="ui-badge ui-badge--info ui-badge--plain">当前节点</span>
-              </div>
-              <p class="ui-section-desc">
-                管理当前节点上每个 HTTP 入口的防护模式，或通过覆盖配置按站点独立微调档位、阈值与停用规则组。
-              </p>
+            <div class="waf-view-head__title-row">
+              <h2 class="ui-section-title">防护站点</h2>
+              <span class="waf-scope-tag">当前节点</span>
             </div>
             <div class="waf-view-head__actions">
               <button id="entries-all-observe" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">全部仅检测</button>
@@ -418,78 +415,69 @@
 
         <!-- ==================== VIEW 3: RULES & RATE LIMIT ==================== -->
         <section id="view-rules" class="waf-view" role="tabpanel" aria-labelledby="tab-rules" hidden>
-          <div class="waf-view-head">
-            <div>
-              <div class="waf-view-head__title-row">
-                <h2 class="ui-section-title">规则与频控</h2>
-                <span class="ui-badge ui-badge--info ui-badge--plain">全局生效</span>
-              </div>
-              <p class="ui-section-desc">
-                统一管理 10 大类内置规则库、可视化 IF-THEN 自定义规则、精准放行例外及 QPS 频控与动态封禁策略。
-              </p>
+          <div class="waf-rules-bar">
+            <div id="waf-rules-tabs" class="ui-tabs waf-subtabs" role="tablist" data-ui-tabs aria-label="规则子视图">
+              <button
+                id="subtab-managed"
+                class="ui-tab"
+                type="button"
+                role="tab"
+                aria-selected="true"
+                aria-controls="panel-managed"
+                data-rules-tab="managed"
+              >
+                <span>内置规则库</span>
+                <span id="managed-count" class="ui-segmented__count">0</span>
+              </button>
+              <button
+                id="subtab-custom"
+                class="ui-tab"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="panel-custom"
+                data-rules-tab="custom"
+              >
+                <span>自定义规则</span>
+                <span id="custom-count" class="ui-segmented__count">0</span>
+              </button>
+              <button
+                id="subtab-exclusions"
+                class="ui-tab"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="panel-exclusions"
+                data-rules-tab="exclusions"
+              >
+                <span>放行例外</span>
+                <span id="exclusion-count" class="ui-segmented__count">0</span>
+              </button>
+              <button
+                id="subtab-ratelimit"
+                class="ui-tab"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="panel-ratelimit"
+                data-rules-tab="ratelimit"
+              >
+                <span>频控与封禁</span>
+                <span id="ratelimit-count" class="ui-segmented__count">0</span>
+              </button>
             </div>
             <div class="waf-view-head__actions">
+              <span class="waf-scope-tag">全局生效</span>
               <button id="rules-primary-add" class="ui-btn ui-btn--sm" type="button">新建自定义规则</button>
             </div>
-          </div>
-
-          <div id="waf-rules-tabs" class="ui-tabs waf-subtabs" role="tablist" data-ui-tabs aria-label="规则子视图">
-            <button
-              id="subtab-managed"
-              class="ui-tab"
-              type="button"
-              role="tab"
-              aria-selected="true"
-              aria-controls="panel-managed"
-              data-rules-tab="managed"
-            >
-              <span>内置规则库</span>
-              <span id="managed-count" class="ui-segmented__count">0</span>
-            </button>
-            <button
-              id="subtab-custom"
-              class="ui-tab"
-              type="button"
-              role="tab"
-              aria-selected="false"
-              aria-controls="panel-custom"
-              data-rules-tab="custom"
-            >
-              <span>自定义规则</span>
-              <span id="custom-count" class="ui-segmented__count">0</span>
-            </button>
-            <button
-              id="subtab-exclusions"
-              class="ui-tab"
-              type="button"
-              role="tab"
-              aria-selected="false"
-              aria-controls="panel-exclusions"
-              data-rules-tab="exclusions"
-            >
-              <span>放行例外</span>
-              <span id="exclusion-count" class="ui-segmented__count">0</span>
-            </button>
-            <button
-              id="subtab-ratelimit"
-              class="ui-tab"
-              type="button"
-              role="tab"
-              aria-selected="false"
-              aria-controls="panel-ratelimit"
-              data-rules-tab="ratelimit"
-            >
-              <span>频控与封禁</span>
-              <span id="ratelimit-count" class="ui-segmented__count">0</span>
-            </button>
           </div>
 
           <!-- Sub-view 3.1: Built-in Managed Rules -->
           <div id="panel-managed" class="waf-subpanel" role="tabpanel" aria-labelledby="subtab-managed">
             <div class="waf-cat-header">
-              <div>
+              <div class="waf-cat-header__copy">
                 <h3 class="waf-subhead">攻击分类矩阵</h3>
-                <p class="waf-subdesc">点击卡片按分类筛选下方规则，或直接切换整组处置模式。</p>
+                <span class="waf-subdesc">点击按分类筛选，或调整整组处置模式</span>
               </div>
               <button id="managed-clear-cat" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" hidden>
                 显示全部分类
@@ -856,14 +844,9 @@
         <!-- ==================== VIEW 4: SECURITY EVENTS ==================== -->
         <section id="view-events" class="waf-view" role="tabpanel" aria-labelledby="tab-events" hidden>
           <div class="waf-view-head">
-            <div>
-              <div class="waf-view-head__title-row">
-                <h2 class="ui-section-title">安全事件</h2>
-                <span class="ui-badge ui-badge--info ui-badge--plain">当前节点</span>
-              </div>
-              <p class="ui-section-desc">
-                查看命中与跳过事件，支持多维筛选、游标分页、追踪号复制、模拟重放与三选一快捷放行误报。
-              </p>
+            <div class="waf-view-head__title-row">
+              <h2 class="ui-section-title">安全事件</h2>
+              <span class="waf-scope-tag">当前节点</span>
             </div>
             <div class="waf-view-head__actions">
               <button id="events-bans-link" class="ui-btn ui-btn--danger-soft ui-btn--sm" type="button" hidden>

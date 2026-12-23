@@ -72,7 +72,7 @@
 | shadowsocks-server | listens | 徽章 | span#listen-count.ui-badge.ui-badge--plain.tab-badge | 是 | 是 | 已消除（布局类：tab-badge） |
 | shadowsocks-server | listens | 对话框 | dialog#listen-detail.ui-dialog.ui-dialog--drawer | 是 | 是 | 已消除 |
 | shadowsocks-server | listens | 空状态 | div#app-empty.ui-empty（测量时临时解除 hidden） | 是 | 是 | 已消除 |
-| waf | overview | 主按钮 | button#hero-open-settings.ui-btn | 是 | 是 | 已消除 |
+| waf | overview | 主按钮 | button#hero-open-settings.ui-btn.ui-btn--sm | 是 | 是 | 已消除 |
 | waf | events | 输入 | input#event-query.ui-input | 是 | 是 | 已消除 |
 | waf | events | 表格 | table.ui-table | 是 | 是 | 已消除 |
 | waf | events | 徽章 | span#header-posture.ui-badge.ui-badge--info | 是 | 是 | 已消除 |
@@ -87,7 +87,7 @@
 
 ## 跨页差异
 
-- 主按钮：10/10 页存在；类名与 token 检查全部通过；kit 变体：ui-btn--block、ui-btn--lg；页面布局类：doh-copy、ip-rule-submit、topbar__deploy。
+- 主按钮：10/10 页存在；类名与 token 检查全部通过；kit 变体：ui-btn--block、ui-btn--lg、ui-btn--sm；页面布局类：doh-copy、ip-rule-submit、topbar__deploy。
 - 输入：10/10 页存在；类名与 token 检查全部通过；token 变体：大尺寸变体（--ui-control-height-lg、--ui-text-base）。
 - 表格：9/10 页存在；类名与 token 检查全部通过；页面布局类：app-table、doh-table、ip-rule-table、listing、map-table、routing-table、routing-table--rules；不适用：accelerator-sources。
 - 徽章：10/10 页存在；类名与 token 检查全部通过；kit 变体：ui-badge--info、ui-badge--plain、ui-badge--success、ui-badge--warning；页面布局类：app-card-status、tab-badge。

@@ -116,6 +116,8 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "攻击分类矩阵": "Attack Category Matrix",
       "点击卡片按分类筛选下方规则，或直接切换整组处置模式。":
         "Click a category card to filter rules below, or change the group mode inline.",
+      "点击按分类筛选，或调整整组处置模式":
+        "Click a category to filter rules, or adjust its group mode",
       "显示全部分类": "Show All Categories",
       "内置规则 10 大分类": "10 managed rule categories",
       "搜索规则 ID、名称、说明或特征模式": "Search rule ID, name, description, or pattern",
@@ -2349,6 +2351,9 @@ const renderAttentionList = (cov, summary, activeBans) => {
     const row = document.createElement("div");
     row.className = "waf-attention-item";
     row.dataset.tone = item.tone;
+    const dot = document.createElement("span");
+    dot.className = "waf-attention-item__dot";
+    dot.setAttribute("aria-hidden", "true");
     const copy = document.createElement("div");
     copy.className = "waf-attention-item__copy";
     const t = document.createElement("p");
@@ -2358,7 +2363,7 @@ const renderAttentionList = (cov, summary, activeBans) => {
     d.className = "waf-attention-item__desc";
     d.textContent = item.desc;
     copy.append(t, d);
-    row.append(copy);
+    row.append(dot, copy);
     if (item.action && item.onClick) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -2440,10 +2445,11 @@ const renderRecentEvents = (events) => {
       : isLegacyMissingRuleEvent(ev)
         ? pickL("规则 ID 未上报", "Rule ID unreported")
         : reasonLabel(ev.reason, ev);
-    const catPill = ev.category ? `<span class="waf-mini-pill">${escapeText(categoryLabel(ev.category))}</span>` : "";
-    const scorePill = Number(ev.score) > 0 ? `<span class="waf-mini-pill waf-mini-pill--warn">${escapeText(pickL(`分值 ${ev.score}`, `Score ${ev.score}`))}</span>` : "";
+    const metaParts = [];
+    if (ev.category) metaParts.push(categoryLabel(ev.category));
+    if (Number(ev.score) > 0) metaParts.push(pickL(`分值 ${ev.score}`, `Score ${ev.score}`));
     tr.innerHTML = `
-      <td class="waf-cell-mono">${escapeText(formatEventTime(ev.created_at))}</td>
+      <td class="waf-cell-mono waf-cell-time">${escapeText(formatEventTime(ev.created_at))}</td>
       <td>
         <div class="waf-cell-stack">
           <span class="waf-cell-primary"><span class="waf-method-tag">${escapeText(ev.method || "GET")}</span>${escapeText(ev.site || pickL("未标记站点", "Unlabeled Site"))}</span>
@@ -2452,8 +2458,8 @@ const renderRecentEvents = (events) => {
       </td>
       <td>
         <div class="waf-cell-stack">
-          <span class="waf-cell-mono">${escapeText(ruleText)}</span>
-          <div class="waf-tag-wrap">${catPill}${scorePill}</div>
+          <span class="waf-cell-mono waf-cell-rule">${escapeText(ruleText)}</span>
+          ${metaParts.length ? `<span class="waf-cell-secondary">${escapeText(metaParts.join(" · "))}</span>` : ""}
         </div>
       </td>
       <td>${eventBadgeHTML(ev)}</td>
@@ -2488,27 +2494,27 @@ const entryStatusInfo = (entry) => {
 
 const overlaySummaryPills = (overlay) => {
   if (!overlay || typeof overlay !== "object") {
-    return `<span class="waf-mini-pill">${escapeText(pickL("继承全局策略", "Inherits Global"))}</span>`;
+    return `<span class="waf-overlay-inherit">${escapeText(pickL("继承全局策略", "Inherits Global"))}</span>`;
   }
-  const pills = [];
-  if (overlay.profile) pills.push(`<span class="waf-mini-pill waf-mini-pill--accent">${escapeText(profileLabel(overlay.profile))}</span>`);
+  const parts = [];
+  if (overlay.profile) parts.push(`<span class="waf-overlay-item waf-overlay-item--accent">${escapeText(profileLabel(overlay.profile))}</span>`);
   if (Number(overlay.anomaly_threshold) > 0) {
-    pills.push(`<span class="waf-mini-pill">${escapeText(pickL(`阈值 ${overlay.anomaly_threshold}`, `Threshold ${overlay.anomaly_threshold}`))}</span>`);
+    parts.push(`<span class="waf-overlay-item">${escapeText(pickL(`阈值 ${overlay.anomaly_threshold}`, `Threshold ${overlay.anomaly_threshold}`))}</span>`);
   }
   if (Number(overlay.body_inspect_max_bytes) > 0) {
     const kb = Math.round(Number(overlay.body_inspect_max_bytes) / 1024);
-    pills.push(`<span class="waf-mini-pill">${escapeText(pickL(`请求体 ${kb} KiB`, `Body ${kb} KiB`))}</span>`);
+    parts.push(`<span class="waf-overlay-item">${escapeText(pickL(`请求体 ${kb} KiB`, `Body ${kb} KiB`))}</span>`);
   }
   if (Array.isArray(overlay.disabled_groups) && overlay.disabled_groups.length > 0) {
-    pills.push(`<span class="waf-mini-pill waf-mini-pill--warn">${escapeText(pickL(`已停用 ${overlay.disabled_groups.length} 组`, `${overlay.disabled_groups.length} groups off`))}</span>`);
+    parts.push(`<span class="waf-overlay-item waf-overlay-item--warn">${escapeText(pickL(`已停用 ${overlay.disabled_groups.length} 组`, `${overlay.disabled_groups.length} groups off`))}</span>`);
   }
   if (overlay.block_response && Number(overlay.block_response.status_code) > 0) {
-    pills.push(`<span class="waf-mini-pill waf-mini-pill--danger">${escapeText(pickL(`自定义响应 ${overlay.block_response.status_code}`, `Custom ${overlay.block_response.status_code}`))}</span>`);
+    parts.push(`<span class="waf-overlay-item waf-overlay-item--danger">${escapeText(pickL(`自定义响应 ${overlay.block_response.status_code}`, `Custom ${overlay.block_response.status_code}`))}</span>`);
   }
-  if (!pills.length) {
-    return `<span class="waf-mini-pill">${escapeText(pickL("继承全局策略", "Inherits Global"))}</span>`;
+  if (!parts.length) {
+    return `<span class="waf-overlay-inherit">${escapeText(pickL("继承全局策略", "Inherits Global"))}</span>`;
   }
-  return pills.join("");
+  return parts.join('<span class="waf-meta-sep" aria-hidden="true">·</span>');
 };
 
 const renderEntries = () => {
@@ -2614,25 +2620,25 @@ const renderManagedCategoryGrid = () => {
     const overridden = stats.overridden ?? 0;
     const grpMode = stats.group_override || m.groupOverrides[cat.key]?.mode || "inherit";
 
+    const isOverridden = Boolean(grpMode && grpMode !== "inherit");
     const card = document.createElement("div");
-    card.className = `waf-cat-card${m.category === cat.key ? " is-selected" : ""}`;
+    card.className = `waf-cat-card${m.category === cat.key ? " is-selected" : ""}${isOverridden ? " is-overridden" : ""}`;
     card.dataset.categoryCard = cat.key;
     card.setAttribute("role", "button");
     card.setAttribute("tabindex", "0");
     card.innerHTML = `
       <div class="waf-cat-card__top">
-        <span class="waf-cat-icon">${categoryIconSVG(cat.icon)}</span>
+        <span class="waf-cat-name">${escapeText(pickL(cat.zh, cat.en))}</span>
         <span class="waf-cat-count">${total ? `${enabled}/${total}` : "—"}</span>
       </div>
-      <div class="waf-cat-name">${escapeText(pickL(cat.zh, cat.en))}</div>
       <div class="waf-cat-footer">
-        <select class="ui-select waf-cat-select" data-group-mode="${escapeText(cat.key)}" aria-label="${escapeText(pickL(cat.zh, cat.en))}">
+        <select class="ui-select waf-cat-select${isOverridden ? " is-overridden" : ""}" data-group-mode="${escapeText(cat.key)}" aria-label="${escapeText(pickL(cat.zh, cat.en))}">
           <option value="inherit"${grpMode === "inherit" || !grpMode ? " selected" : ""}>${escapeText(pickL("默认", "Default"))}</option>
           <option value="deny"${grpMode === "deny" ? " selected" : ""}>${escapeText(pickL("拦截", "Deny"))}</option>
           <option value="observe"${grpMode === "observe" ? " selected" : ""}>${escapeText(pickL("观察", "Observe"))}</option>
           <option value="off"${grpMode === "off" ? " selected" : ""}>${escapeText(pickL("关闭", "Off"))}</option>
         </select>
-        ${overridden > 0 ? `<span class="waf-mini-pill waf-mini-pill--accent">${overridden}</span>` : ""}
+        ${overridden > 0 ? `<span class="waf-cat-overridden-badge" title="${escapeText(pickL("已覆写规则数", "Overridden rules"))}">${overridden}</span>` : ""}
       </div>
     `;
     const toggleCategory = () => {
@@ -2689,8 +2695,11 @@ const renderManagedRulesTable = () => {
     const tr = document.createElement("tr");
     tr.className = "waf-managed-row";
     const ovMode = rule.override_mode || "inherit";
+    const isOverridden = ovMode !== "inherit";
     const ruleName = isEn() ? rule.name_en || rule.id : rule.name_zh || rule.id;
     const targets = Array.isArray(rule.targets) ? rule.targets : [rule.target || "path"];
+    const scoreVal = Number(rule.effective_score ?? rule.score ?? 5);
+    const scoreClass = scoreVal >= 8 ? "waf-score-num waf-score-num--high" : scoreVal >= 5 ? "waf-score-num waf-score-num--mid" : "waf-score-num";
     tr.innerHTML = `
       <td>
         <button type="button" class="waf-managed-detail-toggle" data-toggle-rule="${escapeText(rule.id)}">
@@ -2699,15 +2708,12 @@ const renderManagedRulesTable = () => {
         </button>
       </td>
       <td>
-        <div class="waf-tag-wrap">
-          <span class="waf-mini-pill">${escapeText(categoryLabel(rule.category || rule.group))}</span>
-          <span class="waf-mini-pill">${escapeText(profileLabel(rule.min_profile))}</span>
-        </div>
+        <span class="waf-cell-meta">${escapeText(categoryLabel(rule.category || rule.group))}<span class="waf-meta-sep" aria-hidden="true">·</span>${escapeText(profileLabel(rule.min_profile))}</span>
       </td>
-      <td><div class="waf-tag-wrap">${targets.map((t) => `<span class="waf-mini-pill">${escapeText(t)}</span>`).join("")}</div></td>
-      <td><span class="ui-badge ${Number(rule.score) >= 8 ? "ui-badge--danger" : Number(rule.score) >= 5 ? "ui-badge--warning" : "ui-badge--info"} ui-badge--plain">${escapeText(rule.effective_score ?? rule.score ?? 5)}</span></td>
+      <td><span class="waf-cell-mono waf-cell-secondary">${escapeText(targets.join(", "))}</span></td>
+      <td><span class="${scoreClass}">${escapeText(scoreVal)}</span></td>
       <td>
-        <select class="ui-select waf-cat-select" data-rule-override="${escapeText(rule.id)}" aria-label="${escapeText(rule.id)}">
+        <select class="ui-select waf-cat-select${isOverridden ? " is-overridden" : ""}" data-rule-override="${escapeText(rule.id)}" aria-label="${escapeText(rule.id)}">
           <option value="inherit"${ovMode === "inherit" ? " selected" : ""}>${escapeText(pickL("默认", "Default"))}</option>
           <option value="deny"${ovMode === "deny" ? " selected" : ""}>${escapeText(pickL("拦截", "Deny"))}</option>
           <option value="observe"${ovMode === "observe" ? " selected" : ""}>${escapeText(pickL("观察", "Observe"))}</option>
@@ -3235,14 +3241,12 @@ const renderEvents = () => {
       : isLegacyMissingRuleEvent(item)
         ? pickL("规则 ID 未上报（请升级节点 Agent）", "Rule ID not reported (upgrade node Agent)")
         : reasonLabel(item.reason, item);
-    const catPill = item.category ? `<span class="waf-mini-pill">${escapeText(categoryLabel(item.category))}</span>` : "";
-    const scorePill =
-      Number(item.score) > 0
-        ? `<span class="waf-mini-pill waf-mini-pill--warn">${escapeText(pickL(`分值 ${item.score}`, `Score ${item.score}`))}</span>`
-        : "";
-    const srcPill = item.source_address ? `<span class="waf-mini-pill waf-cell-mono">${escapeText(item.source_address)}</span>` : "";
+    const metaParts = [];
+    if (item.category) metaParts.push(categoryLabel(item.category));
+    if (Number(item.score) > 0) metaParts.push(pickL(`分值 ${item.score}`, `Score ${item.score}`));
+    if (item.source_address) metaParts.push(item.source_address);
     tr.innerHTML = `
-      <td class="waf-cell-mono">${escapeText(formatEventTime(item.created_at))}</td>
+      <td class="waf-cell-mono waf-cell-time">${escapeText(formatEventTime(item.created_at))}</td>
       <td>
         <div class="waf-cell-stack">
           <span class="waf-cell-primary"><span class="waf-method-tag">${escapeText(item.method || "GET")}</span>${escapeText(item.site || pickL("未标记站点", "Unlabeled Site"))}</span>
@@ -3251,8 +3255,8 @@ const renderEvents = () => {
       </td>
       <td>
         <div class="waf-cell-stack">
-          <span class="waf-cell-mono">${escapeText(ruleText)}</span>
-          <div class="waf-tag-wrap">${catPill}${scorePill}${srcPill}</div>
+          <span class="waf-cell-mono waf-cell-rule">${escapeText(ruleText)}</span>
+          ${metaParts.length ? `<span class="waf-cell-secondary">${escapeText(metaParts.join(" · "))}</span>` : ""}
         </div>
       </td>
       <td>${eventBadgeHTML(item)}</td>
