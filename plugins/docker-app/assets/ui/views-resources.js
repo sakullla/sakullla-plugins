@@ -144,7 +144,8 @@
     const searchInput = root.querySelector("#resources-search");
     const imageFilterSelect = root.querySelector("#resources-image-filter");
     const removeSelectedBtn = root.querySelector("#resources-remove-selected");
-    const legacyBanner = root.querySelector("#resources-legacy-banner");
+    const detailsBanner = root.querySelector("#resources-legacy-banner");
+    const toolbar = root.querySelector(".resources-toolbar");
     const errorEl = root.querySelector("#resources-error");
     const loadingEl = root.querySelector("#resources-loading");
     const imagesPanel = root.querySelector("#resources-panel-images");
@@ -476,7 +477,7 @@
       setError("");
       updateFreshness(null);
       renderDiskMetrics(null);
-      if (legacyBanner) legacyBanner.hidden = true;
+      if (detailsBanner) detailsBanner.hidden = true;
       for (const panel of [imagesPanel, volumesPanel, networksPanel, unmanagedPanel]) panel?.replaceChildren();
     };
 
@@ -1618,6 +1619,24 @@
           activeBtn.scrollIntoView({ block: "nearest", inline: "nearest" });
         }
       }
+      const missingDetails = activeTab !== "unmanaged" && resourcesSnap?.details_supported === false;
+      const noRows = missingDetails && !resourcesSnap[activeTab]?.length;
+      if (detailsBanner) {
+        detailsBanner.hidden = !missingDetails;
+        if (missingDetails) {
+          const legacy = ["legacy_agent", "legacy_agent_proxy"].includes(resourcesSnap.unsupported_reason);
+          detailsBanner.querySelector("p").textContent = legacy
+            ? "当前节点不支持部分资源明细，请检查 Agent 和 Docker 插件版本。"
+            : "暂时无法读取资源明细，请点击右上角刷新重试。";
+        }
+      }
+      if (toolbar) toolbar.hidden = noRows;
+      if (noRows) {
+        const panels = { images: imagesPanel, volumes: volumesPanel, networks: networksPanel };
+        panels[activeTab]?.replaceChildren();
+        syncRemoveSelectedBtn();
+        return;
+      }
       if (activeTab === "images") renderImages();
       else if (activeTab === "volumes") renderVolumes();
       else if (activeTab === "networks") renderNetworks();
@@ -1647,9 +1666,6 @@
         selectedImages.clear();
         if (activeTab !== "unmanaged" || !unmanagedSnap) updateFreshness(resourcesSnap);
         renderDiskMetrics(resourcesSnap);
-        if (legacyBanner) {
-          legacyBanner.hidden = !(resourcesSnap && resourcesSnap.details_supported === false);
-        }
         renderCurrentTab();
       } catch (err) {
         if (err && err.name === "AbortError") return;

@@ -1697,6 +1697,66 @@ func TestHostCapabilityRuntimeBatchFallbackIsolatesPerAppErrorAndPreservesDeadli
 	}
 }
 
+func TestCachedResourceSnapshotRetriesBeforeAcceptingDiskOnlyFallback(t *testing.T) {
+	for _, failures := range []int{1, 2} {
+		t.Run(fmt.Sprintf("failures=%d", failures), func(t *testing.T) {
+			ctrl, err := NewController(ControllerConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctrl.auxCaches().resourcesCache.retryDelay = time.Millisecond
+			var attempts int
+			rt := newHostCapabilityRuntime(hostCallFunc(func(_ context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+				req := decodePluginCallRequest(t, call)
+				switch decodePluginCallInner(t, req)["action"] {
+				case "resources-snapshot":
+					attempts++
+					if attempts <= failures {
+						return errors.New("UNAVAILABLE: host resource operation failed")
+					}
+					return copyHostResult(NodeResourcesSnapshot{
+						Supported: true, DetailsSupported: true,
+						Images: []NodeImageItem{{ID: "img1"}},
+					}, target)
+				case "preview":
+					return copyHostResult(DiskCleanupReport{
+						Status: diskCleanupStatusSuccess,
+						Usage:  &DiskCleanupUsage{Images: &DiskUsageCategory{Total: 56}},
+					}, target)
+				default:
+					return errors.New("unexpected action")
+				}
+			}))
+			read := func(force bool) NodeResourcesSnapshot {
+				snap, err := ctrl.ObserveNodeResourcesCached(context.Background(), rt, "agent-1", force)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return snap
+			}
+			snap := read(false)
+			if attempts != 2 {
+				t.Fatalf("expected one retry of the details RPC, got %d attempts", attempts)
+			}
+			if failures == 2 {
+				if snap.DetailsSupported || snap.UnsupportedReason != "details_unavailable" || snap.DiskUsage == nil || snap.DiskUsage.Images == nil || snap.DiskUsage.Images.Total != 56 {
+					t.Fatalf("expected disk overview without a version diagnosis: %+v", snap)
+				}
+				if cached := read(false); cached.UnsupportedReason != "details_unavailable" || attempts != 2 {
+					t.Fatalf("failure cache missed: %+v, attempts=%d", cached, attempts)
+				}
+				snap = read(true)
+			}
+			if !snap.DetailsSupported || len(snap.Images) != 1 || snap.UnsupportedReason != "" {
+				t.Fatalf("expected recovered details: %+v", snap)
+			}
+			if cached := read(false); !cached.DetailsSupported || attempts != failures+1 {
+				t.Fatalf("recovered details not cached: %+v, attempts=%d", cached, attempts)
+			}
+		})
+	}
+}
+
 func TestHostCapabilityRuntimeV050CapabilitiesAndLegacyDegradation(t *testing.T) {
 	t.Parallel()
 
@@ -1906,7 +1966,7 @@ func TestHostCapabilityRuntimeV050CapabilitiesAndLegacyDegradation(t *testing.T)
 		if err != nil {
 			t.Fatalf("ObserveNodeResources scrubbed fallback err=%v", err)
 		}
-		if !snap.Supported || snap.DetailsSupported || snap.UnsupportedReason != "legacy_agent" {
+		if !snap.Supported || snap.DetailsSupported || snap.UnsupportedReason != "details_unavailable" {
 			t.Fatalf("unexpected fallback snapshot: %+v", snap)
 		}
 		if snap.DiskUsage == nil || snap.DiskUsage.Images == nil || snap.DiskUsage.Images.Total != 4 || snap.DiskReport == nil {

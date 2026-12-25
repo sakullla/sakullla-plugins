@@ -562,16 +562,19 @@ func (runtime *hostCapabilityRuntime) ObserveNodeResources(ctx context.Context, 
 		if errors.Is(err, ErrAgentOffline) || errors.Is(err, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil) {
 			return NodeResourcesSnapshot{}, err
 		}
-		// Control-plane host RPC scrubs plugin.call errors; mirror ObserveAppsRuntimeBatch
-		// by probing PreviewDiskCleanup as a canary so older agents lacking
-		// resources-snapshot preserve the 4-category system df preview.
+		// A working system df preserves the overview, but cannot establish why
+		// the details RPC failed. Only explicit capability errors indicate legacy.
 		report, dfErr := runtime.PreviewDiskCleanup(ctx, agentID)
 		if dfErr == nil && report.Status == diskCleanupStatusSuccess {
+			reason := resourceDetailsUnavailable
+			if errors.Is(err, ErrAgentUnsupported) {
+				reason = "legacy_agent"
+			}
 			return NodeResourcesSnapshot{
 				AgentID:           agentID,
 				Supported:         true,
 				DetailsSupported:  false,
-				UnsupportedReason: "legacy_agent",
+				UnsupportedReason: reason,
 				DiskUsage:         report.Usage,
 				DiskReport:        &report,
 				Images:            []NodeImageItem{},

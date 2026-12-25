@@ -743,6 +743,34 @@ export async function runResources({page,test,navigate,hold,state,v050,capture,e
     await page.click("#logs-pause");
   });
 
+  await test("disk-only fallback keeps the overview, distinguishes missing capabilities and recovers on refresh", async () => {
+    v050.reset();
+    const snapshot = v050.nodeResourcesByAgent["node-a"];
+    const images = snapshot.images;
+    Object.assign(snapshot, { images: [], unsupported_reason: "details_unavailable" });
+    v050.resourcesDetailsSupported = false;
+    await navigate("?agent_id=node-a&section=resources&tab=images");
+    await page.waitVisible("#resources-legacy-banner");
+    await page.waitVisible("#resources-disk-metrics .ui-metric");
+    assert.match(await text("#resources-legacy-banner"), /刷新重试/);
+    assert.doesNotMatch(await text("#resources-panel-images"), /暂无镜像数据/);
+    assert.equal(await page.visible("#resources-search"), false);
+    await page.click("#res-tab-unmanaged");
+    await page.waitVisible("#resources-panel-unmanaged .unmanaged-card");
+    assert.equal(await page.visible("#resources-legacy-banner"), false);
+    await page.click("#res-tab-images");
+    snapshot.unsupported_reason = "legacy_agent_proxy";
+    await page.click("#workspace-refresh");
+    await eventually(async () => (await text("#resources-legacy-banner")).includes("检查 Agent"), "legacy notice");
+    v050.resourcesDetailsSupported = true;
+    snapshot.images = images;
+    delete snapshot.unsupported_reason;
+    await page.click("#workspace-refresh");
+    await page.waitVisible("#resources-panel-images tbody tr");
+    assert.equal(await page.visible("#resources-legacy-banner"), false);
+    assert.equal(await page.visible("#resources-search"), true);
+  });
+
   await test("Nodes & Resources tabs manage images/volumes/networks and unmanaged import-draft + controlled stop", async () => {
     v050.reset();
     await navigate("?agent_id=node-a");

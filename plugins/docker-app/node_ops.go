@@ -1775,6 +1775,16 @@ func (controller *Controller) callImageRemove(ctx context.Context, request image
 	})
 }
 
+const resourceDetailsUnavailable = "details_unavailable"
+
+// Keep a disk-only result on the retry/failure path of the shared cache.
+// It must not replace a good snapshot or suppress the bounded read retry.
+type resourceDetailsError struct {
+	snapshot NodeResourcesSnapshot
+}
+
+func (*resourceDetailsError) Error() string { return "node resource details unavailable" }
+
 // ObserveNodeResourcesCached fetches node disk usage + images + volumes + networks
 // via a single Agent RPC backed by a 60s SWR / 15s failure cache + singleflight.
 func (controller *Controller) ObserveNodeResourcesCached(ctx context.Context, handle NodeResourcesHandle, agentID string, forceRefresh bool) (NodeResourcesSnapshot, error) {
@@ -1786,9 +1796,18 @@ func (controller *Controller) ObserveNodeResourcesCached(ctx context.Context, ha
 	}
 	aux := controller.auxCaches()
 	res, err := aux.resourcesCache.Get(ctx, agentID, forceRefresh, func(fetchCtx context.Context) (NodeResourcesSnapshot, error) {
-		return handle.ObserveNodeResources(fetchCtx, agentID)
+		snap, err := handle.ObserveNodeResources(fetchCtx, agentID)
+		if err == nil && snap.UnsupportedReason == resourceDetailsUnavailable {
+			snap.ObservedAt = controller.runtimeClock().UTC().Format(time.RFC3339)
+			return NodeResourcesSnapshot{}, &resourceDetailsError{snapshot: snap}
+		}
+		return snap, err
 	})
 	if err != nil {
+		var partial *resourceDetailsError
+		if errors.As(err, &partial) {
+			return cloneNodeResourcesSnapshot(partial.snapshot), nil
+		}
 		return NodeResourcesSnapshot{}, err
 	}
 	snap := res.Value

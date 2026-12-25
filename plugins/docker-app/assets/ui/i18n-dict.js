@@ -678,7 +678,8 @@ window.DockerAppI18n = {
     "原容器已停止": "Original container(s) stopped",
     "缓存快照": "Cached snapshot",
     "后台刷新中…": "Refreshing in background...",
-    "目标节点 Agent 版本较旧，暂不支持资源明细列表；您仍可使用上方磁盘概览与一键安全清理。": "Older Agent does not support resource detail tables yet; disk usage overview and safe cleanup remain available.",
+    "当前节点不支持部分资源明细，请检查 Agent 和 Docker 插件版本。": "Some resource details are unsupported on this node. Check the Agent and Docker plugin versions.",
+    "暂时无法读取资源明细，请点击右上角刷新重试。": "Resource details are temporarily unavailable. Use Refresh at the top right to retry.",
 
     // Automation & Backups (R6, R7)
     "定时备份": "Scheduled Backups",
