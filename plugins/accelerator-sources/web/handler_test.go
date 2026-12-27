@@ -5,7 +5,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -36,7 +38,12 @@ func TestWebEmbeddedPageAndAssets(t *testing.T) {
 		t.Fatal("embedded page lacks self-contained content policy")
 	}
 
-	page := bodies["/"]
+	fixture, err := os.ReadFile(filepath.Join("..", "testing", "ui", "capture-plugin.mjs"))
+	if err != nil || !strings.Contains(string(fixture), "const previewCSP = "+strconv.Quote(policy.Header().Get("Content-Security-Policy"))+";") {
+		t.Fatalf("preview CSP differs from the production UI handler: %v", err)
+	}
+
+	page := regexp.MustCompile(`\?v=[0-9a-f]{64}`).ReplaceAllString(bodies["/"], "")
 	script := bodies["/app.js"]
 	style := bodies["/style.css"]
 	kitScript := bodies["/ui-kit.js"]
@@ -87,7 +94,7 @@ func assertStandaloneThemeAuthority(t *testing.T, page, style string) {
 	if strings.Contains(page, "<script>") || strings.Contains(page, " onclick=") {
 		t.Fatal("page must not depend on inline script or handlers under self-only CSP")
 	}
-	for _, class := range []string{"ui-page", "ui-page-head", "ui-tabs", "ui-tab", "ui-toolbar", "ui-card", "ui-empty", "ui-help"} {
+	for _, class := range []string{"ui-page", "ui-page-head", "ui-tabs", "ui-tab", "ui-toolbar", "ui-card__title", "ui-help"} {
 		if !strings.Contains(page, class) {
 			t.Fatalf("page is missing kit class %q", class)
 		}
@@ -115,13 +122,13 @@ func assertTwoPageDocsNav(t *testing.T, page string) {
 	t.Helper()
 	nav := htmlSection(page, `<nav class="primary ui-tabs accel-view-tabs"`, `</nav>`)
 	if nav == "" {
-		t.Fatal("visitor page missing the 用法 / 镜像 view switch")
+		t.Fatal("visitor page missing the 转换 / 镜像 view switch")
 	}
 	if strings.Count(nav, "data-view=") != 2 {
 		t.Fatal("view switch is not exactly two items")
 	}
-	if !strings.Contains(nav, ">用法<") || !strings.Contains(nav, ">镜像<") {
-		t.Fatal("view switch is not 用法 / 镜像")
+	if !strings.Contains(nav, ">转换<") || !strings.Contains(nav, ">镜像<") {
+		t.Fatal("view switch is not 转换 / 镜像")
 	}
 	if strings.Contains(nav, "搜索") || strings.Contains(nav, "标签") || strings.Contains(nav, "离线包") {
 		t.Fatal("view switch still lists 搜索, 标签, or 离线包 as top-level items")
@@ -156,7 +163,7 @@ func assertPageCapabilityMarkup(t *testing.T, page string) {
 		`id="convert-idle"`,
 		`id="convert-paste"`,
 		`id="search-form"`,
-		`id="tags-form"`,
+		`id="direct-tags"`,
 		`id="offline-form"`,
 		`id="tag-filter"`,
 		`id="pack-list"`,
@@ -164,9 +171,9 @@ func assertPageCapabilityMarkup(t *testing.T, page string) {
 		`id="compressed-layers"`,
 		`option value=""`,
 		`type="checkbox" checked`,
-		`<h2 class="ui-card__title" id="search-heading">搜索</h2>`,
+		`<h2 class="ui-card__title" id="search-heading">Docker Hub 镜像</h2>`,
 		`<h2 class="ui-card__title" id="tags-heading">标签</h2>`,
-		`<h2 class="ui-card__title" id="offline-heading">离线包</h2>`,
+		`<h2 class="ui-card__title" id="offline-heading" tabindex="-1">离线包</h2>`,
 		`id="cap-docker">Docker</h3>`,
 		`id="cap-github">GitHub</h3>`,
 		`id="cap-hf">Hugging Face</h3>`,
@@ -194,11 +201,11 @@ func assertPageCapabilityMarkup(t *testing.T, page string) {
 			t.Fatalf("list container should not carry aria-live: %q", listID)
 		}
 	}
-	// Docker pull / mirror source and GitHub download / script / clone are the
-	// documented entry points, so they stay on screen. Only the headless CLI
-	// download may collapse behind a disclosure.
-	if !strings.Contains(page, `<summary>在服务器上用命令行下载</summary>`) || strings.Count(page, "<summary>") != 1 {
-		t.Fatal("capability docs must stay visible; only the CLI download may collapse")
+	// Keep the primary commands visible. Only registry details and the CLI
+	// download belong inside disclosures.
+	if !strings.Contains(page, `<summary>在服务器上用命令行下载</summary>`) ||
+		!strings.Contains(page, `<summary data-i18n="docker_other_registries">`) || strings.Count(page, "<summary") != 2 {
+		t.Fatal("only the registry details and CLI download may collapse")
 	}
 	if strings.Contains(page, "Accelerator Sources") || strings.Contains(page, `id="search-view"`) || strings.Contains(page, `id="offline-view"`) {
 		t.Fatal("visitor page still uses the old tool-shell markup")
@@ -215,7 +222,7 @@ func assertSnippetCopyChrome(t *testing.T, page string) {
 			t.Fatalf("standalone copy label %q remains outside snippet chrome", fragment)
 		}
 	}
-	if !strings.Contains(page, `class="snippet-copy convert-copy" id="convert-copy"`) {
+	if !strings.Contains(page, `class="snippet-copy convert-copy ui-btn" id="convert-copy"`) {
 		t.Fatal("#convert-copy is not the primary action on the convert result surface")
 	}
 	convert := htmlSection(page, `class="snippet convert-result"`, `</section>`)
@@ -385,8 +392,8 @@ func assertMirrorStates(t *testing.T, page, script, style string) {
 	if !strings.Contains(page, `id="results" class="result-list"`) || !strings.Contains(page, `id="tag-results" class="tag-board"`) {
 		t.Fatal("mirror view is missing the result and tag containers")
 	}
-	if strings.Count(page, `class="ui-empty"`) < 2 {
-		t.Fatal("mirror view is missing the initial empty states")
+	if strings.Contains(page, `id="tag-image"`) || !strings.Contains(page, `id="tags-back"`) || !strings.Contains(page, `id="search-examples"`) {
+		t.Fatal("the unified repository input must offer direct tags, examples and return to search")
 	}
 	for _, fragment := range []string{"renderLoading", "renderEmpty", "renderError", "ui-loading", "ui-spinner", "ui-skeleton", "ui-error-state"} {
 		if !strings.Contains(script, fragment) {

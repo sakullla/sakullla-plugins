@@ -128,9 +128,13 @@ async function startMockServer({ root, port = 0, latency = 0, csp }) {
         const body = JSON.parse(raw || "{}");
         const list = Array.isArray(body.images) ? body.images : [];
         if (list.length === 0 || list.length > 16) return json(400, { error: "offline request requires 1-16 images" });
+        if (body.validate && broken(list)) {
+          const issues = list.filter((image) => broken([image])).map((image) => ({image, code:"IMAGE_NOT_FOUND", error:"image or tag not found"}));
+          return json(404, { ...issues[0], issues });
+        }
         const token = (plans.size + 1).toString(16).padStart(48, "0");
         plans.set(token, list);
-        return json(200, { download_url: `/api/offline/${token}`, expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString() });
+        return json(200, { validated: Boolean(body.validate), platforms: list.map(() => body.platform || "linux/amd64"), layer_bytes: 104857600, download_url: `/api/offline/${token}`, expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString() });
       }
       if (path.startsWith("/api/offline")) {
         const token = path.slice("/api/offline/".length);
@@ -173,12 +177,9 @@ async function startMockServer({ root, port = 0, latency = 0, csp }) {
   };
 }
 
-async function readProductionCSP(repo) {
-  const source = await readFile(join(repo, "plugins/accelerator-sources/web/handler.go"), "utf8");
-  const match = source.match(/"Content-Security-Policy",\s*"([^"]+)"/);
-  if (!match) throw new Error("无法从 web/handler.go 读取 Content-Security-Policy");
-  return match[1];
-}
+// TestWebEmbeddedPageAndAssets compares this fixture to the SDK headers
+// emitted by the real handler. The preview itself needs only Node.
+const previewCSP = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
 export const id = "accelerator-sources";
 
@@ -274,7 +275,6 @@ export const scenes = [
 ];
 
 export async function startPreview({ root = moduleRoot } = {}) {
-  const csp = await readProductionCSP(root);
-  const server = await startMockServer({ root, csp });
+  const server = await startMockServer({ root, csp: previewCSP });
   return { url: server.url, close: () => server.close() };
 }

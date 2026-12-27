@@ -861,7 +861,7 @@ func TestOfflineStreamingFirstByteAndCancellation(t *testing.T) {
 	}
 }
 
-func newOfflineFixture(t *testing.T, rawEndpoint string) (*Handler, *upstream.Manager) {
+func newOfflineFixture(t testing.TB, rawEndpoint string) (*Handler, *upstream.Manager) {
 	t.Helper()
 	endpoint, err := url.Parse(rawEndpoint)
 	if err != nil {

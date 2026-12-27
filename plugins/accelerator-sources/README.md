@@ -30,17 +30,18 @@ self-contained (no external requests, production CSP `default-src 'self'`).
 - The header states the accelerator endpoint as a copyable monospace host,
   dynamically loads active ecosystems and registries from `/api/sources`, and
   provides an on-demand connectivity & latency probe via `/api/probe`.
-- **用法** — a smart single/batch converter (`/` focuses it, a clipboard button
-  fills it) turns GitHub, Hugging Face, npm, PyPI, Go, Cargo URLs/commands and
-  container image references into accelerated addresses or commands. Below it,
-  always-visible Docker, GitHub (including `git config --global url.*.insteadOf`),
-  Hugging Face (`HF_ENDPOINT=<origin>/huggingface.co`), npm, PyPI, Go Proxy, and
-  Cargo cards provide copy-ready setup and reset commands.
-- **镜像** — search Docker Hub, filter tags by name and architecture (including
-  `arm/v7`), and build an offline pack of up to 16 images with custom platform
-  support, estimated total size, duplicate highlighting, and structured error
-  diagnostics via `HEAD` preflight + `X-Accelerator-Error-Code`. A `curl`
-  command for headless servers is generated live.
+- **转换** accepts a URL, command or image name. Press `/` to focus the input.
+  In batch mode, correct the highlighted rows and copy the valid results.
+  Choose an ecosystem under quick reference for its setup and reset commands.
+- **镜像** searches Docker Hub and filters tags by name and architecture.
+  Select up to 16 images. Changing the architecture or image list invalidates
+  the previous download. Prepare again to check the new selection.
+- Version 0.3.0 supports `POST /api/offline/prepare` with `validate:true`.
+  Validation pins manifest digests and returns the selected platforms and
+  total compressed bytes of distinct layers. The exported archive can differ
+  in size. A prepared URL expires in five minutes and supports a single
+  download from the browser or with `curl`. Treat the URL as private.
+  The page falls back to `HEAD` for older servers and reports per-image errors.
 - Light/dark follows the system unless the visitor toggles it; copy works on
   plain-HTTP deployments through a selection fallback.
 

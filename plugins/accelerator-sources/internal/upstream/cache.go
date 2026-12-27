@@ -43,9 +43,11 @@ type cacheEntry[V any] struct {
 }
 
 type cacheCall[V any] struct {
-	done   chan struct{}
-	loaded Loaded[V]
-	err    error
+	cancel  context.CancelFunc
+	waiters int
+	done    chan struct{}
+	loaded  Loaded[V]
+	err     error
 }
 
 type refreshGroup struct {
@@ -66,20 +68,24 @@ func newRefreshGroup(timeout time.Duration) *refreshGroup {
 }
 
 func (group *refreshGroup) start(run func(context.Context)) bool {
+	return group.launch(run) != nil
+}
+
+func (group *refreshGroup) launch(run func(context.Context)) context.CancelFunc {
 	group.mu.Lock()
 	if group.closed {
 		group.mu.Unlock()
-		return false
+		return nil
 	}
 	group.wait.Add(1)
+	ctx, cancel := context.WithTimeout(group.ctx, group.timeout)
 	group.mu.Unlock()
 	go func() {
 		defer group.wait.Done()
-		ctx, cancel := context.WithTimeout(group.ctx, group.timeout)
 		defer cancel()
 		run(ctx)
 	}()
-	return true
+	return cancel
 }
 
 func (group *refreshGroup) close() {
@@ -257,6 +263,10 @@ func (cache *Cache[V]) inspectLocked(key string) (*cacheEntry[V], cacheState) {
 }
 
 func (cache *Cache[V]) GetOrLoad(ctx context.Context, key string, load func(context.Context) (Loaded[V], error)) (V, error) {
+	if err := ctx.Err(); err != nil {
+		var zero V
+		return zero, err
+	}
 	cache.mu.Lock()
 	if cache.closed {
 		cache.mu.Unlock()
@@ -289,20 +299,26 @@ func (cache *Cache[V]) GetOrLoad(ctx context.Context, key string, load func(cont
 		cache.onMiss()
 	}
 	if call, found := cache.flights[key]; found {
+		call.waiters++
 		staleValue, mayUseStale := staleValue(stale, state)
 		cache.mu.Unlock()
-		return waitCacheCall(ctx, call, staleValue, mayUseStale)
+		return cache.waitCacheCall(ctx, key, call, staleValue, mayUseStale)
 	}
-	call := &cacheCall[V]{done: make(chan struct{})}
+	call := &cacheCall[V]{done: make(chan struct{}), waiters: 1}
 	cache.flights[key] = call
 	staleValue, mayUseStale := staleValue(stale, state)
 	cache.startLoad(key, call, load)
 	cache.mu.Unlock()
-	return waitCacheCall(ctx, call, staleValue, mayUseStale)
+	return cache.waitCacheCall(ctx, key, call, staleValue, mayUseStale)
 }
 
 func (cache *Cache[V]) startLoad(key string, call *cacheCall[V], load func(context.Context) (Loaded[V], error)) {
-	if cache.refreshes.start(func(ctx context.Context) { cache.runLoad(ctx, key, call, load) }) {
+	if cancel := cache.refreshes.launch(func(ctx context.Context) { cache.runLoad(ctx, key, call, load) }); cancel != nil {
+		// A stale-while-revalidate refresh is intentionally independent
+		// of a reader. Cold loads need only live as long as their waiters.
+		if call.waiters > 0 {
+			call.cancel = cancel
+		}
 		return
 	}
 	call.err = ErrClosed
@@ -318,9 +334,16 @@ func staleValue[V any](entry *cacheEntry[V], state cacheState) (V, bool) {
 	return zero, false
 }
 
-func waitCacheCall[V any](ctx context.Context, call *cacheCall[V], stale V, mayUseStale bool) (V, error) {
+func (cache *Cache[V]) waitCacheCall(ctx context.Context, key string, call *cacheCall[V], stale V, mayUseStale bool) (V, error) {
 	select {
 	case <-ctx.Done():
+		cache.mu.Lock()
+		call.waiters--
+		if call.waiters == 0 && call.cancel != nil && cache.flights[key] == call {
+			delete(cache.flights, key)
+			call.cancel()
+		}
+		cache.mu.Unlock()
 		var zero V
 		return zero, ctx.Err()
 	case <-call.done:
@@ -334,6 +357,13 @@ func waitCacheCall[V any](ctx context.Context, call *cacheCall[V], stale V, mayU
 func (cache *Cache[V]) runLoad(ctx context.Context, key string, call *cacheCall[V], load func(context.Context) (Loaded[V], error)) {
 	call.loaded, call.err = load(ctx)
 	cache.mu.Lock()
+	if cache.flights[key] != call {
+		// A replacement can already own this key after the last reader
+		// canceled. A late result cannot publish or remove that replacement.
+		close(call.done)
+		cache.mu.Unlock()
+		return
+	}
 	if errors.Is(call.err, ErrPermanentCache) {
 		if element, found := cache.entries[key]; found {
 			cache.removeLocked(element)

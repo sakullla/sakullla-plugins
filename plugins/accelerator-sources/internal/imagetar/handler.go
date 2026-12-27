@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -65,13 +66,15 @@ type Options struct {
 }
 
 type Handler struct {
-	upstream *upstream.Manager
-	sources  map[string]Source
-	plansMu  sync.Mutex
-	plans    map[string]downloadPlan
+	upstream        *upstream.Manager
+	sources         map[string]Source
+	plansMu         sync.Mutex
+	plans           map[string]downloadPlan
+	resolutionSlots chan struct{}
 }
 
 type downloadPlan struct {
+	ManifestDigests  []string
 	Images           []string
 	Platform         string
 	ExplicitPlatform bool
@@ -86,6 +89,8 @@ type tokenLease struct {
 }
 
 type requestPayload struct {
+	Validate         bool     `json:"validate,omitempty"`
+	ManifestDigests  []string `json:"-"`
 	Images           []string `json:"images"`
 	Image            string   `json:"image"`
 	Platform         string   `json:"platform"`
@@ -116,6 +121,15 @@ func (payload requestPayload) keepCompressedLayers() bool {
 type imageRef struct {
 	Registry, Repository, Reference, Tag string
 	Source                               Source
+	pull                                 *atomic.Pointer[pullHint]
+}
+
+// A hint belongs to a single image resolution and its subsequent layer reads.
+// Store only the key, never a second copy of the token. Cache refreshes may
+// complete on another goroutine after a waiting client leaves.
+type pullHint struct {
+	registry, repository, key string
+	endpoint                  *url.URL
 }
 
 type descriptor struct {
@@ -150,13 +164,15 @@ type imageConfig struct {
 }
 
 type resolvedImage struct {
-	ref        imageRef
-	manifest   manifestDocument
-	config     descriptor
-	configBody []byte
-	diffIDs    []string
-	layers     []descriptor
-	paths      []string
+	ref            imageRef
+	manifestDigest string
+	actualPlatform string
+	configSpool    *os.File
+	config         descriptor
+	configBody     []byte
+	diffIDs        []string
+	layers         []descriptor
+	paths          []string
 }
 
 func NewHandler(options Options) (*Handler, error) {
@@ -176,7 +192,7 @@ func NewHandler(options Options) (*Handler, error) {
 		source.Endpoint = &clone
 		sources[name] = source
 	}
-	return &Handler{upstream: options.Upstream, sources: sources, plans: make(map[string]downloadPlan)}, nil
+	return &Handler{upstream: options.Upstream, sources: sources, plans: make(map[string]downloadPlan), resolutionSlots: make(chan struct{}, 4)}, nil
 }
 
 func defaultSources() map[string]Source {
@@ -226,6 +242,19 @@ func (handler *Handler) prepare(writer http.ResponseWriter, request *http.Reques
 		writeError(writer, http.StatusBadRequest, err.Error())
 		return
 	}
+	result := prepareResponse{}
+	var digests []string
+	if payload.Validate {
+		images, issues := handler.resolveBatch(request.Context(), payload, false)
+		if request.Context().Err() != nil {
+			return
+		}
+		if len(issues) != 0 {
+			writePreparationIssues(writer, issues)
+			return
+		}
+		digests = result.summarize(images)
+	}
 	var tokenBytes [24]byte
 	if _, err := rand.Read(tokenBytes[:]); err != nil {
 		writeError(writer, http.StatusInternalServerError, "download token unavailable")
@@ -239,13 +268,16 @@ func (handler *Handler) prepare(writer http.ResponseWriter, request *http.Reques
 		writeError(writer, http.StatusServiceUnavailable, "too many prepared downloads")
 		return
 	}
-	handler.plans[token] = downloadPlan{Images: append([]string(nil), payload.Images...), Platform: payload.Platform, ExplicitPlatform: payload.ExplicitPlatform, StrictPlatform: payload.StrictPlatform, CompressedLayers: payload.keepCompressedLayers(), Expires: handler.upstream.Now().Add(planTTL)}
+	deadline := handler.upstream.Now().Add(planTTL)
+	result.Expires = deadline.UTC().Format(time.RFC3339Nano)
+	handler.plans[token] = downloadPlan{ManifestDigests: digests, Images: append([]string(nil), payload.Images...), Platform: payload.Platform, ExplicitPlatform: payload.ExplicitPlatform, StrictPlatform: payload.StrictPlatform, CompressedLayers: payload.keepCompressedLayers(), Expires: deadline}
 	handler.plansMu.Unlock()
 	// Keep the prepared URL same-origin. The public authority can be rewritten
 	// by any number of reverse proxies between prepare and download.
-	download := "/api/offline/" + token
+	result.URL = "/api/offline/" + token
 	writer.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(writer).Encode(map[string]string{"download_url": download, "expires_at": handler.upstream.Now().Add(planTTL).UTC().Format(time.RFC3339)})
+	writer.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(writer).Encode(result)
 }
 
 func (handler *Handler) downloadPrepared(writer http.ResponseWriter, request *http.Request) {
@@ -270,7 +302,7 @@ func (handler *Handler) downloadPrepared(writer http.ResponseWriter, request *ht
 		writeError(writer, http.StatusNotFound, "download token not found")
 		return
 	}
-	handler.stream(writer, request, requestPayload{Images: plan.Images, Platform: plan.Platform, ExplicitPlatform: plan.ExplicitPlatform, StrictPlatform: plan.StrictPlatform, CompressedLayers: &plan.CompressedLayers})
+	handler.stream(writer, request, requestPayload{ManifestDigests: plan.ManifestDigests, Images: plan.Images, Platform: plan.Platform, ExplicitPlatform: plan.ExplicitPlatform, StrictPlatform: plan.StrictPlatform, CompressedLayers: &plan.CompressedLayers})
 }
 
 func (handler *Handler) expirePlansLocked() {
@@ -303,9 +335,11 @@ func parsePayload(request *http.Request) (requestPayload, error) {
 			payload.CompressedLayers = &value
 		}
 	case http.MethodPost:
-		decoder := json.NewDecoder(io.LimitReader(request.Body, 64<<10))
+		const maxPayload = 64 << 10
+		input := &io.LimitedReader{R: request.Body, N: maxPayload + 1}
+		decoder := json.NewDecoder(input)
 		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&payload); err != nil {
+		if err := decoder.Decode(&payload); err != nil || decoder.Decode(new(any)) != io.EOF || input.N == 0 {
 			return payload, errors.New("invalid offline request")
 		}
 		if payload.Image != "" {
@@ -329,14 +363,14 @@ func parsePayload(request *http.Request) (requestPayload, error) {
 }
 
 func (handler *Handler) stream(writer http.ResponseWriter, request *http.Request, payload requestPayload) {
-	resolved := make([]resolvedImage, 0, len(payload.Images))
-	for _, value := range payload.Images {
-		image, err := handler.resolveImage(request.Context(), value, payload.Platform, payload.ExplicitPlatform, payload.StrictPlatform)
-		if err != nil {
-			writeOfflineError(writer, value, err)
-			return
-		}
-		resolved = append(resolved, image)
+	resolved, issues := handler.resolveBatch(request.Context(), payload, request.Method != http.MethodHead)
+	defer closeConfigSpools(resolved)
+	if request.Context().Err() != nil {
+		return
+	}
+	if len(issues) > 0 {
+		writeOfflineError(writer, issues[0].Image, &issues[0])
+		return
 	}
 	writer.Header().Set("Content-Type", "application/x-tar")
 	writer.Header().Set("Content-Disposition", `attachment; filename="images.tar"`)
@@ -354,15 +388,16 @@ func (handler *Handler) stream(writer http.ResponseWriter, request *http.Request
 	}
 }
 
-func (handler *Handler) resolveImage(ctx context.Context, value, platformValue string, explicitPlatform bool, strictPlatform bool) (resolvedImage, error) {
+func (handler *Handler) resolveImage(ctx context.Context, value, platformValue, pinned string, explicitPlatform bool, strictPlatform bool) (resolvedImage, error) {
 	ref, err := handler.parseImageRef(value)
 	if err != nil {
 		return resolvedImage{}, err
 	}
-	body, _, err := handler.fetchManifest(ctx, ref, ref.Reference)
+	entry, err := handler.rootManifest(ctx, ref, pinned)
 	if err != nil {
 		return resolvedImage{}, err
 	}
+	body := entry.Body
 	var document manifestDocument
 	if err := json.Unmarshal(body, &document); err != nil || document.SchemaVersion != 2 {
 		return resolvedImage{}, errors.New("invalid image manifest")
@@ -407,7 +442,7 @@ func (handler *Handler) resolveImage(ctx context.Context, value, platformValue s
 	if err := validateDescriptor(document.Config); err != nil || !supportedConfigType(document.Config.MediaType) || len(document.Layers) == 0 {
 		return resolvedImage{}, errors.New("manifest lacks config or layers")
 	}
-	configBody, err := handler.fetchSmallObject(ctx, ref, document.Config, maxConfigBytes)
+	configBody, err := handler.fetchConfig(ctx, ref, document.Config)
 	if err != nil {
 		return resolvedImage{}, err
 	}
@@ -435,12 +470,22 @@ func (handler *Handler) resolveImage(ctx context.Context, value, platformValue s
 	}
 	paths := make([]string, len(document.Layers))
 	for index, layer := range document.Layers {
-		if err := validateDescriptor(layer); err != nil || !supportedLayerType(layer.MediaType) {
+		if err := validateDescriptor(layer); err != nil {
 			return resolvedImage{}, err
+		}
+		if !supportedLayerType(layer.MediaType) || layer.Size > maxLayerBytes {
+			return resolvedImage{}, errors.New("unsupported layer media type or size")
 		}
 		paths[index] = digestHex(layer.Digest) + "/layer.tar"
 	}
-	return resolvedImage{ref: ref, manifest: document, config: document.Config, configBody: configBody, diffIDs: append([]string(nil), config.RootFS.DiffIDs...), layers: document.Layers, paths: paths}, nil
+	actualPlatform := ""
+	if config.OS != "" && config.Architecture != "" {
+		value := formatPlatform(platform{OS: config.OS, Architecture: config.Architecture, Variant: config.Variant})
+		if parsed, err := parsePlatform(value); err == nil && len(value) <= 128 {
+			actualPlatform = formatPlatform(parsed)
+		}
+	}
+	return resolvedImage{ref: ref, manifestDigest: entry.Digest, actualPlatform: actualPlatform, config: document.Config, configBody: configBody, diffIDs: config.RootFS.DiffIDs, layers: document.Layers, paths: paths}, nil
 }
 
 func (handler *Handler) writeArchive(ctx context.Context, archive *tar.Writer, response http.ResponseWriter, images []resolvedImage, keepCompressed bool) error {
@@ -468,7 +513,7 @@ func (handler *Handler) writeArchive(ctx context.Context, archive *tar.Writer, r
 	for _, image := range images {
 		if !written[image.config.Digest] {
 			written[image.config.Digest] = true
-			if err := writeBytes(archive, digestHex(image.config.Digest)+".json", image.configBody); err != nil {
+			if err := image.writeConfig(archive); err != nil {
 				return err
 			}
 		}
@@ -542,7 +587,7 @@ func (handler *Handler) fetchSmallObject(ctx context.Context, ref imageRef, obje
 	if length >= 0 && length != object.Size {
 		return nil, streaming.ErrLengthMismatch
 	}
-	value, err := io.ReadAll(io.LimitReader(body, maximum+1))
+	value, err := io.ReadAll(io.LimitReader(body, object.Size+1))
 	if err != nil || int64(len(value)) != object.Size {
 		return nil, streaming.ErrLengthMismatch
 	}
@@ -698,7 +743,7 @@ func layerReader(source io.Reader, mediaType string) (io.Reader, func() error, e
 		}
 		return reader, reader.Close, nil
 	case "application/vnd.oci.image.layer.v1.tar+zstd", "application/vnd.oci.image.layer.nondistributable.v1.tar+zstd":
-		reader, err := zstd.NewReader(source)
+		reader, err := zstd.NewReader(source, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true))
 		if err != nil {
 			return nil, func() error { return nil }, err
 		}
@@ -778,12 +823,23 @@ func (handler *Handler) parseImageRef(value string) (imageRef, error) {
 			tag = repository + ":" + reference
 		}
 	}
-	return imageRef{Registry: registry, Repository: repository, Reference: reference, Tag: tag, Source: source}, nil
+	return imageRef{Registry: registry, Repository: repository, Reference: reference, Tag: tag, Source: source, pull: new(atomic.Pointer[pullHint])}, nil
 }
 
 func (handler *Handler) fetchManifest(ctx context.Context, ref imageRef, reference string) ([]byte, http.Header, error) {
-	key := strings.Join([]string{"offline", ref.Registry, ref.Repository, reference, manifestAccept, "anonymous"}, "\x00")
-	entry, err := handler.upstream.Manifests().GetOrLoad(ctx, key, func(ctx context.Context) (upstream.Loaded[upstream.ManifestEntry], error) {
+	entry, err := handler.loadManifest(ctx, ref, reference)
+	if err != nil {
+		return nil, nil, err
+	}
+	return entry.Body, entry.Header, nil
+}
+
+func manifestKey(ref imageRef, reference string) string {
+	return strings.Join([]string{"offline", ref.Registry, ref.Source.Endpoint.String(), ref.Repository, reference, manifestAccept, "anonymous"}, "\\x00")
+}
+
+func (handler *Handler) loadManifest(ctx context.Context, ref imageRef, reference string) (upstream.ManifestEntry, error) {
+	return handler.upstream.Manifests().GetOrLoad(ctx, manifestKey(ref, reference), func(ctx context.Context) (upstream.Loaded[upstream.ManifestEntry], error) {
 		response, err := handler.fetch(ctx, ref, "/v2/"+ref.Repository+"/manifests/"+reference, manifestAccept)
 		if err != nil {
 			return upstream.Loaded[upstream.ManifestEntry]{}, err
@@ -834,10 +890,6 @@ func (handler *Handler) fetchManifest(ctx context.Context, ref imageRef, referen
 		header := response.Header.Clone()
 		return upstream.Loaded[upstream.ManifestEntry]{Value: upstream.ManifestEntry{Status: response.StatusCode, Header: header, Body: body, Digest: bodyDigest}, Size: int64(len(body)), TTL: ttl, StaleWhileRevalidate: swr, StaleIfError: sie}, nil
 	})
-	if err != nil {
-		return nil, nil, err
-	}
-	return append([]byte(nil), entry.Body...), entry.Header.Clone(), nil
 }
 
 func (handler *Handler) fetchBlob(ctx context.Context, ref imageRef, digest string) (io.ReadCloser, int64, error) {
@@ -863,37 +915,62 @@ func isBearerChallenge(value string) bool {
 func (handler *Handler) fetch(ctx context.Context, ref imageRef, requestPath, accept string) (*http.Response, error) {
 	target := *ref.Source.Endpoint
 	target.Path = strings.TrimSuffix(ref.Source.Endpoint.Path, "/") + requestPath
-	response, err := handler.doFollowing(ctx, ref, &target, accept, "")
-	if err != nil || response.StatusCode != http.StatusUnauthorized {
-		return response, err
+	var lease tokenLease
+	var hint *pullHint
+	if ref.pull != nil {
+		hint = ref.pull.Load()
+		if hint != nil && hint.endpoint == ref.Source.Endpoint && hint.registry == ref.Registry && hint.repository == ref.Repository {
+			if entry, ok := handler.upstream.Tokens().Get(hint.key); ok && entry.ExpiresAt.After(handler.upstream.Now()) {
+				lease = tokenLease{entry: entry, key: hint.key}
+			}
+		}
 	}
-	challenge := response.Header.Get("WWW-Authenticate")
-	if !isBearerChallenge(challenge) {
-		return response, nil
+
+	// First use normally takes an anonymous GET and the challenge response.
+	// Later layers can start with the same fresh pull credential. Either
+	// path has a hard ceiling of three registry attempts, including rotation.
+	var challenge string
+	for attempt := 1; ; attempt++ {
+		var authorization string
+		if lease.key != "" {
+			authorization = "Bearer " + lease.entry.Value
+		}
+		response, err := handler.doFollowing(ctx, ref, &target, accept, authorization)
+		if err != nil {
+			return nil, err
+		}
+		if response.StatusCode != http.StatusUnauthorized {
+			if response.StatusCode >= 200 && response.StatusCode < 300 && lease.key != "" && ref.pull != nil && (hint == nil || hint.key != lease.key) {
+				ref.pull.CompareAndSwap(hint, &pullHint{registry: ref.Registry, repository: ref.Repository, key: lease.key, endpoint: ref.Source.Endpoint})
+			}
+			return response, nil
+		}
+		if lease.key != "" {
+			handler.upstream.Tokens().CompareAndDelete(lease.key, func(current upstream.TokenEntry) bool { return current.Version == lease.entry.Version })
+		}
+		next := response.Header.Get("WWW-Authenticate")
+		if attempt == 3 || (next != "" && !isBearerChallenge(next)) {
+			return response, nil
+		}
+		if next != "" {
+			challenge = next
+		}
+		if challenge == "" {
+			if lease.key == "" {
+				return response, nil
+			}
+			// A reused token was rejected without a replacement challenge.
+			// Rediscover the challenge once, without sending a credential.
+			drainAndClose(response.Body)
+			lease = tokenLease{}
+			continue
+		}
+		drainAndClose(response.Body)
+		lease, err = handler.fetchToken(ctx, ref, challenge)
+		if err != nil {
+			return nil, err
+		}
 	}
-	drainAndClose(response.Body)
-	token, err := handler.fetchToken(ctx, ref, challenge)
-	if err != nil {
-		return nil, err
-	}
-	response, err = handler.doFollowing(ctx, ref, &target, accept, "Bearer "+token.entry.Value)
-	if err != nil || response.StatusCode != http.StatusUnauthorized {
-		return response, err
-	}
-	nextChallenge := response.Header.Get("WWW-Authenticate")
-	handler.upstream.Tokens().CompareAndDelete(token.key, func(current upstream.TokenEntry) bool { return current.Version == token.entry.Version })
-	if nextChallenge != "" && !isBearerChallenge(nextChallenge) {
-		return response, nil
-	}
-	drainAndClose(response.Body)
-	if nextChallenge != "" {
-		challenge = nextChallenge
-	}
-	token, err = handler.fetchToken(ctx, ref, challenge)
-	if err != nil {
-		return nil, err
-	}
-	return handler.doFollowing(ctx, ref, &target, accept, "Bearer "+token.entry.Value)
 }
 
 func (handler *Handler) doFollowing(ctx context.Context, ref imageRef, target *url.URL, accept, authorization string) (*http.Response, error) {
@@ -904,7 +981,7 @@ func (handler *Handler) doFollowing(ctx context.Context, ref imageRef, target *u
 			return nil, err
 		}
 		request.Header.Set("Accept", accept)
-		if authorization != "" && strings.EqualFold(current.Host, ref.Source.Endpoint.Host) {
+		if authorization != "" && current.Scheme == ref.Source.Endpoint.Scheme && strings.EqualFold(current.Host, ref.Source.Endpoint.Host) {
 			request.Header.Set("Authorization", authorization)
 		}
 		response, err := handler.upstream.Do(request, upstream.Policy{AllowHTTP: ref.Source.AllowHTTP, AllowPrivate: ref.Source.AllowPrivate})

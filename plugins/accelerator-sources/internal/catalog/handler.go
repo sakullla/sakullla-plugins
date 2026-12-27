@@ -61,6 +61,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 	target := *handler.endpoint
+	compact := request.URL.Path == "/api/tags" && request.URL.Query().Get("view") == "compact"
 	query := url.Values{}
 	query.Set("page_size", strconv.Itoa(boundedInt(request.URL.Query().Get("page_size"), 25, 1, 100)))
 	query.Set("page", strconv.Itoa(boundedInt(request.URL.Query().Get("page"), 1, 1, 10000)))
@@ -93,6 +94,9 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		strconv.FormatBool(handler.allowPrivate),
 	}, "\x00")
 
+	if compact {
+		cacheKey += "\x00compact"
+	}
 	if request.Method == http.MethodHead {
 		if entry, ok := handler.upstream.Metadata().Peek(cacheKey); ok {
 			writeCatalogEntry(writer, request.Method, entry)
@@ -103,6 +107,10 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 			writeError(writer, http.StatusBadGateway, "catalog upstream failed")
 			return
 		}
+		if compact && entry.Status == http.StatusOK {
+			// The upstream length describes the unprojected response.
+			entry.Header.Del("Content-Length")
+		}
 		writeCatalogEntry(writer, request.Method, entry)
 		return
 	}
@@ -111,6 +119,13 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		loaded, cacheable, loadErr := handler.fetchCatalog(ctx, http.MethodGet, target.String())
 		if loadErr != nil {
 			return upstream.Loaded[upstream.MetadataEntry]{}, loadErr
+		}
+		if compact && loaded.Status == http.StatusOK {
+			body, err := compactTags(loaded.Body)
+			if err != nil {
+				return upstream.Loaded[upstream.MetadataEntry]{}, err
+			}
+			loaded.Body = body
 		}
 		ttl, swr, sie := catalogCacheTTL, catalogCacheSWR, catalogCacheSIE
 		if !cacheable {

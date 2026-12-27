@@ -3,33 +3,24 @@ package web
 
 import (
 	"embed"
-	"io/fs"
 	"net/http"
+
+	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
+	"github.com/sakullla/sakullla-plugins/internal/ui/assetcache"
 )
 
 //go:embed static/*
 var assets embed.FS
 
-type Handler struct {
-	files http.Handler
-}
+var bundle = assetcache.New(assets, "static")
 
-func NewHandler() *Handler {
-	static, err := fs.Sub(assets, "static")
-	if err != nil {
-		panic(err)
-	}
-	return &Handler{files: http.FileServer(http.FS(static))}
-}
+type Handler struct{}
 
-func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	if request.Method != http.MethodGet && request.Method != http.MethodHead {
-		writer.Header().Set("Allow", "GET, HEAD")
-		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
-		return
+func NewHandler() *Handler { return &Handler{} }
+
+func (*Handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	pluginsdk.SetPluginUIResponseHeaders(writer.Header())
+	if !bundle.Serve(writer, request) {
+		http.NotFound(writer, request)
 	}
-	writer.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
-	writer.Header().Set("Referrer-Policy", "no-referrer")
-	writer.Header().Set("X-Content-Type-Options", "nosniff")
-	handler.files.ServeHTTP(writer, request)
 }
