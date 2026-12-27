@@ -5,6 +5,17 @@ Sakullla's official plugins. The host ABI, validator, authorization model, and
 core resource owners remain in the main product repository and are consumed only
 through a pinned public SDK contract.
 
+## Plugin guides
+
+- [WAF and IP access control](plugins/waf/README.md) covers the independent
+  switches, the upgrade from `ip-policy` and the shared policy guest.
+- [Docker App](plugins/docker-app/README.md) covers fleet, logs and recovery.
+- [DoH](plugins/doh/README.md) covers setup and DNS diagnostics.
+- [Accelerator Sources](plugins/accelerator-sources/README.md) covers conversion
+  and offline images.
+- [Interface and performance checks (中文)](docs/performance/plugin-experience.md)
+  records the reference products, local measurements and their limits.
+
 ## Toolchains
 
 - Go is pinned by `go.mod` (`1.27.4`).
@@ -39,10 +50,9 @@ independent clean builds of the declared `dist` output. On Windows, the equivale
 
 ## Packaging boundary
 
-During development, `go.mod` replaces the canonical `plugin-sdk` module root
-with `../nginx-reverse-emby/plugin-sdk`; production code imports only its public
-`plugin-sdk/go` packages. Release candidates remove the local replacement and
-pin the committed upstream pseudo-version.
+The SDK version is pinned by `go.mod` and the repository SDK lock. The public
+`plugin-sdk/go` packages are used for development and release builds. Keep
+local filesystem replacements and workspace overrides out of both paths.
 
 `nre-package` assembles a closed package tree, emits deterministic file metadata,
 SPDX JSON and NOTICE data, asks an external signer provider to sign the payload
