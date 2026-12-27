@@ -2824,19 +2824,29 @@ func resolveRegistryDigest(current, index string, platforms []registryPlatformDi
 
 func parseRegistryDigest(output []byte) string {
 	text := normalizeCommandOutput(output)
-	if digest := imageDigestValue(text); digest != "" {
-		return digest
-	}
 	var payload any
 	if json.Unmarshal([]byte(text), &payload) == nil {
-		if _, isArray := payload.([]any); isArray {
-			return ""
+		return registryDigestFromJSON(payload)
+	}
+	if !strings.ContainsAny(text, " \t\r\n") {
+		return imageDigestValue(text)
+	}
+	// Some Buildx versions ignore the format and print the full report.
+	// Only the header describes the tag. Child Name lines can point to
+	// other platforms or attestations, neither of which is the tag digest.
+	for line := range strings.Lines(text) {
+		if strings.HasPrefix(line, "Manifests:") {
+			break
 		}
-		if digest := registryDigestFromJSON(payload); digest != "" {
-			return digest
+		if value, ok := strings.CutPrefix(line, "Digest:"); ok {
+			hex, ok := strings.CutPrefix(strings.TrimSpace(value), "sha256:")
+			if !ok || !sha256Hex(hex) {
+				return ""
+			}
+			return "sha256:" + hex
 		}
 	}
-	return firstLineDigest(text)
+	return ""
 }
 
 func localDigestFromInspectJSON(payload any) string {

@@ -2596,6 +2596,52 @@ func TestControllerCallImageObserveComparesRepoDigestWithRegistryManifest(t *tes
 	})
 }
 
+func TestBuildxTextReportUsesOnlyTagDigest(t *testing.T) {
+	t.Parallel()
+	const image = "mirror.example/ghcr.io/example/worker:latest"
+	index := "sha256:" + strings.Repeat("a", 64)
+	child := "sha256:" + strings.Repeat("b", 64)
+	attestation := "sha256:" + strings.Repeat("c", 64)
+	// Buildx 0.13 can print the full report even with --format {{.Manifest.Digest}}.
+	header := "Name:      " + image + "\nMediaType: application/vnd.oci.image.index.v1+json\n"
+	manifests := "Manifests:\n  Name:        " + image + "@" + child + "\n  Platform:    linux/amd64\n" +
+		"  Name:        " + image + "@" + attestation + "\n  Platform:    unknown/unknown\n" +
+		"  Annotations:\n    vnd.docker.reference.type: attestation-manifest\n"
+	report := header + "Digest:    " + index + "\n\n" + manifests
+	controller := newCallController(t, t.TempDir(), CommandRunnerFunc(func(_ context.Context, _, name string, args ...string) ([]byte, error) {
+		if dockerObserveCommand(name, args) != "imagetools" {
+			t.Fatalf("unexpected registry lookup: %s %q", name, args)
+		}
+		return []byte(strings.ReplaceAll(report, "\n", "\r\n")), nil
+	}), nil)
+	if got := controller.registryIndexDigest(t.Context(), image); got != index {
+		t.Fatalf("release lookup returned %q, want %q", got, index)
+	}
+	for _, current := range []string{index, "sha256:" + strings.Repeat("d", 64)} {
+		runner := CommandRunnerFunc(func(_ context.Context, _, name string, args ...string) ([]byte, error) {
+			switch dockerObserveCommand(name, args) {
+			case "image-inspect":
+				return []byte("amd64\nworker@" + current), nil
+			case "imagetools":
+				return []byte(report), nil
+			case "manifest-inspect":
+				return []byte(`[{"Descriptor":{"digest":"` + child + `","platform":{"architecture":"amd64"}}}]`), nil
+			default:
+				return nil, errors.New("unexpected command")
+			}
+		})
+		got := callImageObserve(t, runner, image)
+		if got["latest_digest"] != "worker@"+index || got["current_digest"] != "worker@"+current {
+			t.Fatalf("incorrect comparison: %v", got)
+		}
+	}
+	for _, invalid := range []string{header + manifests, header + "Digest: invalid\n" + manifests, manifests + "  Digest: " + child, "  Name: " + image + "@" + attestation} {
+		if got := parseRegistryDigest([]byte(invalid)); got != "" {
+			t.Errorf("missing tag digest yielded %q", got)
+		}
+	}
+}
+
 func TestControllerCallImageObserveUsesNodeArchitectureDigest(t *testing.T) {
 	t.Parallel()
 	index := "sha256:" + strings.Repeat("a", 64)
