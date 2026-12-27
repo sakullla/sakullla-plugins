@@ -84,6 +84,27 @@ export const id = "cloudflare-dns";
 
 export const scenes = [
   {
+    name: "volcengine",
+    title: "新增火山引擎云解析映射",
+    run: async (ui) => {
+      await ui.waitFor("#mapping-add");
+      await ui.click("#mapping-add");
+      await ui.waitFor("#mapping-create[open]");
+      await ui.evaluate(`(() => {
+        const form = document.querySelector("#mapping-create form");
+        const select = form.elements.provider;
+        select.value = "volcengine";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        form.elements.suffix.value = "example.test";
+        const fields = Array.from(form.querySelectorAll("[data-credential]:not([hidden]) input:enabled"));
+        if (fields.map(input => input.name).join(",") !== "access_key_id,secret_access_key" ||
+            !fields.every(input => input.required) || fields[1].type !== "password") {
+          throw new Error("Unexpected Volcengine credential fields");
+        }
+      })()`);
+    },
+  },
+  {
     name: "mappings",
     title: "已保存映射",
     run: async (ui) => {

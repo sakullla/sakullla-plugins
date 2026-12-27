@@ -74,7 +74,7 @@ func TestCanonicalProviderAndRelativeRecordName(t *testing.T) {
 		t.Fatalf("empty provider = %q, %v", cloudflare, err)
 	}
 	for _, provider := range []string{
-		ProviderCloudflare, ProviderAliyun, ProviderDNSPodCN, ProviderDNSPodCOM, ProviderTencentDNS,
+		ProviderCloudflare, ProviderAliyun, ProviderDNSPodCN, ProviderDNSPodCOM, ProviderTencentDNS, ProviderVolcengine,
 		ProviderRoute53, ProviderDigitalOcean, ProviderHetzner, ProviderPorkbun, ProviderWebhook,
 	} {
 		got, err := canonicalProvider(strings.ToUpper(provider))

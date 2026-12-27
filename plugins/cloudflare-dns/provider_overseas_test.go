@@ -154,53 +154,6 @@ func TestDigitalOceanEnsureUpdateAndDelete(t *testing.T) {
 	}
 }
 
-func TestHetznerEnsureUpdateAndDelete(t *testing.T) {
-	t.Parallel()
-	var records []map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Auth-API-Token") != "hetzner-secret-token" {
-			http.Error(w, `{"message":"unauthorized"}`, http.StatusUnauthorized)
-			return
-		}
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/zones":
-			_ = json.NewEncoder(w).Encode(map[string]any{"zones": []map[string]any{{"id": "hz-1", "name": "example.com"}}})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/records":
-			_ = json.NewEncoder(w).Encode(map[string]any{"records": records})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/records":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			body["id"] = "rec-9"
-			records = append(records, body)
-			_ = json.NewEncoder(w).Encode(map[string]any{"record": body})
-		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/records/rec-9":
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			body["id"] = "rec-9"
-			records[0] = body
-			_ = json.NewEncoder(w).Encode(map[string]any{"record": body})
-		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/records/rec-9":
-			records = nil
-			w.WriteHeader(http.StatusOK)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	client := newProviderDNSClient(map[string]string{ProviderHetzner: server.URL})
-	cred := providerCredential{Provider: ProviderHetzner, Token: "hetzner-secret-token"}
-
-	outcome, err := client.Ensure(context.Background(), cred, "example.com", domesticRecord{Type: "TXT", Name: "_acme-challenge", Content: "hz-val", TTL: 60})
-	if err != nil || outcome != domesticOutcomeCreated {
-		t.Fatalf("hetzner create = %q err=%v", outcome, err)
-	}
-	outcome, err = client.DeleteTXT(context.Background(), cred, "example.com", domesticRecord{Type: "TXT", Name: "_acme-challenge", Content: "hz-val"})
-	if err != nil || outcome != domesticOutcomeDeleted {
-		t.Fatalf("hetzner delete = %q err=%v", outcome, err)
-	}
-}
-
 func TestPorkbunEnsureAndDelete(t *testing.T) {
 	t.Parallel()
 	var records []map[string]any

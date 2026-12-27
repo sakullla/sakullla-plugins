@@ -10,7 +10,7 @@ if (i18n && typeof i18n.register === "function") {
     hero_title: ["域名凭证映射", "Domain Credential Mappings"],
     hero_lede: [
       "按域名后缀绑定 DNS 服务商（Cloudflare、国内与海外主流 DNS、通用 Webhook），查询时取最长匹配。凭证只在提交时写入 Vault，保存后不会回显。",
-      "Bind DNS providers (Cloudflare, Aliyun, DNSPod, Tencent, Route 53, DigitalOcean, Hetzner, Porkbun, Webhook) by domain suffix using longest-match routing. Credentials are stored in Vault and never echoed back."
+      "Bind DNS providers (Cloudflare, Aliyun, DNSPod, Tencent, Volcengine, Route 53, DigitalOcean, Hetzner, Porkbun, Webhook) by domain suffix using longest-match routing. Credentials are stored in Vault and never echoed back."
     ],
     add_mapping: ["新增映射", "Add Mapping"],
     loading: ["正在加载映射…", "Loading mappings..."],
@@ -59,6 +59,11 @@ if (i18n && typeof i18n.register === "function") {
     field_provider: ["服务商", "Provider"],
     provider_aliyun: ["阿里云解析", "Alibaba Cloud DNS"],
     provider_tencent: ["腾讯云 DNS", "Tencent Cloud DNS"],
+    provider_volcengine: ["火山引擎云解析 DNS", "Volcengine DNS"],
+    volcengine_help: [
+      "填写火山引擎 IAM 用户的访问密钥。域名后缀填公网域名管理中的完整域名，插件自动查找域名 ID，只操作默认线路。",
+      "Use a Volcengine IAM access key and the exact public DNS zone name. The plugin looks up the zone ID and manages only the default line."
+    ],
     provider_webhook: ["通用 Webhook (HTTPS)", "Generic Webhook (HTTPS)"],
     field_hosted_zone: ["Hosted Zone ID（可选）", "Hosted Zone ID (optional)"],
     field_hosted_zone_ph: ["留空按域名自动查找", "Leave blank to auto-detect by domain"],
@@ -85,6 +90,7 @@ const providerNamesEn = {
   "dnspod-cn": "DNSPod .cn",
   "dnspod-com": "DNSPod .com",
   "tencent-dns": "Tencent Cloud DNS",
+  volcengine: "Volcengine DNS",
   route53: "AWS Route 53",
   digitalocean: "DigitalOcean DNS",
   hetzner: "Hetzner DNS",
@@ -105,6 +111,7 @@ const providerNames = {
   "dnspod-cn": "DNSPod .cn",
   "dnspod-com": "DNSPod .com",
   "tencent-dns": "腾讯云 DNS",
+  volcengine: "火山引擎云解析 DNS",
   route53: "AWS Route 53",
   digitalocean: "DigitalOcean DNS",
   hetzner: "Hetzner DNS",
@@ -118,6 +125,7 @@ const credentialFields = {
   "dnspod-cn": ["token_id", "token"],
   "dnspod-com": ["token_id", "token"],
   "tencent-dns": ["secret_id", "secret_key"],
+  volcengine: ["access_key_id", "secret_access_key"],
   route53: ["access_key_id", "secret_access_key", "hosted_zone_id"],
   digitalocean: ["token"],
   hetzner: ["token"],
@@ -147,7 +155,7 @@ const tokenLabels = {
   "dnspod-cn": "Token",
   "dnspod-com": "Token",
   digitalocean: "DigitalOcean API Token",
-  hetzner: "Hetzner DNS API Token",
+  hetzner: "Hetzner Cloud API Token",
 };
 
 const textFields = new Set([
@@ -431,6 +439,7 @@ const setFormBusy = (form, busy) => {
 const syncCredentialFields = (form) => {
   const provider = String(new FormData(form).get("provider") || form.dataset.provider || "cloudflare");
   const active = new Set(fieldsFor(provider));
+  form.querySelector("#volcengine-help").hidden = provider !== "volcengine";
   form.querySelectorAll("[data-credential]").forEach((field) => {
     const name = field.getAttribute("data-credential");
     const enabled = active.has(name);

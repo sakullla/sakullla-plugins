@@ -61,10 +61,10 @@ func (client *providerDNSClient) route53Ensure(ctx context.Context, credential p
 		return "", err
 	}
 	_ = ttl
-	wantedValue := route53FormatValue(record.Type, record.Content)
+	wantedValue := formatRRValue(record.Type, record.Content)
 	if record.Type == "TXT" {
 		for _, item := range existing {
-			if sameRecordContent("TXT", route53UnquoteTXT(item), record.Content) {
+			if sameRecordContent("TXT", unquoteRRTXT(item), record.Content) {
 				return domesticOutcomeUnchanged, nil
 			}
 		}
@@ -106,7 +106,7 @@ func (client *providerDNSClient) route53Delete(ctx context.Context, credential p
 	remaining := make([]string, 0, len(existing))
 	matched := false
 	for _, item := range existing {
-		if sameRecordContent("TXT", route53UnquoteTXT(item), record.Content) {
+		if sameRecordContent("TXT", unquoteRRTXT(item), record.Content) {
 			matched = true
 			continue
 		}
@@ -302,7 +302,7 @@ func awsURIEncode(value string) string {
 	return escaped
 }
 
-func route53FormatValue(recordType, content string) string {
+func formatRRValue(recordType, content string) string {
 	if recordType != "TXT" {
 		return content
 	}
@@ -321,7 +321,7 @@ func route53FormatValue(recordType, content string) string {
 	return strings.Join(chunks, " ")
 }
 
-func route53UnquoteTXT(value string) string {
+func unquoteRRTXT(value string) string {
 	trimmed := strings.TrimSpace(value)
 	if len(trimmed) < 2 || trimmed[0] != '"' {
 		return trimmed
@@ -472,158 +472,6 @@ func (client *providerDNSClient) digitalOceanCall(ctx context.Context, credentia
 			failure.Message = "HTTP " + strconv.Itoa(status)
 		}
 		return nil, providerFailure(credential, failure.ID, failure.Message)
-	}
-	return body, nil
-}
-
-// ==================== Hetzner DNS REST API ====================
-
-func (client *providerDNSClient) hetznerEnsure(ctx context.Context, credential providerCredential, zone string, record domesticRecord) (string, error) {
-	zoneID, err := client.hetznerZoneID(ctx, credential, zone)
-	if err != nil {
-		return "", err
-	}
-	found, err := client.hetznerList(ctx, credential, zoneID, record)
-	if err != nil {
-		return "", err
-	}
-	if matchingContent(found, record) {
-		return domesticOutcomeUnchanged, nil
-	}
-	payload := map[string]any{
-		"zone_id": zoneID,
-		"type":    record.Type,
-		"name":    record.Name,
-		"value":   record.Content,
-		"ttl":     record.TTL,
-	}
-	if record.Type != "TXT" && len(found) > 0 {
-		if _, err := client.hetznerCall(ctx, credential, http.MethodPut, "/api/v1/records/"+url.PathEscape(found[0].ID), payload); err != nil {
-			return "", err
-		}
-		return domesticOutcomeUpdated, nil
-	}
-	if _, err := client.hetznerCall(ctx, credential, http.MethodPost, "/api/v1/records", payload); err != nil {
-		return "", err
-	}
-	return domesticOutcomeCreated, nil
-}
-
-func (client *providerDNSClient) hetznerDelete(ctx context.Context, credential providerCredential, zone string, record domesticRecord) (string, error) {
-	zoneID, err := client.hetznerZoneID(ctx, credential, zone)
-	if err != nil {
-		return "", err
-	}
-	found, err := client.hetznerList(ctx, credential, zoneID, record)
-	if err != nil {
-		return "", err
-	}
-	matches := matchingContentRecords(found, record)
-	if len(matches) == 0 {
-		return domesticOutcomeAbsent, nil
-	}
-	for _, current := range matches {
-		if _, err := client.hetznerCall(ctx, credential, http.MethodDelete, "/api/v1/records/"+url.PathEscape(current.ID), nil); err != nil {
-			return "", err
-		}
-	}
-	return domesticOutcomeDeleted, nil
-}
-
-func (client *providerDNSClient) hetznerZoneID(ctx context.Context, credential providerCredential, zone string) (string, error) {
-	query := url.Values{}
-	query.Set("name", zone)
-	body, err := client.hetznerCall(ctx, credential, http.MethodGet, "/api/v1/zones?"+query.Encode(), nil)
-	if err != nil {
-		return "", err
-	}
-	var envelope struct {
-		Zones []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"zones"`
-	}
-	if json.Unmarshal(body, &envelope) != nil {
-		return "", providerFailure(credential, "", "zone list is invalid")
-	}
-	for _, item := range envelope.Zones {
-		if strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(item.Name), "."), zone) && strings.TrimSpace(item.ID) != "" {
-			return strings.TrimSpace(item.ID), nil
-		}
-	}
-	return "", providerFailure(credential, "zone_not_found", "zone not found for "+zone)
-}
-
-func (client *providerDNSClient) hetznerList(ctx context.Context, credential providerCredential, zoneID string, record domesticRecord) ([]providerRecord, error) {
-	query := url.Values{}
-	query.Set("zone_id", zoneID)
-	body, err := client.hetznerCall(ctx, credential, http.MethodGet, "/api/v1/records?"+query.Encode(), nil)
-	if err != nil {
-		return nil, err
-	}
-	var envelope struct {
-		Records []struct {
-			ID    flexibleString `json:"id"`
-			Type  string         `json:"type"`
-			Name  string         `json:"name"`
-			Value string         `json:"value"`
-		} `json:"records"`
-	}
-	if json.Unmarshal(body, &envelope) != nil {
-		return nil, providerFailure(credential, "", "record list is invalid")
-	}
-	var records []providerRecord
-	for _, current := range envelope.Records {
-		if !sameIdentity(current.Type, current.Name, record) {
-			continue
-		}
-		records = append(records, providerRecord{ID: string(current.ID), Type: current.Type, Name: current.Name, Content: current.Value})
-	}
-	return records, nil
-}
-
-func (client *providerDNSClient) hetznerCall(ctx context.Context, credential providerCredential, method, path string, payload any) ([]byte, error) {
-	endpoint, _, err := client.resolve(ProviderHetzner)
-	if err != nil {
-		return nil, err
-	}
-	var rawBody []byte
-	if payload != nil {
-		rawBody, err = json.Marshal(payload)
-		if err != nil {
-			return nil, ErrInvalidInput
-		}
-	}
-	request, err := http.NewRequestWithContext(ctx, method, endpoint+path, bytes.NewReader(rawBody))
-	if err != nil {
-		return nil, ErrInvalidInput
-	}
-	request.Header.Set("Auth-API-Token", credential.Token)
-	request.Header.Set("Accept", "application/json")
-	if payload != nil {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	request.Header.Set("User-Agent", domesticUserAgent)
-	body, status, err := client.roundTrip(request, credential)
-	if err != nil {
-		return nil, err
-	}
-	if status < 200 || status >= 300 {
-		var failure struct {
-			Error struct {
-				Message string `json:"message"`
-			} `json:"error"`
-			Message string `json:"message"`
-		}
-		_ = json.Unmarshal(body, &failure)
-		detail := failure.Error.Message
-		if detail == "" {
-			detail = failure.Message
-		}
-		if detail == "" {
-			detail = "HTTP " + strconv.Itoa(status)
-		}
-		return nil, providerFailure(credential, strconv.Itoa(status), detail)
 	}
 	return body, nil
 }

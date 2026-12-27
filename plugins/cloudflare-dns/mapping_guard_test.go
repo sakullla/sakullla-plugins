@@ -40,7 +40,7 @@ func TestDomesticProviderGuard(t *testing.T) {
 		t.Fatal("non-plugin-managed provider was accepted")
 	}
 	for _, provider := range []string{
-		ProviderAliyun, ProviderDNSPodCN, ProviderDNSPodCOM, ProviderTencentDNS,
+		ProviderAliyun, ProviderDNSPodCN, ProviderDNSPodCOM, ProviderTencentDNS, ProviderVolcengine,
 		ProviderRoute53, ProviderDigitalOcean, ProviderHetzner, ProviderPorkbun, ProviderWebhook,
 	} {
 		if !isDomesticProvider(provider) {

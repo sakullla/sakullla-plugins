@@ -135,6 +135,7 @@
               <option value="dnspod-cn">DNSPod .cn</option>
               <option value="dnspod-com">DNSPod .com</option>
               <option value="tencent-dns" data-i18n="provider_tencent">腾讯云 DNS</option>
+              <option value="volcengine" data-i18n="provider_volcengine">火山引擎云解析 DNS</option>
               <option value="route53">AWS Route 53</option>
               <option value="digitalocean">DigitalOcean DNS</option>
               <option value="hetzner">Hetzner DNS</option>
@@ -192,6 +193,7 @@
           </label>
         </div>
         <p class="ui-error-text" id="create-error" role="alert" hidden></p>
+        <p class="ui-help-text" id="volcengine-help" data-i18n="volcengine_help" hidden>填写火山引擎 IAM 用户的访问密钥。域名后缀填公网域名管理中的完整域名，插件自动查找域名 ID，只操作默认线路。</p>
         <p class="ui-help-text" data-i18n="create_help">添加后可在列表里改后缀、轮换凭证或删除；凭证不会写入页面。</p>
       </div>
       <div class="ui-dialog__footer">

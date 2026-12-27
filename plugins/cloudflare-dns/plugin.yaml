@@ -1,8 +1,8 @@
 schema_version: 1
 id: cloudflare-dns
-version: 0.2.2
+version: 0.3.0
 name: 多 DNS 凭证中心
-description: 多 DNS 凭证中心：按域名后缀绑定 DNS 服务商，支持 Cloudflare、阿里云、DNSPod、腾讯云、Route 53、DigitalOcean、Hetzner、Porkbun 与 Webhook
+description: 多 DNS 凭证中心：按域名后缀绑定 DNS 服务商，支持 Cloudflare、阿里云、DNSPod、腾讯云、火山引擎、Route 53、DigitalOcean、Hetzner、Porkbun 与 Webhook
 compatibility:
   host: "*"
   agent: "*"
@@ -43,11 +43,13 @@ permissions:
   - name: http.outbound
     resource: dnspod.tencentcloudapi.com
   - name: http.outbound
+    resource: dns.volcengineapi.com
+  - name: http.outbound
     resource: route53.amazonaws.com
   - name: http.outbound
     resource: api.digitalocean.com
   - name: http.outbound
-    resource: dns.hetzner.com
+    resource: api.hetzner.cloud
   - name: http.outbound
     resource: api.porkbun.com
   - name: secret.use

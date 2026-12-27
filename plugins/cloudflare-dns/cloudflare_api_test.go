@@ -119,6 +119,21 @@ func TestHostCloudflareDeleteRejectsMismatchedResultIdentity(t *testing.T) {
 	}
 }
 
+func TestMappingRecoveryOnlyReadsHostSecretMetadata(t *testing.T) {
+	t.Parallel()
+	ref := mappingSecretRef("secret/main", "volc.test", 1)
+	vault := &hostVault{client: hostCallFunc(func(_ context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+		if call.Operation != "secret.describe" {
+			t.Fatalf("unexpected recovery operation %q", call.Operation)
+		}
+		return copyHostResult(hostSecretResult{Found: true, Ref: ref, Version: "v2"}, target)
+	})}
+	meta, err := mappingVersion(t.Context(), vault, ref)
+	if err != nil || meta.Version != "v2" || meta.SecretRef != ref {
+		t.Fatalf("recovery metadata = %+v, %v", meta, err)
+	}
+}
+
 func TestHostVaultVerifyChecksActiveTokenAndEnumeratesZones(t *testing.T) {
 	t.Parallel()
 	var httpCalls int
@@ -225,7 +240,7 @@ func TestDomesticProviderHostsStayOffCloudflare(t *testing.T) {
 		t.Fatalf("cloudflare base = %s", cloudflareAPIBase)
 	}
 	seen := map[string]bool{}
-	for _, provider := range []string{ProviderAliyun, ProviderDNSPodCN, ProviderDNSPodCOM, ProviderTencentDNS} {
+	for _, provider := range []string{ProviderAliyun, ProviderDNSPodCN, ProviderDNSPodCOM, ProviderTencentDNS, ProviderVolcengine} {
 		host, err := providerAPIHost(provider)
 		if err != nil || host == "" || host == "api.cloudflare.com" || strings.Contains(host, "cloudflare") {
 			t.Fatalf("provider %s host = %q, %v", provider, host, err)

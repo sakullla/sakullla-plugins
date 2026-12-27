@@ -69,12 +69,14 @@ func providerAPIHost(provider string) (string, error) {
 		return "api.dnspod.com", nil
 	case ProviderTencentDNS:
 		return "dnspod.tencentcloudapi.com", nil
+	case ProviderVolcengine:
+		return "dns.volcengineapi.com", nil
 	case ProviderRoute53:
 		return "route53.amazonaws.com", nil
 	case ProviderDigitalOcean:
 		return "api.digitalocean.com", nil
 	case ProviderHetzner:
-		return "dns.hetzner.com", nil
+		return "api.hetzner.cloud", nil
 	case ProviderPorkbun:
 		return "api.porkbun.com", nil
 	default:
@@ -90,12 +92,14 @@ func (client *providerDNSClient) Ensure(ctx context.Context, credential provider
 		return client.dnspodEnsure(ctx, credential, zone, record)
 	case ProviderTencentDNS:
 		return client.tencentEnsure(ctx, credential, zone, record)
+	case ProviderVolcengine:
+		return client.volcengineEnsure(ctx, credential, zone, record)
 	case ProviderRoute53:
 		return client.route53Ensure(ctx, credential, zone, record)
 	case ProviderDigitalOcean:
 		return client.digitalOceanEnsure(ctx, credential, zone, record)
 	case ProviderHetzner:
-		return client.hetznerEnsure(ctx, credential, zone, record)
+		return client.hetznerChange(ctx, credential, zone, record, true)
 	case ProviderPorkbun:
 		return client.porkbunEnsure(ctx, credential, zone, record)
 	case ProviderWebhook:
@@ -116,12 +120,14 @@ func (client *providerDNSClient) DeleteTXT(ctx context.Context, credential provi
 		return client.dnspodDelete(ctx, credential, zone, record)
 	case ProviderTencentDNS:
 		return client.tencentDelete(ctx, credential, zone, record)
+	case ProviderVolcengine:
+		return client.volcengineDelete(ctx, credential, zone, record)
 	case ProviderRoute53:
 		return client.route53Delete(ctx, credential, zone, record)
 	case ProviderDigitalOcean:
 		return client.digitalOceanDelete(ctx, credential, zone, record)
 	case ProviderHetzner:
-		return client.hetznerDelete(ctx, credential, zone, record)
+		return client.hetznerChange(ctx, credential, zone, record, false)
 	case ProviderPorkbun:
 		return client.porkbunDelete(ctx, credential, zone, record)
 	case ProviderWebhook:
@@ -405,8 +411,37 @@ func aliyunEscape(value string) string {
 	return escaped
 }
 
+func (client *providerDNSClient) dnspodDomain(ctx context.Context, credential providerCredential, zone string) (string, string, error) {
+	if credential.Provider == ProviderDNSPodCN {
+		return "domain", zone, nil
+	}
+	// International Record.* calls require domain_id. Resolve once per operation.
+	body, err := client.dnspodCall(ctx, credential, "Domain.Info", url.Values{"domain": {zone}})
+	if err != nil {
+		return "", "", err
+	}
+	var info struct {
+		Domain struct {
+			ID   flexibleString
+			Name string
+		}
+	}
+	if json.Unmarshal(body, &info) != nil || !strings.EqualFold(info.Domain.Name, zone) {
+		return "", "", providerFailure(credential, "", "unexpected DNSPod domain")
+	}
+	id, err := strconv.ParseUint(string(info.Domain.ID), 10, 64)
+	if err != nil || id == 0 {
+		return "", "", providerFailure(credential, "", "missing DNSPod domain ID")
+	}
+	return "domain_id", string(info.Domain.ID), nil
+}
+
 func (client *providerDNSClient) dnspodEnsure(ctx context.Context, credential providerCredential, zone string, record domesticRecord) (string, error) {
-	found, err := client.dnspodList(ctx, credential, zone, record)
+	key, domain, err := client.dnspodDomain(ctx, credential, zone)
+	if err != nil {
+		return "", err
+	}
+	found, err := client.dnspodList(ctx, credential, key, domain, record)
 	if err != nil {
 		return "", err
 	}
@@ -414,7 +449,7 @@ func (client *providerDNSClient) dnspodEnsure(ctx context.Context, credential pr
 		return domesticOutcomeUnchanged, nil
 	}
 	values := url.Values{}
-	values.Set("domain", zone)
+	values.Set(key, domain)
 	values.Set("sub_domain", record.Name)
 	values.Set("record_type", record.Type)
 	values.Set("record_line", dnspodLine(credential.Provider, found))
@@ -434,7 +469,11 @@ func (client *providerDNSClient) dnspodEnsure(ctx context.Context, credential pr
 }
 
 func (client *providerDNSClient) dnspodDelete(ctx context.Context, credential providerCredential, zone string, record domesticRecord) (string, error) {
-	found, err := client.dnspodList(ctx, credential, zone, record)
+	key, domain, err := client.dnspodDomain(ctx, credential, zone)
+	if err != nil {
+		return "", err
+	}
+	found, err := client.dnspodList(ctx, credential, key, domain, record)
 	if err != nil {
 		return "", err
 	}
@@ -444,7 +483,7 @@ func (client *providerDNSClient) dnspodDelete(ctx context.Context, credential pr
 	}
 	for _, current := range matches {
 		values := url.Values{}
-		values.Set("domain", zone)
+		values.Set(key, domain)
 		values.Set("record_id", current.ID)
 		if _, err := client.dnspodCall(ctx, credential, "Record.Remove", values); err != nil {
 			return "", err
@@ -463,11 +502,11 @@ func dnspodLine(provider string, found []providerRecord) string {
 	return "默认"
 }
 
-func (client *providerDNSClient) dnspodList(ctx context.Context, credential providerCredential, zone string, record domesticRecord) ([]providerRecord, error) {
+func (client *providerDNSClient) dnspodList(ctx context.Context, credential providerCredential, key, domain string, record domesticRecord) ([]providerRecord, error) {
 	var records []providerRecord
 	for page := 0; page < providerPageLimit; page++ {
 		values := url.Values{}
-		values.Set("domain", zone)
+		values.Set(key, domain)
 		values.Set("sub_domain", record.Name)
 		values.Set("record_type", record.Type)
 		values.Set("offset", strconv.Itoa(page*100))

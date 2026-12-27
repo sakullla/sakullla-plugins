@@ -17,6 +17,7 @@ const (
 	ProviderDNSPodCN     = "dnspod-cn"
 	ProviderDNSPodCOM    = "dnspod-com"
 	ProviderTencentDNS   = "tencent-dns"
+	ProviderVolcengine   = "volcengine"
 	ProviderRoute53      = "route53"
 	ProviderDigitalOcean = "digitalocean"
 	ProviderHetzner      = "hetzner"
@@ -89,6 +90,7 @@ func canonicalProvider(value string) (string, error) {
 		ProviderDNSPodCN,
 		ProviderDNSPodCOM,
 		ProviderTencentDNS,
+		ProviderVolcengine,
 		ProviderRoute53,
 		ProviderDigitalOcean,
 		ProviderHetzner,
@@ -113,6 +115,7 @@ func isPluginManagedProvider(value string) bool {
 		ProviderDNSPodCN,
 		ProviderDNSPodCOM,
 		ProviderTencentDNS,
+		ProviderVolcengine,
 		ProviderRoute53,
 		ProviderDigitalOcean,
 		ProviderHetzner,
@@ -186,6 +189,8 @@ func (credential providerCredential) complete() bool {
 		return validSecretText(credential.TokenID, 64) && validSecretText(credential.Token, 256) && !strings.Contains(credential.TokenID, ",") && !strings.Contains(credential.Token, ",")
 	case ProviderTencentDNS:
 		return validSecretText(credential.SecretID, 128) && validSecretText(credential.SecretKey, 256)
+	case ProviderVolcengine:
+		return validSecretText(credential.AccessKeyID, 128) && validSecretText(credential.SecretAccessKey, 256)
 	case ProviderRoute53:
 		if !validSecretText(credential.AccessKeyID, 128) || !validSecretText(credential.SecretAccessKey, 256) {
 			return false

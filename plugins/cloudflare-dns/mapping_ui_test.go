@@ -1052,6 +1052,35 @@ func TestDomesticRecordRoutesUseFakeProviderAndHideCredentials(t *testing.T) {
 			t.Fatalf("failure leaked credential: %s", failed.Body.String())
 		}
 		fake.failSecret = ""
+		t.Run(provider+"-records", func(t *testing.T) {
+			for i, step := range []struct {
+				kind, value, outcome string
+			}{
+				{"A", "192.0.2.12", "updated"},
+				{"AAAA", "2001:db8::1", "created"},
+				{"AAAA", "2001:db8::2", "updated"},
+				{"TXT", "keep", "created"},
+				{"TXT", "remove", "created"},
+				{"TXT", "remove", "deleted"},
+				{"TXT", "remove", "absent"},
+				{"TXT", "keep", "unchanged"},
+			} {
+				path := internalDNSEnsurePath
+				body := map[string]any{"domain": domain, "name": domain, "type": step.kind, "content": step.value, "ttl": 600}
+				if step.outcome == "deleted" || step.outcome == "absent" {
+					path = internalDNSDeletePath
+					delete(body, "ttl")
+				}
+				raw, err := json.Marshal(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				response := postRecord(t, service, path, string(raw), "operation/"+provider+"-record-"+strconv.Itoa(i))
+				if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"outcome":"`+step.outcome+`"`) {
+					t.Fatalf("%+v status=%d body=%s", step, response.Code, response.Body.String())
+				}
+			}
+		})
 		listed := httptest.NewRecorder()
 		service.ServeHTTP(listed, uiRequest(http.MethodGet, "/api/mappings", "", "operation/list-"+provider))
 		if strings.Contains(listed.Body.String(), secrets[provider]) {
@@ -1181,7 +1210,7 @@ func (fake *domesticFake) ServeHTTP(writer http.ResponseWriter, request *http.Re
 		fake.serveTencent(writer, request, body)
 		return
 	}
-	if strings.Contains(request.URL.Path, "Record.") {
+	if strings.Contains(request.URL.Path, "Record.") || request.URL.Path == "/Domain.Info" {
 		fake.serveDNSPod(writer, request, body)
 		return
 	}
@@ -1284,6 +1313,17 @@ func (fake *domesticFake) serveDNSPod(writer http.ResponseWriter, request *http.
 		return
 	}
 	zone, name, recordType := values.Get("domain"), values.Get("sub_domain"), values.Get("record_type")
+	if provider == ProviderDNSPodCOM {
+		if action == "Domain.Info" && zone == "com.test" {
+			_ = json.NewEncoder(writer).Encode(map[string]any{"status": map[string]string{"code": "1"}, "domain": map[string]string{"id": "42", "name": zone}})
+			return
+		}
+		if zone != "" || values.Get("domain_id") != "42" {
+			http.Error(writer, "missing domain_id", 400)
+			return
+		}
+		zone = "com.test"
+	}
 	switch action {
 	case "Record.List":
 		records := fake.records[fake.key(provider, zone, recordType, name)]

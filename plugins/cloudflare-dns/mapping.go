@@ -296,7 +296,7 @@ func (service *Service) RotateMappingToken(ctx context.Context, request ActionRe
 	metadata, err := service.rotateMappingSecret(ctx, current.SecretRef, current.Version, effectOperation, secret)
 	if errors.Is(err, ErrTokenStale) {
 		attestation, verifyErr := await(service, ctx, func(callCtx context.Context) (TokenAttestation, error) {
-			return service.runtime.Vault.Verify(callCtx, current.SecretRef)
+			return mappingVersion(callCtx, service.runtime.Vault, current.SecretRef)
 		})
 		if verifyErr == nil && attestation.SecretRef == current.SecretRef && refPattern.MatchString(attestation.Version) {
 			effectOperation = stableOperationKey(operation, "stale-retry", attestation.Version)
@@ -636,9 +636,24 @@ func (service *Service) retireMappingEpoch(suffix string, epoch uint64) {
 	service.mu.Unlock()
 }
 
+// Recovery only needs the stored version. Host Vault.Verify sends the secret
+// to Cloudflare, which is inappropriate for a mixed-provider mapping catalog.
+func mappingVersion(ctx context.Context, vault Vault, ref string) (TokenAttestation, error) {
+	if reader, ok := vault.(interface {
+		describe(context.Context, string) (hostSecretResult, error)
+	}); ok {
+		meta, err := reader.describe(ctx, ref)
+		if err != nil || !meta.Found || meta.Ref != ref {
+			return TokenAttestation{}, ErrMappedTokenUnavailable
+		}
+		return TokenAttestation{SecretRef: ref, Version: meta.Version}, nil
+	}
+	return vault.Verify(ctx, ref)
+}
+
 func (service *Service) shouldAdvanceMappingIdentity(ctx context.Context, secretRef, operation string) bool {
 	attestation, err := await(service, ctx, func(callCtx context.Context) (TokenAttestation, error) {
-		return service.runtime.Vault.Verify(callCtx, secretRef)
+		return mappingVersion(callCtx, service.runtime.Vault, secretRef)
 	})
 	if err != nil || attestation.SecretRef != secretRef || !refPattern.MatchString(attestation.Version) {
 		return false
