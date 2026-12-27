@@ -24,11 +24,18 @@ import (
 	"embed"
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
+	"github.com/sakullla/sakullla-plugins/internal/ui/assetcache"
 	"go.yaml.in/yaml/v4"
 )
 
 //go:embed assets/ui/*
 var appUIAssets embed.FS
+
+var appUIBundle = assetcache.New(appUIAssets, "assets/ui",
+	assetcache.Group{Name: "console.css", First: "ui-kit.css", Last: "style-console.css"},
+	assetcache.Group{Name: "tools.js", First: "i18n-dict.js", Last: "views-activity.js"},
+	assetcache.Group{Name: "applications.js", First: "app-core.js", Last: "app.js"},
+)
 
 const appUIContentSecurityPolicy = pluginsdk.PluginUIContentSecurityPolicy
 
@@ -166,6 +173,7 @@ type appHTTPRuleView struct {
 }
 
 type appWriteRequest struct {
+	IfLogsTag          string             `json:"if_logs_tag,omitempty"`
 	ID                 string             `json:"id"`
 	AgentID            string             `json:"agent_id"`
 	Action             string             `json:"action,omitempty"`
@@ -368,6 +376,8 @@ type appRuntimeStatusView struct {
 }
 
 type appAPIResponse struct {
+	LogsTag              string                       `json:"logs_tag,omitempty"`
+	LogsUnchanged        bool                         `json:"logs_unchanged,omitempty"`
 	Apps                 []appView                    `json:"apps,omitempty"`
 	Runtime              []appRuntimeStatusView       `json:"runtime,omitempty"`
 	App                  *appView                     `json:"app,omitempty"`
@@ -434,10 +444,7 @@ type appAPIResponse struct {
 	BackupRecord         *backupRecordView            `json:"backup_record,omitempty"`
 	BackupSync           *backupSyncView              `json:"sync,omitempty"`
 	TestOK               *bool                        `json:"ok,omitempty"`
-	Access               struct {
-		CanRead  bool `json:"can_read"`
-		CanWrite bool `json:"can_write"`
-	} `json:"access,omitempty"`
+	Access               *appUIAccess                 `json:"access,omitempty"`
 }
 
 type riskPreviewView struct {
@@ -450,14 +457,31 @@ type riskItemView struct {
 	Target string `json:"target,omitempty"`
 }
 
+type appUIAccess struct {
+	CanRead  bool `json:"can_read"`
+	CanWrite bool `json:"can_write"`
+}
+
+func projectedAppAccess(request *http.Request) *appUIAccess {
+	allowed, present := pluginsdk.PluginCanWrite(request)
+	// Older Hosts project only the actor. Each API handler still verifies it.
+	return &appUIAccess{CanRead: true, CanWrite: !present || allowed}
+}
+
 func (controller *Controller) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	pluginsdk.SetPluginUIResponseHeadersWithPolicy(writer.Header(), appUIContentSecurityPolicy)
-	if pluginsdk.ServePluginUIAsset(writer, request, appUIAssets, "assets/ui") {
+	if appUIBundle.Serve(writer, request) {
 		return
 	}
 	path := request.URL.Path
 	if !controller.uiReady() {
 		writeAppJSON(writer, http.StatusServiceUnavailable, appAPIResponse{Error: appUnavailableMessage})
+		return
+	}
+	// Match the panel's plugin UI policy. All POST, PUT and DELETE routes,
+	// including privileged reads such as logs and files, require an administrator.
+	if request.Method != http.MethodGet && request.Method != http.MethodHead && !projectedAppAccess(request).CanWrite {
+		writeAppJSON(writer, http.StatusForbidden, appAPIResponse{Error: ErrUnauthorized.Error()})
 		return
 	}
 	if path == "/api/engine" {
@@ -597,7 +621,7 @@ func (controller *Controller) serveEngine(writer http.ResponseWriter, request *h
 	report, err := controller.observeAgentWithOptions(request.Context(), agentID, forceRefresh)
 	if err != nil {
 		// A failed probe says nothing about connectivity or Docker installation.
-		controller.writeEngineView(writer, engineAPIView{AgentID: agentID, State: "detection-failed"})
+		controller.writeEngineView(writer, request, engineAPIView{AgentID: agentID, State: "detection-failed"})
 		return
 	}
 	status := ProjectEngine(ObservationFromReport(report))
@@ -607,7 +631,7 @@ func (controller *Controller) serveEngine(writer http.ResponseWriter, request *h
 	} else if !report.Installed {
 		state = "missing"
 	}
-	controller.writeEngineView(writer, engineAPIView{
+	controller.writeEngineView(writer, request, engineAPIView{
 		AgentID: agentID,
 		State:   state,
 		Online:  report.Online,
@@ -616,7 +640,7 @@ func (controller *Controller) serveEngine(writer http.ResponseWriter, request *h
 	})
 }
 
-func (controller *Controller) writeEngineView(writer http.ResponseWriter, view engineAPIView) {
+func (controller *Controller) writeEngineView(writer http.ResponseWriter, request *http.Request, view engineAPIView) {
 	if view.State == "missing" && view.Online && !view.Ready {
 		command, commandErr := UnreadyInstallCommand(false, controller.RegistryMirror())
 		if commandErr != nil {
@@ -625,10 +649,7 @@ func (controller *Controller) writeEngineView(writer http.ResponseWriter, view e
 		}
 		view.Command = &installCommandView{Script: command.Script, DaemonJSON: command.DaemonJSON}
 	}
-	writeAppJSON(writer, http.StatusOK, appAPIResponse{Engine: &view, Access: struct {
-		CanRead  bool `json:"can_read"`
-		CanWrite bool `json:"can_write"`
-	}{CanRead: true, CanWrite: true}})
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{Engine: &view, Access: projectedAppAccess(request)})
 }
 
 func (controller *Controller) serveAppCollection(writer http.ResponseWriter, request *http.Request) {
@@ -650,10 +671,7 @@ func (controller *Controller) serveAppCollection(writer http.ResponseWriter, req
 		} else {
 			views, listErr = controller.projectAppViewsCached(request.Context(), agentID)
 		}
-		response := appAPIResponse{Apps: views, Access: struct {
-			CanRead  bool `json:"can_read"`
-			CanWrite bool `json:"can_write"`
-		}{CanRead: true, CanWrite: true}}
+		response := appAPIResponse{Apps: views, Access: projectedAppAccess(request)}
 		if listErr != nil {
 			response.Error = publicAppActionError(listErr, "http-rule-list")
 		}
@@ -2663,11 +2681,7 @@ func (controller *Controller) setAppRunning(ctx context.Context, appID string, r
 	}
 	controller.mu.Lock()
 	controller.appRuntime = next
-	delete(controller.runtimeCache, appID)
-	if controller.runtimeCacheEpoch == nil {
-		controller.runtimeCacheEpoch = map[string]uint64{}
-	}
-	controller.runtimeCacheEpoch[appID]++
+	controller.invalidateRuntimeLocked(appID)
 	controller.mu.Unlock()
 	return nil
 }
@@ -2686,11 +2700,7 @@ func (controller *Controller) clearAppRuntime(ctx context.Context, appID string)
 	}
 	controller.mu.Lock()
 	controller.appRuntime = next
-	delete(controller.runtimeCache, appID)
-	if controller.runtimeCacheEpoch == nil {
-		controller.runtimeCacheEpoch = map[string]uint64{}
-	}
-	controller.runtimeCacheEpoch[appID]++
+	controller.invalidateRuntimeLocked(appID)
 	delete(controller.imageCache, appID)
 	delete(controller.imageRefresh, appID)
 	delete(controller.imagePending, appID)
@@ -4076,10 +4086,7 @@ func (controller *Controller) serveDiskCleanup(writer http.ResponseWriter, reque
 		controller.recordSyncActivity(request.Context(), TaskKindDiskCleanup, ActivitySourceManual, status, "", agentID, summary, errMsg, startedAt)
 	}
 	view := report
-	writeAppJSON(writer, http.StatusOK, appAPIResponse{Cleanup: &view, Accepted: view.Accepted, Access: struct {
-		CanRead  bool `json:"can_read"`
-		CanWrite bool `json:"can_write"`
-	}{CanRead: true, CanWrite: true}})
+	writeAppJSON(writer, http.StatusOK, appAPIResponse{Cleanup: &view, Accepted: view.Accepted, Access: projectedAppAccess(request)})
 }
 
 func (controller *Controller) requireReadyAgent(ctx context.Context, agentID string) error {
@@ -4166,10 +4173,7 @@ func (controller *Controller) serveBackupCenter(writer http.ResponseWriter, requ
 	center := controller.projectBackupCenter(request.Context())
 	writeAppJSON(writer, http.StatusOK, appAPIResponse{
 		BackupCenter: &center,
-		Access: struct {
-			CanRead  bool `json:"can_read"`
-			CanWrite bool `json:"can_write"`
-		}{CanRead: true, CanWrite: true},
+		Access:       projectedAppAccess(request),
 	})
 }
 
@@ -5035,10 +5039,7 @@ func (controller *Controller) serveComposePreview(writer http.ResponseWriter, re
 		Variables:          variables,
 		LintFindings:       lintFindings,
 		ComposeEngineCheck: engineCheck,
-		Access: struct {
-			CanRead  bool `json:"can_read"`
-			CanWrite bool `json:"can_write"`
-		}{CanRead: true, CanWrite: true},
+		Access:             projectedAppAccess(request),
 	})
 }
 
@@ -5260,7 +5261,7 @@ func (controller *Controller) cachedAppPortConflictStatus(ctx context.Context, a
 		}
 	}
 	controller.mu.Lock()
-	cached, hasCached := controller.runtimeCache[app.ID]
+	cached, hasCached := controller.runtimeCachedLocked(app)
 	controller.mu.Unlock()
 	if hasCached && cached.HasSuccess {
 		status, _ := deriveAppRuntimeStatus(cached.Observation.Services, running, deployment)
@@ -5961,6 +5962,7 @@ func (controller *Controller) serveAppLogs(writer http.ResponseWriter, request *
 
 	opts, valErr := validateLogReadOptions(LogReadOptions{
 		Service:    service,
+		IfLogsTag:  body.IfLogsTag,
 		Tail:       tail,
 		Since:      since,
 		Until:      until,
@@ -5988,7 +5990,13 @@ func (controller *Controller) serveAppLogs(writer http.ResponseWriter, request *
 			writeAppJSON(writer, appStatus(readErr), appAPIResponse{Error: publicAppActionError(readErr, "logs")})
 			return
 		}
+		if res.Unchanged && (opts.IfLogsTag == "" || res.LogsTag != opts.IfLogsTag || res.Logs != "") {
+			writeAppJSON(writer, http.StatusBadGateway, appAPIResponse{Error: ErrInvalidLogOptions.Error()})
+			return
+		}
 		writeAppJSON(writer, http.StatusOK, appAPIResponse{
+			LogsTag:              res.LogsTag,
+			LogsUnchanged:        res.Unchanged,
 			Logs:                 res.Logs,
 			LogsTruncated:        res.Truncated,
 			LogsOptionsSupported: res.OptionsSupported,

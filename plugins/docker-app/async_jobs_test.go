@@ -233,3 +233,56 @@ func TestAsyncJobManagerCancelRunningAndQueuedTasks(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+type slowTerminalLedger struct {
+	memoryActivitySnapshotStore
+	writing chan struct{}
+	resume  chan struct{}
+}
+
+func (s *slowTerminalLedger) StoreActivities(ctx context.Context, snapshot activityStoreSnapshot) error {
+	if len(snapshot.Records) == 1 && isActivityTerminal(snapshot.Records[0].Status) {
+		close(s.writing)
+		select {
+		case <-s.resume:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return s.memoryActivitySnapshotStore.StoreActivities(ctx, snapshot)
+}
+
+func TestAsyncJobManagerAllowsImmediateRetryDuringTerminalSave(t *testing.T) {
+	t.Parallel()
+	ledger := &slowTerminalLedger{writing: make(chan struct{}), resume: make(chan struct{})}
+	mgr := newAsyncJobManager(newPersistedActivityStore(ledger), 1, nil)
+	defer mgr.ResetLifecycle()
+	releaseWrite := sync.OnceFunc(func() { close(ledger.resume) })
+	defer releaseWrite()
+	apps := []string{"source", "destination"}
+	task, err := mgr.Submit(asyncTaskSpec{Kind: TaskKindAppMigrate, AppID: apps[0], LockAppIDs: apps, Summary: "migrate"},
+		func(context.Context, *taskProgressReporter) error {
+			return errors.New("transfer interrupted")
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ledger.writing:
+	case <-time.After(3 * time.Second):
+		t.Fatal("terminal save never started")
+	}
+	current, found, err := mgr.GetTask(t.Context(), task.ID)
+	if err != nil || !found || current.Record.Status != ActivityStatusFailed {
+		t.Fatalf("task during save = %+v, %v, %v", current, found, err)
+	}
+	unlock, ok := mgr.TryLockApps(apps, "retry")
+	if !ok {
+		t.Fatal("terminal task still holds app locks")
+	}
+	defer unlock()
+	releaseWrite()
+	if _, err := mgr.WaitForTask(t.Context(), task.ID); err != nil {
+		t.Fatal(err)
+	}
+}

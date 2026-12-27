@@ -37,7 +37,7 @@ const paintDetail = (app, composeRevision) => {
       detailMark.dataset.tone = mark.tone;
     }
   }
-  document.querySelector("#detail-context").textContent = `节点：${agentDisplayName(effectiveAgentFor(app)) || app.agent_id || ""} · 应用：${app.id}`;
+  document.querySelector("#detail-context").textContent = [agentDisplayName(effectiveAgentFor(app)) || app.agent_id, app.id].filter(Boolean).join(" · ");
   const detailOperable = isAppNodeReady(app);
   if (composeSubmit) {
     composeSubmit.disabled = busy || (isFleetMode() && !detailOperable);
@@ -112,7 +112,7 @@ const paintDetail = (app, composeRevision) => {
 
 const setDetailSection = async (section) => {
   const navigation = navigationSnapshot();
-  const next = section || "overview";
+  const next = appReadOnly && ["files", "logs"].includes(section) ? "overview" : section || "overview";
   const previousSection = detailSection;
   if (next !== "files" && !(await filesWorkspace.confirmLeave())) return false;
   if (!navigationCurrent(navigation)) return false;
@@ -403,6 +403,7 @@ const appHasPendingImageListing = (app) => Boolean(
 const scheduleImageRefresh = (apps) => {
   clearTimeout(imageRefreshTimer);
   imageRefreshTimer = null;
+  if (listNode.dataset.stale === "true") return;
   if (imageRefreshAgent !== selectedAgentID) {
     imageRefreshAgent = selectedAgentID;
     imageRefreshAttempts = 0;
@@ -431,7 +432,7 @@ const scheduleImageRefresh = (apps) => {
           ? await panelJSON("api/apps", { signal: controller.signal })
           : await panelJSON(`api/apps?agent_id=${encodeURIComponent(snapshot.agent)}`, { signal: controller.signal });
         if (!navigationCurrent(navigation)) return;
-        renderApps(payload.apps);
+        renderApps(payload.apps, { received: true });
         syncListPanel();
       }
     } catch (error) {
@@ -447,7 +448,9 @@ const statusFilters = [["fault", "异常"], ["publishing", "发布中"], ["unkno
 const inventorySelect = document.querySelector("#app-filter");
 for (const [value, label] of statusFilters) inventorySelect.add(new Option(label, value));
 
-const applyInventoryFilter = () => {
+let inventoryRecords = [];
+const visibleAppIDs = new Set();
+const applyInventoryFilter = ({ syncControls = true } = {}) => {
   const query = searchInput.value.trim().toLocaleLowerCase();
   const terms = query ? query.split(/\s+/) : [];
   const counts = new Map();
@@ -455,38 +458,32 @@ const applyInventoryFilter = () => {
   const filter = document.querySelector("#app-filter")?.value || "all";
   const groupFilter = document.querySelector("#app-group-filter")?.value || "all";
   const nodeFilter = isFleetMode() ? fleetNodeFilter : "all";
-  const rows = Array.from(listNode.querySelectorAll(".app-card"));
-  const visibleIDs = new Set();
-  let visible = 0;
-  let visibleAttention = 0;
+  visibleAppIDs.clear();
   let visibleRunning = 0;
-  rows.forEach((row) => {
-    const matches = filter === "all" || filter === row.dataset.bucket
-      || filter === "updates" && row.dataset.updateAvailable === "true"
-      || filter === "attention" && row.dataset.fleetRank === "attention";
-    const nodeMatches = nodeFilter === "all" || row.dataset.agentId === nodeFilter;
-    const groupMatches = groupFilter === "all" || (row.dataset.group || "") === groupFilter;
-    const text = row.dataset.search || "";
-    const inScope = nodeMatches && groupMatches && terms.every((term) => text.includes(term));
-    if (inScope) {
-      count("all");
-      count(row.dataset.bucket);
-      if (row.dataset.updateAvailable === "true") count("updates");
-      if (row.dataset.fleetRank === "attention") count("attention");
-    }
-    row.hidden = !matches || !inScope;
-    if (!row.hidden) {
-      visible += 1;
-      visibleIDs.add(row.dataset.id);
-      if (row.dataset.fleetRank === "running") visibleRunning += 1;
-      else visibleAttention += 1;
-    }
-  });
-  const tableBody = document.querySelector("#app-table-body");
-  if (tableBody) {
-    tableBody.querySelectorAll("tr[data-app-row]").forEach((tr) => {
-      tr.hidden = !visibleIDs.has(tr.dataset.appRow);
-    });
+  for (const row of inventoryRecords) {
+    if (nodeFilter !== "all" && row.app.agent_id !== nodeFilter) continue;
+    if (groupFilter !== "all" && row.group !== groupFilter) continue;
+    if (!terms.every((term) => row.search.includes(term))) continue;
+    count("all");
+    count(row.bucket);
+    if (row.updateAvailable) count("updates");
+    if (row.fleetRank === "attention") count("attention");
+    const matches = filter === "all" || filter === row.bucket
+      || filter === "updates" && row.updateAvailable
+      || filter === "attention" && row.fleetRank === "attention";
+    if (!matches) continue;
+    visibleAppIDs.add(row.app.id);
+    if (row.fleetRank === "running") visibleRunning += 1;
+  }
+  const visible = visibleAppIDs.size;
+  const visibleAttention = visible - visibleRunning;
+  const rows = inventoryRecords;
+  const target = appViewMode === "table" ? appTableBody : listNode;
+  for (const row of target.children) {
+    const id = row.dataset.appRow || row.dataset.id;
+    if (!id) continue;
+    const hidden = !visibleAppIDs.has(id);
+    if (row.hidden !== hidden) row.hidden = hidden;
   }
   const grouped = !query && filter === "all" && nodeFilter === "all" && groupFilter === "all";
   listNode.querySelectorAll(".fleet-group").forEach((group) => {
@@ -496,7 +493,7 @@ const applyInventoryFilter = () => {
     if (num) num.textContent = String(count);
   });
   document.querySelector("#app-no-results").hidden = !rows.length || visible > 0;
-  if (typeof syncAppsViewMode === "function") syncAppsViewMode(rows.length > 0 && visible > 0);
+  if (syncControls) syncAppsViewMode(visible > 0);
   if (inventoryChipsNode) {
     inventoryChipsNode.querySelectorAll("[data-filter]").forEach((chip) => {
       const key = chip.dataset.filter;
@@ -518,7 +515,7 @@ const applyInventoryFilter = () => {
   const summary = document.querySelector("#inventory-summary");
   summary.parentElement.hidden = grouped || !visible;
   summary.textContent = grouped ? "" : `${visible} / ${rows.length}`;
-  if (typeof syncBatchUI === "function") syncBatchUI();
+  if (syncControls) syncBatchUI();
 };
 const searchInput = document.querySelector("#app-search");
 const searchClear = document.querySelector("#app-search-clear");
@@ -774,7 +771,7 @@ const renderIdleOverview = (apps) => {
   const quickCopy = document.createElement("p");
   quickCopy.className = "idle-desc";
   quickCopy.textContent = "部署新的 Compose 应用，或清理节点上不再使用的镜像。";
-  const canOperate = isFleetMode() ? readyAgents().length > 0 : Boolean(selectedAgentID && engineReady && agentOnline);
+  const canOperate = !appReadOnly && (isFleetMode() ? readyAgents().length > 0 : Boolean(selectedAgentID && engineReady && agentOnline));
   const quickActions = document.createElement("div");
   quickActions.className = "idle-actions";
   if (canOperate) {
@@ -955,7 +952,7 @@ const renderFleetSummary = (apps) => {
 const syncBatchUI = () => {
   const inList = view === "list" && Boolean(selectedAgentID);
   const hasApps = lastApps.length > 0;
-  const hasOperable = isFleetMode() ? readyAgents().length > 0 : Boolean(selectedAgentID && engineReady && agentOnline);
+  const hasOperable = !appReadOnly && (isFleetMode() ? readyAgents().length > 0 : Boolean(selectedAgentID && engineReady && agentOnline));
   const updatableApps = lastApps.filter((app) => appHasUpdate(app));
   if (batchModeToggle) {
     batchModeToggle.hidden = !inList || !hasApps || !hasOperable;
@@ -976,7 +973,7 @@ const syncBatchUI = () => {
   if (listPanel) listPanel.dataset.batchMode = String(batchMode);
   if (batchBar) batchBar.hidden = !batchMode || !inList;
   if (batchCount) {
-    const hidden = [...listNode.querySelectorAll(".app-card[hidden]")].filter((row) => batchSelected.has(row.dataset.id)).length;
+    const hidden = [...batchSelected].filter((id) => !visibleAppIDs.has(id)).length;
     batchCount.textContent = `已选 ${batchSelected.size} 项` + (hidden ? `（含 ${hidden} 项已隐藏）` : "");
   }
   const disabled = busy || batchSubmitting || batchSelected.size === 0;
@@ -1146,7 +1143,7 @@ const submitBatchLifecycle = async (action, explicitAppIDs) => {
     status: "skipped",
     reason: "所属节点离线或未就绪",
   }));
-  const hiddenIDs = new Set([...listNode.querySelectorAll(".app-card[hidden]")].map((row) => row.dataset.id));
+  const hiddenIDs = new Set(picked.filter((app) => !visibleAppIDs.has(app.id)).map((app) => app.id));
   const danger = action === "stop";
   if (!isRetry || danger || picked.some((app) => hiddenIDs.has(app.id))) {
     const names = operable.slice(0, 8).map((app) => app.name || app.id).join("、") + (operable.length > 8 ? ` 等 ${operable.length} 个` : "");
@@ -1755,11 +1752,9 @@ if (batchClear) {
 }
 if (batchSelectAll) {
   batchSelectAll.addEventListener("click", () => {
-    if (!listNode) return;
-    listNode.querySelectorAll(".app-card").forEach((card) => {
-      if (card.hidden || card.dataset.nodeOffline === "true") return;
-      if (card.dataset.id) batchSelected.add(card.dataset.id);
-    });
+    for (const app of lastApps) {
+      if (visibleAppIDs.has(app.id) && isAppNodeReady(app)) batchSelected.add(app.id);
+    }
     syncBatchUI();
   });
 }
@@ -1999,7 +1994,7 @@ const enhanceAppCard = (card, app) => {
     lbl.className = "app-update-trigger__label";
     lbl.textContent = "可更新";
     btn.append(lbl);
-    if (deltaInfo.shortDelta && !card.querySelector(".app-card-version[data-state=outdated]")) {
+    if (deltaInfo.shortDelta && !card.querySelector(".app-card-version[data-state=outdated]") && !app.service_images?.length) {
       const deltaSpan = document.createElement("span");
       deltaSpan.className = "app-update-trigger__delta";
       deltaSpan.textContent = deltaInfo.shortDelta;
@@ -2129,7 +2124,28 @@ const enhanceAppCard = (card, app) => {
   return card;
 };
 
-const renderApps = (apps) => {
+const renderInventoryRows = () => {
+  inventoryRecords = lastApps.map(inventoryRecord);
+  if (appViewMode !== "table") appTableBody.replaceChildren();
+  if (appViewMode !== "topology") appTopologyWrap.replaceChildren();
+  if (appViewMode !== "cards") {
+    listNode.replaceChildren();
+    if (appViewMode === "table") renderAppsTable(lastApps);
+    return;
+  }
+  const grouped = appSortMode === "attention" && inventoryRecords.length > 3;
+  const attention = grouped ? inventoryRecords.filter((record) => record.fleetRank === "attention") : [];
+  const running = grouped ? inventoryRecords.filter((record) => record.fleetRank === "running") : inventoryRecords;
+  const card = (record) => enhanceAppCard(renderApp(record.app, record), record.app);
+  const nodes = [];
+  if (attention.length && running.length) nodes.push(fleetGroup("attention", "需要关注", attention.length));
+  nodes.push(...attention.map(card));
+  if (attention.length && running.length) nodes.push(fleetGroup("running", "运行中", running.length));
+  nodes.push(...running.map(card));
+  listNode.replaceChildren(...nodes);
+};
+
+const renderApps = (apps, { received = false, refreshStats = false } = {}) => {
   const focus = inventoryFocus();
   const expandedIDs = new Set(Array.from(
     document.querySelectorAll('[data-action="more"][aria-expanded="true"]'),
@@ -2140,18 +2156,8 @@ const renderApps = (apps) => {
     : sortFleet(Array.isArray(apps) ? apps : []);
   const list = sorted;
   lastApps = list;
-  // A short list already fits one wide row. Keep its priority order without splitting it.
-  const grouped = appSortMode === "attention" && list.length > 3;
-  const attention = grouped ? list.filter((app) => fleetRank(app) < 3) : [];
-  const running = grouped ? list.filter((app) => fleetRank(app) === 3) : list;
-  const nodes = [];
-  if (attention.length && running.length) nodes.push(fleetGroup("attention", "需要关注", attention.length));
-  nodes.push(...attention.map((app) => enhanceAppCard(renderApp(app), app)));
-  if (attention.length && running.length) nodes.push(fleetGroup("running", "运行中", running.length));
-  nodes.push(...running.map((app) => enhanceAppCard(renderApp(app), app)));
-  listNode.replaceChildren(...nodes);
+  renderInventoryRows();
   if (typeof syncAppGroupFilterOptions === "function") syncAppGroupFilterOptions(list);
-  if (typeof renderAppsTable === "function") renderAppsTable(list);
   scheduleImageRefresh(list);
   countNode.hidden = list.length === 0;
   countNode.textContent = `${list.length} 个`;
@@ -2162,7 +2168,7 @@ const renderApps = (apps) => {
   renderInventoryChips(list);
   renderFleetFocus(list);
   renderIdleOverview(list);
-  applyInventoryFilter();
+  applyInventoryFilter({ syncControls: false });
   syncListPanel();
   for (const id of expandedIDs) {
     const selector = appViewMode === "table" ? `[data-app-row="${CSS.escape(id)}"]` : `.app-card[data-id="${CSS.escape(id)}"]`;
@@ -2170,8 +2176,13 @@ const renderApps = (apps) => {
   }
   busyApps.forEach((id) => applyAppBusyDOM(id, true));
   restoreInventoryFocus(focus);
-  if (typeof hydrateAppStats === "function" && list.length > 0) void hydrateAppStats();
-  if (typeof updateWorkspaceFreshness === "function" && list.length > 0) updateWorkspaceFreshness();
+  if (received && list.length) {
+    void hydrateAppStats(refreshStats);
+    updateWorkspaceFreshness();
+  } else if (!list.length) {
+    resetAppStats();
+    updateWorkspaceFreshness(null, { clear: true });
+  }
 };
 
 const renderFleetFocus = () => {
@@ -2197,7 +2208,7 @@ const renderInventoryChips = (apps) => {
   const extra = statusFilters.map(([value, label]) => {
     const count = list.filter((app) => value === "attention" ? fleetRank(app) < 3 : appBucket(app) === value).length;
     return [value, value, label, count];
-  }).filter(([, value, , count]) => activeFilter === value || (value !== "attention" && count));
+  }).filter(([, value, , count]) => value !== "attention" && (activeFilter === value || count));
   const groups = [
     ["total", "all", "全部", list.length],
     ...extra,
@@ -2212,6 +2223,7 @@ const renderInventoryChips = (apps) => {
     chip.className = "inventory-chip";
     chip.dataset.tone = tone;
     chip.dataset.filter = filter;
+    if (filter === "running") chip.dataset.healthKey = filter;
     chip.dataset.label = label;
     chip.dataset.hot = (filter === "updates" || filter === "fault") && value > 0 ? "true" : "false";
     chip.setAttribute("aria-pressed", String(filter === activeFilter));
@@ -2301,13 +2313,46 @@ const showWorkspaceStale = (message) => {
   listNode.dataset.stale = "true";
 };
 
+const forgetWorkspace = () => {
+  lastRenderedAgentID = "";
+  lastEngine = null;
+  engineReady = false;
+  workspaceNode.hidden = true;
+  abortRuntimeStatusInFlight();
+  imageRefreshAbortController?.abort();
+  conditionalApiCache?.clear();
+  clearWorkspaceStale();
+  if (isFleetMode()) engineCache.clear();
+  else engineCache.delete(selectedAgentID);
+  renderApps([]);
+  if (typeof syncAutomationViewApps === "function") syncAutomationViewApps();
+  if (view === "detail") leaveDetail({ force: true });
+};
+
 const retainWorkspaceAfterFailure = (error, previous) => {
   const retained = Array.isArray(previous) ? previous : [];
-  if (!selectedAgentID || (!isFleetMode() && (!agentOnline || !engineReady)) || !retained.length) return false;
-  if (primarySection === "apps") workspaceNode.hidden = false;
+  const transient = !error?.status || [408, 429].includes(error.status) || error.status >= 500;
+  if (isAbortError(error) || error?.denied || !transient || primarySection !== "apps") return false;
+  if (!selectedAgentID || lastRenderedAgentID !== selectedAgentID || !agentOnline || !retained.length) return false;
+  engineReady = false;
+  resetAppStats();
+  workspaceNode.hidden = false;
+  showWorkspaceStale(`刷新失败，显示上次读取的 ${retained.length} 个应用。请重试后再操作。`);
+  if (sectionFreshness.apps) sectionFreshness.apps.stale = true;
+  renderWorkspaceFreshness();
   renderApps(retained);
-  if (primarySection === "apps") showWorkspaceStale(`刷新失败，显示上次读取的 ${retained.length} 个应用。${error?.message || ""}`);
+  if (view === "detail") showStatus("刷新失败，请重试后再操作。", true);
   return true;
+};
+
+const handleWorkspaceListError = (error) => {
+  if (error.denied) {
+    forgetWorkspace();
+    showContext("denied");
+    return false;
+  }
+  if (retainWorkspaceAfterFailure(error, lastApps)) return false;
+  throw error;
 };
 
 const mergeRuntimePatchIntoApp = (app, patch) => {
@@ -2417,25 +2462,40 @@ const renderFleetWorkspace = async ({ seq, snapshot, navigation, keepDetailID, k
   if (forceRefresh) {
     onlineIDs.forEach((id) => engineCache.delete(id));
   }
+  // Display the authorized inventory as soon as it arrives. Jobs on an
+  // unverified node stay disabled. Coalesce progress updates from fast peers.
+  let displayed = false;
+  let paintTimer = null;
+  const onProgress = () => {
+    if (!displayed || paintTimer || seq !== workspaceSeq) return;
+    paintTimer = setTimeout(() => {
+      paintTimer = null;
+      if (signal?.aborted || seq !== workspaceSeq || !contextCurrent(snapshot) || listNode.dataset.stale === "true") return;
+      agentPicker.refresh();
+      renderEngineBadge(null);
+      renderApps(lastApps);
+    }, 100);
+  };
+  void probeEngines(onlineIDs, null, { signal, force: forceRefresh, onProgress });
   let payload;
   try {
-    const [appsPayload] = await Promise.all([
-      panelJSON(forceRefresh ? "api/apps?refresh=1" : "api/apps", signal ? { signal } : {}),
-      probeEngines(onlineIDs),
-    ]);
-    payload = appsPayload;
+    payload = await panelJSON(forceRefresh ? "api/apps?refresh=1" : "api/apps", { signal });
   } catch (error) {
     if (isAbortError(error) || seq !== workspaceSeq || !navigationCurrent(navigation)) return;
-    throw error;
+    workspaceAbortController?.abort();
+    return handleWorkspaceListError(error);
   }
   if (seq !== workspaceSeq || !contextCurrent(snapshot)) return;
+  displayed = true;
+  clearWorkspaceStale();
+  lastRenderedAgentID = snapshot.agent;
   agentOnline = agentsCache.some(isAgentOnline);
   engineReady = readyAgents().length > 0;
   agentPicker.refresh();
   renderEngineBadge(null);
   const deployedSet = new Set(agentsCache.map((agent) => agent.id));
   const fleetApps = (Array.isArray(payload.apps) ? payload.apps : []).filter((app) => !deployedSet.size || !app.agent_id || deployedSet.has(app.agent_id));
-  renderApps(fleetApps);
+  renderApps(fleetApps, { received: true, refreshStats: forceRefresh });
   if (typeof syncAutomationViewApps === "function") syncAutomationViewApps();
   if (!forceRefresh) {
     void hydrateAppsRuntime({ seq, snapshot, apps: fleetApps });
@@ -2528,6 +2588,7 @@ agentPicker.onChange = async (value) => {
   fleetNodeFilter = "all";
   if (view === "detail") leaveDetail({ force: true });
   contextVersion += 1;
+  resetAppStats();
   selectedAgentID = String(value || "");
   listSelectionID = "";
   document.querySelector("#app-search").value = "";
@@ -2582,18 +2643,13 @@ const refreshWorkspace = async ({ forceRefresh = true } = {}) => {
   }
   if (!(await confirmLeaveEditor())) return;
   composeFilledFor = "";
-  // The refresh clears the list before it reads, so the rows to fall back to
-  // have to be captured first.
-  const previous = lastApps.slice();
   const snapshot = contextSnapshot();
   try {
     pendingForceRefresh = forceRefresh;
     await renderWorkspace();
   } catch (error) {
     if (isAbortError(error) || !contextCurrent(snapshot)) return;
-    // The retained list already carries its own stale banner, so the toast is
-    // reserved for the case where there is nothing left to show.
-    if (!retainWorkspaceAfterFailure(error, previous)) showStatus(error.message, true);
+    showStatus(error.message, true);
   }
 };
 

@@ -324,6 +324,9 @@ func (runtime *hostCapabilityRuntime) ReadLogsWithOptions(ctx context.Context, a
 		"app_id":   app.ID,
 		"service":  clean.Service,
 	}
+	if clean.IfLogsTag != "" {
+		payload["if_logs_tag"] = clean.IfLogsTag
+	}
 	if clean.Tail > 0 {
 		payload["tail"] = clean.Tail
 	}

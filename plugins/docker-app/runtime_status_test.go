@@ -1082,7 +1082,7 @@ func TestObserveComposeRuntimeStatusBatchFallbackIsolatesPerAppFailuresAndBounds
 		{ID: "broken-c", AgentID: "agent-1", Compose: "services:\n  web:\n    image: nginx:1.27\n  api:\n    image: nginx:1.27\n"},
 		{ID: "healthy-d", AgentID: "agent-1", Compose: "services:\n  web:\n    image: nginx:1.27\n  cache:\n    image: redis:7\n"},
 	}
-	res := uiController.executeAgentAppsRuntimeBatch(context.Background(), "agent-1", apps, true)
+	res := uiController.observeAppsRuntime(context.Background(), apps, true)
 	if !res["healthy-a"].OK || !res["healthy-d"].OK || !res["uninit-b"].OK {
 		t.Fatalf("healthy/uninit apps should remain OK: %+v", res)
 	}

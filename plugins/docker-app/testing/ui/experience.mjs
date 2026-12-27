@@ -48,7 +48,7 @@ export async function runExperience({page,test,navigate,capture,eventually,origi
     await page.click("[data-health-key=attention]");
     assert.equal(await page.evaluate("document.querySelector('#app-filter').value"), "attention");
     await page.click("#inventory-chips [data-filter=running]");
-    assert.equal(await page.evaluate("document.querySelector('#node-health-strip [aria-pressed=true]').dataset.healthKey"), "running");
+    assert.equal(await page.evaluate("document.querySelector('#inventory-chips [aria-pressed=true]').dataset.healthKey"), "running");
     await page.click("[data-health-key=running]");
     assert.equal(await page.evaluate("document.querySelector('#app-filter').value"), "all");
   });
@@ -56,11 +56,18 @@ export async function runExperience({page,test,navigate,capture,eventually,origi
   await test("mobile header keeps node names on one line and bottom nav docks cleanly",async () => {
     await navigate("?agent_id=node-a");
     await page.evaluate(`(() => {const label=document.querySelector('.agent-search-select__label');label.textContent='debian-jnp12（预览）';})()`);
-    for (const width of [320,375,430]) {
+    for (const width of [280,320,375,430]) {
       await page.send("Emulation.setDeviceMetricsOverride",{width,height:900,deviceScaleFactor:1,mobile:false});
       const bounds=await page.evaluate(`(() => {const box=s=>document.querySelector(s).getBoundingClientRect(), header=box('.page-head'), nav=box('.console-sidebar'), copy=box('.page-head-copy'), node=box('.page-head-agent'), label=box('.agent-search-select__label');return {navBottom:nav.bottom<=innerHeight+1&&nav.top>header.bottom,apart:node.top>=copy.bottom,line:label.height,lineHeight:parseFloat(getComputedStyle(document.querySelector('.agent-search-select__label')).lineHeight),height:header.height,overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth};})()`);
       assert.ok(bounds.navBottom&&bounds.apart,`mobile header & bottom nav stay clean at ${width}: ${JSON.stringify(bounds)}`);
       assert.ok(bounds.line<=bounds.lineHeight+1,`node name remains one line at ${width}`);
+      const labels = await page.evaluate(`Array.from(document.querySelectorAll("#primary-nav [role=tab]"), tab => {
+        const spans = [...tab.querySelectorAll("span:not(.ui-badge)")].filter(span => span.getClientRects().length);
+        const box = tab.getBoundingClientRect();
+        return spans.length === 1 && spans[0].getBoundingClientRect().left >= box.left - 1
+          && spans[0].getBoundingClientRect().right <= box.right + 1;
+      })`);
+      assert.deepEqual(labels, [true, true, true, true], `one visible label per tab at ${width}`);
       assert.ok(bounds.height<260,`header remains compact at ${width}`);
       assert.equal(bounds.overflow,false);
       assert.ok(await page.visible("#cmdk-trigger"));

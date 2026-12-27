@@ -1,5 +1,17 @@
 # Docker App plugin
 
+## Working with a fleet
+
+In 0.7.0 the cards, table and topology share the same search and selection.
+Only the active view is rendered. Use the application menu for infrequent
+actions. Select a node to narrow the list before making a batch change.
+
+All nodes appear as soon as the authorized inventory arrives. Refreshing
+different nodes proceeds independently. A temporary failure keeps previous
+rows available for inspection. Write controls require current access and a
+verified node. Losing access clears the rows. Read deadlines include response
+body transfer. A lost write response never triggers an automatic resubmission.
+
 This package owns bounded compose-application configuration, discovery
 projections, risk previews, rollout state, redacted audit records, and cleanup
 decisions. Overlay apps persist compose YAML; image and published ports are
@@ -317,6 +329,12 @@ reads) remain strictly denied.
   importing local UTF-8 files within `MaxConfigBytes`.
 
 ### Logs Diagnostics Console
+
+The viewer renders up to 500 lines per page. Search and export cover the
+buffered snapshot across pages. Reading earlier lines or selecting text
+pauses following the tail. Closing the viewer releases the snapshot.
+An unchanged response can carry `logs_unchanged` and `logs_tag` when the
+caller sent `if_logs_tag`. Older clients can continue to request full logs.
 
 - **Upgraded Options (`tail`, `since`, `timestamps`, `color`) & Legacy Fallback**:
   Operators can select tail depth (`100`–`2000` lines), time window

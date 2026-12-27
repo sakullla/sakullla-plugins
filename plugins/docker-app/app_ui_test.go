@@ -43,6 +43,20 @@ var appCoreModularCSSFiles = []string{
 	"style-console.css",
 }
 
+var appUIAssetGroups = []struct {
+	name      string
+	files     []string
+	separator string
+}{
+	{"ui-kit.js", []string{"ui-kit.js"}, ""},
+	{"console.css", append([]string{"ui-kit.css"}, appCoreModularCSSFiles...), "\n"},
+	{"tools.js", []string{
+		"i18n-dict.js", "catalog-icons.js", "console-ux.js", "editor.js", "compose-form.js",
+		"views-resources.js", "views-automation.js", "views-notifications.js", "views-activity.js",
+	}, "\n;\n"},
+	{"applications.js", appCoreModularJSFiles, "\n;\n"},
+}
+
 func readAppJSBundle(t *testing.T) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -97,12 +111,9 @@ func TestAppUIShipsModularConsoleAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 	controller := newUIController(t)
-	allModular := []string{
-		"catalog-icons.js", "console-ux.js", "editor.js", "compose-form.js",
-		"views-resources.js", "views-automation.js", "views-notifications.js", "views-activity.js",
-		"app-core.js", "app-authoring.js", "app-files.js", "app-detail.js",
-		"app-backup.js", "app-logs.js", "app-ops-extra.js", "app-catalog.js", "app.js",
-		"style.css", "style-workspace.css", "style-views.css", "style-console.css",
+	var allModular []string
+	for _, group := range appUIAssetGroups {
+		allModular = append(allModular, group.files...)
 	}
 	for _, name := range allModular {
 		t.Run(name, func(t *testing.T) {
@@ -133,9 +144,30 @@ func TestAppUIShipsModularConsoleAssets(t *testing.T) {
 	}
 	page := httptest.NewRecorder()
 	controller.ServeHTTP(page, uiRequest(http.MethodGet, "/", ""))
-	for _, script := range []string{`src="catalog-icons.js"`, `src="console-ux.js"`} {
-		if !strings.Contains(page.Body.String(), script) {
-			t.Fatalf("page does not load %s", script)
+	// Check the delivered bytes against the modular sources in their exact
+	// execution order, including the pre-paint theme script and ASI guards.
+	links := regexp.MustCompile(`(?:src|href)="([^"]+\.(?:css|js)\?v=[a-f0-9]{64})"`).FindAllStringSubmatch(page.Body.String(), -1)
+	if len(links) != len(appUIAssetGroups) {
+		t.Fatalf("expected %d versioned files, got %v", len(appUIAssetGroups), links)
+	}
+	for i, group := range appUIAssetGroups {
+		var sources [][]byte
+		for _, name := range group.files {
+			data, err := appUIAssets.ReadFile("assets/ui/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sources = append(sources, data)
+		}
+		want := bytes.Join(sources, []byte(group.separator))
+		url := fmt.Sprintf("%s?v=%x", group.name, sha256.Sum256(want))
+		if got := links[i][1]; got != url {
+			t.Fatalf("link %d = %s, want %s", i, got, url)
+		}
+		rec := httptest.NewRecorder()
+		controller.ServeHTTP(rec, uiRequest(http.MethodGet, "/"+url, ""))
+		if rec.Code != http.StatusOK || rec.Body.Len() >= 1<<20 || !bytes.Equal(rec.Body.Bytes(), want) {
+			t.Fatalf("%s: status=%d bytes=%d, expected %d", group.name, rec.Code, rec.Body.Len(), len(want))
 		}
 	}
 	if strings.Contains(page.Body.String(), "companion") {
@@ -231,6 +263,55 @@ func TestPluginYAMLDeclaresResourceGroupForHostCatalog(t *testing.T) {
 	}
 	if !strings.Contains(text, "- resource.group") || !strings.Contains(text, "resource_group_id: docker-app") {
 		t.Fatal("plugin.yaml must declare resource.group as an SDK extension point")
+	}
+}
+
+func TestAppUIReflectsHostWritePermissionsAndSeparatesListValidators(t *testing.T) {
+	t.Parallel()
+	controller := newUIController(t)
+	read := func(path, signal, etag string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := uiRequest(http.MethodGet, path, "")
+		if signal != "" {
+			req.Header.Set(pluginsdk.HeaderPluginCanWrite, signal)
+		}
+		req.Header.Set("If-None-Match", etag)
+		out := httptest.NewRecorder()
+		controller.ServeHTTP(out, req)
+		return out
+	}
+	const path = "/api/apps?agent_id=agent-1"
+	admin := read(path, "true", "")
+	tag := admin.Header().Get("ETag")
+	if admin.Code != http.StatusOK || tag == "" || !strings.Contains(admin.Body.String(), `"can_write":true`) {
+		t.Fatalf("admin response %d %q", admin.Code, tag)
+	}
+	if out := read(path, "", tag); out.Code != http.StatusNotModified {
+		t.Fatalf("legacy projection mismatch: %d", out.Code)
+	}
+	for _, signal := range []string{"false", "unrecognized"} {
+		for _, endpoint := range []string{path, "/api/engine?agent_id=agent-1", "/api/backup/center"} {
+			out := read(endpoint, signal, tag)
+			if out.Code != http.StatusOK || !strings.Contains(out.Body.String(), `"can_read":true,"can_write":false`) {
+				t.Fatalf("read-only %s: %d %s", endpoint, out.Code, out.Body.String())
+			}
+		}
+		for _, tc := range []struct{ method, path string }{
+			{http.MethodPost, "/api/apps"},
+			{http.MethodPost, "/api/apps/test/restart"},
+			{http.MethodPost, "/api/nodes/images/remove"},
+			{http.MethodPost, "/api/apps/test/logs"},
+			{http.MethodPut, "/api/schedules/auto-update"},
+			{http.MethodDelete, "/api/templates/test"},
+		} {
+			req := uiJSONRequest(tc.method, tc.path, "{}")
+			req.Header.Set(pluginsdk.HeaderPluginCanWrite, signal)
+			out := httptest.NewRecorder()
+			controller.ServeHTTP(out, req)
+			if out.Code != http.StatusForbidden {
+				t.Fatalf("%s %s with %q: status %d", tc.method, tc.path, signal, out.Code)
+			}
+		}
 	}
 }
 
@@ -3714,7 +3795,7 @@ func TestAppUIPageLabelsManagementAndAgentExecutionFaces(t *testing.T) {
 			t.Fatalf("dedicated UI still prefixes status with %q", marker)
 		}
 	}
-	renderStart := strings.Index(js, "const renderApp = (app) => {")
+	renderStart := strings.Index(js, "const renderApp = (app, record) => {")
 	renderEnd := strings.Index(js, "const fillCompose = (app, revision = composeDraft.revision) => {")
 	if renderStart < 0 || renderEnd <= renderStart {
 		t.Fatal("card renderer is missing")
@@ -3729,7 +3810,7 @@ func TestAppUIPageLabelsManagementAndAgentExecutionFaces(t *testing.T) {
 	if !strings.Contains(listRender, `textContent = "详情"`) || !strings.Contains(listRender, `[data-action="detail"]`) || !strings.Contains(listRender, "showDetail(app.id") {
 		t.Fatal("cards do not open detail from 详情 or click")
 	}
-	if !strings.Contains(listRender, "dataset.updateHint") || !strings.Contains(listRender, "dataset.updateAvailable") || !strings.Contains(listRender, "appHasUpdate(app)") {
+	if !strings.Contains(listRender, "dataset.updateHint") || !strings.Contains(listRender, "dataset.updateAvailable") || !strings.Contains(listRender, "record.updateAvailable") || !strings.Contains(js, "updateAvailable: appHasUpdate(app)") {
 		t.Fatal("card renderer does not fill the update hint")
 	}
 	if !strings.Contains(js, `detailOpen.setAttribute("href", openURL)`) {
@@ -3948,7 +4029,7 @@ func TestAppUIPageUsesSearchableAgentPickerAndViewportBreakpoints(t *testing.T) 
 		t.Fatal("management page still exposes the typed-handles SDK sentence")
 	}
 	renderStart := strings.Index(js, "const renderWorkspace = async () => {")
-	loadEngineCall := strings.Index(js, "engine = await loadEngine();")
+	loadEngineCall := strings.Index(js, "engine = await loadEngine(forceRefresh);")
 	if renderStart < 0 || loadEngineCall < 0 || loadEngineCall < renderStart {
 		t.Fatal("renderWorkspace no longer loads the engine")
 	}
@@ -4541,7 +4622,7 @@ func assertDetailWorkspacePage(t *testing.T) {
 		t.Fatal("paintDetail is missing")
 	}
 	paintFn := js[paintStart:paintEnd]
-	if !strings.Contains(paintFn, "detailTitle.textContent = app.name || app.id") || !strings.Contains(paintFn, "应用：${app.id}") {
+	if !strings.Contains(paintFn, "detailTitle.textContent = app.name || app.id") || !strings.Contains(paintFn, `document.querySelector("#detail-context").textContent = [agentDisplayName(effectiveAgentFor(app)) || app.agent_id, app.id]`) {
 		t.Fatal("detail must show the application name and explicit identity")
 	}
 	if !strings.Contains(paintFn, "detailStatus") || !strings.Contains(paintFn, "detailOpen") {
@@ -4580,7 +4661,7 @@ func assertDetailWorkspacePage(t *testing.T) {
 	if strings.Contains(logsBranch, "已执行操作") || strings.Contains(logsBranch, "postAppAction") {
 		t.Fatal("logs entry still treats logs as 已执行操作")
 	}
-	if !strings.Contains(js, "logsView.textContent = payload.logs") {
+	if !strings.Contains(js, "logsRawText = nextRaw") || !strings.Contains(js, "logsView.replaceChildren(frag)") {
 		t.Fatal("logs section does not display log text")
 	}
 
@@ -4761,7 +4842,7 @@ func TestAppUIListDetailFilesLogsAndConfirm(t *testing.T) {
 	if !strings.Contains(js[collectStart:collectEnd], "clear: true") {
 		t.Fatal("update dialog does not send ignore clear")
 	}
-	renderStart := strings.Index(js, "const renderApp = (app) => {")
+	renderStart := strings.Index(js, "const renderApp = (app, record) => {")
 	renderEnd := strings.Index(js, "const fillCompose = (app, revision = composeDraft.revision) => {")
 	if renderStart < 0 || renderEnd < 0 || renderEnd <= renderStart {
 		t.Fatal("card wall renderer is missing")
@@ -4846,7 +4927,7 @@ func TestAppUIListDetailFilesLogsAndConfirm(t *testing.T) {
 	if !strings.Contains(fetchFn, `if (!service)`) || !strings.Contains(fetchFn, "resetLogsTerminal();") || !strings.Contains(fetchFn, "没有可查看的服务") {
 		t.Fatal("fetchLogs does not clear #logs-view when there is no current service")
 	}
-	if !strings.Contains(fetchFn, "logsView.textContent = payload.logs") {
+	if !strings.Contains(fetchFn, "logsRawText = nextRaw") || !strings.Contains(fetchFn, "paintLogsView()") {
 		t.Fatal("logs section does not display log text")
 	}
 	pollStart := strings.Index(js, "const startLogPolling = () => {")
@@ -5064,7 +5145,7 @@ func TestAppUIListDetailFilesLogsAndConfirm(t *testing.T) {
 	if !strings.Contains(syncFn, "listPanel.hidden = inDetail") || !strings.Contains(syncFn, "syncDetailAppSwitcher()") || !strings.Contains(syncFn, `workspaceNode.dataset.view = inDetail ? "detail" : "list"`) {
 		t.Fatal("detail view must enter full-width immersive mode with quick app switcher")
 	}
-	if !strings.Contains(fetchFn, "logsView.textContent = payload.logs") {
+	if !strings.Contains(fetchFn, "logsRawText = nextRaw") || !strings.Contains(fetchFn, "paintLogsView()") {
 		t.Fatal("logs section does not display log text")
 	}
 }
@@ -9249,8 +9330,8 @@ func TestConcurrentBatchStartStopPreservesRuntimeStateAndFinalItems(t *testing.T
 
 func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 	t.Parallel()
-	if !strings.HasPrefix(PluginVersion, "0.6.") {
-		t.Fatalf("PluginVersion = %q, want 0.6.x", PluginVersion)
+	if !strings.HasPrefix(PluginVersion, "0.7.") {
+		t.Fatalf("PluginVersion = %q, want 0.7.x", PluginVersion)
 	}
 	manifestBytes, err := os.ReadFile("plugin.yaml")
 	if err != nil {
@@ -9305,7 +9386,28 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 			}
 			rec := httptest.NewRecorder()
 			controller.ServeHTTP(rec, uiRequest(http.MethodGet, reqPath, ""))
-			if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), want) {
+			body := rec.Body.Bytes()
+			if name == "index.html" {
+				body = regexp.MustCompile(`\?v=[0-9a-f]{64}`).ReplaceAll(body, nil)
+				// Reverse only the named group tags. All other HTML, the
+				// original module order and the theme script must be intact.
+				for _, group := range appUIAssetGroups {
+					if len(group.files) == 1 {
+						continue
+					}
+					tag := `<script src="%s" defer></script>`
+					if strings.HasSuffix(group.name, ".css") {
+						tag = `<link rel="stylesheet" href="%s">`
+					}
+					var tags []string
+					for _, file := range group.files {
+						tags = append(tags, fmt.Sprintf(tag, file))
+					}
+					delivered := strings.Replace(tag, " defer>", ` defer fetchpriority="high">`, 1)
+					body = bytes.Replace(body, []byte(fmt.Sprintf(delivered, group.name)), []byte(strings.Join(tags, "\n  ")), 1)
+				}
+			}
+			if rec.Code != http.StatusOK || !bytes.Equal(body, want) {
 				t.Fatalf("GET %s status=%d bytes=%d want=%d", reqPath, rec.Code, rec.Body.Len(), len(want))
 			}
 			ct := strings.ToLower(rec.Header().Get("Content-Type"))
@@ -9496,21 +9598,21 @@ func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 	}
 
 	// Regression checks for T7: #inspect-dialog hidden lifecycle and deploy progress UX/weak-WAN resilience.
-	inspectOpenIdx := strings.Index(appJS, "async function openInspectDrawer(app, serviceName) {")
+	inspectOpenIdx := strings.Index(appJS, "async function openDetailInspectDrawer(app, serviceName) {")
 	if inspectOpenIdx < 0 {
-		t.Fatal("openInspectDrawer not found in app.js")
+		t.Fatal("openDetailInspectDrawer not found in bundle")
 	}
 	inspectOpenEnd := strings.Index(appJS[inspectOpenIdx:], "try {")
 	if inspectOpenEnd < 0 {
-		t.Fatal("openInspectDrawer try block not found in app.js")
+		t.Fatal("openDetailInspectDrawer try block not found in bundle")
 	}
 	inspectOpenHead := appJS[inspectOpenIdx : inspectOpenIdx+inspectOpenEnd]
-	unhidePos := strings.Index(inspectOpenHead, "inspectDialog.hidden = false;")
-	openPos := strings.Index(inspectOpenHead, "openDialog(inspectDialog, inspectClose || inspectDone);")
+	unhidePos := strings.Index(inspectOpenHead, "dialog.hidden = false;")
+	openPos := strings.Index(inspectOpenHead, "openDialog(dialog, closeBtn || doneBtn);")
 	if unhidePos < 0 || openPos < 0 || unhidePos > openPos {
-		t.Fatalf("openInspectDrawer must set inspectDialog.hidden = false before openDialog: %s", inspectOpenHead)
+		t.Fatalf("openDetailInspectDrawer must set dialog.hidden = false before openDialog: %s", inspectOpenHead)
 	}
-	if !strings.Contains(appJS, `inspectDialog?.addEventListener("close", () => { inspectDialog.hidden = true; });`) {
+	if !strings.Contains(appJS, `inspectDialog?.addEventListener("close", () => {`) || !strings.Contains(appJS, `inspectRequest?.abort();`) || !strings.Contains(appJS, `inspectDialog.hidden = true;`) {
 		t.Fatal("app.js must restore inspectDialog.hidden = true on close event")
 	}
 

@@ -2415,9 +2415,7 @@
   gap: 0.85rem;
   min-height: 3.75rem;
   padding: 0.55rem clamp(1rem, 2.4vw, 2rem);
-  background: color-mix(in srgb, var(--ui-bg) 86%, transparent);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: var(--ui-bg);
   border-bottom: 1px solid var(--ui-border-subtle);
   box-shadow: none;
   margin: 0;
@@ -2438,8 +2436,9 @@
   display: inline-flex;
   align-items: center;
   gap: 0.55rem;
-  flex: 1 1 14rem;
-  max-width: 24rem;
+  flex: 0 0 auto;
+  margin-left: auto;
+  max-width: 15rem;
   min-height: 2.3rem;
   padding: 0.35rem 0.75rem;
   border: 1px solid var(--ui-border-subtle);
@@ -2494,7 +2493,7 @@
   border: 0;
   background: transparent;
   box-shadow: none;
-  margin-left: auto;
+  margin-left: 0;
 }
 
 .console-main-wrap .node-card__label {
@@ -2559,88 +2558,33 @@
 
 /* ── 4. Node Health & Live Metrics Band + Sparklines ───────────────────── */
 .node-health-strip {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0.75rem;
-  margin-bottom: 1rem;
-}
-
-.health-tile {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.65rem;
-  padding: 0.9rem 1.05rem;
-  border: 1px solid var(--ui-border-subtle);
-  border-radius: var(--ui-radius-xl);
-  background: var(--ui-surface);
-  box-shadow: var(--app-shadow-xs);
-  transition: transform var(--ui-duration) var(--ui-ease), border-color var(--ui-duration) var(--ui-ease), box-shadow var(--ui-duration) var(--ui-ease);
-}
-
-.health-tile[data-health-key] {
-  font: inherit;
-  text-align: start;
-  cursor: pointer;
-  transition: background var(--ui-duration) var(--ui-ease);
-}
-
-@media (min-width: 901px) {
-  #node-health-strip .health-tile {
-    position: relative;
-    padding: 0.9rem 1.15rem;
-  }
-  .health-tile + .health-tile::before {
-    content: "";
-    position: absolute;
-    inset: 20% auto 20% 0;
-    border-left: 1px solid var(--ui-border-subtle);
-  }
-}
-
-.health-tile__copy {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
+  gap: .25rem;
   min-width: 0;
 }
 
-.health-tile__label {
-  font-size: 0.75rem;
-  font-weight: 500;
-  color: var(--ui-text-tertiary);
-}
-
-.health-tile__value {
-  font-size: 1.3rem;
-  font-weight: 700;
-  letter-spacing: -0.025em;
+.health-tile {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  min-width: 0;
+  min-height: 2.35rem;
+  padding: .3rem .55rem;
+  border: 0;
+  border-radius: var(--ui-radius-md);
+  background: transparent;
+  color: var(--ui-text-secondary);
+  font: inherit;
+  font-size: .8125rem;
+  cursor: pointer;
   font-variant-numeric: tabular-nums;
-  color: var(--ui-text);
-  line-height: 1.15;
 }
 
-.health-tile__value small {
-  font-size: 0.8rem;
-  font-weight: 500;
-  color: var(--ui-text-tertiary);
-}
-
-.health-tile__value--success { color: var(--ui-success-text); }
-.health-tile__value--warning { color: var(--ui-warning-text); }
-
-.health-tile__meta {
-  font-size: 0.72rem;
-  color: var(--ui-text-tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 100%;
-  padding: 0.18rem 0.5rem;
-  border-radius: var(--ui-radius-full);
-  background: var(--ui-sunken);
-}
-
+.health-tile:hover { background: var(--ui-hover); }
+.health-tile[aria-pressed="true"] { background: var(--ui-primary-soft); color: var(--ui-primary); }
+.health-tile__value { color: var(--ui-text); font-weight: 600; }
+.health-tile[data-health-key="attention"] .health-tile__value { color: var(--ui-warning-text); }
 .health-tile__spark {
   flex: 0 0 auto;
   display: flex;
@@ -3796,7 +3740,6 @@
     display: none;
   }
 
-  .node-health-strip,
   .topology-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -3849,13 +3792,6 @@
     min-height: var(--app-touch);
   }
 
-  .health-tile {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 0.35rem;
-    padding: 0.75rem 0.85rem;
-  }
-
   .console-main-wrap .app-list {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -3865,9 +3801,6 @@
   }
 
   .page-head.app-commandbar .cmdk-trigger {
-    position: absolute;
-    right: 0.85rem;
-    top: 0.25rem;
     min-width: var(--app-touch);
     min-height: var(--app-touch);
     justify-content: center;
@@ -4587,16 +4520,9 @@ button.app-update-trigger:disabled {
     min-width: 0;
   }
 
+  /* Mobile sorting and selection use the visible controls above the list. */
   #app-table.app-table thead {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    padding: 0;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-    border: 0;
+    display: none;
   }
 
   #app-table.app-table tbody {

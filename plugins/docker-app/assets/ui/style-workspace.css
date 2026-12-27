@@ -3927,7 +3927,7 @@ main .workspace-region[data-view="detail"] #app-detail.ui-card.panel {
   }
 
   #detail-overview .overview-service-bar .ui-btn {
-    width: 100%;
+    width: auto;
     justify-content: center;
     padding-inline: 0.5rem;
   }
@@ -4591,4 +4591,15 @@ dialog#app-create.ui-dialog--drawer #create-yaml-pane .code-editor__highlight {
   #app-create .create-footer-switch { min-width: 0; }
   #app-create .create-body { padding-inline: 0.75rem; }
   .console-main-wrap .app-card .micro-stat__bar { width: 1.6rem; }
+}
+
+.logs-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: .25rem;
+  font-size: .8rem;
+  color: var(--ui-text-secondary);
+  font-variant-numeric: tabular-nums;
 }

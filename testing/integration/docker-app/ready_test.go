@@ -86,15 +86,24 @@ func TestDockerComposeAppForAgentKeepsPerAgentBinding(t *testing.T) {
 
 func TestDockerAppUIDoesNotConfigureInstanceOntoSelectedAgent(t *testing.T) {
 	pluginDir := filepath.Join("..", "..", "..", "plugins", "docker-app")
-	script, err := os.ReadFile(filepath.Join(pluginDir, "assets", "ui", "app.js"))
+	modules, err := filepath.Glob(filepath.Join(pluginDir, "assets", "ui", "*.js"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	var scripts strings.Builder
+	for _, name := range modules {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scripts.Write(b)
+		scripts.WriteByte('\n')
 	}
 	html, err := os.ReadFile(filepath.Join(pluginDir, "assets", "ui", "index.html"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	js := string(script)
+	js := scripts.String()
 	page := string(html)
 	combined := page + js
 	for _, token := range []string{

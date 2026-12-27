@@ -415,6 +415,26 @@ const ALL_NODES_ID = "__all__";
 let selectedAgentID = "";
 let agentsCache = [];
 let engineReady = false;
+let appReadOnly = false;
+// A late response from an earlier session must not re-enable privileged actions.
+// Reloading the page obtains a fresh permission projection.
+function applyAppAccess(access) {
+  if (appReadOnly || access?.can_read !== true || access.can_write !== false) return;
+  appReadOnly = true;
+  document.documentElement.setAttribute("data-app-readonly", "");
+  document.querySelector("#app-readonly").hidden = false;
+  envEditors.compose?.setMode("raw");
+  document.querySelectorAll("#compose-form textarea").forEach((field) => { field.readOnly = true; });
+  document.querySelectorAll("#backup-center-view .auto-form input, #backup-center-view .auto-form select")
+    .forEach((field) => { field.disabled = true; });
+  document.querySelectorAll("#tab-logs, #tab-files").forEach((tab) => { tab.disabled = true; });
+  batchMode = false;
+  batchSelected.clear();
+  conditionalApiCache?.clear();
+  if (view === "detail" && (detailSection === "logs" || detailSection === "files")) {
+    void setDetailSection("overview");
+  }
+}
 let agentOnline = false;
 let lastEngine = null;
 let fleetNodeFilter = "all";
@@ -536,7 +556,6 @@ let logsContextLines = 0;
 let logsLevelFilter = "all";
 let logsWrap = initialLogPrefs.wrap;
 let logsFullscreen = false;
-let logsMatchedRows = [];
 let logsActiveMatchIndex = -1;
 const saveLogPrefs = () => {
   try {
@@ -651,58 +670,100 @@ const newOperationKey = () => {
   return `operation/ui/${Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("")}`;
 };
 
-const panelJSON = async (path, options = {}) => {
-  const isConditionalGet = conditionalApiCache
-    && (!options.method || options.method === "GET")
-    && /^api\/apps(\?|$)|^api\/apps\/runtime-status(\?|$)/.test(path)
-    && !/[?&]refresh=1(?:&|$)/.test(path);
-  const conditionalHeaders = isConditionalGet ? conditionalApiCache.headersFor(path) : {};
-  const response = await fetch(path, {
-    credentials: "same-origin",
-    ...options,
-    headers: { ...panelAuthHeaders(), ...conditionalHeaders, ...(options.headers || {}) },
-  });
-  if (response.status === 304 && isConditionalGet) {
-    const cached = conditionalApiCache.cachedData(path);
-    if (cached) return cached;
+// The plugin has a 30 s RPC budget. Allow extra time on the browser leg,
+// including reading the response body. Never replay mutations on a timeout.
+const readPanelResponse = async (path, options, readOnly) => {
+  const parent = options.signal;
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const abort = () => controller.abort();
+  if (parent?.aborted) abort();
+  else parent?.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(abort, readOnly ? 45000 : 90000);
+  try {
+    const response = await fetch(path, { credentials: "same-origin", ...options, signal });
+    let payload = {};
+    if (response.status !== 304 && response.status !== 204) {
+      try {
+        payload = await response.json();
+        if (!payload || typeof payload !== "object") throw new Error();
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        if (response.ok) {
+          throw Object.assign(new Error(readOnly ? "响应不完整，请重试" : "响应不完整，请刷新核对操作结果"), { status: 502 });
+        }
+        payload = {};
+      }
+    }
+    if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+    if (response.ok && String(path).startsWith("api/")) applyAppAccess(payload.access);
+    return { response, payload };
+  } catch (error) {
+    if (parent?.aborted) throw new DOMException("Aborted", "AbortError");
+    if (signal.aborted) {
+      const message = readOnly ? "读取超时，请重试" : "操作响应超时，请刷新核对结果";
+      throw Object.assign(new Error(message), { status: 504 });
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    parent?.removeEventListener("abort", abort);
   }
-  const payload = await response.json().catch(() => ({}));
-  if (response.status === 403) {
-    throw Object.assign(new Error(payload.error || payload.message || "无权访问"), { denied: true, status: 403 });
+};
+
+const panelJSON = async (path, options = {}) => {
+  const readOnly = !options.method || options.method === "GET";
+  const cacheable = readOnly && /^api\/apps(?:\/runtime-status)?(?:\?|$)/.test(path)
+    && !/[?&]refresh=1(?:&|$)/.test(path);
+  const cache = cacheable ? conditionalApiCache?.begin(path) : null;
+  const request = (extra) => readPanelResponse(path, {
+    ...options,
+    headers: { ...panelAuthHeaders(), ...extra, ...(options.headers || {}) },
+  }, readOnly);
+  let { response, payload } = await request(cache?.headers);
+  if (response.status === 304 && cache) {
+    const cached = cache.resolve();
+    if (cached) return cached;
+    ({ response, payload } = await request());
+  }
+  if (response.status === 401 || response.status === 403) {
+    conditionalApiCache?.clear();
+    throw Object.assign(new Error(payload.error || payload.message || "无权访问"), { denied: true, status: response.status });
   }
   if (!response.ok) {
     throw Object.assign(new Error(payload.error || payload.message || "请求失败"), { status: response.status });
   }
-  if (isConditionalGet) conditionalApiCache.record(path, response, payload);
+  cache?.record(response, payload);
   return payload;
 };
 
 const sendPluginJSON = async (path, body, options = {}) => {
-  conditionalApiCache?.clear();
-  const response = await fetch(path, {
-    method: options.method || "POST",
-    credentials: "same-origin",
-    signal: options.signal,
-    headers: {
-      ...panelAuthHeaders(),
-      "X-NRE-Operation-Key": newOperationKey(),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw Object.assign(new Error(payload.error || payload.message || "保存失败"), {
-      status: response.status,
-      preview: payload.preview,
-      yamlError: payload.yaml_error,
-      portConflicts: payload.port_conflicts,
-      variables: payload.variables,
-      lintFindings: payload.lint_findings,
-      composeEngineCheck: payload.compose_engine_check,
-      hasMessage: Boolean(payload.error || payload.message),
-    });
+  if (appReadOnly) throw Object.assign(new Error("当前账号只读"), { status: 403, denied: true });
+  const readOnly = options.readOnly === true;
+  if (!readOnly) conditionalApiCache?.clear();
+  try {
+    const { response, payload } = await readPanelResponse(path, {
+      method: options.method || "POST",
+      signal: options.signal,
+      headers: { ...panelAuthHeaders(), "X-NRE-Operation-Key": newOperationKey() },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }, readOnly);
+    if (!response.ok) {
+      throw Object.assign(new Error(payload.error || payload.message || "保存失败"), {
+        status: response.status,
+        preview: payload.preview,
+        yamlError: payload.yaml_error,
+        portConflicts: payload.port_conflicts,
+        variables: payload.variables,
+        lintFindings: payload.lint_findings,
+        composeEngineCheck: payload.compose_engine_check,
+        hasMessage: Boolean(payload.error || payload.message),
+      });
+    }
+    return payload;
+  } finally {
+    if (!readOnly) conditionalApiCache?.clear();
   }
-  return payload;
 };
 
 const sendPluginDelete = (path) => sendPluginJSON(path, undefined, { method: "DELETE" });
@@ -1449,39 +1510,48 @@ const rememberEngine = (agentID, engine) => {
   return entry;
 };
 
-const probeEngine = async (agentID) => {
-  if (!agentID) return null;
-  const cached = engineCache.get(agentID);
-  if (cached && Date.now() - cached.at < ENGINE_CACHE_MS) return cached;
+// An open node selector and the workspace may probe a node concurrently.
+// Only the latest probe for each node can publish readiness.
+const engineProbes = new Map();
+const requestEngine = async (agentID, { signal, force = false } = {}) => {
+  const token = {};
+  engineProbes.set(agentID, token);
   try {
-    const payload = await panelJSON(`api/engine?agent_id=${encodeURIComponent(agentID)}`);
-    return rememberEngine(agentID, payload.engine || null);
-  } catch (_error) {
-    return cached || rememberEngine(agentID, {
-      ready: false,
-      state: "detection-failed",
-      online: isAgentOnline(agentByID(agentID)),
-    });
+    const url = `api/engine?agent_id=${encodeURIComponent(agentID)}${force ? "&refresh=1" : ""}`;
+    const { engine } = await panelJSON(url, { signal });
+    if (!signal?.aborted && engineProbes.get(agentID) === token) rememberEngine(agentID, engine);
+    return engine || null;
+  } catch (error) {
+    if (!isAbortError(error) && engineProbes.get(agentID) === token) engineCache.delete(agentID);
+    throw error;
+  } finally {
+    if (engineProbes.get(agentID) === token) engineProbes.delete(agentID);
   }
 };
 
-const probeEngines = async (agentIDs, onDone) => {
-  const pending = agentIDs.filter((id) => {
-    if (!id) return false;
-    const cached = engineCache.get(id);
-    return !cached || Date.now() - cached.at >= ENGINE_CACHE_MS;
-  });
+const probeEngine = async (agentID, options = {}) => {
+  if (!agentID || options.signal?.aborted) return null;
+  const cached = cachedEngine(agentID);
+  if (cached && !options.force) return cached;
+  try {
+    return await requestEngine(agentID, options);
+  } catch {
+    return null;
+  }
+};
+
+const probeEngines = async (agentIDs, onDone, options = {}) => {
+  const pending = [...new Set(agentIDs)].filter((id) => id && (options.force || !cachedEngine(id)));
   if (!pending.length) return;
   let index = 0;
   const workers = Array.from({ length: Math.min(ENGINE_PROBE_CONCURRENCY, pending.length) }, async () => {
-    while (index < pending.length) {
-      const id = pending[index];
-      index += 1;
-      await probeEngine(id);
+    while (index < pending.length && !options.signal?.aborted) {
+      await probeEngine(pending[index++], options);
+      if (!options.signal?.aborted) options.onProgress?.();
     }
   });
   await Promise.all(workers);
-  if (typeof onDone === "function") onDone();
+  if (!options.signal?.aborted) onDone?.();
 };
 
 const engineMark = (state) => {
@@ -1829,7 +1899,7 @@ const isAppNodeOnline = (app) => {
   return !isFleetMode() && agentOnline;
 };
 const isAppNodeReady = (app) => {
-  if (!isAppNodeOnline(app)) return false;
+  if (listNode.dataset.stale === "true" || !isAppNodeOnline(app)) return false;
   const id = effectiveAgentIDFor(app);
   const engine = cachedEngine(id);
   if (engine) return engine.ready === true;

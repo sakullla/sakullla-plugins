@@ -491,6 +491,8 @@ try {
           localStorage.setItem('nre.docker-app.list_prefs', JSON.stringify({sortMode:'${sort}', sortDir:'desc'}))`);
         const gate = hold("/api/apps/stats?agent_id=node-a");
         const firstRequest = requests.length;
+        // Only the active layout may own rows, including while stats are pending.
+        const expected = (ids) => mode === "cards" ? [ids, []] : [[], ids];
         const order = () => page.evaluate(`[
           [...document.querySelectorAll('#app-list .app-card')].map(row => row.dataset.id),
           [...document.querySelectorAll('#app-table-body tr')].map(row => row.dataset.appRow)
@@ -499,14 +501,16 @@ try {
         try {
           await navigate("?agent_id=node-a");
           await eventually(() => gate.seen, "metrics pending");
-          assert.deepEqual(await order(), [["alpha", "beta"], ["alpha", "beta"]]);
+          assert.deepEqual(await order(), expected(["alpha", "beta"]));
           await page.click(row + ' [data-action="more"]');
           await page.evaluate(`document.querySelector('${row} [data-action="restart"]').focus()`);
         } finally { gate.release(); }
         await page.waitVisible(row + " .micro-stat");
-        assert.deepEqual(await order(), [["beta", "alpha"], ["beta", "alpha"]], sort);
+        assert.deepEqual(await order(), expected(["beta", "alpha"]), sort);
         assert.equal(await page.evaluate(`document.activeElement.matches('${row} [data-action="restart"]')`), true);
         assert.equal(await page.visible(row + ' [data-action="stop"]'), true);
+        await page.click(`[data-view-mode="${mode === "cards" ? "table" : "cards"}"]`);
+        assert.deepEqual(await order(), expected(["beta", "alpha"]).reverse(), "switching preserves metric order and releases the old layout");
         assert.equal(requests.slice(firstRequest).filter((r) => r.path === "/api/apps/stats").length, 1);
       }
     } finally {
@@ -1476,6 +1480,9 @@ try {
   } else if (suite === "resources") {
     await runResources({page, test, navigate, hold, requests, state:resourcesState, v050:v050State, capture, eventually, outputDir:resolve(repo,"dist/docker-app-ui-validation/resources")});
   } else {
+    // Give the attention shortcut an actionable update. Healthy workspaces
+    // omit the zero-count control entirely.
+    apps[0] = { ...apps[0], notice: "有新版本" };
     await runExperience({page,test,navigate,capture,eventually,origin,v050:v050State});
   }
   assert.deepEqual(page.errors, [], "no uncaught page exceptions");

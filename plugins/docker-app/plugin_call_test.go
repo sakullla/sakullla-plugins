@@ -1475,10 +1475,10 @@ func TestControllerCallFiles(t *testing.T) {
 			}
 		}
 		for name, body := range map[string]string{
-			"beta.txt":                                "b",
-			"Alpha.txt":                               "a",
-			".nre-files-temp123":                      "tmp",
-			".nre-upload-0123456789abcdef0123456789ab.part": "part",
+			"beta.txt":           "b",
+			"Alpha.txt":          "a",
+			".nre-files-temp123": "tmp",
+			".nre-upload-0123456789abcdef0123456789ab.part":                       "part",
 			filepath.Join("sub", ".nre-upload-0123456789abcdef0123456789ab.part"): "part",
 			filepath.Join("sub", ".nre-files-temp456"):                            "tmp",
 			filepath.Join("sub", "keep.txt"):                                      "keep",
@@ -3058,7 +3058,7 @@ func TestControllerCallComposeLogsTailTruncationAndAllServices(t *testing.T) {
 	// 4. Single huge UTF-8 line without internal newlines still preserves valid UTF-8 tail.
 	hugeUTF8 := []byte(strings.Repeat("日志", maxComposeLogBytes/2) + "\n")
 	trimmed, wasTrimmed := truncateComposeLogsTail(hugeUTF8, maxComposeLogBytes)
-	if !wasTrimmed || len(trimmed) == 0 || len(trimmed) > maxComposeLogBytes || !strings.HasSuffix(trimmed, "日志\n") {
+	if !wasTrimmed || len(trimmed) == 0 || len(trimmed) > maxComposeLogBytes || !strings.HasSuffix(string(trimmed), "日志\n") {
 		t.Fatalf("hugeUTF8 trim: trimmed=%v len=%d", wasTrimmed, len(trimmed))
 	}
 }

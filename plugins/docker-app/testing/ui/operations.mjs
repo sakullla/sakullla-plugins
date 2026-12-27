@@ -27,7 +27,17 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     await page.evaluate(`(() => {const field=document.querySelector(${JSON.stringify(selector)}); field.value=${JSON.stringify(value)}; field.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   };
   const update = () => page.click('#detail-overview [data-action="update"]');
-  const policy = () => page.click('#detail-overview [data-action="service-policy"][data-service="web"]');
+  const moreServiceOptions = async () => {
+    const toggle = '#detail-overview [data-service-more="web"]';
+    await page.waitVisible(toggle);
+    if (await page.evaluate(`document.querySelector('${toggle}').getAttribute("aria-expanded") !== "true"`)) {
+      await page.click(toggle);
+    }
+  };
+  const policy = async () => {
+    await moreServiceOptions();
+    await page.click('#detail-overview [data-action="service-policy"][data-service="web"]');
+  };
   const cancelEsc = async (id = "confirm") => { await dialog(id); await page.key("Escape"); await eventually(async () => !(await page.visible(`#${id}-dialog`)), "Escape closes dialog"); await idle(); };
   const closeRisk = async (ok) => {
     await page.waitVisible("#risk-confirm-dialog");
@@ -1002,6 +1012,11 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
 
     // Legacy Agent fallback displays graceful notice.
     v050.serviceActionSupported = false;
+    await eventually(() => page.evaluate(`!document.querySelector('#app-detail').hasAttribute("aria-busy")`), "restart settled");
+    await moreServiceOptions();
+    await page.key("Escape");
+    assert.equal(await page.evaluate(`document.activeElement.dataset.serviceMore`), "web", "escape restores disclosure focus");
+    await moreServiceOptions();
     await page.click('#detail-overview [data-service-action="stop"][data-service-name="web"]');
     await eventually(() => text("#app-status").then((t) => /升级 Agent/.test(t)), "legacy service-action warning shown");
     v050.serviceActionSupported = true;

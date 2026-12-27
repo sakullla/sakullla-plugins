@@ -136,9 +136,9 @@ func TestSingleServiceLifecycleActionsAndLegacyFallback(t *testing.T) {
 			AgentID: "agent-1",
 			Compose: "services:\n  web:\n    image: nginx:1.27\n",
 		}
-		ctrl.storeRuntimeObservation("demo", 0, AppRuntimeObservation{
+		ctrl.runtimeCache["demo"] = cachedAppRuntime{Observation: AppRuntimeObservation{
 			Services: []ServiceRuntimeStatus{{Service: "web", State: RuntimeStateRunning}},
-		}, time.Now())
+		}, ObservedAt: time.Now(), HasSuccess: true}
 		var statsCalls atomic.Int32
 		statsObs := NodeStatsObserverFunc(func(_ context.Context, agentID string, _ []App) (NodeStatsSnapshot, error) {
 			statsCalls.Add(1)

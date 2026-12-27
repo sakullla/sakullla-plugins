@@ -43,34 +43,37 @@
 
   // 2. Conditional ETag cache for low-overhead polling (handles 304 Not Modified).
   const createConditionalCache = () => {
+    // A fleet response can be large. Retain only a few recently used node pairs.
     const store = new Map();
-    const maxEntries = 64;
+    const limit = 8;
+    let revision = 0;
     return {
-      headersFor(key) {
-        const entry = store.get(key);
-        return entry && entry.etag ? { "If-None-Match": entry.etag } : {};
-      },
-      record(key, response, data) {
-        const etag = response && response.headers ? response.headers.get("ETag") : "";
-        if (!etag) return;
-        if (store.size >= maxEntries && !store.has(key)) {
-          const oldest = store.keys().next().value;
-          if (oldest !== undefined) store.delete(oldest);
+      begin(key) {
+        const version = revision;
+        const cached = store.get(key);
+        if (cached) {
+          store.delete(key);
+          store.set(key, cached);
         }
-        store.set(key, { etag, data });
+        return {
+          headers: cached ? { "If-None-Match": cached.etag } : {},
+          // A late 304 must refer to the entry used by this request. A write
+          // invalidates even readers whose network response has not arrived.
+          resolve() {
+            return version === revision ? cached?.data : null;
+          },
+          record(response, data) {
+            if (version !== revision || store.get(key) !== cached) return;
+            const etag = response.headers?.get("ETag");
+            if (!etag) { store.delete(key); return; }
+            while (!store.has(key) && store.size >= limit) store.delete(store.keys().next().value);
+            store.set(key, { etag, data });
+          },
+        };
       },
-      cachedData(key) {
-        const entry = store.get(key);
-        return entry ? entry.data : null;
-      },
-      clear(prefix = "") {
-        if (!prefix) {
-          store.clear();
-          return;
-        }
-        for (const key of store.keys()) {
-          if (key.startsWith(prefix)) store.delete(key);
-        }
+      clear() {
+        revision += 1;
+        store.clear();
       },
     };
   };
@@ -83,7 +86,7 @@
       if (!Number.isFinite(numeric) || numeric < 0) return;
       let list = series.get(key);
       if (!list) {
-        if (series.size > 512) {
+        if (series.size >= 512) {
           const first = series.keys().next().value;
           if (first !== undefined) series.delete(first);
         }
@@ -657,7 +660,23 @@
     };
   };
 
+  // Resource rows stack on narrow screens. Reuse the same translated column
+  // names and leave the table headers available to assistive technology.
+  const labelTableColumns = (table) => {
+    const headers = Array.from(table.tHead.rows[0].cells, (th) => {
+      const sort = th.querySelector(".resources-sort-btn > span");
+      return tr((sort || th).textContent.trim());
+    });
+    for (const row of table.tBodies[0].rows) {
+      for (const cell of row.cells) {
+        if (cell.colSpan === 1) cell.dataset.columnLabel = headers[cell.cellIndex] || "";
+      }
+    }
+    table.classList.add("stack-table");
+  };
+
   window.DockerAppUX = {
+    labelTableColumns,
     createRafBatcher,
     createConditionalCache,
     createStatsRing,

@@ -98,6 +98,10 @@ func healthyComposeServiceImage(output []byte, service string) (string, error) {
 }
 
 func composeJSONOutput(output []byte) []byte {
+	// The standard JSON and JSON-lines paths require no rewriting.
+	if !bytes.Contains(output, []byte("WARN[")) && !bytes.Contains(output, []byte(" level=warning ")) {
+		return bytes.TrimSpace(output)
+	}
 	// The Docker runner combines stdout and stderr. Compose may print a
 	// warning about an obsolete version field before its JSON results.
 	var payload []byte
@@ -229,11 +233,7 @@ func (controller *Controller) scheduleComposeRecovery(app App, deployment Deploy
 				delete(controller.imageCache, app.ID)
 				controller.imageObserveToken[app.ID]++
 				controller.imageRefresh[app.ID] = false
-				delete(controller.runtimeCache, app.ID)
-				if controller.runtimeCacheEpoch == nil {
-					controller.runtimeCacheEpoch = map[string]uint64{}
-				}
-				controller.runtimeCacheEpoch[app.ID]++
+				controller.invalidateRuntimeLocked(app.ID)
 				controller.mu.Unlock()
 			}
 		}

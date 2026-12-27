@@ -5,44 +5,44 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"runtime"
+	"hash/maphash"
+	"io/fs"
 	"strings"
 	"sync"
 	"time"
-	"weak"
 )
 
 const (
-	defaultProductionEngineCacheTTL    = 5 * time.Minute
-	defaultEngineFailureCacheTTL       = 15 * time.Second
-	defaultEngineProbeTimeout          = 20 * time.Second
-	defaultEngineRetryDelay            = 500 * time.Millisecond
-	defaultEngineRetryMinBudget        = 4 * time.Second
-	defaultRuntimeWarmupInterval       = 45 * time.Second
-	defaultRuntimeWarmupInitialDelay   = 2 * time.Second
-	defaultRuntimeWarmupMaxBackoff     = 5 * time.Minute
-	defaultAgentDockerPSCacheTTL       = 3 * time.Second
-	defaultAgentEngineVersionCacheTTL  = 30 * time.Second
-	defaultAgentStatsCacheTTL          = 5 * time.Second
-	defaultAgentSystemDFCacheTTL       = 10 * time.Second
-	defaultAgentInfoCacheTTL           = 10 * time.Minute
+	defaultProductionEngineCacheTTL   = 5 * time.Minute
+	defaultEngineFailureCacheTTL      = 15 * time.Second
+	defaultEngineProbeTimeout         = 20 * time.Second
+	defaultEngineRetryDelay           = 500 * time.Millisecond
+	defaultEngineRetryMinBudget       = 4 * time.Second
+	defaultRuntimeWarmupInterval      = 45 * time.Second
+	defaultRuntimeWarmupInitialDelay  = 2 * time.Second
+	defaultRuntimeWarmupMaxBackoff    = 5 * time.Minute
+	defaultAgentDockerPSCacheTTL      = 3 * time.Second
+	defaultAgentEngineVersionCacheTTL = 30 * time.Second
+	defaultAgentStatsCacheTTL         = 5 * time.Second
+	defaultAgentSystemDFCacheTTL      = 10 * time.Second
+	defaultAgentInfoCacheTTL          = 10 * time.Minute
 
-	defaultStatsCacheTTL               = 30 * time.Second
-	defaultStatsFailureCacheTTL        = 15 * time.Second
-	defaultStatsProbeTimeout           = 20 * time.Second
+	defaultStatsCacheTTL        = 30 * time.Second
+	defaultStatsFailureCacheTTL = 15 * time.Second
+	defaultStatsProbeTimeout    = 20 * time.Second
 
-	defaultResourcesCacheTTL           = 60 * time.Second
-	defaultResourcesFailureCacheTTL    = 15 * time.Second
-	defaultResourcesProbeTimeout       = 25 * time.Second
+	defaultResourcesCacheTTL        = 60 * time.Second
+	defaultResourcesFailureCacheTTL = 15 * time.Second
+	defaultResourcesProbeTimeout    = 25 * time.Second
 
-	defaultUnmanagedCacheTTL           = 45 * time.Second
-	defaultUnmanagedFailureCacheTTL    = 15 * time.Second
-	defaultUnmanagedProbeTimeout       = 25 * time.Second
+	defaultUnmanagedCacheTTL        = 45 * time.Second
+	defaultUnmanagedFailureCacheTTL = 15 * time.Second
+	defaultUnmanagedProbeTimeout    = 25 * time.Second
 
-	defaultReadRetryDelay              = 500 * time.Millisecond
-	defaultReadRetryMinBudget          = 4 * time.Second
-	defaultFleetPerNodeTimeout         = 15 * time.Second
-	defaultFleetMaxConcurrency         = 4
+	defaultReadRetryDelay      = 500 * time.Millisecond
+	defaultReadRetryMinBudget  = 4 * time.Second
+	defaultFleetPerNodeTimeout = 15 * time.Second
+	defaultFleetMaxConcurrency = 4
 )
 
 type cachedEngineReport struct {
@@ -53,29 +53,66 @@ type cachedEngineReport struct {
 	LastErr    error
 }
 
+// A slow read has its own timeout. Losing one caller must not cancel its
+// peers. The owning cache lock protects waiters and background. Closing done
+// publishes an immutable result to the remaining callers.
+type sharedRead struct {
+	done       chan struct{}
+	cancel     context.CancelFunc
+	waiters    int
+	background bool
+	forced     bool
+}
+
+func newSharedRead(timeout time.Duration, forced bool) (sharedRead, context.Context) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	return sharedRead{done: make(chan struct{}), cancel: cancel, forced: forced}, ctx
+}
+
+func (r *sharedRead) wait(ctx context.Context, mu *sync.Mutex, removeLocked func()) error {
+	select {
+	case <-r.done:
+		return nil
+	case <-ctx.Done():
+		mu.Lock()
+		r.waiters--
+		if r.waiters == 0 && !r.background {
+			removeLocked()
+			r.cancel()
+		}
+		mu.Unlock()
+		return ctx.Err()
+	}
+}
+
 type engineProbeFlight struct {
-	done   chan struct{}
+	sharedRead
 	report AgentEngineReport
 	err    error
 }
 
-type agentCommandCacheEntry struct {
+type agentCommandCacheEntry = agentReadCache[[]byte]
+
+type agentReadCache[T any] struct {
 	mu       sync.Mutex
-	inFlight *agentCommandFlight
-	output   []byte
+	inFlight *agentReadFlight[T]
+	output   T
 	cachedAt time.Time
 	hasValue bool
 }
 
-type agentCommandFlight struct {
-	done   chan struct{}
-	output []byte
+type agentReadFlight[T any] struct {
+	sharedRead
+	output T
 	err    error
 }
 
 func (controller *Controller) observeAgentWithOptions(ctx context.Context, agentID string, forceRefresh bool) (AgentEngineReport, error) {
 	if !validAgentID(agentID) {
 		return AgentEngineReport{}, errors.New("agent id is invalid")
+	}
+	if err := ctx.Err(); err != nil {
+		return AgentEngineReport{}, err
 	}
 	if controller.uiEngineSource == nil {
 		return AgentEngineReport{AgentID: agentID}, nil
@@ -88,115 +125,97 @@ func (controller *Controller) observeAgentWithOptions(ctx context.Context, agent
 		report.AgentID = agentID
 		return normalizeAgentEngineReport(report), nil
 	}
-
 	now := controller.runtimeClock()
 	controller.mu.Lock()
-	if controller.engineCache == nil {
-		controller.engineCache = map[string]cachedEngineReport{}
-	}
-	cached, hasCached := controller.engineCache[agentID]
-	controller.mu.Unlock()
-
-	if !forceRefresh && hasCached {
+	cached := controller.engineCache[agentID]
+	if !forceRefresh {
 		if cached.HasSuccess && now.Sub(cached.ObservedAt) < controller.engineCacheTTL {
+			controller.mu.Unlock()
 			return cached.Report, nil
 		}
-		// Stale-while-revalidate for previously ready engines: return immediately
-		// so high-latency WAN RTT never blocks UI navigation or app actions, and
-		// schedule one deduplicated background refresh.
+		failed := !cached.FailedAt.IsZero() && now.Sub(cached.FailedAt) < defaultEngineFailureCacheTTL
 		if cached.HasSuccess && cached.Report.Online && cached.Report.Installed {
-			if cached.FailedAt.IsZero() || now.Sub(cached.FailedAt) >= defaultEngineFailureCacheTTL {
-				controller.startEngineProbeFlight(agentID, false)
+			if !failed {
+				controller.engineProbeLocked(agentID, false).background = true
 			}
+			controller.mu.Unlock()
 			return cached.Report, nil
 		}
-		if !cached.FailedAt.IsZero() && now.Sub(cached.FailedAt) < defaultEngineFailureCacheTTL {
+		if failed {
+			controller.mu.Unlock()
 			return AgentEngineReport{}, cached.LastErr
 		}
 	}
-
-	flight := controller.startEngineProbeFlight(agentID, forceRefresh)
-	select {
-	case <-flight.done:
-		if flight.err != nil && !forceRefresh && hasCached && cached.HasSuccess && cached.Report.Online && cached.Report.Installed {
-			return cached.Report, nil
+	flight := controller.engineProbeLocked(agentID, forceRefresh)
+	flight.waiters++
+	controller.mu.Unlock()
+	if err := flight.wait(ctx, &controller.mu, func() {
+		if controller.engineInFlight[agentID] == flight {
+			delete(controller.engineInFlight, agentID)
 		}
-		return flight.report, flight.err
-	case <-ctx.Done():
-		if !forceRefresh && hasCached && cached.HasSuccess && cached.Report.Online && cached.Report.Installed {
-			return cached.Report, nil
-		}
-		return AgentEngineReport{}, ctx.Err()
+	}); err != nil {
+		return AgentEngineReport{}, err
 	}
+	return flight.report, flight.err
 }
 
-func (controller *Controller) startEngineProbeFlight(agentID string, forceRefresh bool) *engineProbeFlight {
-	controller.mu.Lock()
+// A manual refresh supersedes an ordinary probe but joins a concurrent
+// manual refresh. Only the current flight may update the cache.
+func (controller *Controller) engineProbeLocked(agentID string, forceRefresh bool) *engineProbeFlight {
 	if controller.engineInFlight == nil {
-		controller.engineInFlight = map[string]*engineProbeFlight{}
+		controller.engineInFlight = make(map[string]*engineProbeFlight)
 	}
-	if !forceRefresh {
-		if existing := controller.engineInFlight[agentID]; existing != nil {
-			controller.mu.Unlock()
-			return existing
+	if prev := controller.engineInFlight[agentID]; prev != nil {
+		if !forceRefresh || prev.forced {
+			return prev
+		}
+		if prev.waiters == 0 {
+			prev.cancel()
 		}
 	}
-	flight := &engineProbeFlight{done: make(chan struct{})}
+	read, ctx := newSharedRead(defaultEngineProbeTimeout, forceRefresh)
+	flight := &engineProbeFlight{sharedRead: read}
 	controller.engineInFlight[agentID] = flight
 	source := controller.uiEngineSource
-	controller.mu.Unlock()
-
 	go func() {
-		probeCtx, cancel := context.WithTimeout(context.Background(), defaultEngineProbeTimeout)
-		defer cancel()
-		report, err := probeEngineWithRetry(probeCtx, source, agentID)
+		defer flight.cancel()
+		report, err := probeEngineWithRetry(ctx, source, agentID)
 		observedAt := controller.runtimeClock()
 		if err == nil {
 			report.AgentID = agentID
 			report = normalizeAgentEngineReport(report)
 		}
-		flight.report = report
-		flight.err = err
-
+		flight.report, flight.err = report, err
 		controller.mu.Lock()
-		if controller.engineCache == nil {
-			controller.engineCache = map[string]cachedEngineReport{}
-		}
-		entry := controller.engineCache[agentID]
-		if err == nil {
-			entry.Report = report
-			entry.ObservedAt = observedAt
-			entry.HasSuccess = true
-			entry.FailedAt = time.Time{}
-			entry.LastErr = nil
-		} else {
-			entry.FailedAt = observedAt
-			entry.LastErr = err
-		}
-		controller.engineCache[agentID] = entry
 		if controller.engineInFlight[agentID] == flight {
+			if controller.engineCache == nil {
+				controller.engineCache = make(map[string]cachedEngineReport)
+			}
+			entry := controller.engineCache[agentID]
+			if err == nil {
+				entry = cachedEngineReport{Report: report, ObservedAt: observedAt, HasSuccess: true}
+			} else {
+				entry.FailedAt, entry.LastErr = observedAt, err
+			}
+			pruneSnapshotCache(controller.engineCache, agentID, MaxApps, func(e cachedEngineReport) time.Time {
+				if !e.FailedAt.IsZero() {
+					return e.FailedAt
+				}
+				return e.ObservedAt
+			})
+			controller.engineCache[agentID] = entry
 			delete(controller.engineInFlight, agentID)
 		}
-		controller.mu.Unlock()
 		close(flight.done)
+		controller.mu.Unlock()
 	}()
-
 	return flight
 }
 
 func probeEngineWithRetry(ctx context.Context, source AgentEngineSource, agentID string) (AgentEngineReport, error) {
-	report, err := source.Report(ctx, agentID)
-	if err == nil || errors.Is(err, ErrAgentOffline) || !hasRemainingRetryBudget(ctx, defaultEngineRetryMinBudget) {
-		return report, err
-	}
-	timer := time.NewTimer(defaultEngineRetryDelay)
-	select {
-	case <-ctx.Done():
-		timer.Stop()
-		return AgentEngineReport{}, err
-	case <-timer.C:
-	}
-	return source.Report(ctx, agentID)
+	return callReadWithBoundedRetry(ctx, defaultEngineRetryDelay, defaultEngineRetryMinBudget, func(ctx context.Context) (AgentEngineReport, error) {
+		return source.Report(ctx, agentID)
+	})
 }
 
 func hasRemainingRetryBudget(ctx context.Context, minBudget time.Duration) bool {
@@ -220,11 +239,23 @@ func (controller *Controller) invalidateEngineCache(agentID string) {
 	agentID = strings.TrimSpace(agentID)
 	controller.mu.Lock()
 	if agentID == "" {
-		controller.engineCache = map[string]cachedEngineReport{}
+		controller.resetEngineProbesLocked()
 	} else {
 		delete(controller.engineCache, agentID)
+		if flight := controller.engineInFlight[agentID]; flight != nil {
+			delete(controller.engineInFlight, agentID)
+			flight.cancel()
+		}
 	}
 	controller.mu.Unlock()
+}
+
+func (controller *Controller) resetEngineProbesLocked() {
+	for _, f := range controller.engineInFlight {
+		f.cancel()
+	}
+	clear(controller.engineInFlight)
+	clear(controller.engineCache)
 }
 
 func (controller *Controller) startRuntimeWarmupLocked(epoch *commitEpoch) {
@@ -263,30 +294,28 @@ func (controller *Controller) runRuntimeWarmupLoop(ctx context.Context, epoch *c
 		}
 		now := controller.runtimeClock()
 		agentOrder, byAgent := groupAppsByAgent(apps)
+		ready := agentOrder[:0]
 		for _, agentID := range agentOrder {
-			if !validAgentID(agentID) || ctx.Err() != nil || !epoch.live.Load() {
-				return
-			}
-			if until, blocked := backoffUntil[agentID]; blocked && now.Before(until) {
+			if !validAgentID(agentID) || now.Before(backoffUntil[agentID]) || controller.allAppsRuntimeFresh(byAgent[agentID], now) {
 				continue
 			}
-			group := byAgent[agentID]
-			if controller.allAppsRuntimeFresh(group, now) {
-				continue
+			ready = append(ready, agentID)
+		}
+		// Bound concurrent warmup reads so one slow node cannot delay all others.
+		observed := fanOutByAgent(ctx, ready, defaultFleetMaxConcurrency, runtimeListProbeTimeout, func(nodeCtx context.Context, id string) (bool, error) {
+			if !epoch.live.Load() {
+				return false, context.Canceled
 			}
-			flight, _ := controller.acquireOrStartAgentRuntimeFlight(agentID, group, false)
-			select {
-			case <-flight.done:
-			case <-ctx.Done():
-				return
-			}
-			anyOK := false
-			for _, app := range group {
-				if res, ok := flight.results[app.ID]; ok && res.OK {
-					anyOK = true
-					break
+			results := controller.readAgentRuntime(nodeCtx, id, byAgent[id], runtimeReadOptions{warmup: true})
+			for _, res := range results {
+				if res.OK {
+					return true, nil
 				}
 			}
+			return false, nodeCtx.Err()
+		})
+		for agentID, result := range observed {
+			anyOK := result.Value
 			if anyOK {
 				delete(consecutiveFailures, agentID)
 				delete(backoffUntil, agentID)
@@ -330,7 +359,7 @@ func (controller *Controller) allAppsRuntimeFresh(apps []App, now time.Time) boo
 	controller.mu.Lock()
 	defer controller.mu.Unlock()
 	for _, app := range apps {
-		cached, ok := controller.runtimeCache[app.ID]
+		cached, ok := controller.runtimeCachedLocked(app)
 		if !ok || !cached.HasSuccess || now.Sub(cached.ObservedAt) >= runtimeObservationTTL/2 {
 			return false
 		}
@@ -340,72 +369,85 @@ func (controller *Controller) allAppsRuntimeFresh(apps []App, now time.Time) boo
 
 func (controller *Controller) runCachedAgentCommand(ctx context.Context, cache *agentCommandCacheEntry, ttl time.Duration, execFn func(context.Context) ([]byte, error)) ([]byte, error) {
 	if cache == nil || ttl <= 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return execFn(ctx)
+	}
+	output, err := cachedAgentRead(ctx, controller, cache, ttl, func(ctx context.Context) ([]byte, error) {
+		data, err := execFn(ctx)
+		return append([]byte(nil), data...), err
+	})
+	return append([]byte(nil), output...), err
+}
+
+// The value returned by the loader and handed to all callers is immutable.
+// Byte-oriented commands copy at the boundary. Docker PS readers share the
+// parsed rows so the raw JSON does not need to stay resident as well.
+func cachedAgentRead[T any](ctx context.Context, controller *Controller, cache *agentReadCache[T], ttl time.Duration, execFn func(context.Context) (T, error)) (T, error) {
+	var zero T
+
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	if cache == nil || ttl <= 0 {
 		return execFn(ctx)
 	}
 	now := controller.runtimeClock()
 	cache.mu.Lock()
 	if cache.hasValue && now.Sub(cache.cachedAt) < ttl {
-		copied := append([]byte(nil), cache.output...)
+		output := cache.output
 		cache.mu.Unlock()
-		return copied, nil
+		return output, nil
 	}
-	if flight := cache.inFlight; flight != nil {
-		cache.mu.Unlock()
-		select {
-		case <-flight.done:
-			if flight.err != nil {
-				return append([]byte(nil), flight.output...), flight.err
+	flight := cache.inFlight
+	if flight == nil {
+		read, runCtx := newSharedRead(runtimeListProbeTimeout, false)
+		flight = &agentReadFlight[T]{sharedRead: read}
+		cache.inFlight = flight
+		go func() {
+			defer flight.cancel()
+			output, err := execFn(runCtx)
+			completedAt := controller.runtimeClock()
+			flight.output = output
+			flight.err = err
+			cache.mu.Lock()
+			if cache.inFlight == flight {
+				if err == nil {
+					cache.output = flight.output
+					cache.cachedAt = completedAt
+					cache.hasValue = true
+				}
+				cache.inFlight = nil
 			}
-			return append([]byte(nil), flight.output...), nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+			close(flight.done)
+			cache.mu.Unlock()
+		}()
 	}
-	flight := &agentCommandFlight{done: make(chan struct{})}
-	cache.inFlight = flight
+	flight.waiters++
 	cache.mu.Unlock()
-
-	go func() {
-		// Use a detached context bounded by the high-latency probe budget so one
-		// cancelled caller does not abort a shared docker ps for peers.
-		runCtx, cancel := context.WithTimeout(context.Background(), runtimeListProbeTimeout)
-		defer cancel()
-		output, err := execFn(runCtx)
-		completedAt := controller.runtimeClock()
-		flight.output = append([]byte(nil), output...)
-		flight.err = err
-
-		cache.mu.Lock()
-		if err == nil {
-			cache.output = append([]byte(nil), output...)
-			cache.cachedAt = completedAt
-			cache.hasValue = true
-		}
+	if err := flight.wait(ctx, &cache.mu, func() {
 		if cache.inFlight == flight {
 			cache.inFlight = nil
 		}
-		cache.mu.Unlock()
-		close(flight.done)
-	}()
-
-	select {
-	case <-flight.done:
-		if flight.err != nil {
-			return append([]byte(nil), flight.output...), flight.err
-		}
-		return append([]byte(nil), flight.output...), nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	}); err != nil {
+		return zero, err
 	}
+	return flight.output, flight.err
 }
 
-func invalidateAgentCommandCache(entry *agentCommandCacheEntry) {
+func invalidateAgentCommandCache[T any](entry *agentReadCache[T]) {
 	if entry == nil {
 		return
 	}
 	entry.mu.Lock()
+	if entry.inFlight != nil {
+		entry.inFlight.cancel()
+		entry.inFlight = nil
+	}
 	entry.hasValue = false
-	entry.output = nil
+	var zero T
+	entry.output = zero
 	entry.cachedAt = time.Time{}
 	entry.mu.Unlock()
 }
@@ -453,6 +495,7 @@ type swrResult[T any] struct {
 }
 
 type swrEntry[T any] struct {
+	scope      uint64
 	value      T
 	observedAt time.Time
 	hasSuccess bool
@@ -461,14 +504,15 @@ type swrEntry[T any] struct {
 }
 
 type swrFlight[T any] struct {
-	done       chan struct{}
+	sharedRead
+	scope      uint64
 	value      T
 	observedAt time.Time
 	err        error
 }
 
 // swrCache implements stale-while-revalidate caching with singleflight
-// deduplication, short failure caching, epoch-guarded invalidation, and
+// deduplication, short failure caching, invalidation by flight identity, and
 // bounded transient retry for ultra-high-latency / lossy-WAN control-plane reads.
 type swrCache[T any] struct {
 	mu           sync.Mutex
@@ -480,7 +524,7 @@ type swrCache[T any] struct {
 	clock        func() time.Time
 	clone        func(T) T
 	entries      map[string]swrEntry[T]
-	epochs       map[string]uint64
+	maxEntries   int
 	inFlight     map[string]*swrFlight[T]
 }
 
@@ -497,7 +541,7 @@ func newSWRCache[T any](ttl, failureTTL, probeTimeout time.Duration, clock func(
 		clock:        clock,
 		clone:        clone,
 		entries:      make(map[string]swrEntry[T]),
-		epochs:       make(map[string]uint64),
+		maxEntries:   MaxApps,
 		inFlight:     make(map[string]*swrFlight[T]),
 	}
 }
@@ -516,131 +560,149 @@ func (c *swrCache[T]) cloneValue(value T) T {
 	return value
 }
 
+// Cache at most one completed snapshot per node. New nodes only trigger
+// eviction at the bound, so a hot read never has to move a list or scan a map.
+func pruneSnapshotCache[T any](entries map[string]T, key string, limit int, stamp func(T) time.Time) {
+	if limit <= 0 || len(entries) < limit {
+		return
+	}
+	if _, ok := entries[key]; ok {
+		return
+	}
+	var oldest string
+	var at time.Time
+	for id, entry := range entries {
+		t := stamp(entry)
+		if oldest == "" || t.Before(at) {
+			oldest, at = id, t
+		}
+	}
+	delete(entries, oldest)
+}
+
+// Scope an in-memory node snapshot to the inventory used for that read.
+// Do not retain raw Compose documents in auxiliary caches.
+var inventorySeed = maphash.MakeSeed()
+
+type inventoryScope struct{ maphash.Hash }
+
+func newInventoryScope() inventoryScope {
+	var scope inventoryScope
+	scope.SetSeed(inventorySeed)
+	return scope
+}
+func (s *inventoryScope) add(value string) {
+	s.WriteString(value)
+	s.WriteByte(0)
+}
+func (s *inventoryScope) addApp(app App) {
+	s.add(app.ID)
+	s.add(app.Generation)
+	s.add(app.Compose)
+	for _, service := range app.ServiceImages {
+		s.add(service.Name)
+	}
+	s.WriteByte(0)
+}
+
 func (c *swrCache[T]) Get(ctx context.Context, key string, forceRefresh bool, fetch func(context.Context) (T, error)) (swrResult[T], error) {
+	return c.getScoped(ctx, key, 0, forceRefresh, fetch)
+}
+
+func (c *swrCache[T]) getScoped(ctx context.Context, key string, scope uint64, forceRefresh bool, fetch func(context.Context) (T, error)) (swrResult[T], error) {
+	if err := ctx.Err(); err != nil {
+		return swrResult[T]{}, err
+	}
 	if c == nil || c.ttl <= 0 {
-		val, err := callReadWithBoundedRetry(ctx, defaultReadRetryDelay, defaultReadRetryMinBudget, fetch)
+		value, err := callReadWithBoundedRetry(ctx, defaultReadRetryDelay, defaultReadRetryMinBudget, fetch)
 		if err != nil {
 			return swrResult[T]{}, err
 		}
-		return swrResult[T]{
-			Value:      c.cloneValue(val),
-			ObservedAt: c.now(),
-		}, nil
+		return swrResult[T]{Value: c.cloneValue(value), ObservedAt: c.now()}, nil
 	}
-
 	now := c.now()
 	c.mu.Lock()
-	cached, hasCached := c.entries[key]
-	c.mu.Unlock()
-
-	if !forceRefresh && hasCached {
-		if cached.hasSuccess && now.Sub(cached.observedAt) < c.ttl {
-			return swrResult[T]{
-				Value:      c.cloneValue(cached.value),
-				ObservedAt: cached.observedAt,
-				Stale:      false,
-				Refreshing: false,
-				FromCache:  true,
-			}, nil
-		}
+	cached, ok := c.entries[key]
+	if ok && cached.scope != scope {
+		delete(c.entries, key)
+		ok = false
+	}
+	if !forceRefresh && ok {
+		failed := !cached.failedAt.IsZero() && now.Sub(cached.failedAt) < c.failureTTL
 		if cached.hasSuccess {
-			refreshing := false
-			if cached.failedAt.IsZero() || now.Sub(cached.failedAt) >= c.failureTTL {
-				c.startFlight(key, false, fetch)
-				refreshing = true
+			stale := now.Sub(cached.observedAt) >= c.ttl
+			refreshing := stale && !failed
+			if refreshing {
+				c.probeLocked(key, scope, false, fetch).background = true
 			}
-			return swrResult[T]{
-				Value:      c.cloneValue(cached.value),
-				ObservedAt: cached.observedAt,
-				Stale:      true,
-				Refreshing: refreshing,
-				FromCache:  true,
-			}, nil
+			c.mu.Unlock()
+			return swrResult[T]{Value: c.cloneValue(cached.value), ObservedAt: cached.observedAt, Stale: stale, Refreshing: refreshing, FromCache: true}, nil
 		}
-		if !cached.failedAt.IsZero() && now.Sub(cached.failedAt) < c.failureTTL {
+		if failed {
+			c.mu.Unlock()
 			return swrResult[T]{}, cached.lastErr
 		}
 	}
-
-	flight := c.startFlight(key, forceRefresh, fetch)
-	select {
-	case <-flight.done:
-		if flight.err != nil {
-			if !forceRefresh && hasCached && cached.hasSuccess {
-				return swrResult[T]{
-					Value:      c.cloneValue(cached.value),
-					ObservedAt: cached.observedAt,
-					Stale:      true,
-					FromCache:  true,
-				}, nil
-			}
-			return swrResult[T]{}, flight.err
-		}
-		return swrResult[T]{
-			Value:      c.cloneValue(flight.value),
-			ObservedAt: flight.observedAt,
-		}, nil
-	case <-ctx.Done():
-		if !forceRefresh && hasCached && cached.hasSuccess {
-			return swrResult[T]{
-				Value:      c.cloneValue(cached.value),
-				ObservedAt: cached.observedAt,
-				Stale:      true,
-				Refreshing: true,
-				FromCache:  true,
-			}, nil
-		}
-		return swrResult[T]{}, ctx.Err()
-	}
-}
-
-func (c *swrCache[T]) startFlight(key string, forceRefresh bool, fetch func(context.Context) (T, error)) *swrFlight[T] {
-	c.mu.Lock()
-	if !forceRefresh {
-		if existing := c.inFlight[key]; existing != nil {
-			c.mu.Unlock()
-			return existing
-		}
-	}
-	epoch := c.epochs[key]
-	flight := &swrFlight[T]{done: make(chan struct{})}
-	c.inFlight[key] = flight
-	timeout := c.probeTimeout
-	retryDelay := c.retryDelay
-	retryBudget := c.retryBudget
+	flight := c.probeLocked(key, scope, forceRefresh, fetch)
+	flight.waiters++
 	c.mu.Unlock()
-
-	go func() {
-		probeCtx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-		val, err := callReadWithBoundedRetry(probeCtx, retryDelay, retryBudget, fetch)
-		observedAt := c.now()
-		flight.value = val
-		flight.observedAt = observedAt
-		flight.err = err
-
-		c.mu.Lock()
-		if c.epochs[key] == epoch {
-			entry := c.entries[key]
-			if err == nil {
-				entry.value = c.cloneValue(val)
-				entry.observedAt = observedAt
-				entry.hasSuccess = true
-				entry.failedAt = time.Time{}
-				entry.lastErr = nil
-			} else {
-				entry.failedAt = observedAt
-				entry.lastErr = err
-			}
-			c.entries[key] = entry
-		}
+	if err := flight.wait(ctx, &c.mu, func() {
 		if c.inFlight[key] == flight {
 			delete(c.inFlight, key)
 		}
-		c.mu.Unlock()
-		close(flight.done)
-	}()
+	}); err != nil {
+		return swrResult[T]{}, err
+	}
+	if flight.err != nil {
+		return swrResult[T]{}, flight.err
+	}
+	return swrResult[T]{Value: c.cloneValue(flight.value), ObservedAt: flight.observedAt}, nil
+}
 
+// Validate the cached value and register its replacement under the same lock.
+// Invalidation or a newer flight detaches the old one. Even a transport which
+// ignores cancellation cannot repopulate the cache after it has been detached.
+func (c *swrCache[T]) probeLocked(key string, scope uint64, forceRefresh bool, fetch func(context.Context) (T, error)) *swrFlight[T] {
+	if prev := c.inFlight[key]; prev != nil {
+		if prev.scope == scope && (!forceRefresh || prev.forced) {
+			return prev
+		}
+		if prev.waiters == 0 {
+			prev.cancel()
+		}
+	}
+	read, ctx := newSharedRead(c.probeTimeout, forceRefresh)
+	flight := &swrFlight[T]{sharedRead: read, scope: scope}
+	c.inFlight[key] = flight
+	retryDelay, retryBudget := c.retryDelay, c.retryBudget
+	go func() {
+		defer flight.cancel()
+		value, err := callReadWithBoundedRetry(ctx, retryDelay, retryBudget, fetch)
+		flight.err = err
+		flight.observedAt = c.now()
+		if err == nil {
+			flight.value = c.cloneValue(value)
+		}
+		c.mu.Lock()
+		if c.inFlight[key] == flight {
+			entry := c.entries[key]
+			if err == nil {
+				entry = swrEntry[T]{scope: scope, value: flight.value, observedAt: flight.observedAt, hasSuccess: true}
+			} else {
+				entry.scope, entry.failedAt, entry.lastErr = scope, flight.observedAt, err
+			}
+			pruneSnapshotCache(c.entries, key, c.maxEntries, func(e swrEntry[T]) time.Time {
+				if !e.failedAt.IsZero() {
+					return e.failedAt
+				}
+				return e.observedAt
+			})
+			c.entries[key] = entry
+			delete(c.inFlight, key)
+		}
+		close(flight.done)
+		c.mu.Unlock()
+	}()
 	return flight
 }
 
@@ -651,35 +713,22 @@ func (c *swrCache[T]) Invalidate(key string) {
 	key = strings.TrimSpace(key)
 	c.mu.Lock()
 	if key == "" {
-		for k := range c.entries {
-			c.epochs[k]++
+		for _, f := range c.inFlight {
+			f.cancel()
 		}
-		for k := range c.inFlight {
-			c.epochs[k]++
-		}
-		c.entries = make(map[string]swrEntry[T])
+		clear(c.entries)
+		clear(c.inFlight)
 	} else {
-		c.epochs[key]++
 		delete(c.entries, key)
+		if f := c.inFlight[key]; f != nil {
+			delete(c.inFlight, key)
+			f.cancel()
+		}
 	}
 	c.mu.Unlock()
 }
 
-func (c *swrCache[T]) Reset() {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	for k := range c.entries {
-		c.epochs[k]++
-	}
-	for k := range c.inFlight {
-		c.epochs[k]++
-	}
-	c.entries = make(map[string]swrEntry[T])
-	c.inFlight = make(map[string]*swrFlight[T])
-	c.mu.Unlock()
-}
+func (c *swrCache[T]) Reset() { c.Invalidate("") }
 
 type readRetryManagedContextKey struct{}
 
@@ -690,6 +739,10 @@ type readRetryManagedContextKey struct{}
 // retries never multiply attempts.
 func callReadWithBoundedRetry[T any](ctx context.Context, retryDelay, minBudget time.Duration, fn func(context.Context) (T, error)) (T, error) {
 	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			var zero T
+			return zero, err
+		}
 		if managed, _ := ctx.Value(readRetryManagedContextKey{}).(bool); managed {
 			return fn(ctx)
 		}
@@ -714,16 +767,34 @@ func callReadWithBoundedRetry[T any](ctx context.Context, retryDelay, minBudget 
 }
 
 func shouldRetryReadError(ctx context.Context, err error, minBudget time.Duration) bool {
-	if err == nil {
+	if err == nil || !hasRemainingRetryBudget(ctx, minBudget) {
 		return false
 	}
-	if errors.Is(err, ErrAgentOffline) || errors.Is(err, ErrAgentUnsupported) || errors.Is(err, context.Canceled) {
-		return false
+	return !permanentReadError(err)
+}
+
+func permanentReadError(err error) bool {
+	// Host transports sanitize errors to SafeError. A missing handle and a
+	// transient network failure may have the same public class. Preserve only
+	// the retry decision, never the raw message or its cause.
+	var safe *SafeError
+	if errors.As(err, &safe) && safe.noRetry {
+		return true
 	}
-	if isLegacyAgentError(err) {
-		return false
+	if err == ErrTypedHandlesUnavailable || errors.Is(err, ErrAgentOffline) ||
+		errors.Is(err, context.Canceled) || isLegacyAgentError(err) ||
+		errors.Is(err, fs.ErrPermission) || errors.Is(err, fs.ErrInvalid) ||
+		errors.Is(err, ErrInvalidCompose) || errors.Is(err, ErrBoundExceeded) ||
+		errors.Is(err, ErrInvalidLogOptions) || errors.Is(err, ErrInvalidServiceAction) {
+		return true
 	}
-	return hasRemainingRetryBudget(ctx, minBudget)
+	message := strings.ToLower(err.Error())
+	for _, denial := range []string{"permission denied", "access denied", "forbidden", "unauthorized", "invalid argument", "bad request"} {
+		if strings.Contains(message, denial) {
+			return true
+		}
+	}
+	return false
 }
 
 type fleetNodeResult[T any] struct {
@@ -767,7 +838,15 @@ func fanOutByAgent[T any](ctx context.Context, agentIDs []string, maxConcurrency
 		wg  sync.WaitGroup
 		sem = make(chan struct{}, min(len(unique), maxConcurrency))
 	)
-	for _, agentID := range unique {
+	for i, agentID := range unique {
+		if err := ctx.Err(); err != nil {
+			mu.Lock()
+			for _, id := range unique[i:] {
+				results[id] = fleetNodeResult[T]{Err: err}
+			}
+			mu.Unlock()
+			break
+		}
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
@@ -782,7 +861,11 @@ func fanOutByAgent[T any](ctx context.Context, agentIDs []string, maxConcurrency
 			defer func() { <-sem }()
 			nodeCtx, cancel := context.WithTimeout(ctx, perNodeTimeout)
 			defer cancel()
-			val, err := fn(nodeCtx, id)
+			var val T
+			err := nodeCtx.Err()
+			if err == nil {
+				val, err = fn(nodeCtx, id)
+			}
 			mu.Lock()
 			results[id] = fleetNodeResult[T]{Value: val, Err: err}
 			mu.Unlock()
@@ -800,58 +883,45 @@ type controllerAuxCaches struct {
 	agentSystemDFCache agentCommandCacheEntry
 	agentInfoCache     agentCommandCacheEntry
 
-	mu                   sync.Mutex
-	agentStatsCacheTTL   time.Duration
-	agentSystemDFTTL     time.Duration
-	agentInfoCacheTTL    time.Duration
-	fleetPerNodeTimeout  time.Duration
+	mu                  sync.Mutex
+	agentStatsCacheTTL  time.Duration
+	agentSystemDFTTL    time.Duration
+	agentInfoCacheTTL   time.Duration
+	fleetPerNodeTimeout time.Duration
 }
-
-var controllerAuxRegistry sync.Map // weak.Pointer[Controller] -> *controllerAuxCaches
 
 func (controller *Controller) existingAuxCaches() *controllerAuxCaches {
 	if controller == nil {
 		return nil
 	}
-	if raw, ok := controllerAuxRegistry.Load(weak.Make(controller)); ok {
-		return raw.(*controllerAuxCaches)
-	}
-	return nil
+	return controller.aux.Load()
 }
-
 func (controller *Controller) auxCaches() *controllerAuxCaches {
 	if controller == nil {
 		return nil
 	}
-	wp := weak.Make(controller)
-	if raw, ok := controllerAuxRegistry.Load(wp); ok {
-		return raw.(*controllerAuxCaches)
+	if aux := controller.aux.Load(); aux != nil {
+		return aux
 	}
-	clock := func() time.Time {
-		if target := wp.Value(); target != nil {
-			return target.runtimeClock()
-		}
-		return time.Now()
-	}
+	clock := controller.runtimeClock
 	created := &controllerAuxCaches{
 		statsCache:          newSWRCache[NodeStatsSnapshot](defaultStatsCacheTTL, defaultStatsFailureCacheTTL, defaultStatsProbeTimeout, clock, cloneNodeStatsSnapshot),
 		resourcesCache:      newSWRCache[NodeResourcesSnapshot](defaultResourcesCacheTTL, defaultResourcesFailureCacheTTL, defaultResourcesProbeTimeout, clock, cloneNodeResourcesSnapshot),
 		unmanagedCache:      newSWRCache[UnmanagedDiscoveryResult](defaultUnmanagedCacheTTL, defaultUnmanagedFailureCacheTTL, defaultUnmanagedProbeTimeout, clock, cloneUnmanagedDiscoveryResult),
 		fleetPerNodeTimeout: defaultFleetPerNodeTimeout,
 	}
+	// Detailed resource and discovery payloads can be much larger than stats.
+	created.resourcesCache.maxEntries = 32
+	created.unmanagedCache.maxEntries = 32
 	if agentExecutionFace() || controller.agentDockerPSCacheTTL > 0 {
 		created.agentStatsCacheTTL = defaultAgentStatsCacheTTL
 		created.agentSystemDFTTL = defaultAgentSystemDFCacheTTL
 		created.agentInfoCacheTTL = defaultAgentInfoCacheTTL
 	}
-	actual, loaded := controllerAuxRegistry.LoadOrStore(wp, created)
-	if !loaded {
-		// Automatically remove the registry entry when this Controller is GC'd.
-		runtime.AddCleanup(controller, func(w weak.Pointer[Controller]) {
-			controllerAuxRegistry.Delete(w)
-		}, wp)
+	if controller.aux.CompareAndSwap(nil, created) {
+		return created
 	}
-	return actual.(*controllerAuxCaches)
+	return controller.aux.Load()
 }
 
 func (controller *Controller) setAgentAuxCacheTTLs(statsTTL, dfTTL, infoTTL time.Duration) {

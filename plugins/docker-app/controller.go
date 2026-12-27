@@ -160,9 +160,9 @@ type Controller struct {
 	configDocument            []byte
 	appRuntime                map[string]bool
 	runtimeCache              map[string]cachedAppRuntime
-	runtimeCacheEpoch         map[string]uint64
 	runtimeInFlight           map[string]*runtimeBatchFlight
 	runtimeNow                func() time.Time
+	aux                       atomic.Pointer[controllerAuxCaches]
 	engineCacheTTL            time.Duration
 	engineCache               map[string]cachedEngineReport
 	engineInFlight            map[string]*engineProbeFlight
@@ -170,7 +170,7 @@ type Controller struct {
 	runtimeWarmupInitialDelay time.Duration
 	runtimeWarmupCancel       context.CancelFunc
 	agentDockerPSCacheTTL     time.Duration
-	agentDockerPSCache        agentCommandCacheEntry
+	agentDockerPSCache        agentReadCache[dockerPSSnapshot]
 	agentEngineCacheTTL       time.Duration
 	agentEngineVersionCache   agentCommandCacheEntry
 	lastOffersPublished       bool
@@ -395,7 +395,7 @@ func NewController(config ControllerConfig) (*Controller, error) {
 		uiServiceAction: serviceAction, uiLogOptions: logOptions, uiNodeStats: nodeStats,
 		uiContainerInspect: containerInspect, uiNodeResources: nodeResources,
 		uiNodeResourceInspect: nodeResourceInspect, uiComposeConfigCheck: composeConfigCheck,
-		uiUnmanaged: unmanagedHandle,
+		uiUnmanaged:   unmanagedHandle,
 		activityStore: activityStore, appMetaStore: appMetaStore, templateStore: templateStore,
 		scheduleStore: scheduleStore, revisionStore: revisionStore, notifyStore: notifyStore,
 		releaseNotes: releaseNotes, ssrfPublicClient: ssrfPublic, ssrfLANClient: ssrfLAN,
@@ -403,7 +403,7 @@ func NewController(config ControllerConfig) (*Controller, error) {
 		schedulerInterval:     config.SchedulerInterval,
 		schedulerInitialDelay: config.SchedulerInitialDelay,
 		schedulerNow:          config.SchedulerNow,
-		appRuntime:            map[string]bool{}, runtimeCache: map[string]cachedAppRuntime{}, runtimeCacheEpoch: map[string]uint64{},
+		appRuntime:            map[string]bool{}, runtimeCache: map[string]cachedAppRuntime{},
 		runtimeInFlight:           map[string]*runtimeBatchFlight{},
 		engineCacheTTL:            config.EngineCacheTTL,
 		engineCache:               map[string]cachedEngineReport{},
@@ -604,10 +604,11 @@ func (controller *Controller) stop(context.Context, *rpcplugin.Generation) error
 	controller.backupSettings = BackupSettings{}
 	controller.configDocument = nil
 	controller.runtimeCache = map[string]cachedAppRuntime{}
-	controller.runtimeCacheEpoch = map[string]uint64{}
-	controller.runtimeInFlight = map[string]*runtimeBatchFlight{}
-	controller.engineCache = map[string]cachedEngineReport{}
-	controller.engineInFlight = map[string]*engineProbeFlight{}
+	for _, flight := range controller.runtimeInFlight {
+		flight.cancel()
+	}
+	clear(controller.runtimeInFlight)
+	controller.resetEngineProbesLocked()
 	controller.lastOffersPublished = false
 	controller.lastOffersDigest = [32]byte{}
 	controller.imagePending = map[string]bool{}
@@ -619,11 +620,7 @@ func (controller *Controller) stop(context.Context, *rpcplugin.Generation) error
 	controller.mu.Unlock()
 	controller.cancelOrphanedDeployTasks(orphanedDeployTasks)
 	controller.invalidateAgentDockerPSCache()
-	controller.agentEngineVersionCache.mu.Lock()
-	controller.agentEngineVersionCache.hasValue = false
-	controller.agentEngineVersionCache.output = nil
-	controller.agentEngineVersionCache.cachedAt = time.Time{}
-	controller.agentEngineVersionCache.mu.Unlock()
+	invalidateAgentCommandCache(&controller.agentEngineVersionCache)
 	controller.mirrorMu.Lock()
 	controller.mirrorCache = nil
 	controller.mirrorCacheAt = time.Time{}

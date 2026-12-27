@@ -47,6 +47,11 @@ const quickLogsDone = document.querySelector("#quick-logs-done");
 
 const quickLogsState = {
   app: null,
+  tag: "",
+  failures: 0,
+  clipped: false,
+  truncated: false,
+  lines: 0,
   rawText: "",
   readAt: "",
   level: "all",
@@ -67,58 +72,81 @@ const stopQuickLogsPolling = () => {
   }
 };
 
+const resetQuickLogs = () => {
+  quickLogsState.rawText = "";
+  quickLogsState.readAt = "";
+  quickLogsState.tag = "";
+  quickLogsState.failures = 0;
+  quickLogsState.lines = 0;
+  quickLogsState.truncated = false;
+  quickLogsState.clipped = false;
+  if (quickLogsCopyBtn) quickLogsCopyBtn.disabled = true;
+  quickLogsView?.replaceChildren();
+};
+
+const showQuickLogStatus = () => {
+  if (!quickLogsStatus || !quickLogsState.readAt || quickLogsState.failures) return;
+  const time = quickLogsState.readAt;
+  const clipped = quickLogsState.clipped ? ` · 仅显示最近 ${LOG_PAGE_ROWS} 行` : "";
+  quickLogsStatus.textContent = `最近读取 ${time}${clipped}${quickLogsState.truncated ? " · 已按预算截断" : ""}`;
+};
+
+// Scan from the tail and stop as soon as the visible page is full. Only
+// copying needs the complete filtered snapshot, including older matches.
+const quickLogLines = (copyAll = false) => {
+  const { rawText: raw, level: filter, lines } = quickLogsState;
+  const query = String(quickLogsSearch?.value || "").trim().toLowerCase();
+  let end = raw.endsWith("\n") ? raw.length - 1 : raw.length;
+  const matches = [];
+  for (let i = lines; i > 0; i -= 1) {
+    const start = i === 1 ? 0 : raw.lastIndexOf("\n", end - 1) + 1;
+    const plain = stripLogControls(raw.slice(start, end));
+    end = start - 1;
+    if (query && !plain.toLowerCase().includes(query)) continue;
+    const level = logLevelOf(plain);
+    if (filter !== "all" && level !== filter) continue;
+    if (!copyAll && matches.length === LOG_PAGE_ROWS) return { lines: matches.reverse(), clipped: true };
+    matches.push(copyAll ? plain : { i, plain, level });
+  }
+  return { lines: matches.reverse(), clipped: false };
+};
+
 const paintQuickLogs = () => {
   if (!quickLogsView) return;
-  const raw = quickLogsState.rawText || "";
-  const query = String(quickLogsSearch?.value || "").trim().toLowerCase();
-  const levelFilter = quickLogsState.level || "all";
-  quickLogsView.replaceChildren();
-  if (!raw) {
-    const empty = document.createElement("span");
-    empty.className = "log-line";
-    empty.textContent = "暂无日志输出。";
-    quickLogsView.append(empty);
-    return;
-  }
+  const { lines, clipped } = quickLogLines();
+  quickLogsState.clipped = clipped;
   const frag = document.createDocumentFragment();
-  const lines = raw.replace(/\n$/, "").split("\n");
-  let shown = 0;
-  lines.forEach((line, idx) => {
-    const plain = typeof stripLogControls === "function" ? stripLogControls(line) : String(line || "");
-    const lower = plain.toLowerCase();
-    let level = "";
-    if (/\b(error|fatal|panic|fail|failed|exception|err)\b/.test(lower)) level = "error";
-    else if (/\b(warn|warning)\b/.test(lower)) level = "warn";
-    if (levelFilter !== "all" && level !== levelFilter) return;
-    if (query && !lower.includes(query)) return;
+  for (const { i, plain, level } of lines) {
     const row = document.createElement("span");
     row.className = "log-line";
-    row.dataset.line = String(idx + 1);
+    row.dataset.line = String(i);
     if (level) row.dataset.level = level;
     row.textContent = plain || " ";
     frag.append(row);
-    shown += 1;
-  });
-  if (shown === 0) {
+  }
+  if (!lines.length) {
     const empty = document.createElement("span");
     empty.className = "log-line";
-    empty.textContent = "当前筛选条件下没有匹配的日志行。";
+    empty.textContent = quickLogsState.rawText ? "当前筛选条件下没有匹配的日志行。" : "暂无日志输出。";
     frag.append(empty);
   }
-  quickLogsView.append(frag);
+  quickLogsView.replaceChildren(frag);
+  if (quickLogsCopyBtn) quickLogsCopyBtn.disabled = !lines.length;
+  showQuickLogStatus();
 };
 
 const fetchQuickLogs = async () => {
   const app = quickLogsState.app;
-  if (!app || !quickLogsDialog?.open) return;
+  if (!app || !quickLogsDialog?.open || quickLogsState.abort || document.hidden) return;
   const service = quickLogsService ? quickLogsService.value : "";
   if (!service) {
-    quickLogsState.rawText = "";
+    resetQuickLogs();
     paintQuickLogs();
     if (quickLogsStatus) quickLogsStatus.textContent = "没有可查看的服务";
     return;
   }
-  if (quickLogsState.abort) quickLogsState.abort.abort();
+  if (quickLogsState.timer) clearTimeout(quickLogsState.timer);
+  quickLogsState.timer = null;
   const controller = new AbortController();
   quickLogsState.abort = controller;
   const seq = ++quickLogsState.seq;
@@ -126,15 +154,20 @@ const fetchQuickLogs = async () => {
   try {
     const payload = await sendPluginJSON(
       `api/apps/${encodeURIComponent(app.id)}/logs`,
-      { service, tail: 200 },
-      { signal: controller.signal },
+      { service, tail: 200, ...(quickLogsState.tag ? { if_logs_tag: quickLogsState.tag } : {}) },
+      { signal: controller.signal, readOnly: true },
     );
     if (seq !== quickLogsState.seq || !quickLogsDialog?.open) return;
     const shell = quickLogsView?.parentElement;
     const top = shell?.scrollTop || 0;
     const following = shell && shell.scrollHeight - top - shell.clientHeight <= 48;
-    if (quickLogsState.rawText !== payload.logs || !quickLogsState.readAt) {
-      quickLogsState.rawText = payload.logs || "";
+    const snapshot = resolveLogSnapshot(payload, quickLogsState.tag, quickLogsState.rawText);
+    quickLogsState.failures = 0;
+    quickLogsState.tag = snapshot.tag;
+    quickLogsState.truncated = snapshot.truncated;
+    if (quickLogsState.rawText !== snapshot.text || !quickLogsState.readAt) {
+      quickLogsState.rawText = snapshot.text;
+      quickLogsState.lines = countLogLines(snapshot.text);
       paintQuickLogs();
       if (shell) shell.scrollTop = following ? shell.scrollHeight : top;
     }
@@ -143,10 +176,16 @@ const fetchQuickLogs = async () => {
         ? formatCompactTime(new Date(), { timeOnly: true, seconds: true })
         : "";
       quickLogsState.readAt = time;
-      quickLogsStatus.textContent = `最近读取 ${time}${payload.logs_truncated ? " · 已按预算截断" : ""}`;
+      showQuickLogStatus();
     }
   } catch (err) {
     if (isAbortError(err) || seq !== quickLogsState.seq || !quickLogsDialog?.open) return;
+    quickLogsState.tag = "";
+    quickLogsState.failures += 1;
+    if (err.status === 401 || err.status === 403) {
+      resetQuickLogs();
+      stopQuickLogsPolling();
+    }
     if (quickLogsStatus) quickLogsStatus.textContent = quickLogsState.readAt
       ? `刷新失败，已保留上次快照 · 最近读取 ${quickLogsState.readAt}`
       : "读取日志失败，请重试";
@@ -156,7 +195,7 @@ const fetchQuickLogs = async () => {
       quickLogsState.timer = setTimeout(() => {
         quickLogsState.timer = null;
         fetchQuickLogs();
-      }, 4000);
+      }, Math.min(30000, 4000 * (2 ** Math.min(3, quickLogsState.failures))));
     }
   }
 };
@@ -174,8 +213,7 @@ const openQuickLogsDrawer = async (app, initialService = "") => {
   if (!app || !quickLogsDialog) return;
   stopQuickLogsPolling();
   quickLogsState.app = app;
-  quickLogsState.readAt = "";
-  quickLogsState.rawText = "";
+  resetQuickLogs();
   quickLogsState.level = "all";
   if (quickLogsSearch) quickLogsSearch.value = "";
   if (quickLogsLevelNode) {
@@ -221,15 +259,20 @@ const openQuickLogsDrawer = async (app, initialService = "") => {
 quickLogsDialog?.addEventListener("close", () => {
   if (quickLogsDialog.open) return;
   stopQuickLogsPolling();
+  resetQuickLogs();
+  quickLogsState.app = null;
   quickLogsDialog.hidden = true;
+});
+document.addEventListener("visibilitychange", () => {
+  if (!quickLogsDialog?.open) return;
+  if (document.hidden) stopQuickLogsPolling();
+  else fetchQuickLogs();
 });
 quickLogsClose?.addEventListener("click", closeQuickLogsDrawer);
 quickLogsDone?.addEventListener("click", closeQuickLogsDrawer);
 quickLogsService?.addEventListener("change", () => {
   stopQuickLogsPolling();
-  quickLogsState.rawText = "";
-  quickLogsState.readAt = "";
-  quickLogsView?.replaceChildren();
+  resetQuickLogs();
   fetchQuickLogs();
 });
 quickLogsSearch?.addEventListener("input", paintQuickLogs);
@@ -242,13 +285,9 @@ quickLogsLevelNode?.addEventListener("click", (event) => {
   });
   paintQuickLogs();
 });
-quickLogsRefreshBtn?.addEventListener("click", () => {
-  stopQuickLogsPolling();
-  fetchQuickLogs();
-});
+quickLogsRefreshBtn?.addEventListener("click", fetchQuickLogs);
 quickLogsCopyBtn?.addEventListener("click", async () => {
-  const rows = Array.from(quickLogsView?.querySelectorAll(".log-line") || []);
-  const text = rows.map((r) => r.textContent).join("\n").trim();
+  const text = quickLogLines(true).lines.join("\n");
   if (!text) return;
   try {
     await copyText(text);

@@ -45,6 +45,7 @@ var (
 // stores or unwraps to the original error, so errors.As/Unwrap cannot recover
 // secret-bearing broker or validation causes.
 type SafeError struct {
+	noRetry bool
 	Class   error
 	Message string
 }
@@ -60,7 +61,7 @@ func safeFailure(class error, err error) error {
 	if cause := publicCause(err); cause != "" && cause != class.Error() && cause != ErrOperationFailed.Error() && cause != ErrTypedHandlesUnavailable.Error() {
 		message = class.Error() + ": " + cause
 	}
-	return &SafeError{Class: class, Message: message}
+	return &SafeError{Class: class, Message: message, noRetry: class == ErrTypedHandlesUnavailable && permanentReadError(err)}
 }
 
 func publicCause(err error) string {

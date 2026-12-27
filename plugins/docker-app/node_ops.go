@@ -3,6 +3,8 @@ package dockerapp
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -227,6 +229,7 @@ func (controller *Controller) ExecuteServiceAction(ctx context.Context, executor
 // ============================================================================
 
 type LogReadOptions struct {
+	IfLogsTag  string `json:"if_logs_tag,omitempty"`
 	Service    string `json:"service,omitempty"`
 	Tail       int    `json:"tail,omitempty"`
 	Since      string `json:"since,omitempty"`
@@ -240,6 +243,8 @@ func (opts LogReadOptions) hasUpgradedFlags() bool {
 }
 
 type LogReadResult struct {
+	LogsTag          string `json:"logs_tag,omitempty"`
+	Unchanged        bool   `json:"logs_unchanged,omitempty"`
 	Logs             string `json:"logs"`
 	Truncated        bool   `json:"truncated,omitempty"`
 	OptionsSupported bool   `json:"options_supported"`
@@ -296,7 +301,22 @@ func validComposeLogDuration(value string) bool {
 	return true
 }
 
+func validLogTag(tag string) bool {
+	if len(tag) != 32 {
+		return false
+	}
+	for i := range tag {
+		if b := tag[i]; (b < '0' || b > '9') && (b < 'a' || b > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func validateLogReadOptions(opts LogReadOptions) (LogReadOptions, error) {
+	if opts.IfLogsTag != "" && !validLogTag(opts.IfLogsTag) {
+		return LogReadOptions{}, ErrInvalidLogOptions
+	}
 	opts.Service = strings.TrimSpace(opts.Service)
 	if opts.Service == AllServicesLogTarget {
 		opts.Service = ""
@@ -345,6 +365,21 @@ func buildComposeLogsArgs(opts LogReadOptions) ([]string, error) {
 	return args, nil
 }
 
+// Compare only the bounded tail after the authorized read. Keep option and
+// truncation flags live even if the log body can be omitted. Nothing is stored
+// on the node or shared between readers.
+func (r *LogReadResult) setSnapshot(output []byte, previous string) {
+	tail, truncated := truncateComposeLogsTail(output, maxComposeLogBytes)
+	sum := sha256.Sum256(tail)
+	r.LogsTag = hex.EncodeToString(sum[:16])
+	r.Truncated = truncated
+	r.Unchanged = previous == r.LogsTag
+	r.Logs = ""
+	if !r.Unchanged {
+		r.Logs = string(tail)
+	}
+}
+
 func (controller *Controller) callComposeLogs(ctx context.Context, root string, request composeCallRequest) ([]byte, error) {
 	dir, err := controller.composeActionWorkspace(root, request)
 	if err != nil {
@@ -352,6 +387,7 @@ func (controller *Controller) callComposeLogs(ctx context.Context, root string, 
 	}
 	opts, err := validateLogReadOptions(LogReadOptions{
 		Service:    request.Service,
+		IfLogsTag:  request.IfLogsTag,
 		Tail:       request.Tail,
 		Since:      request.Since,
 		Until:      request.Until,
@@ -401,14 +437,12 @@ func (controller *Controller) callComposeLogs(ctx context.Context, root string, 
 	if runErr != nil {
 		return nil, composeCallFailure("logs", output, runErr)
 	}
-	text, truncated := truncateComposeLogsTail(output, maxComposeLogBytes)
 	result := LogReadResult{
-		Logs:             text,
-		Truncated:        truncated,
 		OptionsSupported: optionsSupported,
 		LegacyFallback:   legacyFallback,
 		UntilUnsupported: untilUnsupported,
 	}
+	result.setSnapshot(output, opts.IfLogsTag)
 	if optionsSupported {
 		result.Tail = opts.Tail
 		result.Since = opts.Since
@@ -837,30 +871,24 @@ func (controller *Controller) ObserveNodeStatsCached(ctx context.Context, observ
 		return NodeStatsSnapshot{AgentID: agentID, Supported: false, Available: false, Apps: map[string]AppStatsSnapshot{}}, ErrTypedHandlesUnavailable
 	}
 	aux := controller.auxCaches()
+	scope := newInventoryScope()
 	nodeApps := make([]App, 0, len(apps))
 	for _, app := range apps {
 		if app.AgentID == agentID {
 			nodeApps = append(nodeApps, app)
+			scope.addApp(app)
 		}
 	}
-	res, err := aux.statsCache.Get(ctx, agentID, forceRefresh, func(fetchCtx context.Context) (NodeStatsSnapshot, error) {
+	fetch := func(fetchCtx context.Context) (NodeStatsSnapshot, error) {
 		return observer.ObserveNodeStatsBatch(fetchCtx, agentID, nodeApps)
-	})
-	if err == nil && res.FromCache && !forceRefresh && res.Value.Supported && res.Value.Available && len(nodeApps) > 0 {
-		missing := false
+	}
+	res, err := aux.statsCache.getScoped(ctx, agentID, scope.Sum64(), forceRefresh, fetch)
+	if err == nil && res.FromCache && !res.Refreshing && res.Value.Supported && res.Value.Available {
 		for _, app := range nodeApps {
-			if len(appServiceNames(app)) == 0 {
-				continue
-			}
-			if _, ok := res.Value.Apps[app.ID]; !ok {
-				missing = true
+			if _, ok := res.Value.Apps[app.ID]; !ok && len(appServiceNames(app)) > 0 {
+				res, err = aux.statsCache.getScoped(ctx, agentID, scope.Sum64(), true, fetch)
 				break
 			}
-		}
-		if missing {
-			res, err = aux.statsCache.Get(ctx, agentID, true, func(fetchCtx context.Context) (NodeStatsSnapshot, error) {
-				return observer.ObserveNodeStatsBatch(fetchCtx, agentID, nodeApps)
-			})
 		}
 	}
 	if err != nil {
@@ -1525,11 +1553,7 @@ func indexContainerResourceUsage(containers []dockerPSContainer) (images map[str
 		set[appID] = struct{}{}
 	}
 	for _, c := range containers {
-		labels := parseDockerPSLabels(c.Labels)
-		managedApp := strings.TrimSpace(labels[AppLabel])
-		if managedApp == "" {
-			managedApp = strings.TrimSpace(labels["com.docker.compose.project"])
-		}
+		managedApp := composeLabels(c.Labels).managedApp()
 		img := strings.TrimSpace(c.Image)
 		if img != "" {
 			norm := normalizeDockerImageMatchKey(img)
@@ -1690,11 +1714,7 @@ func buildNodeNetworkItems(rows []rawDockerNetworkLSRow) []NodeNetworkItem {
 		if name == "" {
 			continue
 		}
-		labels := parseDockerPSLabels(row.Labels)
-		managedApp := strings.TrimSpace(labels[AppLabel])
-		if managedApp == "" {
-			managedApp = strings.TrimSpace(labels["com.docker.compose.project"])
-		}
+		managedApp := composeLabels(row.Labels).managedApp()
 		items = append(items, NodeNetworkItem{
 			ID:         strings.TrimSpace(row.ID),
 			Name:       name,

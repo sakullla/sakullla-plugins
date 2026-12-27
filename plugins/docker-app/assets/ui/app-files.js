@@ -290,6 +290,11 @@ const mountAppFiles = () => {
     label.className = "files-mounts__label";
     label.append(iconNode("layers"), document.createTextNode("Compose 挂载"));
     mountsEl.append(label);
+    const external = document.createElement("details");
+    external.className = "files-mounts__external";
+    const summary = document.createElement("summary");
+    summary.textContent = "其他挂载";
+    external.append(summary);
     mounts.forEach((mount) => {
       const kind = String(mount.kind || "").trim();
       const source = String(mount.source || "").trim();
@@ -323,7 +328,7 @@ const mountAppFiles = () => {
         tag.className = "files-mount-chip__tag";
         tag.textContent = "命名卷";
         badge.append(iconNode("database"), pathSpan, tag);
-        mountsEl.append(badge);
+        external.append(badge);
       } else if (kind === "host") {
         const badge = document.createElement("span");
         badge.className = "files-mount-chip files-mount-chip--host";
@@ -335,9 +340,10 @@ const mountAppFiles = () => {
         tag.className = "files-mount-chip__tag";
         tag.textContent = "宿主机路径";
         badge.append(iconNode("lock"), pathSpan, tag);
-        mountsEl.append(badge);
+        external.append(badge);
       }
     });
+    if (external.childElementCount > 1) mountsEl.append(external);
     mountsEl.hidden = mountsEl.childElementCount <= 1;
   };
 

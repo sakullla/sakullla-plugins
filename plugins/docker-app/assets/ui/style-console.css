@@ -17,23 +17,108 @@
   --console-line-strong: color-mix(in srgb, var(--ui-border) 46%, transparent);
 }
 
-/* ── Shell ───────────────────────────────────────────────────────────── */
+/* Navigation and secondary actions share the canvas. Keep filled buttons
+   for the primary action and reserve stronger outlines for form fields. */
+.console-shell .ui-btn--secondary:not(.overview-service-btn--update, .overview-service-btn--start),
+.console-main-wrap .cmdk-trigger,
+.console-main-wrap .node-refresh {
+  background: transparent;
+  box-shadow: none;
+  border-color: transparent;
+  color: var(--ui-text-secondary);
+}
+.console-shell .ui-btn--secondary:hover:not(:disabled),
+.console-main-wrap .cmdk-trigger:hover,
+.console-main-wrap .node-refresh:hover {
+  background: var(--ui-hover);
+  color: var(--ui-text);
+  border-color: transparent;
+}
+.console-main-wrap .cmdk-trigger__kbd {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.console-main-wrap .agent-search-select__trigger {
+  border-color: transparent;
+  box-shadow: none;
+  background: var(--ui-surface);
+}
+.console-main-wrap .page-head-agent .node-card { margin-left: 0; }
+.console-main-wrap .cmdk-trigger { flex: none; margin-left: auto; }
+.console-main-wrap > .page-head.app-commandbar { border-bottom: 0; }
+.console-main-wrap .workspace-head { gap: .35rem .85rem; }
+.console-main-wrap .workspace-head-copy { flex: none; }
+.console-main-wrap .workspace-head-actions { gap: .25rem; }
+.console-main-wrap .workspace-head-actions > button { box-shadow: none; }
 
-.console-shell .ui-btn--secondary:not(.overview-service-btn--update, .overview-service-btn--start) {
-  border-color: var(--console-line-strong);
-  box-shadow: var(--app-shadow-xs);
+.console-sidebar .nav-short { display: none; }
+html:lang(en) .console-sidebar .nav-full { display: none; }
+html:lang(en) .console-sidebar .nav-short { display: inline; }
+@media (max-width: 360px) {
+  .console-sidebar .nav-full { display: none; }
+  .console-sidebar .nav-short { display: inline; }
+  .console-sidebar .primary-nav__tab { padding-inline: 0; }
 }
 
-.console-shell .ui-btn--secondary:hover:not(:disabled) { border-color: var(--ui-border); }
-
 @media (min-width: 961px) {
-  .console-shell { grid-template-columns: 13.5rem minmax(0, 1fr); }
-  .console-sidebar { gap: 1.25rem; padding-inline: 0.75rem; border-right-color: var(--console-line); }
-  .console-sidebar .primary-nav__tab { border-radius: var(--ui-radius-md); }
+  .console-shell { grid-template-columns: 12rem minmax(0, 1fr); }
+  .console-sidebar { gap: 1.5rem; padding-inline: .75rem; border-right: 0; }
+  .console-sidebar .primary-nav__tab { border-radius: var(--ui-radius-md); min-width: 0; }
   .console-sidebar .primary-nav__tab[aria-selected="true"]::before { display: none; }
   .console-sidebar__footer { border-top: 0; }
-  .console-main-wrap > .page-head.app-commandbar { border-bottom-color: var(--console-line); }
-  .console-main-wrap .cmdk-trigger { flex: 0 1 19rem; }
+  .console-main-wrap > .page-head.app-commandbar { padding-block: .75rem; }
+  .console-main-wrap > main.ui-page.deck { padding-top: .85rem; }
+}
+@media (max-width: 1160px) {
+  .health-tile__spark { display: none; }
+}
+@media (max-width: 960px) {
+  .console-main-wrap > .page-head.app-commandbar { min-height: 0; padding: .6rem 1rem; }
+  .console-main-wrap > .page-head.app-commandbar .page-head-copy {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    inset: 0 auto auto 0;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .console-main-wrap .page-head-agent .node-card { flex: 1 1 auto; align-items: stretch; }
+  .console-main-wrap .page-head-agent .node-strip,
+  .console-main-wrap .page-head-agent .agent-field { width: 100%; max-width: none; min-width: 0; }
+  .console-main-wrap .agent-search-select__trigger { width: 100%; max-width: none; }
+  .console-main-wrap .page-head-agent .cmdk-trigger { position: static; width: 44px; min-height: 44px; justify-content: center; }
+  .console-main-wrap .cmdk-trigger__kbd { display: none; }
+  .console-main-wrap .workspace-head-actions { margin-left: auto; }
+  .console-main-wrap .health-tile { min-height: 44px; }
+}
+@media (max-width: 760px) {
+  .console-main-wrap .page-head-agent { gap: .2rem; }
+  .console-main-wrap .node-health-strip { order: 3; flex-basis: 100%; justify-content: flex-start; flex-wrap: wrap; gap: 0 .65rem; }
+  .console-main-wrap .health-tile { padding: .15rem; gap: .3rem; }
+  .console-main-wrap .workspace-head { margin-bottom: .35rem; row-gap: 0; }
+}
+@media (max-width: 480px) {
+  .console-main-wrap > .page-head.app-commandbar { padding-inline: .8rem; }
+  .console-main-wrap .page-head-agent .node-strip { gap: .125rem; }
+  .console-main-wrap .workspace-head-actions > :is(#batch-mode-toggle,#batch-update-toggle) { padding-inline: .45rem; }
+  .console-main-wrap .workspace-head { column-gap: .35rem; }
+  .console-main-wrap #view-mode-switch .ui-segmented__btn > span {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .console-main-wrap #view-mode-switch .ui-segmented__btn { padding-inline: 0; }
+  .console-main-wrap .app-card .app-card-head { margin-bottom: .55rem; }
+  .console-main-wrap #app-list .app-card-image-row { padding-block: 0; }
+  .console-main-wrap .health-tile { font-size: .7625rem; }
+}
+@media (max-width: 359px) {
+  .console-main-wrap .node-health-strip { gap: .125rem .35rem; }
+  .console-main-wrap .health-tile { font-size: .725rem; }
 }
 
 /* ── Workspace heads: the same title, copy and action rhythm ─────────── */
@@ -74,7 +159,6 @@
 
 /* ── Metric bands: four cells on one surface ─────────────────────────── */
 
-.console-main-wrap #node-health-strip,
 .console-main-wrap .fleet-metrics,
 .console-main-wrap #resources-disk-metrics,
 .console-main-wrap .topology-metrics,
@@ -85,17 +169,15 @@
   margin: 0;
   padding: 0;
   overflow: hidden;
-  border: 1px solid var(--console-line);
-  border-radius: var(--ui-radius-xl);
+  border: 0;
+  border-radius: var(--ui-radius-lg);
   background: var(--ui-surface);
-  box-shadow: var(--app-shadow-xs);
+  box-shadow: none;
 }
 
 /* The resource, topology and fleet views space their children with a gap. */
-.console-main-wrap #node-health-strip,
 .console-main-wrap .overview-facts { margin-bottom: var(--console-gap); }
 
-.console-main-wrap #node-health-strip .health-tile,
 .console-main-wrap .fleet-metrics .ui-metric,
 .console-main-wrap #resources-disk-metrics .ui-metric,
 .console-main-wrap .topology-metrics .ui-metric,
@@ -106,18 +188,13 @@
   border: 0;
   border-radius: 0;
   background: transparent;
-  box-shadow: -1px 0 0 var(--console-line);
+  box-shadow: none;
 }
 
-.console-main-wrap #node-health-strip .health-tile::before,
 .console-main-wrap .fleet-metrics .ui-metric::before,
 .console-main-wrap .topology-metrics .ui-metric::before { display: none; }
 
-.console-main-wrap #node-health-strip .health-tile:hover { background: var(--ui-hover); }
-.console-main-wrap #node-health-strip .health-tile[aria-pressed="true"] { background: var(--ui-primary-soft); }
-.console-main-wrap #node-health-strip .health-tile:focus-visible { outline-offset: -2px; }
 
-.console-main-wrap .health-tile__label,
 .console-main-wrap .fleet-metrics .ui-metric__label,
 .console-main-wrap #resources-disk-metrics .ui-metric__label,
 .console-main-wrap .topology-metrics .ui-metric__label,
@@ -128,7 +205,6 @@
   letter-spacing: 0;
 }
 
-.console-main-wrap .health-tile__value,
 .console-main-wrap .fleet-metrics .ui-metric__value,
 .console-main-wrap #resources-disk-metrics .ui-metric__value,
 .console-main-wrap .topology-metrics .ui-metric__value,
@@ -140,7 +216,6 @@
   line-height: 1.3;
 }
 
-.console-main-wrap .health-tile__meta,
 .console-main-wrap .fleet-metrics .ui-metric__hint,
 .console-main-wrap .fleet-metrics .ui-metric__meta,
 .console-main-wrap #resources-disk-metrics .ui-metric__sub,
@@ -153,10 +228,8 @@
   line-height: 1.5;
 }
 
-.console-main-wrap .health-tile__meta { align-self: flex-end; padding-bottom: 0.15rem; }
 
 /* A healthy count needs no colour; only a problem should draw the eye. */
-.console-main-wrap .health-tile__value--success,
 .console-main-wrap .fleet-metrics .ui-metric:is([data-tone="success"], [data-tone="primary"]) .ui-metric__value,
 .console-main-wrap .topology-metric--primary .ui-metric__value,
 .console-main-wrap .topology-metric--success .ui-metric__value { color: var(--ui-text); }
@@ -206,12 +279,51 @@
   }
 }
 
-.console-main-wrap .inventory-chip { font-weight: 550; }
+.console-main-wrap .inventory-chips,
+.console-main-wrap .view-mode-switch {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.console-main-wrap .inventory-chip { font-weight: 550; border: 0; }
+.console-main-wrap .inventory-chips .inventory-chip__label::before { display: none; }
+.console-main-wrap .inventory-tools :is(.ui-select,.ui-input) {
+  border-color: var(--ui-border);
+  box-shadow: none;
+  background-color: var(--ui-surface);
+}
+.console-main-wrap .inventory-tools :is(.ui-select,.ui-input):focus {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: 1px;
+}
+.console-main-wrap .inventory-tools .ui-select { background-color: transparent; border-color: transparent; }
+.console-main-wrap #app-list .app-card-status.ui-badge[data-update-hint],
+.console-main-wrap #app-detail .detail-title-line .ui-badge,
+.console-main-wrap .app-table .app-card-status.ui-badge {
+  background: transparent;
+  border: 0;
+  padding-inline: 0;
+  box-shadow: none;
+}
+.console-main-wrap #app-list .app-card-image-row {
+  display: flex;
+  align-items: baseline;
+  gap: .65rem;
+  padding-block: .125rem;
+  border: 0;
+}
+.console-main-wrap #app-list .app-card-image { color: var(--ui-text-secondary); }
+.console-main-wrap #app-list .app-card-service { color: var(--ui-text-tertiary); }
+.console-main-wrap #app-list .app-meta-chip { background: transparent; padding: 0; font-weight: 500; }
+.console-main-wrap #app-list .app-card-footer { border-top: 0; padding-top: 0; }
+.console-main-wrap #app-list .app-card-status[data-update-hint] { color: var(--ui-primary); }
+.console-main-wrap #app-list .app-card-status[data-update-hint]:hover { text-decoration: underline; }
+.console-main-wrap .app-card-badges { gap: .6rem; }
 .console-main-wrap .inventory-chips .inventory-chip[data-tone] b { min-width: 0; padding: 0 0.15rem; background: transparent; font-weight: 600; }
 .console-main-wrap .inventory-chip[aria-pressed="true"] {
-  background: var(--ui-surface);
-  color: var(--ui-text);
-  box-shadow: var(--app-shadow-xs), 0 0 0 1px var(--console-line);
+  background: var(--ui-primary-soft);
+  color: var(--ui-primary);
+  box-shadow: none;
 }
 .console-main-wrap .inventory-chip[data-tone="total"] .inventory-chip__label::before { display: none; }
 
@@ -220,13 +332,15 @@
 .console-main-wrap .app-list { gap: var(--console-gap); }
 
 .console-main-wrap #app-list .app-card.ui-card {
-  padding: 0.95rem var(--console-pad) 0.45rem;
-  border-color: var(--console-line);
+  padding: 1.1rem var(--console-pad) .65rem;
+  border-color: color-mix(in srgb, var(--ui-border) 11%, transparent);
+  box-shadow: none;
+  border-radius: var(--ui-radius-lg);
 }
 
 .console-main-wrap #app-list .app-card.ui-card:hover {
   border-color: var(--console-line-strong);
-  box-shadow: var(--app-shadow-lift);
+  box-shadow: var(--app-shadow-xs);
 }
 
 .console-main-wrap .app-card-head { align-items: center; gap: 0.75rem; margin-bottom: 0.65rem; }
@@ -314,8 +428,135 @@
 
 /* ── Tables ──────────────────────────────────────────────────────────── */
 
-.console-main-wrap .app-table-wrap,
-.console-main-wrap .resources-table-wrap { margin-top: 0; border-color: var(--console-line); box-shadow: var(--app-shadow-xs); }
+.console-main-wrap :is(.ui-table-wrap, .app-table-wrap, .resources-table-wrap, .backup-table-wrap) {
+  margin-top: 0;
+  border: 0;
+  border-radius: var(--ui-radius-lg);
+  box-shadow: none;
+}
+.console-main-wrap table.ui-table { background: var(--ui-surface); }
+.console-main-wrap table.ui-table th {
+  border-bottom-color: var(--console-line);
+  background: var(--ui-sunken);
+  color: var(--ui-text-tertiary);
+}
+.console-main-wrap table.ui-table td { border-color: var(--console-line); }
+.console-main-wrap .ui-table :is(.ui-badge, .app-meta-chip, .resources-mono) {
+  background: transparent;
+  box-shadow: none;
+  padding-inline: 0;
+}
+.console-main-wrap .ui-table .app-update-trigger { color: var(--ui-primary); border: 0; }
+.console-main-wrap .ui-table :is(.app-table__status-wrap, .app-table__title) { gap: .5rem; }
+.console-main-wrap .ui-table .micro-stat { background: transparent; border: 0; }
+
+/* Maintain sorting, multiselect and row actions at phone widths. */
+@media (max-width: 768px) {
+  .console-main-wrap .ui-table.stack-table,
+  .console-main-wrap .ui-table.stack-table tbody {
+    display: block;
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    border: 0;
+    box-shadow: none;
+  }
+  .console-main-wrap .stack-table > thead,
+  .console-main-wrap .stack-table > thead > tr {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0 .3rem;
+    width: 100%;
+    min-width: 0;
+    padding: 0 .35rem;
+    height: auto;
+    position: static;
+    clip-path: none;
+    overflow: visible;
+  }
+  .console-main-wrap .stack-table > thead th {
+    display: block;
+    padding: 0;
+    border: 0;
+    width: auto;
+    min-width: 0;
+  }
+  .console-main-wrap .stack-table > thead th:not(:has(button,input)) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .console-main-wrap .stack-table :is(button,.ui-btn,a[href]) {
+    min-width: var(--app-touch);
+    min-height: var(--app-touch);
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .console-main-wrap .stack-table .resources-sort-btn { padding-inline: .15rem; font-size: .75rem; }
+  .console-main-wrap .stack-table > tbody > tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: .45rem .55rem;
+    width: 100%;
+    min-width: 0;
+    padding: 1rem;
+    border: 0;
+    border-top: 1px solid var(--console-line);
+    background: transparent;
+    border-radius: 0;
+  }
+  .console-main-wrap .stack-table.auto-table > tbody > tr { padding-inline: 0; }
+  .console-main-wrap .stack-table > tbody > tr > td {
+    display: grid;
+    grid-template-columns: minmax(0, 32%) minmax(0, 1fr);
+    align-items: baseline;
+    grid-column: 1 / -1;
+    gap: .15rem .7rem;
+    padding: 0;
+    height: auto;
+    min-width: 0;
+    max-width: 100%;
+    width: auto;
+    background: transparent;
+    text-align: left;
+    border: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: .8125rem;
+    line-height: 1.55;
+  }
+  .console-main-wrap .stack-table td > * { min-width: 0; max-width: 100%; justify-self: start; }
+  .console-main-wrap .stack-table td > :nth-child(n+2) { grid-column: 2; }
+  .console-main-wrap .stack-table td[data-column-label]::before {
+    content: attr(data-column-label);
+    font-size: var(--console-label);
+    color: var(--ui-text-tertiary);
+    font-family: var(--ui-font-sans);
+    overflow-wrap: anywhere;
+    grid-column: 1;
+  }
+  .console-main-wrap .stack-table tr > td:is(.resources-col-name, .resources-col-check, .resources-col-action, .auto-row-actions),
+  .console-main-wrap .stack-table.auto-table tr > td:first-child {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .4rem;
+  }
+  .console-main-wrap .stack-table :is(.resources-col-name, .resources-col-check, .resources-col-action, .auto-row-actions)::before,
+  .console-main-wrap .stack-table.auto-table td:first-child::before { display: none; }
+  .console-main-wrap .stack-table tr > td.resources-col-name { font-weight: 600; font-size: .9rem; }
+  .console-main-wrap .stack-table.resources-table--images tbody tr { grid-template-columns: auto minmax(0,1fr); }
+  .console-main-wrap .stack-table.resources-table--images tbody td.resources-col-check { grid-column: 1; }
+  .console-main-wrap .stack-table.resources-table--images tbody td.resources-col-name { grid-column: 2; }
+  .console-main-wrap .stack-table tr > td:is(.resources-col-action, .auto-row-actions) { justify-content: flex-end; }
+  .console-main-wrap .stack-table :is(.resources-col-name,.resources-col-id) :is(code,span,a) { white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+  .console-main-wrap .stack-table tbody td.resources-col-id { display: flex; align-items: center; gap: .45rem; }
+  .console-main-wrap .stack-table tbody td.resources-col-id::before { flex: 0 0 32%; }
+}
 
 .console-main-wrap table th { font-size: var(--console-label); font-weight: 600; white-space: nowrap; }
 .console-main-wrap table td { vertical-align: middle; }
@@ -343,6 +584,8 @@
 
 .console-main-wrap #app-detail .detail-head { margin-bottom: 0; border-color: var(--console-line); }
 .console-main-wrap .detail-section { padding-top: var(--console-gap); }
+
+.detail-switcher-icon { display: none; }
 
 @media (min-width: 1025px) {
   /* Back, identity and actions share the first line; the application switcher
@@ -421,6 +664,194 @@
 .console-main-wrap .overview-rule { padding: 0; background: transparent; box-shadow: none; }
 .console-main-wrap .overview-danger { margin-top: var(--console-gap); padding: 0.9rem var(--console-pad); border-color: var(--console-line); background: var(--ui-surface); }
 
+.console-main-wrap #app-detail .detail-head {
+  padding-inline: 0;
+  padding-top: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.console-main-wrap #app-detail .detail-nav {
+  border-top: 0;
+  background: transparent;
+  border-bottom: 1px solid var(--console-line);
+}
+.console-main-wrap #app-detail .detail-meta-bar .app-meta-chip,
+.console-main-wrap #app-detail :is(.detail-domain,.detail-update-badge) {
+  padding-inline: 0;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.console-main-wrap #app-detail .detail-meta-bar__chips { gap: .65rem; }
+.console-main-wrap #detail-overview .overview-block,
+.console-main-wrap #detail-overview .overview-danger {
+  border: 0;
+  border-radius: var(--ui-radius-lg);
+  box-shadow: none;
+}
+.console-main-wrap #detail-overview .overview-service-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .25rem .65rem;
+}
+.console-main-wrap #detail-overview .overview-service__identity { flex: 1 1 14rem; }
+.console-main-wrap #detail-overview .overview-service :is(.service-runtime-badge,.service-health-badge,.overview-service-flag,.overview-mono,.ui-badge) {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding-inline: 0;
+}
+.console-main-wrap #detail-overview .overview-service-runtime { gap: .75rem; }
+.console-main-wrap #detail-overview .overview-service-bar { align-items: stretch; flex-direction: column; }
+.console-main-wrap #detail-overview .overview-service-ops-primary { gap: .15rem; margin-inline: -.45rem; }
+.console-main-wrap #detail-overview .overview-service-ops-primary .ui-btn {
+  padding-inline: .5rem;
+  border: 0;
+  box-shadow: none;
+}
+.console-main-wrap #detail-overview .overview-service-ops-secondary {
+  display: flex;
+  gap: .35rem;
+  margin: 0;
+  padding: .5rem 0 0;
+  border: 0;
+  border-top: 1px solid var(--console-line);
+}
+.console-main-wrap #detail-overview .overview-service-tools { flex: 1 1 100%; min-width: 0; gap: .4rem; }
+.console-main-wrap #detail-overview .overview-service-more[aria-expanded="true"] { color: var(--ui-primary); }
+.console-main-wrap #detail-overview .overview-service-more { margin-left: auto; }
+.console-main-wrap #detail-overview .overview-config-actions { gap: .1rem .6rem; }
+.console-main-wrap #detail-overview .overview-config-actions .ui-btn {
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--ui-text-secondary);
+  padding-inline: 0;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.console-main-wrap #detail-overview .overview-config-actions .ui-btn:hover { color: var(--ui-primary); }
+#inspect-dialog .inspect-container-card {
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+#inspect-dialog :is(.inspect-kv-item, .inspect-struct-row, .inspect-cli-bar) {
+  border: 0;
+  background: transparent;
+  padding-inline: 0;
+  box-shadow: none;
+  border-radius: 0;
+}
+#inspect-dialog .inspect-kv-grid { gap: .7rem 1.4rem; }
+#inspect-dialog .inspect-kv-item { padding-block: 0; }
+#inspect-dialog .inspect-section { border-top: 1px solid var(--console-line); padding-top: .85rem; }
+#inspect-dialog .inspect-security-banner { padding-inline: 0; background: transparent; border: 0; color: var(--ui-text-secondary); }
+
+@media (max-width: 720px) {
+  /* Keep the native application picker next to the single visible heading. */
+  .console-main-wrap #app-detail .detail-head {
+    display: grid;
+    grid-template-columns: var(--app-touch) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0 .55rem;
+    padding: 0;
+    margin-bottom: .8rem;
+  }
+  .console-main-wrap #app-detail :is(.detail-nav-row,.detail-head-bar,.detail-title-row,.detail-title-copy) { display: contents; }
+  .console-main-wrap #app-detail .back-link { grid-area: 1 / 1; padding: 0; justify-content: center; }
+  .console-main-wrap #app-detail .detail-title-line { grid-area: 1 / 2; gap: .15rem .5rem; }
+  .console-main-wrap #app-detail .detail-title-line h2 { font-size: 1.125rem; }
+  .console-main-wrap #app-detail :is(.detail-nav-sep,.detail-mark,.detail-meta-bar__chips) { display: none; }
+  .console-main-wrap #app-detail .detail-switcher-wrap {
+    position: relative;
+    grid-area: 1 / 3;
+    width: var(--app-touch);
+    justify-content: center;
+  }
+  .console-main-wrap .detail-switcher-icon {
+    display: block;
+    position: absolute;
+    pointer-events: none;
+    width: 1.125rem;
+    height: 1.125rem;
+    color: var(--ui-text-secondary);
+  }
+  .console-main-wrap #app-detail .detail-app-switcher {
+    width: var(--app-touch);
+    height: var(--app-touch);
+    min-width: 0;
+    padding: 0;
+    text-indent: 150%;
+    background: var(--ui-surface);
+    border: 0;
+    box-shadow: none;
+    cursor: pointer;
+  }
+  .console-main-wrap #app-detail .detail-app-switcher option { text-indent: 0; }
+  .console-main-wrap #app-detail .detail-meta-bar { grid-area: 2 / 3; margin: 0; }
+  .console-main-wrap #app-detail .detail-meta-bar__edit {
+    width: var(--app-touch);
+    min-height: var(--app-touch);
+    font-size: 0;
+    padding: 0;
+    gap: 0;
+  }
+  .console-main-wrap #app-detail .detail-meta-bar__edit .ui-icon { width: 1rem; height: 1rem; }
+  .console-main-wrap #app-detail .detail-context-line {
+    grid-area: 2 / 1 / 3 / 3;
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 0 .75rem;
+    padding: 0;
+    min-height: 0;
+  }
+  .console-main-wrap #app-detail:has(#detail-overview[hidden]) .detail-context-line { grid-column: 2 / -1; }
+  .console-main-wrap #app-detail .detail-head-actions {
+    grid-area: 3 / 1 / 4 / -1;
+    margin: .45rem 0 0;
+  }
+  .console-main-wrap #app-detail .detail-head-actions .ui-btn { border-color: transparent; }
+  .console-main-wrap #app-detail .detail-nav { grid-area: 4 / 1 / 5 / -1; min-width: 0; margin: .45rem 0 0; }
+  .console-main-wrap #detail-overview .overview-service-ops-primary {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: .1rem;
+    margin-inline: -.2rem;
+  }
+  .console-main-wrap #detail-overview .overview-service-ops-primary .overview-service-lifecycle {
+    display: flex;
+    flex: 0 0 auto;
+    width: auto;
+    gap: .1rem;
+  }
+  .console-main-wrap #detail-overview .overview-service-ops-primary .ui-btn {
+    flex: 0 0 auto;
+    width: auto;
+    padding: .25rem .4rem;
+    font-size: .8125rem;
+  }
+  .console-main-wrap #detail-overview .overview-block--services .overview-block__head { flex-flow: row wrap; align-items: center; }
+  .console-main-wrap #detail-overview .overview-block--services .overview-services-tools { display: flex; flex: 1 0 auto; flex-flow: row wrap; width: auto; justify-content: flex-end; }
+  .console-main-wrap #detail-overview .overview-block--services .overview-services-tools > * { flex: 0 0 auto; width: auto; }
+  .console-main-wrap #detail-overview .overview-service-ops-primary .ui-icon { display: none; }
+  .console-main-wrap #detail-overview .overview-service-ops-primary .overview-service-more { margin-left: 0; }
+  .console-main-wrap #detail-overview .overview-service-ops-primary .ui-btn { text-align: center; }
+  .console-main-wrap #app-detail .detail-nav-item > span[data-count]::after { display: none; }
+  .console-main-wrap #detail-overview .overview-service-stats { row-gap: .55rem; }
+  .console-main-wrap #detail-overview .overview-block__head { gap: .45rem; }
+  .console-main-wrap #detail-overview .overview-service-flag { justify-self: start; }
+  .console-main-wrap #detail-overview .overview-service-head { align-items: baseline; }
+  .console-main-wrap #detail-overview .overview-services-tools { gap: .1rem; }
+  .console-main-wrap #detail-overview .overview-block--services .overview-services-tools .ui-btn { width: auto; }
+}
+
 /* ── Logs ────────────────────────────────────────────────────────────── */
 
 .console-main-wrap .logs-toolbar--main { background: var(--ui-surface); }
@@ -444,14 +875,169 @@
 
 /* ── Activity, automation and resources ──────────────────────────────── */
 
-.console-main-wrap :is(#section-activity, #backup-center-view, #section-resources) .ui-card {
-  border-color: var(--console-line);
-  box-shadow: var(--app-shadow-xs);
+.console-main-wrap :is(#section-activity,#backup-center-view,#section-resources,#app-detail) :is(.ui-card,.files-browser,.files-editor,.logs-panel),
+.console-main-wrap .topology-view .ui-card {
+  border: 0;
+  border-radius: var(--ui-radius-lg);
+  box-shadow: none;
+}
+.console-main-wrap :is(.auto-card .ui-table-wrap,.auto-form-section,.activity-active-card,.unmanaged-container-list,.inspect-container-card,.files-browser) {
+  border: 0;
+  box-shadow: none;
+}
+.console-main-wrap .activity-active-grid { display: flex; flex-direction: column; gap: .75rem; }
+.console-main-wrap #section-activity .activity-active-card {
+  width: 100%;
+  padding: .45rem 0 0;
+  gap: .45rem;
+  background: transparent;
+}
+.console-main-wrap #section-activity .activity-active-card + .activity-active-card { border-top: 1px solid var(--console-line); }
+.console-main-wrap .activity-active-card .ui-badge { background: transparent; }
+.console-main-wrap .activity-filters { gap: .55rem; }
+.console-main-wrap #section-activity :is(.ui-input,.ui-select),
+.console-main-wrap #section-resources > .resources-toolbar :is(.ui-input,.ui-select) { border-color: var(--console-line-strong); }
+.console-main-wrap .auto-form-section {
+  margin: 0;
+  padding-inline: 0;
+  background: transparent;
+}
+.console-main-wrap .auto-form-section legend { background: transparent; padding-left: 0; }
+.console-main-wrap :is(.auto-card,.notify-channel-card,.topology-view,.unmanaged-group) .ui-badge {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding-inline: 0;
+}
+.console-main-wrap .ui-metric__hint { overflow-wrap: anywhere; }
+.console-main-wrap .fleet-metrics .ui-metric__hint { display: none; }
+.console-main-wrap .fleet-node-chips .fleet-node-chip {
+  background: transparent;
+  border: 0;
+  border-radius: var(--ui-radius-md);
+  box-shadow: none;
+}
+.console-main-wrap .fleet-node-chip[aria-pressed="true"] { background: var(--ui-primary-soft); }
+.console-main-wrap .fleet-node-chip .fleet-node-chip__count { background: transparent; }
+.console-main-wrap #resources-disk-metrics .resources-disk-card { gap: .2rem; padding-block: .85rem; }
+.console-main-wrap #resources-disk-metrics button.resources-disk-card:hover { background: var(--ui-hover); }
+.console-main-wrap #resources-disk-metrics .resources-metric-meter { height: .2rem; }
+.console-main-wrap .files-mounts {
+  border: 0;
+  background: transparent;
+  gap: .35rem 1rem;
+  padding: 0;
+}
+.console-main-wrap .files-mounts .files-mount-chip {
+  padding: 0;
+  border: 0;
+  color: var(--ui-text-secondary);
+  background: transparent;
+  border-radius: var(--ui-radius-sm);
+  box-shadow: none;
+}
+.console-main-wrap .files-mounts button.files-mount-chip { color: var(--ui-primary); }
+.console-main-wrap .files-mounts button.files-mount-chip:is(:hover,[aria-current="true"]) { text-decoration: underline; }
+.files-mounts__external { min-width: 0; max-width: 100%; }
+.files-mounts__external[open] { flex: 1 1 100%; }
+.files-mounts__external summary { color: var(--ui-text-secondary); cursor: pointer; font-size: .82rem; }
+.files-mounts__external .files-mount-chip { margin: .4rem 1rem .3rem 0; }
+.console-main-wrap .logs-panel .logs-toolbar { border-bottom-color: var(--console-line); }
+.console-main-wrap .logs-panel .logs-toolbar :is(.ui-btn,.ui-segmented,.ui-badge) {
+  border: 0;
+  box-shadow: none;
+}
+.console-main-wrap .logs-panel .logs-toolbar .ui-btn[aria-pressed="true"] { background: transparent; }
+.console-main-wrap .logs-panel .logs-toolbar .ui-btn[aria-pressed="true"]:hover { background: var(--ui-primary-soft); }
+.console-main-wrap .logs-panel .logs-toolbar .ui-btn[aria-pressed="true"]::before {
+  content: "✓";
+  font-size: .8rem;
+}
+.console-main-wrap #logs-refresh.ui-btn--icon { justify-content: center; }
+.console-main-wrap .app-files .resource-feedback[data-state="ready"] { margin: 0; }
+@media (min-width: 769px) {
+  .console-main-wrap .fleet-summary { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; }
+  .console-main-wrap .fleet-summary .fleet-metrics { display: flex; flex-wrap: wrap; gap: .6rem 1.3rem; background: transparent; }
+  .console-main-wrap .fleet-summary .ui-metric { display: flex; align-items: baseline; gap: .45rem; padding: 0; }
+  .console-main-wrap .fleet-summary .ui-metric__value { font-size: .875rem; }
+  .console-main-wrap .fleet-summary .fleet-node-chips { margin-left: auto; }
+  .console-main-wrap .fleet-summary .fleet-node-alert { flex: 1 1 100%; }
+}
+@media (max-width: 768px) {
+  .console-main-wrap > main.ui-page.deck { padding-top: .75rem; }
+  .console-main-wrap .fleet-summary :is(.ui-metric,.ui-metric:nth-child(n)) { display: flex; align-items: center; justify-content: space-between; padding: .45rem .7rem; }
+  .console-main-wrap .fleet-summary .ui-metric__value { font-size: .875rem; }
+  .console-main-wrap .fleet-summary .fleet-node-chips { gap: .4rem; }
+  .console-main-wrap .fleet-node-chips .fleet-node-chip { padding-inline: .5rem; }
+  .console-main-wrap #section-resources .resources-toolbar { display: flex; align-items: center; gap: .55rem; }
+  .console-main-wrap #section-resources .resources-toolbar .ui-input { flex: 1 1 8rem; min-width: 0; }
+  .console-main-wrap #section-resources .resources-toolbar .ui-select { flex: 0 1 6.5rem; min-width: 0; }
+  .console-main-wrap .app-files > .section-head { flex-direction: row; align-items: center; flex-wrap: wrap; }
+  .console-main-wrap .app-files .files-mounts { gap: 0 .65rem; }
+  .console-main-wrap .app-files .files-mount-chip__path { max-width: 13rem; }
+  .files-mounts__external summary { line-height: 44px; }
+  .console-main-wrap .logs-panel .logs-toolbar { gap: 0 .35rem; padding-block: .3rem; }
+  .console-main-wrap .logs-panel .logs-toolbar .ui-btn { padding-inline: .5rem; }
+  .console-main-wrap .logs-panel .logs-toolbar__actions { gap: .125rem; }
+  .console-main-wrap #logs-status { margin: .15rem 0 .35rem; }
+}
+@media (max-width: 720px) {
+  #detail-logs #logs-panel .logs-toolbar--main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .1rem;
+    padding: .35rem .55rem;
+  }
+  #detail-logs .logs-toolbar--main :is(.logs-toolbar__group,.logs-toolbar__actions) { display: contents; }
+  #detail-logs #logs-panel .logs-toolbar--main .ui-btn { padding-inline: .45rem; }
+  #detail-logs #logs-panel :is(#logs-refresh,#logs-fullscreen) { min-width: var(--app-touch); padding: 0; }
+  #detail-logs #logs-panel #logs-fullscreen span { display: none; }
+  #detail-logs #logs-panel #logs-fullscreen::before { content: none; }
+  #detail-logs #logs-panel .logs-service-label { flex: 1 1 5rem; min-width: 5rem; font-size: 0; gap: 0; }
+  #detail-logs #logs-panel #logs-service { width: 100%; max-width: 100%; font-size: .875rem; }
+  #detail-logs #logs-panel #logs-status { flex: 1 1 9rem; min-width: 0; margin: 0; width: auto; font-size: .75rem; white-space: normal; }
+  #detail-logs #logs-panel .logs-toolbar--main:not(:has(#logs-options-toggle[aria-expanded="true"])) #logs-wrap { display: none; }
+  #detail-logs #logs-panel .logs-toolbar--main #logs-status[data-error="true"] { flex-basis: 100%; overflow-wrap: anywhere; }
+  #detail-logs #logs-panel .logs-toolbar--main #logs-status:empty { display: none; }
+  #detail-logs #logs-panel .logs-search-area:has(#logs-search:placeholder-shown) #logs-matches-only[aria-pressed="false"] { display: none; }
+  #detail-logs #logs-panel .logs-diagnostics-bar { padding: .4rem .55rem; gap: .4rem; }
+  #detail-logs #logs-panel .logs-level-filter { border: 0; background: transparent; box-shadow: none; padding: 0; }
+  #detail-logs #logs-panel .logs-level-filter .ui-segmented__btn {
+    gap: .3rem;
+    padding-inline: .25rem;
+    border: 0;
+    box-shadow: none;
+  }
+  #detail-logs #logs-panel .logs-level-filter .ui-segmented__count[data-zero] { display: none; }
+  #detail-logs #logs-panel .logs-level-filter .ui-segmented__btn[aria-pressed="true"] { background: var(--ui-primary-soft); }
+}
+@media (max-width: 345px) {
+  #detail-logs #logs-panel .logs-toolbar--main:not(:has(#logs-options-toggle[aria-expanded="true"])) #logs-refresh { display: none; }
+  .console-main-wrap #detail-overview .overview-service-ops-primary .ui-btn { padding-inline: .225rem; }
+  .console-main-wrap #app-detail .detail-nav-item { padding-inline: .4rem; }
+  .console-main-wrap #app-detail .detail-title-line h2 { font-size: 1.05rem; }
+  #detail-logs #logs-panel .logs-level-filter .ui-segmented__dot { display: none; }
+  #app-detail .files-list li { gap: .25rem; padding-inline: .125rem; }
+  #app-detail .files-list .files-list-name { gap: .25rem; }
+  #app-detail .files-list .files-meta { display: none; }
+  #app-detail .files-list .files-kind { width: 1rem; background: transparent; }
+  #app-detail .files-list .files-row-actions { gap: 0; }
+  #app-detail .files-list .files-name { min-width: 0; }
 }
 
 /* ── Deployment sources ──────────────────────────────────────────────── */
 
-#create-form .create-sources > * { padding-inline: 0; border-color: var(--console-line-strong); }
+#create-form .create-sources > * {
+  padding-inline: 0;
+  border: 0;
+  background: var(--ui-bg);
+  box-shadow: none;
+}
+#create-form .create-sources > :is(details[open],:hover) { background: var(--ui-hover); }
+#create-form .create-sources .create-source__copy > span { display: none; }
+#create-form .create-sources .create-source__icon { background: transparent; width: 1.4rem; height: 1.4rem; }
+#create-form .create-sources > details > summary, #create-form #create-templates-toggle { gap: .4rem; }
 #create-form .create-sources .ui-help__body { padding: 0.25rem 0.85rem 0.85rem; }
 
 #create-form .create-sources > details > summary,
@@ -497,12 +1083,11 @@
 
 @media (max-width: 900px) {
   .console-main-wrap .overview-sheet { grid-template-columns: minmax(0, 1fr); }
-  .console-main-wrap #node-health-strip,
   .console-main-wrap .fleet-metrics,
   .console-main-wrap .overview-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .console-main-wrap :is(#node-health-strip, .fleet-metrics, #resources-disk-metrics, .topology-metrics, .overview-facts) > :nth-child(n) {
+  .console-main-wrap :is(.fleet-metrics, #resources-disk-metrics, .topology-metrics, .overview-facts) > :nth-child(n) {
     padding: 0.65rem 0.85rem;
-    box-shadow: -1px -1px 0 var(--console-line);
+    box-shadow: none;
   }
 }
 
@@ -534,10 +1119,55 @@
   .console-main-wrap .detail-update-badge { padding: 0; border: 0; background: transparent; justify-content: center; }
   .console-main-wrap .app-update-trigger__label,
   .console-main-wrap .detail-update-badge > span {
-    padding: 0.18rem 0.55rem;
-    border-radius: var(--ui-radius-full);
-    background: var(--ui-warning-soft);
+    padding: 0;
+    background: transparent;
   }
   .console-main-wrap .detail-update-badge > .ui-icon { display: none; }
   .console-main-wrap #app-detail .detail-domain { padding: 0; background: transparent; }
+}
+
+@media (max-width: 420px) {
+  #backup-center-refresh { min-width: var(--app-touch); min-height: var(--app-touch); padding: 0; }
+  #backup-center-refresh span { display: none; }
+  .console-main-wrap .backup-center-head__actions { flex-shrink: 0; max-width: 100%; }
+  .console-main-wrap .backup-center-head:has(#backup-repo-add:not([hidden])) { flex-wrap: wrap; }
+  .docker-run-actions .ui-btn { white-space: normal; max-width: 100%; }
+}
+@media (max-width: 340px) {
+  .console-main-wrap #detail-overview .overview-config-actions { grid-template-columns: 1fr; }
+}
+
+/* The panel reserves management requests, including log and file POSTs, for admins. */
+#app-readonly { margin: .25rem 0 .8rem; line-height: 1.6; }
+[data-app-readonly] :is(
+  #deploy-toggle, #empty-deploy, #app-empty .ui-empty__desc, .workspace-head-actions,
+  #batch-bar, [data-batch-check], .app-secondary-actions, #overview-edit-meta,
+  #app-table .resources-col-check, #app-table [data-col="select"],
+  #tab-files, #tab-logs, #detail-update-badge, #detail-http form, .overview-danger,
+  [data-service-action], [data-service-more], .overview-service-diag__cta,
+  [data-topology-action="bind"], #compose-form .form-footer, #compose-form .editor-card__action,
+  #detail-compose .section-copy, #compose-form .editor-card__hint, #compose-form .env-mode-switch,
+  #compose-form input[type="file"], #compose-form > .hint, #compose-env-vars button,
+  #compose-find-btn, #compose-quick-config, #compose-save-template, #compose-clone-app,
+  #compose-export-bundle, #compose-revisions-btn, [data-diag-action],
+  #resources-disk-cleanup, #resources-remove-selected, [data-unmanaged-import],
+  .resources-table--images .resources-col-check, .resources-table--images tr > :last-child,
+  #backup-repo-add, #backup-center-sync-btn, .backup-run-card, .backup-repo-actions,
+  .backup-list tr > :last-child, #backup-center-view .ui-empty__actions,
+  .auto-table:has([data-schedule-edit-backup], [data-schedule-edit-autoupdate]) tr > :last-child,
+  .auto-form__footer, [data-schedule-edit-backup], [data-schedule-edit-autoupdate],
+  #automation-apply-updates, #automation-check-updates, .auto-form button,
+  #notify-add-channel, #notify-empty-state button, .notify-channel-card__actions, [data-cancel-task]
+),
+[data-app-readonly] #app-workspace button[data-action]:not(:is(
+  [data-action="detail"], [data-action="copy-url"], [data-action="open"], [data-action="retry-runtime"],
+  [data-action="refresh-http"], [data-action="export-compose"], [data-action="export-env"]
+)) {
+  display: none;
+}
+
+[data-app-readonly] .backup-app-grid { grid-template-columns: minmax(0, 1fr); }
+
+@media (max-width: 768px) {
+  [data-app-readonly] #app-table.app-table tr[data-app-row] td[data-col="app"] { grid-column: 1 / -1; }
 }

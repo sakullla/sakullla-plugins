@@ -579,7 +579,8 @@
         { label: "本地卷", cat: usage.local_volumes, tab: "volumes", action: "查看命名卷" },
       ];
       items.forEach(({ label, cat, tab, action }) => {
-        const available = tab ? snap.details_supported !== false : typeof openDiskCleanup === "function";
+        const available = tab ? snap.details_supported !== false
+          : !document.documentElement.hasAttribute("data-app-readonly") && typeof openDiskCleanup === "function";
         const card = document.createElement(available ? "button" : "div");
         card.className = "ui-metric resources-disk-card";
         const term = document.createElement("span");
@@ -589,7 +590,8 @@
           card.type = "button";
           card.dataset.resourceTarget = tab || "cleanup";
           const link = document.createElement("span");
-          link.className = "resources-metric-action";
+          link.className = "resources-metric-action ui-sr-only";
+          card.title = action;
           link.textContent = action;
           term.append(link);
           card.addEventListener("click", () => {
@@ -613,9 +615,9 @@
         if (cat) {
           const rawReclaim = cat.reclaimable || (cat.reclaimable_bytes ? formatFileSize(cat.reclaimable_bytes) : "");
           const reclaim = String(rawReclaim || "").replace(/\s*\(\s*\d+(?:\.\d+)?%\s*\)\s*$/, "").trim();
-          sub.textContent = reclaim
-            ? `共 ${cat.total || 0} 项（活跃 ${cat.active || 0}）· 可回收 ${reclaim}`
-            : `共 ${cat.total || 0} 项（活跃 ${cat.active || 0}）`;
+          const count = `共 ${cat.total || 0} 项（活跃 ${cat.active || 0}）`;
+          sub.title = count;
+          sub.textContent = reclaim ? `可回收 ${reclaim}` : count;
         } else {
           sub.textContent = "—";
         }
@@ -635,16 +637,6 @@
         const meterWrap = document.createElement("span");
         meterWrap.className = "resources-metric-meter-wrap";
 
-        const legend = document.createElement("span");
-        legend.className = "resources-metric-legend";
-        const legendLabel = document.createElement("span");
-        legendLabel.textContent = "可回收占比";
-        const legendVal = document.createElement("strong");
-        legendVal.className = "resources-metric-pct";
-        if (pct >= 50) legendVal.dataset.level = "warn";
-        legendVal.textContent = `${pct}%`;
-        legend.append(legendLabel, legendVal);
-
         const meter = document.createElement("span");
         meter.className = "resources-metric-meter";
         meter.setAttribute("role", "progressbar");
@@ -659,7 +651,7 @@
         fill.style.width = `${pct}%`;
         meter.append(fill);
 
-        meterWrap.append(legend, meter);
+        meterWrap.append(meter);
         card.append(meterWrap);
       });
       diskGrid.hidden = false;
@@ -1069,6 +1061,7 @@
       });
 
       table.append(thead, tbody);
+      window.DockerAppUX.labelTableColumns(table);
       wrap.append(table);
       imagesPanel.append(wrap);
       syncRemoveSelectedBtn();
@@ -1175,6 +1168,7 @@
         tbody.append(tr);
       });
       table.append(tbody);
+      window.DockerAppUX.labelTableColumns(table);
       wrap.append(table);
       volumesPanel.append(wrap);
     };
@@ -1284,6 +1278,7 @@
         tbody.append(tr);
       });
       table.append(tbody);
+      window.DockerAppUX.labelTableColumns(table);
       wrap.append(table);
       networksPanel.append(wrap);
     };

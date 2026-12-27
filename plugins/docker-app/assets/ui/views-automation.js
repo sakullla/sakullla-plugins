@@ -1140,6 +1140,9 @@
         }
       });
 
+      if (document.documentElement.hasAttribute("data-app-readonly")) {
+        form.querySelectorAll("input, select").forEach((field) => { field.disabled = true; });
+      }
       card.append(head, form);
       backupSchedulesPanel.append(card);
 
@@ -1254,6 +1257,7 @@
           tbody.append(tr);
         });
         table.append(tbody);
+        window.DockerAppUX.labelTableColumns(table);
         wrap.append(table);
         appCard.append(wrap);
       }
@@ -1623,6 +1627,9 @@
         }
       });
 
+      if (document.documentElement.hasAttribute("data-app-readonly")) {
+        form.querySelectorAll("input, select").forEach((field) => { field.disabled = true; });
+      }
       card.append(head, form);
       autoUpdatePanel.append(card);
 
@@ -1671,6 +1678,7 @@
             tbody.append(tr);
           });
           table.append(tbody);
+          window.DockerAppUX.labelTableColumns(table);
           wrap.append(table);
           repCard.append(wrap);
         }
@@ -1773,6 +1781,7 @@
           tbody.append(tr);
         });
         table.append(tbody);
+        window.DockerAppUX.labelTableColumns(table);
         wrap.append(table);
         appCard.append(wrap);
       }

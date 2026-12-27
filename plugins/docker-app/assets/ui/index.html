@@ -11,6 +11,24 @@
   <link rel="stylesheet" href="style-workspace.css">
   <link rel="stylesheet" href="style-views.css">
   <link rel="stylesheet" href="style-console.css">
+  <script src="i18n-dict.js" defer></script>
+  <script src="catalog-icons.js" defer></script>
+  <script src="console-ux.js" defer></script>
+  <script src="editor.js" defer></script>
+  <script src="compose-form.js" defer></script>
+  <script src="views-resources.js" defer></script>
+  <script src="views-automation.js" defer></script>
+  <script src="views-notifications.js" defer></script>
+  <script src="views-activity.js" defer></script>
+  <script src="app-core.js" defer></script>
+  <script src="app-authoring.js" defer></script>
+  <script src="app-files.js" defer></script>
+  <script src="app-detail.js" defer></script>
+  <script src="app-backup.js" defer></script>
+  <script src="app-logs.js" defer></script>
+  <script src="app-ops-extra.js" defer></script>
+  <script src="app-catalog.js" defer></script>
+  <script src="app.js" defer></script>
 </head>
 <body>
   <svg class="ui-sprite" aria-hidden="true" focusable="false">
@@ -179,24 +197,22 @@
         </span>
         <div class="deck-brand__text">
           <strong class="console-sidebar__title">Docker 应用</strong>
-          <span class="console-sidebar__subtitle">Compose 控制面</span>
         </div>
       </div>
 
       <div id="primary-nav-bar" class="primary-nav-bar" hidden>
-        <p class="sidebar-section-label">工作区</p>
         <nav id="primary-nav" class="ui-tabs primary-nav" role="tablist" data-ui-tabs aria-label="主导航工作区">
           <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-apps" data-primary-nav="apps" aria-selected="true" aria-controls="app-workspace">
             <svg class="ui-icon" aria-hidden="true"><use href="#i-container"></use></svg><span>应用</span>
           </button>
-          <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-resources" data-primary-nav="resources" aria-selected="false" aria-controls="section-resources">
-            <svg class="ui-icon" aria-hidden="true"><use href="#i-server"></use></svg><span>节点与资源</span>
+          <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-resources" title="节点与资源" aria-label="节点与资源" data-primary-nav="resources" aria-selected="false" aria-controls="section-resources">
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-server"></use></svg><span class="nav-full">节点与资源</span><span class="nav-short">资源</span>
           </button>
-          <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-automation" data-primary-nav="automation" aria-selected="false" aria-controls="backup-center-view">
-            <svg class="ui-icon" aria-hidden="true"><use href="#i-database"></use></svg><span>自动化与备份</span>
+          <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-automation" title="自动化与备份" aria-label="自动化与备份" data-primary-nav="automation" aria-selected="false" aria-controls="backup-center-view">
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-database"></use></svg><span class="nav-full">自动化与备份</span><span class="nav-short">备份</span>
           </button>
-          <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-activity" data-primary-nav="activity" aria-selected="false" aria-controls="section-activity">
-            <svg class="ui-icon" aria-hidden="true"><use href="#i-pulse"></use></svg><span>活动与任务</span>
+          <button type="button" class="ui-tab primary-nav__tab" role="tab" id="nav-tab-activity" title="活动与任务" aria-label="活动与任务" data-primary-nav="activity" aria-selected="false" aria-controls="section-activity">
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-pulse"></use></svg><span class="nav-full">活动与任务</span><span class="nav-short">活动</span>
             <span id="primary-nav-activity-badge" class="ui-badge ui-badge--primary primary-nav__badge" hidden>0</span>
           </button>
         </nav>
@@ -215,15 +231,9 @@
           </span>
           <div class="deck-brand__text">
             <h1 class="ui-title">Docker 应用</h1>
-            <p class="topbar__subtitle">节点上的 Compose 应用<span class="ui-sr-only"> · 应用镜像版本</span></p>
           </div>
         </div>
         <div class="ui-page-actions page-head-agent">
-          <button id="cmdk-trigger" class="cmdk-trigger" type="button" aria-label="打开全局命令面板">
-            <svg class="ui-icon" aria-hidden="true"><use href="#i-search"></use></svg>
-            <span class="cmdk-trigger__placeholder">搜索应用、模板或指令…</span>
-            <kbd class="cmdk-trigger__kbd">⌘K</kbd>
-          </button>
           <div class="node-card">
             <span class="node-card__label"><svg class="ui-icon" aria-hidden="true"><use href="#i-server"></use></svg>目标节点</span>
             <div class="node-strip">
@@ -238,6 +248,11 @@
             </div>
             <p id="engine-status" class="engine-status" hidden></p>
           </div>
+          <button id="cmdk-trigger" class="cmdk-trigger" type="button" aria-label="打开全局命令面板" title="搜索应用、模板或指令…" aria-keyshortcuts="Control+k Meta+k">
+            <svg class="ui-icon" aria-hidden="true"><use href="#i-search"></use></svg>
+            <span class="cmdk-trigger__placeholder">快捷命令</span>
+            <kbd class="cmdk-trigger__kbd">⌘K</kbd>
+          </button>
           <button id="deploy-toggle" class="ui-btn topbar__deploy" type="button" aria-label="部署应用" hidden>
             <svg class="ui-icon" aria-hidden="true"><use href="#i-plus"></use></svg><span>部署应用</span>
           </button>
@@ -245,6 +260,7 @@
       </header>
 
       <main class="ui-page deck">
+    <p id="app-readonly" class="hint" role="status" hidden>当前账号只读。部署、日志和文件操作需要管理员权限。</p>
     <div id="app-loading" class="ui-loading deck-loading" role="status" aria-live="polite">
       <div class="deck-loading__status"><span class="ui-spinner" aria-hidden="true"></span><span>正在连接节点并读取应用…</span></div>
       <div class="deck-skeleton" aria-hidden="true">
@@ -399,9 +415,10 @@
           <div class="workspace-title-line">
             <h2 id="app-list-title">应用</h2>
             <p id="fleet-focus" hidden></p>
-            <p id="app-count" class="count" hidden></p>
+            <p id="app-count" class="count ui-sr-only" hidden></p>
           </div>
         </div>
+        <div id="node-health-strip" class="node-health-strip" role="group" aria-label="节点实时健康概览" hidden></div>
         <div class="workspace-head-actions">
           <button id="batch-update-toggle" class="ui-btn ui-btn--secondary" type="button" hidden>
             <svg class="ui-icon" aria-hidden="true"><use href="#i-download"></use></svg><span>批量更新</span>
@@ -418,7 +435,6 @@
       <div class="workspace-layout">
         <section class="ui-card panel" id="app-list-panel" aria-labelledby="app-list-title">
           <section id="fleet-summary" class="fleet-summary" aria-label="多节点总览" hidden></section>
-          <section id="node-health-strip" class="node-health-strip" aria-label="节点实时健康概览" hidden></section>
           <div id="runtime-probe-banner" class="runtime-probe-banner" role="status" hidden>
             <svg class="ui-icon" aria-hidden="true"><use href="#i-alert"></use></svg>
             <p id="runtime-probe-copy" class="runtime-probe-banner__copy">实时状态暂不可用（显示上次已知状态）。</p>
@@ -450,10 +466,14 @@
                 </select>
                 <select id="app-sort" class="ui-select" aria-label="排序方式">
                   <option value="attention">需关注优先</option>
-                  <option value="name">按名称排序</option>
-                  <option value="status">按状态排序</option>
-                  <option value="cpu">按 CPU 占用</option>
-                  <option value="mem">按内存占用</option>
+                  <option value="name">名称 A–Z</option>
+                  <option value="name:desc">名称 Z–A</option>
+                  <option value="status">状态 ↑</option>
+                  <option value="status:desc">状态 ↓</option>
+                  <option value="cpu">CPU ↓</option>
+                  <option value="cpu:asc">CPU ↑</option>
+                  <option value="mem">内存 ↓</option>
+                  <option value="mem:asc">内存 ↑</option>
                 </select>
               </div>
               <div class="inventory-results" hidden>
@@ -545,7 +565,8 @@
                 <label class="detail-switcher-wrap" id="detail-switcher-wrap" hidden>
                   <span class="detail-nav-sep" aria-hidden="true">/</span>
                   <span class="ui-sr-only">快速切换应用</span>
-                  <select id="detail-app-switcher" class="ui-select detail-app-switcher" aria-label="快速切换应用"></select>
+                  <select id="detail-app-switcher" class="ui-select detail-app-switcher" aria-label="快速切换应用" title="快速切换应用"></select>
+                  <svg class="ui-icon detail-switcher-icon" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
                 </label>
               </div>
               <div class="detail-head-bar">
@@ -697,7 +718,7 @@
             <section id="detail-files" class="detail-section" data-section-panel="files" role="tabpanel" aria-labelledby="tab-files" hidden></section>
 
             <section id="detail-logs" class="detail-section" data-section-panel="logs" role="tabpanel" aria-labelledby="tab-logs" hidden>
-              <div class="section-head logs-section-head">
+              <div class="section-head logs-section-head ui-sr-only">
                 <div class="logs-section-head__title">
                   <h3>服务日志</h3>
                   <p id="logs-context" class="resource-context"></p>
@@ -710,7 +731,9 @@
                     <button id="logs-pause" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" aria-pressed="false">暂停</button>
                     <button id="logs-follow" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" aria-pressed="true">跟随最新</button>
                     <button id="logs-wrap" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" aria-pressed="true">自动换行</button>
-                    <button id="logs-refresh" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">刷新快照</button>
+                    <button id="logs-refresh" class="ui-btn ui-btn--ghost ui-btn--sm ui-btn--icon" type="button" title="刷新快照" aria-label="刷新快照">
+                      <svg class="ui-icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
+                    </button>
                     <button type="button" id="logs-options-toggle" class="ui-btn ui-btn--ghost ui-btn--sm" aria-expanded="false" aria-controls="logs-options">更多选项</button>
                   </div>
                   <p id="logs-status" class="hint">自动刷新</p>
@@ -805,6 +828,11 @@
                   <span id="logs-filter-summary"></span>
                   <button id="logs-filter-clear" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">清除筛选</button>
                 </div>
+                <div id="logs-pages" class="logs-pages" hidden>
+                  <button type="button" id="logs-older" class="ui-btn ui-btn--ghost ui-btn--sm">较早日志</button>
+                  <span id="logs-page-label" role="status"></span>
+                  <button type="button" id="logs-newer" class="ui-btn ui-btn--ghost ui-btn--sm">较新日志</button>
+                </div>
                 <p id="logs-empty" class="logs-empty" hidden>当前服务的快照没有日志。</p>
                 <div class="logs-viewport-wrap">
                   <div class="logs-terminal-shell"><pre id="logs-view" class="logs-terminal"></pre></div>
@@ -827,7 +855,6 @@
         <div class="backup-center-head__left">
           <div class="backup-center-head__copy">
             <h2 id="backup-center-title" class="ui-title" tabindex="-1">自动化与备份</h2>
-            <p class="backup-center-head__sub">管理备份快照、S3 仓库、定时计划、自动更新和通知</p>
           </div>
         </div>
         <div class="backup-center-head__actions">
@@ -835,7 +862,7 @@
             <span class="backup-center-agent__label">执行节点</span>
             <select id="backup-center-agent" class="ui-select" aria-label="S3 操作执行节点"></select>
           </label>
-          <button id="backup-center-refresh" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+          <button id="backup-center-refresh" aria-label="刷新" title="刷新" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
             <svg class="ui-icon" aria-hidden="true"><use href="#i-refresh"></use></svg><span>刷新</span>
           </button>
           <button id="backup-repo-add" class="ui-btn ui-btn--sm" type="button">
@@ -875,7 +902,6 @@
       <header class="section-header-bar">
         <div>
           <h2 id="resources-title" class="ui-title">节点与资源</h2>
-          <p class="hint">查看磁盘占用，管理镜像、数据卷和网络，导入未纳管容器</p>
         </div>
         <div class="section-header-bar__actions">
           <label id="resources-agent-wrap" class="backup-center-agent" hidden>
@@ -921,7 +947,6 @@
       <header class="section-header-bar">
         <div>
           <h2 id="activity-title" class="ui-title">活动与任务</h2>
-          <p class="hint">查看实时进行中的异步任务（可取消）与持久化运维活动历史</p>
         </div>
         <div class="section-header-bar__actions activity-filters">
           <input id="activity-search" class="ui-input activity-search-input" type="search" placeholder="搜索应用、节点、类型或摘要…" aria-label="搜索活动记录" autocomplete="off">
@@ -1001,8 +1026,7 @@
         </div>
         <div class="app-card-body">
           <div class="app-card-meta-strip" data-app-meta hidden></div>
-          <p class="app-card-note" data-app-note hidden></p>
-          <div class="app-card-images" data-app-image></div>
+          <div class="app-card-images" data-app-image role="group" aria-label="应用镜像版本"></div>
           <div class="micro-stats" data-app-stats hidden></div>
           <p class="app-card-runtime" data-app-runtime hidden></p>
           <p class="app-card-url" data-app-url hidden></p>
@@ -1019,7 +1043,6 @@
           <div>
             <p class="section-kicker">WORKSPACE</p>
             <h3>应用工作区</h3>
-            <p class="section-copy">单击目录进入，单击文件直接打开；文本在线编辑上限 1MiB，支持拖拽多文件与二进制分片传输（单文件最大 32MiB）。</p>
           </div>
           <button id="files-refresh" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
             <svg class="ui-icon" aria-hidden="true"><use href="#i-refresh"></use></svg>刷新
@@ -2324,23 +2347,5 @@
     </div>
   </aside>
 
-  <script src="i18n-dict.js" defer></script>
-  <script src="catalog-icons.js" defer></script>
-  <script src="console-ux.js" defer></script>
-  <script src="editor.js" defer></script>
-  <script src="compose-form.js" defer></script>
-  <script src="views-resources.js" defer></script>
-  <script src="views-automation.js" defer></script>
-  <script src="views-notifications.js" defer></script>
-  <script src="views-activity.js" defer></script>
-  <script src="app-core.js" defer></script>
-  <script src="app-authoring.js" defer></script>
-  <script src="app-files.js" defer></script>
-  <script src="app-detail.js" defer></script>
-  <script src="app-backup.js" defer></script>
-  <script src="app-logs.js" defer></script>
-  <script src="app-ops-extra.js" defer></script>
-  <script src="app-catalog.js" defer></script>
-  <script src="app.js" defer></script>
 </body>
 </html>

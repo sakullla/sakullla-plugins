@@ -261,6 +261,7 @@ const runPreflightNow = async (scope) => {
 };
 
 const schedulePreflight = (scope, immediate = false) => {
+  if (appReadOnly) return;
   const state = preflightState[scope];
   if (!state) return;
   clearTimeout(state.timer);
@@ -1102,6 +1103,7 @@ const exportAppEnv = (app, rawOverride) => {
 };
 
 const openCreate = async (options = {}) => {
+  if (appReadOnly) return;
   const cloneSource = options && options.cloneSource ? options.cloneSource : null;
   if (cloneSource || isFleetMode()) {
     const snapshot = contextSnapshot();
@@ -1276,7 +1278,7 @@ const closeCreate = () => {
 };
 
 const canDeployNow = () => {
-  if (!selectedAgentID) return false;
+  if (appReadOnly || !selectedAgentID) return false;
   if (isFleetMode()) return readyAgents().length > 0;
   return Boolean(agentOnline && engineReady);
 };
@@ -1312,7 +1314,7 @@ document.querySelector("#detail-app-switcher")?.addEventListener("change", (even
 });
 
 const syncListPanel = () => {
-  const hasApps = listNode && listNode.children.length > 0;
+  const hasApps = lastApps.length > 0;
   const inDetail = view === "detail";
   const inApps = primarySection === "apps";
   if (!inApps && workspaceNode) workspaceNode.hidden = true;

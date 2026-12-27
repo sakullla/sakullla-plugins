@@ -602,30 +602,43 @@ const markSelectedApp = (appID) => {
 // stays the button's only text.
 const cardActionIcons = { start: "play", update: "download", restart: "refresh", stop: "stop" };
 
-const renderApp = (app) => {
+// Keep the filter index independent of the mounted view. Building hidden
+// cards for a table (or both for topology) doubles the work on slow devices.
+const inventoryRecord = (app) => {
+  const nodeName = agentDisplayName(agentByID(app.agent_id)) || app.agent_id || "";
+  const ruleDomains = (Array.isArray(app.rules) ? app.rules : []).flatMap((rule) => [rule && rule.domain, rule && rule.host, publicURLFromRule(rule)]).filter(Boolean);
+  const metaParts = app.meta ? [app.meta.display_name, app.meta.group, app.meta.note, ...(Array.isArray(app.meta.tags) ? app.meta.tags : [])] : [];
+  const ports = appPorts(app);
+  const services = serviceImages(app);
+  const search = [
+    app.name, app.id, nodeName, app.agent_id, ...metaParts, ...ruleDomains, app.version,
+    ...ports.map((port) => ":" + port),
+    ...services.flatMap((service) => [service.name, service.image]),
+  ].filter(Boolean).join(" ").toLocaleLowerCase();
+  return {
+    app, nodeName, ports, services, search,
+    group: String(app.meta?.group || ""),
+    updateAvailable: appHasUpdate(app),
+    bucket: appBucket(app),
+    fleetRank: fleetRank(app) < 3 ? "attention" : "running",
+  };
+};
+
+const renderApp = (app, record) => {
   const source = appCardTemplate && appCardTemplate.content.querySelector(".app-card");
   const card = source ? source.cloneNode(true) : document.createElement("article");
   card.className = "ui-card app-card";
   card.dataset.id = app.id;
   card.dataset.agentId = app.agent_id || "";
   card.dataset.status = appStatusLabel(app);
-  const nodeAgent = agentByID(app.agent_id);
-  const nodeName = agentDisplayName(nodeAgent) || app.agent_id || "";
+  const { nodeName, ports, services } = record;
   const nodeOperable = isAppNodeReady(app);
   if (isFleetMode() && !nodeOperable) card.dataset.nodeOffline = "true";
-  const ruleDomains = (Array.isArray(app.rules) ? app.rules : []).flatMap((rule) => [rule && rule.domain, rule && rule.host, publicURLFromRule(rule)]).filter(Boolean);
-  const metaParts = app.meta ? [app.meta.display_name, app.meta.group, app.meta.note, ...(Array.isArray(app.meta.tags) ? app.meta.tags : [])] : [];
-  const ports = appPorts(app);
-  const services = serviceImages(app);
-  card.dataset.search = [
-    app.name, app.id, nodeName, app.agent_id, ...metaParts, ...ruleDomains, app.version,
-    ...ports.map((port) => ":" + port),
-    ...services.flatMap((service) => [service.name, service.image]),
-  ].filter(Boolean).join(" ").toLocaleLowerCase();
-  card.dataset.group = String(app.meta?.group || "");
-  card.dataset.updateAvailable = String(appHasUpdate(app));
-  card.dataset.bucket = appBucket(app);
-  card.dataset.fleetRank = fleetRank(app) < 3 ? "attention" : "running";
+  card.dataset.search = record.search;
+  card.dataset.group = record.group;
+  card.dataset.updateAvailable = String(record.updateAvailable);
+  card.dataset.bucket = record.bucket;
+  card.dataset.fleetRank = record.fleetRank;
   card.dataset.batchSelected = String(batchMode && batchSelected.has(app.id));
   card.tabIndex = 0;
   const batchCheckWrap = card.querySelector("[data-batch-check]");
@@ -657,26 +670,7 @@ const renderApp = (app) => {
       gb.textContent = `分组：${meta.group}`;
       metaStrip.append(gb);
     }
-    (Array.isArray(meta?.tags) ? meta.tags : []).slice(0, 4).forEach((tag) => {
-      const tb = document.createElement("span");
-      tb.className = "app-meta-chip app-meta-chip--tag";
-      tb.textContent = `#${tag}`;
-      metaStrip.append(tb);
-    });
     metaStrip.hidden = metaStrip.childElementCount === 0;
-  }
-  const noteNode = card.querySelector("[data-app-note]");
-  if (noteNode) {
-    const noteText = String(app.meta?.note || "").trim();
-    noteNode.textContent = noteText;
-    noteNode.title = noteText;
-    noteNode.hidden = !noteText;
-    // The note closes the metadata line, so a described application is not
-    // taller than its neighbours.
-    if (noteText && metaStrip) {
-      metaStrip.append(noteNode);
-      metaStrip.hidden = false;
-    }
   }
   const statsNode = card.querySelector("[data-app-stats]");
   if (statsNode && typeof renderAppMicroStats === "function") {
@@ -694,7 +688,7 @@ const renderApp = (app) => {
       markNode.dataset.tone = mark.tone;
     }
   }
-  const hasUpdate = appHasUpdate(app);
+  const hasUpdate = record.updateAvailable;
   const statusHook = card.querySelector("[data-app-status]");
   if (statusHook) {
     const status = appStatusLabel(app);
@@ -730,11 +724,6 @@ const renderApp = (app) => {
       if (!shown || shown === "未解析镜像") return;
       const row = document.createElement("div");
       row.className = "app-card-image-row";
-      const kind = document.createElement("span");
-      kind.className = "app-card-image-icon";
-      kind.setAttribute("aria-hidden", "true");
-      kind.append(iconNode("image"));
-      row.append(kind);
       if (service.name) {
         const serviceName = document.createElement("span");
         serviceName.className = "app-card-service";
@@ -748,7 +737,8 @@ const renderApp = (app) => {
       image.title = shown;
       row.append(image);
       const versionStatus = serviceImageStatus(service);
-      if (versionStatus.text) {
+      if (versionStatus.text) image.title = `${shown} · ${versionStatus.text}`;
+      if (versionStatus.text && ["unknown", "pending"].includes(versionStatus.state)) {
         const badge = document.createElement("span");
         badge.className = "app-card-version";
         badge.dataset.state = versionStatus.state || "empty";
@@ -996,6 +986,22 @@ const formatInspectDigest = (raw) => {
   return value.length > 22 ? `${value.slice(0, 22)}…` : value;
 };
 
+let inspectRequest = null;
+const inspectDialog = document.querySelector("#inspect-dialog");
+const closeInspect = () => {
+  if (inspectDialog?.open) inspectDialog.close();
+};
+document.querySelector("#inspect-close")?.addEventListener("click", closeInspect);
+document.querySelector("#inspect-done")?.addEventListener("click", closeInspect);
+inspectDialog?.addEventListener("close", () => {
+  if (inspectDialog.open) return;
+  inspectRequest?.abort();
+  inspectRequest = null;
+  inspectDialog.hidden = true;
+  document.querySelector("#inspect-body")?.replaceChildren();
+  document.querySelector("#inspect-jump-nav")?.replaceChildren();
+});
+
 async function openDetailInspectDrawer(app, serviceName) {
   const dialog = document.querySelector("#inspect-dialog");
   const body = document.querySelector("#inspect-body");
@@ -1004,6 +1010,10 @@ async function openDetailInspectDrawer(app, serviceName) {
   const closeBtn = document.querySelector("#inspect-close");
   const doneBtn = document.querySelector("#inspect-done");
   if (!dialog || !body || !app) return;
+  inspectRequest?.abort();
+  const controller = new AbortController();
+  inspectRequest = controller;
+  const current = () => inspectRequest === controller && dialog.open;
   if (context) context.textContent = `${app.meta?.display_name || app.id} / ${serviceName}`;
   if (jumpNav) {
     jumpNav.replaceChildren();
@@ -1035,32 +1045,9 @@ async function openDetailInspectDrawer(app, serviceName) {
     return copyBtn;
   };
 
-  const makeCopyChip = (label, displayValue, copyValue) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "inspect-copy-chip";
-    btn.title = `复制${label}：${copyValue}`;
-    btn.setAttribute("aria-label", `复制${label}`);
-    const tag = document.createElement("span");
-    tag.className = "inspect-copy-chip__label";
-    tag.textContent = label;
-    const val = document.createElement("code");
-    val.className = "inspect-copy-chip__val";
-    val.textContent = displayValue;
-    btn.append(tag, val, iconNode("copy"));
-    btn.addEventListener("click", async () => {
-      try {
-        await copyText(copyValue);
-        showStatus(`已复制${label}`, false);
-      } catch (err) {
-        showStatus(err.message || "当前环境无法复制", true);
-      }
-    });
-    return btn;
-  };
-
   try {
-    const payload = await panelJSON(`api/apps/${encodeURIComponent(app.id)}/inspect?service=${encodeURIComponent(serviceName)}`);
+    const payload = await panelJSON(`api/apps/${encodeURIComponent(app.id)}/inspect?service=${encodeURIComponent(serviceName)}`, { signal: controller.signal });
+    if (!current()) return;
     const res = payload.inspect || { supported: false, containers: [] };
     body.replaceChildren();
 
@@ -1124,19 +1111,6 @@ async function openDetailInspectDrawer(app, serviceName) {
       head.append(title, badges);
       card.append(head);
 
-      // Quick 1-click copy chips (Container ID, Image ref, first Mount path)
-      const chipsRow = document.createElement("div");
-      chipsRow.className = "inspect-quick-chips";
-      if (c.id) chipsRow.append(makeCopyChip("容器 ID", String(c.id).slice(0, 12), String(c.id)));
-      if (c.image) chipsRow.append(makeCopyChip("镜像", String(c.image), String(c.image)));
-      const firstMount = Array.isArray(c.mounts) && c.mounts.length ? c.mounts[0] : null;
-      if (firstMount && (firstMount.destination || firstMount.source)) {
-        const mountText = `${firstMount.source || firstMount.name || ""}:${firstMount.destination || ""}`;
-        chipsRow.append(makeCopyChip("挂载路径", firstMount.destination || firstMount.source, mountText));
-      }
-      if (chipsRow.childElementCount) card.append(chipsRow);
-
-      // Equivalent docker compose troubleshooting command bar
       if (idx === 0) {
         const cliBar = document.createElement("div");
         cliBar.className = "inspect-cli-bar";
@@ -1436,11 +1410,14 @@ async function openDetailInspectDrawer(app, serviceName) {
       jumpNav.hidden = false;
     }
   } catch (err) {
+    if (!current() || isAbortError(err)) return;
     body.replaceChildren();
     const errP = document.createElement("p");
     errP.className = "form-feedback";
     errP.textContent = err.message || "读取容器详情失败";
     body.append(errP);
+  } finally {
+    if (inspectRequest === controller) inspectRequest = null;
   }
 }
 
@@ -1454,7 +1431,6 @@ const renderDetailServiceActionBar = (app, service, nodeOperable, handlers = {})
   const primaryCluster = document.createElement("div");
   primaryCluster.className = "overview-service-ops-primary";
 
-  // Keep .overview-service-lifecycle intact for capture-plugin.mjs and lifecycle semantics.
   const lifecycle = document.createElement("div");
   lifecycle.className = "overview-service-lifecycle";
 
@@ -1488,7 +1464,8 @@ const renderDetailServiceActionBar = (app, service, nodeOperable, handlers = {})
   }
   primaryCluster.append(lifecycle);
 
-  const logsJump = actionButton({ id: "service-logs" }, "ui-btn ui-btn--secondary ui-btn--sm", "查看日志");
+  const logsJump = actionButton({ id: "service-logs" }, "ui-btn ui-btn--secondary ui-btn--sm", "日志");
+  logsJump.title = "查看日志";
   logsJump.dataset.service = service.name;
   logsJump.prepend(iconNode("terminal"));
   logsJump.addEventListener("click", () => { if (!busy) openServiceLogs(service.name); });
@@ -1498,12 +1475,14 @@ const renderDetailServiceActionBar = (app, service, nodeOperable, handlers = {})
   inspectBtn.type = "button";
   inspectBtn.className = "ui-btn ui-btn--secondary ui-btn--sm overview-service-inspect-btn";
   inspectBtn.dataset.serviceInspect = service.name;
-  inspectBtn.append(iconNode("search"), document.createTextNode("容器详情"));
+  inspectBtn.title = "容器详情";
+  inspectBtn.append(iconNode("search"), document.createTextNode("详情"));
   inspectBtn.addEventListener("click", () => openDetailInspectDrawer(app, service.name));
   primaryCluster.append(inspectBtn);
 
   if (service.update && (service.candidates || []).length && (app.actions || []).some((action) => action.id === "update")) {
-    const updateBtn = actionButton({ id: "service-update" }, "ui-btn ui-btn--secondary ui-btn--sm overview-service-btn--update", "更新此服务");
+    const updateBtn = actionButton({ id: "service-update" }, "ui-btn ui-btn--secondary ui-btn--sm overview-service-btn--update", "更新");
+    updateBtn.title = "更新此服务";
     updateBtn.dataset.service = service.name;
     updateBtn.prepend(iconNode("download"));
     if (disabled) {
@@ -1534,6 +1513,29 @@ const renderDetailServiceActionBar = (app, service, nodeOperable, handlers = {})
   });
   secondaryCluster.append(manage);
 
+  const more = document.createElement("button");
+  more.type = "button";
+  more.className = "ui-btn ui-btn--ghost ui-btn--sm overview-service-more";
+  more.dataset.serviceMore = service.name;
+  more.textContent = "更多";
+  more.setAttribute("aria-label", `${service.name} · 更多`);
+  secondaryCluster.id = `service-more-${service.name}`;
+  more.setAttribute("aria-controls", secondaryCluster.id);
+  const expand = (open) => {
+    more.setAttribute("aria-expanded", String(open));
+    secondaryCluster.hidden = !open;
+  };
+  expand(false);
+  if (handlers.notes?.childElementCount) secondaryCluster.prepend(handlers.notes);
+  more.addEventListener("click", () => expand(secondaryCluster.hidden));
+  actionBar.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || secondaryCluster.hidden) return;
+    event.preventDefault();
+    event.stopPropagation();
+    expand(false);
+    more.focus();
+  });
+  primaryCluster.append(more);
   actionBar.append(primaryCluster, secondaryCluster);
   return actionBar;
 };
@@ -1541,6 +1543,60 @@ const renderDetailServiceActionBar = (app, service, nodeOperable, handlers = {})
 // R4: the overview is a fact band, the service images (the only place image
 // updates and version policies live), compact entry/storage/backup blocks and a
 // separate danger area. Destructive operations never sit beside the everyday ones.
+const paintOverviewUsage = (facts, app) => {
+  const [cpu, mem] = facts.querySelectorAll("dd");
+  if (!cpu || !mem) return;
+  const usage = typeof appAggregateStats === "function" ? appAggregateStats(app) : null;
+  const usageKey = `${app.agent_id || selectedAgentID || ""}/${app.id}`;
+  const usageNode = (value, limit, series, tone, minPeak) => {
+    const wrap = document.createElement("span");
+    wrap.className = "overview-usage";
+    const text = document.createElement("span");
+    text.textContent = value;
+    wrap.append(text);
+    if (limit) {
+      const note = document.createElement("small");
+      note.textContent = `/ ${limit}`;
+      wrap.append(note);
+    }
+    const samples = statsRing ? statsRing.get(`${usageKey}:${series}`) : [];
+    if (window.DockerAppUX && samples.length >= 2) {
+      const spark = document.createElement("span");
+      spark.className = "overview-usage__spark";
+      spark.innerHTML = window.DockerAppUX.renderSparklineSVG(samples, { width: 72, height: 22, tone, minPeak });
+      wrap.append(spark);
+    }
+    return wrap;
+  };
+  if (!usage) {
+    cpu.textContent = "—";
+    mem.textContent = "—";
+    return;
+  }
+  cpu.replaceChildren(usageNode(`${usage.cpu.toFixed(1)}%`, "", "cpu", "primary", 15));
+  mem.replaceChildren(usageNode(
+    usage.memBytes > 0 ? formatFileSize(usage.memBytes) : `${usage.memPct.toFixed(1)}%`,
+    usage.memBytes > 0 && usage.memLimit > 0 ? formatFileSize(usage.memLimit) : "",
+    "mem", "accent", 64,
+  ));
+};
+
+// A delayed metrics response must not reopen diagnostics, rebuild service
+// controls or discard expanded sections and keyboard focus.
+const patchOverviewMetrics = (app) => {
+  const facts = overviewPanel?.querySelector(".overview-facts");
+  if (!facts) return;
+  paintOverviewUsage(facts, app);
+  overviewPanel.querySelectorAll(".overview-service[data-metric-service]").forEach((item) => {
+    const old = item.querySelector(".overview-service-stats");
+    if (!old) return;
+    const replacement = renderServiceStatsRow(app, item.dataset.metricService);
+    const hadFocus = old.contains(document.activeElement);
+    old.replaceWith(replacement);
+    if (hadFocus) (replacement.querySelector("button") || item.querySelector("[data-service-more]"))?.focus({ preventScroll: true });
+  });
+};
+
 const renderOverview = (app) => {
   syncDetailUpdateBadge(app);
   if (!overviewPanel) return;
@@ -1654,38 +1710,9 @@ const renderOverview = (app) => {
     fact.append(term, detail);
     facts.append(fact);
   };
-  // Status and service count already sit in the header and the service list, so
-  // the band carries live usage and the ways into the application instead.
-  const usage = typeof appAggregateStats === "function" ? appAggregateStats(app) : null;
-  const usageKey = `${app.agent_id || selectedAgentID || ""}/${app.id}`;
-  const usageNode = (value, limit, series, tone, minPeak) => {
-    const wrap = document.createElement("span");
-    wrap.className = "overview-usage";
-    const text = document.createElement("span");
-    text.textContent = value;
-    wrap.append(text);
-    if (limit) {
-      const note = document.createElement("small");
-      note.textContent = `/ ${limit}`;
-      wrap.append(note);
-    }
-    const samples = statsRing ? statsRing.get(`${usageKey}:${series}`) : [];
-    if (window.DockerAppUX && samples.length >= 2) {
-      const spark = document.createElement("span");
-      spark.className = "overview-usage__spark";
-      spark.innerHTML = window.DockerAppUX.renderSparklineSVG(samples, { width: 72, height: 22, tone, minPeak });
-      wrap.append(spark);
-    }
-    return wrap;
-  };
-  addFact("CPU", "—", usage ? { node: usageNode(`${usage.cpu.toFixed(1)}%`, "", "cpu", "primary", 15) } : {});
-  addFact("内存", "—", usage ? {
-    node: usageNode(
-      usage.memBytes > 0 ? formatFileSize(usage.memBytes) : `${usage.memPct.toFixed(1)}%`,
-      usage.memBytes > 0 && usage.memLimit > 0 ? formatFileSize(usage.memLimit) : "",
-      "mem", "accent", 64,
-    ),
-  } : {});
+  addFact("CPU", "—");
+  addFact("内存", "—");
+  paintOverviewUsage(facts, app);
   addFact("发布端口", ports.length ? ports.map((port) => `:${port}`).join(" ") : "无");
   addFact("HTTP 入口", app.rules_error ? "读取失败" : String(rules.length));
   overviewPanel.append(facts);
@@ -1809,15 +1836,13 @@ const renderOverview = (app) => {
     serviceViews.forEach((service) => {
       const item = document.createElement("article");
       item.className = "overview-service";
+      item.dataset.metricService = service.name;
       const versionState = String(service.version_state || "").trim();
       if (versionState) item.dataset.versionState = versionState;
 
       // Tier 1: service identity + inline runtime/health state + image + policy notes + version flag
       const head = document.createElement("div");
       head.className = "overview-service-head";
-      const serviceMark = document.createElement("span");
-      serviceMark.className = "overview-service__icon";
-      serviceMark.append(iconNode("image"));
       const identity = document.createElement("div");
       identity.className = "overview-service__identity";
 
@@ -1852,6 +1877,7 @@ const renderOverview = (app) => {
         hBadge.dataset.health = healthMeta.health;
         hBadge.dataset.tone = healthMeta.tone;
         hBadge.textContent = healthMeta.label;
+        if (healthMeta.health === "healthy") hBadge.classList.add("ui-sr-only");
         runtimeRow.append(hBadge);
       }
       const rtText = String(service.runtime_text || "").trim();
@@ -1929,11 +1955,10 @@ const renderOverview = (app) => {
         }
         tools.append(candidates);
       }
-      if (tools.childNodes.length) identity.append(tools);
 
-      head.append(serviceMark, identity);
+      head.append(identity);
       const status = serviceImageStatus(service);
-      if (status.text) {
+      if (status.text && status.state !== "ready") {
         const flag = document.createElement("p");
         flag.className = "overview-service-flag";
         flag.dataset.state = status.state;
@@ -2001,6 +2026,7 @@ const renderOverview = (app) => {
 
       // Tier 3: cleanly separated primary operational actions vs secondary/destructive actions
       item.append(renderDetailServiceActionBar(app, service, nodeOperable, {
+        notes: tools,
         onPolicy: () => saveServicePolicy(app, service.name),
       }));
       list.append(item);

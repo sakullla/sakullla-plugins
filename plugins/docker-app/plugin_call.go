@@ -70,6 +70,7 @@ type composeCallRequest struct {
 	KeepImages    []string                  `json:"keep_images"`
 	InstanceID    string                    `json:"instance_id"`
 	RuleRef       string                    `json:"rule_ref"`
+	IfLogsTag     string                    `json:"if_logs_tag,omitempty"`
 	Tail          int                       `json:"tail,omitempty"`
 	Since         string                    `json:"since,omitempty"`
 	Until         string                    `json:"until,omitempty"`
@@ -839,9 +840,9 @@ func builderPruneArgs() []string {
 
 const maxComposeLogBytes = 512 * 1024
 
-func truncateComposeLogsTail(output []byte, limit int) (string, bool) {
+func truncateComposeLogsTail(output []byte, limit int) ([]byte, bool) {
 	if limit <= 0 || len(output) <= limit {
-		return string(output), false
+		return output, false
 	}
 	start := len(output) - limit
 	if nl := bytes.IndexByte(output[start:], '\n'); nl >= 0 && start+nl+1 < len(output) {
@@ -851,7 +852,7 @@ func truncateComposeLogsTail(output []byte, limit int) (string, bool) {
 			start++
 		}
 	}
-	return string(output[start:]), true
+	return output[start:], true
 }
 
 type systemDfUsage struct {

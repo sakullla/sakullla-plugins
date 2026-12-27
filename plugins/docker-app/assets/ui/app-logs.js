@@ -52,6 +52,7 @@ const stopLogPolling = () => {
 };
 
 let logsLastRead = "";
+let logsSnapshotTag = "";
 const logsOptionsToggle = document.querySelector("#logs-options-toggle");
 const logsOptions = document.querySelector("#logs-options");
 const logsOptionsSummary = document.querySelector("#logs-options-summary");
@@ -96,8 +97,10 @@ let logsPendingRawText = null;
 let logsPendingTruncated = false;
 
 const countLogLines = (text) => {
-  const norm = String(text || "").replace(/\n$/, "");
-  return norm ? norm.split("\n").length : 0;
+  if (!text) return 0;
+  let count = text.endsWith("\n") ? 0 : 1;
+  for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) count += 1;
+  return count;
 };
 
 const hasLogsSelection = () => {
@@ -137,7 +140,6 @@ const flushPendingLogsSnapshot = () => {
   logsPendingRawText = null;
   logsPendingTruncated = false;
   if (logsView) {
-    logsView.textContent = logsRawText;
     logsView.dataset.error = "false";
   }
   paintLogsView();
@@ -148,7 +150,7 @@ const syncLogsFollow = () => {
   if (logsFollowing) {
     logsSelectionPaused = false;
     logsUnreadCount = 0;
-    flushPendingLogsSnapshot();
+    if (!flushPendingLogsSnapshot() && logPage > 0) renderLogPage(0);
   }
   if (logsFollow) {
     logsFollow.setAttribute("aria-pressed", String(logsFollowing));
@@ -192,15 +194,14 @@ const scrollLogsToEnd = ({ smooth = false } = {}) => {
 const LOG_CONTROLS_RE = /\x1b(?:\[([0-?]*)([ -/]*)([@-~])|\][^\x07\x1b]*(?:\x07|\x1b\\|$)|[@-_])|[\x00-\x08\x0b-\x1f\x7f]/g;
 const stripLogControls = (text) => String(text || "").replace(LOG_CONTROLS_RE, "");
 
-// R7: the terminal paints one block-level row per line, so the painted DOM has
-// no line breaks of its own. Copy and download rebuild the snapshot row by row,
-// which keeps the line breaks and timestamps the reader sees and never carries
-// terminal styling into the clipboard or the downloaded log file.
+// Export the original plain lines across all pages, never the controls or
+// folding labels inserted into the visible terminal.
 const logsSnapshotText = () => {
-  if (!logsView) return "";
-  const rows = Array.from(logsView.querySelectorAll(".log-line"));
-  if (!rows.length) return "";
-  return rows.map((row) => (row.dataset.copyText !== undefined ? row.dataset.copyText : (row.textContent === " " ? "" : row.textContent))).join("\n");
+  if (!logIndex || !logProjection) return "";
+  const { plain } = logIndex;
+  const { visible } = logProjection;
+  if (visible.length === plain.length) return plain.join("\n");
+  return visible.map((i) => plain[i]).join("\n");
 };
 
 const logsFullPlainText = () => {
@@ -453,6 +454,7 @@ const renderJsonLogRow = (row, parsed, regex, lineKey) => {
   const toggleExpand = () => {
     const next = detail.hidden;
     if (next) {
+      if (logsExpandedJsonLines.size >= 64) logsExpandedJsonLines.delete(logsExpandedJsonLines.values().next().value);
       logsExpandedJsonLines.add(lineKey);
       populateDetail();
     } else {
@@ -483,9 +485,13 @@ const serviceBadgeTone = (serviceName) => {
   return String(hash % 6);
 };
 
+// Pathological lines can consist entirely of colored spans or matches.
+// Bound decoration work without cutting searchable or downloadable data.
+let logHighlightBudget = 0;
+let logStyleBudget = 0;
 const appendHighlightedText = (parent, text, regex, styleFn) => {
   if (!text) return false;
-  if (!regex) {
+  if (!regex || logHighlightBudget <= 0) {
     if (styleFn) {
       const span = document.createElement("span");
       span.textContent = text;
@@ -500,7 +506,7 @@ const appendHighlightedText = (parent, text, regex, styleFn) => {
   let matched = false;
   let lastIndex = 0;
   let m;
-  while ((m = regex.exec(text)) !== null) {
+  while (logHighlightBudget > 0 && (m = regex.exec(text)) !== null) {
     const piece = m[0];
     if (piece.length === 0) {
       regex.lastIndex = m.index + 1;
@@ -519,6 +525,7 @@ const appendHighlightedText = (parent, text, regex, styleFn) => {
         parent.append(document.createTextNode(before));
       }
     }
+    logHighlightBudget -= 1;
     const mark = document.createElement("mark");
     mark.className = "log-hit";
     mark.textContent = piece;
@@ -604,6 +611,11 @@ const appendLogANSI = (node, line, state, highlightRegex = null) => {
   // terminal commands are discarded; log content always stays a text node.
   let start = 0;
   for (const match of line.matchAll(LOG_CONTROLS_RE)) {
+    if (logStyleBudget <= 0) {
+      appendHighlightedText(node, stripLogControls(line.slice(start)), highlightRegex);
+      return;
+    }
+    logStyleBudget -= 1;
     append(line.slice(start, match.index));
     start = match.index + match[0].length;
     if (match[3] !== "m" || match[2] || !/^[\d;]*$/.test(match[1])) continue;
@@ -614,7 +626,7 @@ const appendLogANSI = (node, line, state, highlightRegex = null) => {
 
 const syncLogsMatchNav = () => {
   const hasQuery = Boolean(logsSearchQuery);
-  const total = logsMatchedRows.length;
+  const total = logProjection?.matches.length || 0;
   if (logsMatchCount) {
     if (!hasQuery || logsSearchInput?.getAttribute("aria-invalid") === "true") {
       logsMatchCount.hidden = true;
@@ -649,19 +661,137 @@ const revealLogRow = (row) => {
   row.scrollIntoView({ block: "nearest", inline: "nearest" });
 };
 
-const jumpLogsMatch = (delta) => {
-  if (!logsMatchedRows.length) return;
-  if (logsActiveMatchIndex >= 0 && logsMatchedRows[logsActiveMatchIndex]) {
-    logsMatchedRows[logsActiveMatchIndex].classList.remove("is-current-match");
+// Keep line data separate from the visible page. Copy, search, context and
+// the latest-error shortcut always operate on the whole bounded snapshot.
+const LOG_PAGE_ROWS = 500;
+const logPager = document.querySelector("#logs-pages");
+const logPageLabel = document.querySelector("#logs-page-label");
+const logOlder = document.querySelector("#logs-older");
+const logNewer = document.querySelector("#logs-newer");
+const logLatestError = document.querySelector("#logs-jump-error");
+let logIndex = null;
+let logProjection = null;
+let logPage = 0;
+
+const logLevelOf = (text, json) => {
+  const structured = json && detectJsonLogLevel(json.obj);
+  if (structured) return structured;
+  if (/\b(error|fatal|panic|fail|failed|exception|err)\b/i.test(text)) return "error";
+  if (/\b(warn|warning)\b/i.test(text)) return "warn";
+  if (/\b(ready|started|listening)\b/i.test(text)) return "ok";
+  if (/\b(debug|trace)\b/i.test(text)) return "debug";
+  if (/\binfo\b/i.test(text)) return "info";
+  return "";
+};
+
+const indexLogSnapshot = (raw, parseJson) => {
+  if (logIndex?.raw === raw && logIndex.parseJson === parseJson) return logIndex;
+  if (logIndex?.raw !== raw) logsExpandedJsonLines.clear();
+  const lines = raw.replace(/\n$/, "").split("\n");
+  const hasEscapes = raw.includes("\x1b");
+  const plain = /[\x00-\x08\x0b-\x1f\x7f]/.test(raw) ? lines.map(stripLogControls) : lines;
+  const parsed = parseJson ? new Map() : null;
+  const counts = { all: lines.length, error: 0, warn: 0 };
+  const levels = plain.map((text, idx) => {
+    if (!text) return "";
+    const json = parseJson && text.includes("{") ? extractStructuredJsonLine(text) : null;
+    if (json) parsed.set(idx, json);
+    const level = logLevelOf(text, json);
+    if (level === "error" || level === "warn") counts[level] += 1;
+    return level;
+  });
+  logIndex = { raw, parseJson, lines, plain, levels, parsed, counts, hasEscapes };
+  return logIndex;
+};
+
+const logMatches = (regex, text) => {
+  if (!regex) return false;
+  regex.lastIndex = 0;
+  const hit = regex.exec(text);
+  return Boolean(hit?.[0]);
+};
+
+const filterLogSnapshot = (index, regex, exclude, kvQuery) => {
+  const { plain, levels, parsed } = index;
+  const chosen = new Uint8Array(plain.length);
+  const hits = new Uint8Array(plain.length);
+  const matchesOnly = logsMatchesOnly && regex;
+  for (let i = 0; i < plain.length; i += 1) {
+    if (logMatches(exclude, plain[i])) { chosen[i] = 0; continue; }
+    if (logsLevelFilter !== "all" && levels[i] !== logsLevelFilter) continue;
+    const hit = logMatches(regex, plain[i]) || (kvQuery && parsed?.has(i) && jsonObjMatchesKV(parsed.get(i).obj, kvQuery));
+    if (!matchesOnly || hit) chosen[i] = 1;
+    if (hit) hits[i] = 1;
   }
-  logsActiveMatchIndex = (logsActiveMatchIndex + delta + logsMatchedRows.length) % logsMatchedRows.length;
-  const target = logsMatchedRows[logsActiveMatchIndex];
+  if (matchesOnly && logsContextLines > 0) {
+    for (let i = 0; i < hits.length; i += 1) {
+      if (!hits[i]) continue;
+      const end = Math.min(hits.length, i + logsContextLines + 1);
+      for (let j = Math.max(0, i - logsContextLines); j < end; j += 1) {
+        if (!chosen[j] && !logMatches(exclude, plain[j])) chosen[j] = 2;
+      }
+    }
+  }
+  const visible = [];
+  const matches = [];
+  let latestError = -1;
+  for (let i = 0; i < chosen.length; i += 1) {
+    if (!chosen[i]) continue;
+    if (levels[i] === "error") latestError = visible.length;
+    if (hits[i]) matches.push(visible.length);
+    visible.push(i);
+  }
+  return { visible, matches, chosen, latestError, regex };
+};
+
+const clearLogPages = () => {
+  logIndex = null;
+  logProjection = null;
+  logPage = 0;
+  logPager.hidden = true;
+  logLatestError.hidden = true;
+  logsExpandedJsonLines.clear();
+};
+
+const pageForLog = (position) => Math.floor((logProjection.visible.length - 1 - position) / LOG_PAGE_ROWS);
+const seekLog = (position) => {
+  if (!logProjection || position < 0 || position >= logProjection.visible.length) return null;
+  const page = pageForLog(position);
+  if (page !== logPage) renderLogPage(page);
+  return logsView.querySelector(`[data-line="${logProjection.visible[position] + 1}"]`);
+};
+
+const jumpLogsMatch = (delta) => {
+  const positions = logProjection?.matches;
+  if (!positions?.length) return;
+  logsView.querySelector(".is-current-match")?.classList.remove("is-current-match");
+  logsActiveMatchIndex = (logsActiveMatchIndex + delta + positions.length) % positions.length;
+  const target = seekLog(positions[logsActiveMatchIndex]);
   if (target) {
     target.classList.add("is-current-match");
     revealLogRow(target);
   }
   syncLogsMatchNav();
 };
+
+const changeLogPage = (delta) => {
+  if (!logProjection) return;
+  logsScrollingByReader = false;
+  logsFollowing = false;
+  syncLogsFollow();
+  renderLogPage(logPage + delta);
+  if (delta > 0) scrollLogsToEnd();
+  else logsShell.scrollTop = 0;
+};
+logOlder.addEventListener("click", () => changeLogPage(1));
+logNewer.addEventListener("click", () => changeLogPage(-1));
+logLatestError.addEventListener("click", () => {
+  const row = seekLog(logProjection?.latestError ?? -1);
+  if (!row) return;
+  revealLogRow(row);
+  row.classList.add("is-latest-error");
+  setTimeout(() => row.classList.remove("is-latest-error"), 1600);
+});
 
 const syncLogsFilterControls = (totalLines, shownLines) => {
   syncLogOptions();
@@ -698,7 +828,10 @@ const updateLogsLevelCounts = (counts) => {
   if (!logsLevelFilterNode) return;
   ["all", "error", "warn"].forEach((key) => {
     const node = logsLevelFilterNode.querySelector(`[data-logs-level-count="${key}"]`);
-    if (node) node.textContent = String(counts[key] || 0);
+    if (node) {
+      node.textContent = String(counts[key] || 0);
+      node.toggleAttribute("data-zero", !counts[key]);
+    }
   });
 };
 
@@ -726,10 +859,10 @@ const paintLogsView = () => {
     else logsExcludeInput.removeAttribute("aria-invalid");
   }
   const previousMatchIndex = logsActiveMatchIndex;
-  logsMatchedRows = [];
   logsActiveMatchIndex = -1;
   syncLogsWrap();
   if (!raw) {
+    clearLogPages();
     logsView.replaceChildren();
     updateLogsLevelCounts({ all: 0, error: 0, warn: 0 });
     syncLogsFilterControls(0, 0);
@@ -740,76 +873,54 @@ const paintLogsView = () => {
     }
     return;
   }
+  const index = indexLogSnapshot(raw, Boolean(logsJsonMode || kvQuery));
+  logProjection = filterLogSnapshot(index, regex, excludeRegex, kvQuery);
+  const { visible, matches } = logProjection;
+  const shownLines = visible.length;
+  if (matches.length) {
+    logsActiveMatchIndex = previousMatchIndex >= 0 ? Math.min(previousMatchIndex, matches.length - 1) : 0;
+  }
+  const page = matches.length ? pageForLog(matches[logsActiveMatchIndex]) : 0;
+  renderLogPage(page);
+  updateLogsLevelCounts(index.counts);
+  syncLogsFilterControls(index.lines.length, shownLines);
+  syncLogsMatchNav();
+  if (logsEmpty) {
+    logsEmpty.hidden = shownLines > 0;
+    if (!shownLines) logsEmpty.textContent = "当前筛选条件下没有匹配的日志行。";
+  }
+};
+
+const renderLogPage = (page) => {
+  if (!logProjection || !logIndex) return;
+  const { visible, matches, chosen, regex } = logProjection;
+  const { lines, levels, parsed, plain, hasEscapes } = logIndex;
+  logPage = Math.min(Math.max(0, page), Math.max(0, Math.ceil(visible.length / LOG_PAGE_ROWS) - 1));
+  const end = visible.length - logPage * LOG_PAGE_ROWS;
+  const start = Math.max(0, end - LOG_PAGE_ROWS);
+  const current = matches[logsActiveMatchIndex];
+  logPager.hidden = visible.length <= LOG_PAGE_ROWS;
+  logOlder.disabled = start === 0;
+  logNewer.disabled = logPage === 0;
+  logPageLabel.textContent = end > 0 ? `${start + 1}–${end} / ${visible.length}` : "";
+  logLatestError.hidden = logProjection.latestError < 0;
   const allServicesMode = logsService && logsService.value === ALL_SERVICES_LOG_TARGET;
   const frag = document.createDocumentFragment();
   const ansi = {};
-  const lines = raw.replace(/\n$/, "").split("\n");
-  const counts = { all: lines.length, error: 0, warn: 0 };
-
-  // Pass 1: classify each line (level, JSON structure, exclude, search match)
-  const metaList = lines.map((line, idx) => {
-    const plain = stripLogControls(line);
-    const parsedJson = (logsJsonMode || kvQuery) ? extractStructuredJsonLine(plain, allServicesMode) : null;
-    const lower = plain.toLowerCase();
-    let level = parsedJson ? detectJsonLogLevel(parsedJson.obj) : "";
-    if (!level) {
-      if (/\b(error|fatal|panic|fail|failed|exception|err)\b/.test(lower)) level = "error";
-      else if (/\b(warn|warning)\b/.test(lower)) level = "warn";
-      else if (/\b(ready|started|listening)\b/.test(lower)) level = "ok";
-      else if (/\b(debug|trace)\b/.test(lower)) level = "debug";
-      else if (/\binfo\b/.test(lower)) level = "info";
+  logHighlightBudget = 2048;
+  logStyleBudget = 4096;
+  let previous = -1;
+  for (let pos = start; pos < end; pos += 1) {
+    const idx = visible[pos];
+    if (hasEscapes) {
+      // SGR state survives excluded lines and page boundaries.
+      for (let skipped = previous + 1; skipped < idx; skipped += 1) advanceLogANSIState(lines[skipped], ansi);
     }
-    if (level === "error") counts.error += 1;
-    else if (level === "warn") counts.warn += 1;
-
-    let excluded = false;
-    if (excludeRegex) {
-      excludeRegex.lastIndex = 0;
-      const probe = excludeRegex.exec(plain);
-      excluded = Boolean(probe && probe[0].length > 0);
-      excludeRegex.lastIndex = 0;
-    }
-
-    let searchHit = false;
-    if (regex) {
-      regex.lastIndex = 0;
-      const probe = regex.exec(plain);
-      searchHit = Boolean(probe && probe[0].length > 0);
-      regex.lastIndex = 0;
-      if (!searchHit && kvQuery && parsedJson) {
-        searchHit = jsonObjMatchesKV(parsedJson.obj, kvQuery);
-      }
-    }
-
-    const levelVisible = logsLevelFilter === "all" || level === logsLevelFilter;
-    const directVisible = !excluded && levelVisible && (!regex || !logsMatchesOnly || searchHit);
-    return { idx, line, plain, parsedJson, level, excluded, searchHit, directVisible, isContext: false };
-  });
-
-  // Pass 1b: apply ±context lines when Matches-Only mode is active
-  if (logsMatchesOnly && regex && logsContextLines > 0) {
-    const hitIndices = [];
-    metaList.forEach((m) => {
-      if (m.directVisible && m.searchHit) hitIndices.push(m.idx);
-    });
-    hitIndices.forEach((center) => {
-      const start = Math.max(0, center - logsContextLines);
-      const end = Math.min(metaList.length - 1, center + logsContextLines);
-      for (let i = start; i <= end; i += 1) {
-        if (!metaList[i].directVisible && !metaList[i].excluded) {
-          metaList[i].isContext = true;
-        }
-      }
-    });
-  }
-
-  let shownLines = 0;
-  let lastErrorRow = null;
-  metaList.forEach((item) => {
-    const { idx, line, parsedJson, level, searchHit, directVisible, isContext } = item;
-    const visible = directVisible || isContext;
-
-    // Advance ANSI state even for filtered-out lines so cross-line colors stay faithful.
+    previous = idx;
+    const line = lines[idx];
+    const level = levels[idx];
+    const parsedJson = parsed?.get(idx);
+    const isContext = chosen[idx] === 2;
     const lineHasANSI = line.includes("\x1b") || Object.keys(ansi).length > 0;
     const row = document.createElement("span");
     row.className = isContext ? "log-line log-line--context" : "log-line";
@@ -818,8 +929,7 @@ const paintLogsView = () => {
 
     if (logsJsonMode && parsedJson) {
       if (line.includes("\x1b")) advanceLogANSIState(line, ansi);
-      row.dataset.copyText = item.plain;
-      renderJsonLogRow(row, parsedJson, regex, `${idx}:${item.plain.slice(0, 64)}`);
+      renderJsonLogRow(row, parsedJson, regex, `${idx}:${plain[idx].slice(0, 64)}`);
     } else {
       const svcMatch = allServicesMode ? line.match(/^([A-Za-z0-9_.-]+)\s*\|\s?(.*)$/) : null;
       if (svcMatch) {
@@ -867,40 +977,10 @@ const paintLogsView = () => {
       }
     }
 
-    if (!visible) return;
-    shownLines += 1;
-    if (level === "error") lastErrorRow = row;
-    if (searchHit && directVisible) logsMatchedRows.push(row);
+    if (pos === current) row.classList.add("is-current-match");
     frag.append(row);
-  });
+  }
   logsView.replaceChildren(frag);
-  const jumpErrorBtn = document.querySelector("#logs-jump-error");
-  if (jumpErrorBtn) {
-    jumpErrorBtn.hidden = !lastErrorRow;
-    jumpErrorBtn.onclick = () => {
-      if (!lastErrorRow || !lastErrorRow.isConnected) return;
-      revealLogRow(lastErrorRow);
-      lastErrorRow.classList.add("is-latest-error");
-      setTimeout(() => lastErrorRow.classList.remove("is-latest-error"), 1600);
-    };
-  }
-  if (logsMatchedRows.length) {
-    logsActiveMatchIndex = previousMatchIndex >= 0
-      ? Math.min(previousMatchIndex, logsMatchedRows.length - 1)
-      : 0;
-    logsMatchedRows[logsActiveMatchIndex].classList.add("is-current-match");
-  }
-  updateLogsLevelCounts(counts);
-  syncLogsFilterControls(lines.length, shownLines);
-  syncLogsMatchNav();
-  if (logsEmpty) {
-    if (shownLines === 0) {
-      logsEmpty.textContent = lines.length > 0 ? "当前筛选条件下没有匹配的日志行。" : "当前服务的快照没有日志。";
-      logsEmpty.hidden = false;
-    } else {
-      logsEmpty.hidden = true;
-    }
-  }
 };
 
 const resetLogsFilters = () => {
@@ -910,7 +990,6 @@ const resetLogsFilters = () => {
   logsMatchesOnly = false;
   logsContextLines = 0;
   logsLevelFilter = "all";
-  logsMatchedRows = [];
   logsActiveMatchIndex = -1;
   if (logsSearchInput) {
     logsSearchInput.value = "";
@@ -951,15 +1030,15 @@ const resetLogsTerminal = () => {
   logsLastRead = "";
   if (logsLegacyBanner) logsLegacyBanner.hidden = true;
   logsSnapshotKey = "";
+  logsSnapshotTag = "";
   logsRawText = "";
   logsTruncated = false;
   logsUnreadCount = 0;
   logsSelectionPaused = false;
   logsPendingRawText = null;
   logsPendingTruncated = false;
-  logsMatchedRows = [];
   logsActiveMatchIndex = -1;
-  logsExpandedJsonLines.clear();
+  clearLogPages();
   logsFollowing = true;
   syncLogsFollow();
   if (logsView) { logsView.textContent = ""; logsView.dataset.error = "false"; }
@@ -992,6 +1071,21 @@ const currentLogSnapshotKey = () => [
   detailApp?.agent_id || selectedAgentID, detailApp?.id, logsService?.value,
   logsTail, logsSince, logsUntil, logsTimestamps, logsColor,
 ].join("/");
+// Old agents return a full body without a tag. A conditional result is
+// usable only with the exact snapshot that initiated the request.
+const resolveLogSnapshot = (payload, tag, previous) => {
+  const unchanged = payload.logs_unchanged === true;
+  if ((unchanged && (!tag || payload.logs_tag !== tag || payload.logs))
+    || (payload.logs != null && typeof payload.logs !== "string")) {
+    throw new Error("响应不完整，请重试");
+  }
+  return {
+    text: unchanged ? previous : (payload.logs || ""),
+    tag: /^[0-9a-f]{32}$/.test(payload.logs_tag || "") ? payload.logs_tag : "",
+    truncated: Boolean(payload.logs_truncated),
+  };
+};
+
 const fetchLogs = async () => {
   if (!logsContextCurrent() || document.visibilityState === "hidden" || logsInFlight) return;
   const service = logsService ? logsService.value : "";
@@ -1025,22 +1119,26 @@ const fetchLogs = async () => {
       ...(logsUntil ? { until: logsUntil } : {}),
       ...(logsTimestamps ? { timestamps: true } : {}),
       ...(logsColor ? { color: true } : {}),
+      ...(logsSnapshotTag ? { if_logs_tag: logsSnapshotTag } : {}),
     };
-    const payload = await sendPluginJSON(`api/apps/${encodeURIComponent(appID)}/logs`, reqBody, { signal: logsAbortController.signal });
+    const payload = await sendPluginJSON(`api/apps/${encodeURIComponent(appID)}/logs`, reqBody, { signal: logsAbortController.signal, readOnly: true });
     if (!current()) return;
+    const prevRaw = logsPendingRawText ?? logsRawText;
+    const snapshot = resolveLogSnapshot(payload, logsSnapshotTag, prevRaw);
+    const nextRaw = snapshot.text;
+    const nextTruncated = snapshot.truncated;
+    logsSnapshotTag = snapshot.tag;
     logsFailures = 0;
     logsLastRead = formatCompactTime(new Date(), { timeOnly: true, seconds: true });
-    const nextRaw = payload.logs || "";
-    const nextTruncated = Boolean(payload.logs_truncated);
+    logsView.dataset.error = "false";
     if (logsLegacyBanner) logsLegacyBanner.hidden = !payload.logs_legacy_fallback;
     if (payload.logs_until_unsupported && agentID) {
       logsUntilUnsupportedAgents.add(agentID);
       syncLogsUntilControl();
       logsSnapshotKey = currentLogSnapshotKey();
     }
-    const prevRaw = logsPendingRawText !== null ? logsPendingRawText : logsRawText;
-    const lineDelta = Math.max(0, countLogLines(nextRaw) - countLogLines(prevRaw));
     const changed = nextRaw !== prevRaw;
+    const lineDelta = changed && !logsFollowing ? Math.max(0, countLogLines(nextRaw) - countLogLines(prevRaw)) : 0;
     if (logsLoaded && hasLogsSelection()) {
       logsSelectionPaused = true;
       logsFollowing = false;
@@ -1061,23 +1159,29 @@ const fetchLogs = async () => {
     }
     logsPendingRawText = null;
     logsPendingTruncated = false;
-    logsRawText = payload.logs || "";
+    logsRawText = nextRaw;
     logsTruncated = nextTruncated;
-    if (!logsLoaded) logsView.textContent = payload.logs || "";
-    logsView.dataset.error = "false";
-    logsLoaded = true;
-    paintLogsView();
-    // A fresh snapshot keeps following the reader who was at the end.
-    if (logsFollowing) {
-      logsUnreadCount = 0;
-      scrollLogsToEnd();
+    if (!logsLoaded || changed) {
+      logsLoaded = true;
+      paintLogsView();
+      if (logsFollowing) {
+        logsUnreadCount = 0;
+        scrollLogsToEnd();
+      }
+    } else if (logsTruncatedBanner) {
+      logsTruncatedBanner.hidden = !logsTruncated;
     }
     syncLogsJumpLatest();
     const modeLabel = interval <= 0 ? "手动刷新模式" : (logsPaused ? "已暂停自动刷新" : "自动刷新");
     setLogsState(`${modeLabel} · 最近读取 ${logsLastRead}`, false);
   } catch (error) {
     if (isAbortError(error) || !current()) return;
+    logsSnapshotTag = "";
     logsFailures += 1;
+    if (error.status === 403 || error.status === 401) {
+      resetLogsTerminal();
+      stopLogPolling();
+    }
     logsView.dataset.error = "true";
     setLogsState(logsLoaded ? "自动刷新失败，已保留上次快照" : "日志读取失败，请重试", true);
     if (!logsLoaded) showStatus(error.message, true);
@@ -1207,7 +1311,7 @@ document.addEventListener("selectionchange", () => {
     logsSelectionPaused = false;
     if (logsPendingRawText !== null) {
       const prevTop = logsShell ? logsShell.scrollTop : 0;
-      flushPendingLogsSnapshot();
+      if (!flushPendingLogsSnapshot() && logPage > 0) renderLogPage(0);
       if (logsShell && !logsFollowing) logsShell.scrollTop = prevTop;
     }
     syncLogsJumpLatest();

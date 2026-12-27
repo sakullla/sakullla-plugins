@@ -360,36 +360,30 @@ func (m *asyncJobManager) Submit(spec asyncTaskSpec, work func(ctx context.Conte
 	go func() {
 		defer close(entry.done)
 		defer cancel()
-		defer releaseLock()
+		var runErr error
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				runErr = fmt.Errorf("async task panic: %v", recovered)
+			}
+			// A terminal task can be retried immediately, even while the
+			// activity ledger is still saving over a slow connection.
+			releaseLock()
+			m.finishTask(entry, runErr)
+		}()
 
-		// Acquire global background concurrency slot without starving interactive reads.
 		select {
 		case m.sem <- struct{}{}:
 			defer func() { <-m.sem }()
 		case <-taskCtx.Done():
-			m.finishTask(entry, taskCtx.Err())
+			runErr = taskCtx.Err()
 			return
 		}
-
-		// Re-check cancellation right after obtaining the semaphore slot.
-		if err := taskCtx.Err(); err != nil {
-			m.finishTask(entry, err)
+		if runErr = taskCtx.Err(); runErr != nil {
 			return
 		}
 
 		m.markTaskRunning(entry)
-
-		var runErr error
-		func() {
-			defer func() {
-				if recovered := recover(); recovered != nil {
-					runErr = fmt.Errorf("async task panic: %v", recovered)
-				}
-			}()
-			runErr = work(taskCtx, &taskProgressReporter{manager: m, entry: entry})
-		}()
-
-		m.finishTask(entry, runErr)
+		runErr = work(taskCtx, &taskProgressReporter{manager: m, entry: entry})
 	}()
 
 	return cloneActivityRecord(record), nil

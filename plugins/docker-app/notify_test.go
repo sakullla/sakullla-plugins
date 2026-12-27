@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -347,7 +348,9 @@ func TestNodeOfflineAndImmediateRecoveryWithinCooldownBothDelivered(t *testing.T
 	})
 
 	secrets := &fakeNotifySecretStore{}
-	now := time.Date(2026, 12, 20, 4, 0, 0, 0, time.UTC)
+	base := time.Date(2026, 12, 20, 4, 0, 0, 0, time.UTC)
+	var elapsed atomic.Int64
+	now := func() time.Time { return base.Add(time.Duration(elapsed.Load())) }
 	online := true
 	app := App{
 		ID:         "blog",
@@ -359,12 +362,12 @@ func TestNodeOfflineAndImmediateRecoveryWithinCooldownBothDelivered(t *testing.T
 		BackupSecrets:  secrets,
 		SSRFLANClient:  lanClient,
 		UIEventEmitter: NewHostEventEmitter(nil),
-		SchedulerNow:   func() time.Time { return now },
+		SchedulerNow:   now,
 		UIEngineSource: AgentEngineSourceFunc(func(_ context.Context, agentID string) (AgentEngineReport, error) {
 			return AgentEngineReport{AgentID: agentID, Online: online, Installed: online, Version: "27.1.1"}, nil
 		}),
 	})
-	ctrl.notifier.now = func() time.Time { return now }
+	ctrl.notifier.now = now
 	ctrl.notifier.retryBackoff = 10 * time.Millisecond
 
 	createRec := httptest.NewRecorder()
@@ -390,7 +393,7 @@ func TestNodeOfflineAndImmediateRecoveryWithinCooldownBothDelivered(t *testing.T
 	ctrl.monitorRuntimeAnomalies(ctx)
 
 	// Immediately recover 1 minute later (well within 15m cooldown) -> recovery alert MUST also be delivered.
-	now = now.Add(time.Minute)
+	elapsed.Add(int64(time.Minute))
 	online = true
 	ctrl.monitorRuntimeAnomalies(ctx)
 
