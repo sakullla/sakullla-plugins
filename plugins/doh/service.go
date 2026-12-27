@@ -38,6 +38,7 @@ func NewService(configuration Configuration, runtime RuntimeAdapters) (*Service,
 		requestZero:   requestZero,
 		closeDone:     make(chan struct{}),
 		health:        make(map[string]*upstreamHealth, len(configuration.Upstreams)),
+		flights:       make(map[string]*lookupFlight),
 	}
 	for _, upstream := range configuration.orderedUpstreams() {
 		service.statuses = append(service.statuses, UpstreamStatus{ID: upstream.ID, Result: "unknown"})
@@ -166,10 +167,7 @@ func (service *Service) serveQuery(parent context.Context, query parsedQuery, fo
 	}
 
 	cacheKey := query.key + ":" + ecsSource
-	cacheResult, cacheErr, _ := boundedHostCall(ctx, slot, func() (cacheGetResult, error) {
-		entry, hit, err := service.runtime.Cache.Get(ctx, cacheKey, now)
-		return cacheGetResult{entry: entry, hit: hit}, err
-	})
+	cacheResult, cacheErr := service.readCache(ctx, slot, cacheKey, now)
 	if cacheErr != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, false, err
@@ -185,8 +183,22 @@ func (service *Service) serveQuery(parent context.Context, query parsedQuery, fo
 		return nil, 0, false, err
 	}
 	if hit {
-		candidate := responseWithID(entry.Response, query.id)
-		metadata, _, validateErr := validateDNSResponse(query, candidate)
+		// An overlapping miss may have inserted the response after the
+		// process clock was sampled. Never accept a future timestamp.
+		if _, local := service.runtime.Clock.(processClock); local && entry.StoredAt > now {
+			now, err = service.now(ctx, slot)
+			if err != nil {
+				return nil, 0, false, err
+			}
+		}
+		candidate := entry.Response
+		if _, local := service.runtime.Cache.(*MemoryCache); local && len(candidate) >= 2 {
+			// MemoryCache.Get already gives us a private copy.
+			candidate[0], candidate[1] = byte(query.id>>8), byte(query.id)
+		} else {
+			candidate = responseWithID(candidate, query.id)
+		}
+		metadata, validateErr := inspectDNSResponse(query, candidate)
 		if validateErr != nil || !metadata.cacheable || metadata.ttl < service.configuration.MinTTLSeconds {
 			return nil, 0, false, ErrCacheUnavailable
 		}
@@ -200,7 +212,7 @@ func (service *Service) serveQuery(parent context.Context, query parsedQuery, fo
 			return nil, 0, false, ErrCacheUnavailable
 		}
 		remainingTTL := uint32((entry.ExpiresAt - now) / uint64(time.Second))
-		candidate, err = clampDNSResponseTTLs(candidate, remainingTTL)
+		err = clampDNSResponseTTLsInPlace(candidate, remainingTTL)
 		if err != nil {
 			return nil, 0, false, ErrCacheUnavailable
 		}
@@ -210,20 +222,33 @@ func (service *Service) serveQuery(parent context.Context, query parsedQuery, fo
 		return candidate, remainingTTL, true, nil
 	}
 
+	response, ttl, err := service.sharedLookup(ctx, slot, cacheKey, func(shared context.Context) ([]byte, uint32, error) {
+		return service.lookupMiss(shared, slot, cacheKey, query, outbound, now)
+	})
+	if err != nil {
+		return nil, 0, false, err
+	}
+	if err := service.ensureLive(ctx); err != nil {
+		return nil, 0, false, err
+	}
+	return responseWithID(response, query.id), ttl, false, nil
+}
+
+func (service *Service) lookupMiss(ctx context.Context, slot *requestSlot, cacheKey string, query parsedQuery, outbound []byte, now uint64) ([]byte, uint32, error) {
 	upstreams := service.configuration.upstreamsForName(questionName(query.question))
 	if len(upstreams) == 0 {
-		return nil, 0, false, ErrNoHealthyUpstream
+		return nil, 0, ErrNoHealthyUpstream
 	}
 
 	metadata, normalized, err := service.resolveWithStrategy(ctx, slot, query, outbound, upstreams, now)
 	if err != nil {
-		return nil, 0, false, err
+		return nil, 0, err
 	}
 	if err := ctx.Err(); err != nil || !service.live.Load() {
 		if err != nil {
-			return nil, 0, false, err
+			return nil, 0, err
 		}
-		return nil, 0, false, ErrRevoked
+		return nil, 0, ErrRevoked
 	}
 
 	var responseTTL uint32
@@ -238,33 +263,29 @@ func (service *Service) serveQuery(parent context.Context, query parsedQuery, fo
 		ttl := responseTTL
 		cacheNow, clockErr := service.now(ctx, slot)
 		if clockErr != nil {
-			return nil, 0, false, ErrClockUnavailable
+			return nil, 0, ErrClockUnavailable
 		}
 		if err := service.ensureLive(ctx); err != nil {
-			return nil, 0, false, err
+			return nil, 0, err
 		}
 		expires := cacheNow + uint64(ttl)*uint64(time.Second)
 		if expires < cacheNow {
-			return nil, 0, false, ErrClockUnavailable
+			return nil, 0, ErrClockUnavailable
 		}
-		_, putErr, _ := boundedHostCall(ctx, slot, func() (struct{}, error) {
-			return struct{}{}, service.runtime.Cache.Put(ctx, cacheKey, CacheEntry{
-				Response:  append([]byte(nil), normalized...),
-				StoredAt:  cacheNow,
-				ExpiresAt: expires,
-			})
+		putErr := service.writeCache(ctx, slot, cacheKey, CacheEntry{
+			Response: normalized, StoredAt: cacheNow, ExpiresAt: expires,
 		})
 		if putErr != nil {
 			if err := ctx.Err(); err != nil {
-				return nil, 0, false, err
+				return nil, 0, err
 			}
 			if err := service.ensureLive(ctx); err != nil {
-				return nil, 0, false, err
+				return nil, 0, err
 			}
 			// Cache write failure degrades gracefully without failing the DNS response.
 		}
 	}
-	return responseWithID(normalized, query.id), responseTTL, false, nil
+	return normalized, responseTTL, nil
 }
 
 type upstreamOutcome struct {
@@ -304,13 +325,16 @@ func (service *Service) shouldProbeFastest(upstreams []Upstream, now uint64) boo
 	}
 	service.statusMu.Lock()
 	defer service.statusMu.Unlock()
+	// A losing probe is canceled before it can record a latency. Once
+	// this route has a healthy winner, sample the alternatives every
+	// 32 misses instead of racing all endpoints on every request.
 	for _, u := range upstreams {
 		h := service.health[u.ID]
-		if h == nil || (!h.measured && now >= h.backoffUntilNS) {
-			return true
+		if u.Enabled && h != nil && h.measured && now >= h.backoffUntilNS {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 func (service *Service) orderUpstreams(upstreams []Upstream, now uint64, byLatency bool) []Upstream {
@@ -374,6 +398,11 @@ func (service *Service) attemptUpstream(ctx context.Context, slot *requestSlot, 
 	wire, resolveErr, timedOut := service.resolve(attemptCtx, slot, upstream, outbound)
 	elapsedNS := uint64(time.Since(start))
 	attemptCancel()
+	// Losing a parallel race or the last caller disconnecting says nothing
+	// about the upstream's health. Only penalize an actual failure.
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return upstreamOutcome{err: ctx.Err()}
+	}
 	if timedOut {
 		service.recordFailure(upstream.ID, "timeout", now)
 		if err := ctx.Err(); err != nil {
@@ -443,9 +472,12 @@ func (service *Service) resolveParallel(ctx context.Context, slot *requestSlot, 
 
 	results := make(chan upstreamOutcome, len(active))
 	for _, upstream := range active {
-		u := upstream
+		// Reserve the call before starting the goroutine. The fastest
+		// endpoint can finish before a slower goroutine is even scheduled.
+		release := slot.beginCall()
 		go func() {
-			results <- service.attemptUpstream(raceCtx, slot, query, outbound, u, now)
+			defer release()
+			results <- service.attemptUpstream(raceCtx, slot, query, outbound, upstream, now)
 		}()
 	}
 
@@ -475,6 +507,17 @@ func (service *Service) resolveParallel(ctx context.Context, slot *requestSlot, 
 }
 
 func (service *Service) now(ctx context.Context, slot *requestSlot) (uint64, error) {
+	if local, ok := service.runtime.Clock.(processClock); ok {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		return local.Now(ctx)
+	}
+	// Compare against the most recent sample at invocation. Concurrent
+	// host calls can finish in a different order without a clock rollback.
+	service.clockMu.Lock()
+	previous := service.lastNow
+	service.clockMu.Unlock()
 	now, err, _ := boundedHostCall(ctx, slot, func() (uint64, error) {
 		return service.runtime.Clock.Now(ctx)
 	})
@@ -483,11 +526,11 @@ func (service *Service) now(ctx context.Context, slot *requestSlot) (uint64, err
 	}
 	service.clockMu.Lock()
 	defer service.clockMu.Unlock()
-	if service.clockSet && now < service.lastNow {
+	if now < previous {
 		return 0, ErrClockUnavailable
 	}
-	service.clockSet, service.lastNow = true, now
-	return now, nil
+	service.lastNow = max(service.lastNow, now)
+	return service.lastNow, nil
 }
 
 func (service *Service) ensureLive(ctx context.Context) error {
@@ -591,6 +634,31 @@ type cacheGetResult struct {
 	hit   bool
 }
 
+// Built-in cache methods only access bounded process memory. Preserve the
+// cancellable host-call boundary for every injected implementation.
+func (service *Service) readCache(ctx context.Context, slot *requestSlot, key string, now uint64) (cacheGetResult, error) {
+	if local, ok := service.runtime.Cache.(*MemoryCache); ok {
+		entry, hit, err := local.Get(ctx, key, now)
+		return cacheGetResult{entry: entry, hit: hit}, err
+	}
+	result, err, _ := boundedHostCall(ctx, slot, func() (cacheGetResult, error) {
+		entry, hit, err := service.runtime.Cache.Get(ctx, key, now)
+		return cacheGetResult{entry: entry, hit: hit}, err
+	})
+	return result, err
+}
+
+func (service *Service) writeCache(ctx context.Context, slot *requestSlot, key string, entry CacheEntry) error {
+	if local, ok := service.runtime.Cache.(*MemoryCache); ok {
+		return local.Put(ctx, key, entry)
+	}
+	_, err, _ := boundedHostCall(ctx, slot, func() (struct{}, error) {
+		entry.Response = append([]byte(nil), entry.Response...)
+		return struct{}{}, service.runtime.Cache.Put(ctx, key, entry)
+	})
+	return err
+}
+
 func boundedHostCall[T any](ctx context.Context, slot *requestSlot, invoke func() (T, error)) (T, error, bool) {
 	var zero T
 	if err := ctx.Err(); err != nil {
@@ -648,6 +716,13 @@ func (service *Service) recordSuccess(id string, elapsedNS uint64) {
 }
 
 func (service *Service) recordFailure(id, result string, now uint64) {
+	// Back off from failure time. A long upstream timeout can consume the
+	// entire initial backoff if we reuse the timestamp from request start.
+	if clock, ok := service.runtime.Clock.(processClock); ok {
+		if ended, err := clock.Now(context.Background()); err == nil {
+			now = ended
+		}
+	}
 	if !service.live.Load() {
 		return
 	}

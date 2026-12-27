@@ -26,6 +26,16 @@ const FIXTURE_RECORDS = {
       { name: "example.com.", type: 1, TTL: 300, data: "93.184.216.34" },
     ],
   },
+  "example.com:AAAA": {
+    Status: 0,
+    TC: false,
+    RD: true,
+    RA: true,
+    AD: true,
+    CD: false,
+    Question: [{ name: "example.com.", type: 28 }],
+    Answer: [{ name: "example.com.", type: 28, TTL: 300, data: "2001:db8:1234:5678::1" }],
+  },
   "dns.google:AAAA": {
     Status: 0,
     TC: false,
@@ -71,8 +81,20 @@ export const scenes = [
     run: async (ui) => {
       await ui.waitFor("#diag-self-test");
       await ui.click("#diag-self-test");
+      await ui.click("#diag-submit");
+      await ui.waitFor("#diag-self-test-result [data-state=success]");
       await ui.waitFor("#diag-results:not([hidden])");
       await ui.waitFor("#diag-tbody tr");
+    },
+  },
+  {
+    name: "dual-stack",
+    title: "同时查询 IPv4 与 IPv6",
+    run: async (ui) => {
+      await ui.fill("#diag-type", "A+AAAA");
+      await ui.submit("#diag-form");
+      await ui.waitFor("#diag-tbody tr:nth-child(2)");
+      await ui.waitFor("#diag-copy-all:not([hidden])");
     },
   },
   {

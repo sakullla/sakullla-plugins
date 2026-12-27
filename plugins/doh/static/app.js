@@ -5,159 +5,104 @@
 const i18n = window.NREUI && window.NREUI.i18n;
 if (i18n && typeof i18n.register === "function") {
   i18n.register({
-    page_title: ["DNS over HTTPS 配置", "DNS over HTTPS Setup"],
-    hero_title: ["把当前入口复制到安全 DNS", "Copy this endpoint into Secure DNS"],
-    hero_lede: [
-      "这是 DNS over HTTPS（DoH），不是 DNS over TLS。下面的地址由当前页面路径生成，从子路径打开时会自动带上子路径；复制后整段粘贴到浏览器或系统的加密 DNS 设置里。",
-      "This is DNS over HTTPS (DoH), not DNS over TLS. The URL below is derived from the current page path (including any subpath). Copy the full URL into your browser or OS encrypted DNS settings."
-    ],
+    page_title: ["DNS over HTTPS", "DNS over HTTPS"],
     theme_toggle: ["切换深浅色", "Toggle light/dark theme"],
-    endpoint_title: ["DoH 端点地址", "DoH Endpoint URL"],
-    endpoint_desc: ["RFC 8484 端点，跟随当前页面路径生成。", "RFC 8484 endpoint derived from the current page path."],
-    current_entry: ["当前入口", "Current Endpoint"],
-    https_preview_badge: ["HTTPS 预览", "HTTPS Preview"],
-    http_warn_title: ["当前通过明文 HTTP 访问", "Viewing over unencrypted HTTP"],
-    http_warn_body: [
-      "浏览器与操作系统配置 DoH 时要求使用正式 HTTPS 证书，当前地址仅用于调试或预览。",
-      "Browsers and OS encrypted DNS require a valid HTTPS certificate. The current HTTP URL is for debugging or preview only."
-    ],
+    endpoint_title: ["DoH 地址", "DoH URL"],
+    http_warn_body: ["当前使用明文 HTTP，配置设备前请先启用 HTTPS。", "This page uses HTTP. Enable HTTPS before configuring a device."],
     preview_https: ["预览 HTTPS 地址", "Preview HTTPS URL"],
-    show_actual_url: ["切回当前地址", "Show actual URL"],
+    show_actual_url: ["显示实际地址", "Show current URL"],
     copy_url: ["复制地址", "Copy URL"],
     copied_short: ["已复制", "Copied"],
     show_qr: ["二维码", "QR Code"],
-    hint_prefix: ["填完整的 ", "Enter the full "],
-    hint_suffix: [
-      " 地址，不要只填主机名；复制失败时点一下地址可全选，再手动复制。",
-      " URL rather than just the hostname. If copy fails, click the URL to select all and copy manually."
-    ],
     click_select: ["点击全选", "Click to select all"],
     copy_ok: ["已复制地址。", "Endpoint URL copied."],
     copy_fail: ["复制失败，请手动选择地址。", "Copy failed. Please select and copy the URL manually."],
-
-    diag_title: ["在线 DNS 解析诊断台", "Online DNS Diagnostics"],
-    diag_desc: [
-      "通过同源 /resolve 与 RFC 8484 链路实时测试解析结果与耗时。",
-      "Test live DNS resolution and latency through the same-origin /resolve and RFC 8484 endpoints."
-    ],
-    diag_status_idle: ["待测试", "Ready"],
+    diag_title: ["DNS 查询", "DNS lookup"],
     diag_status_loading: ["查询中…", "Querying…"],
     diag_domain_label: ["查询域名", "Domain name"],
+    diag_ptr_label: ["IP 地址或反向域名", "IP address or reverse name"],
+    diag_ptr_placeholder: ["输入 IP 地址或反向域名", "Enter an IP address or reverse name"],
+    diag_invalid_ptr: ["请输入有效的 IPv4、IPv6 地址或反向域名。", "Enter a valid IPv4 or IPv6 address or reverse name."],
+    diag_partial: ["部分完成", "Partial results"],
+    diag_one_answer: ["{domain} · {type} · 1 条记录", "{domain} · {type} · 1 answer"],
+    diag_retry_type: ["重试 {type}", "Retry {type}"],
     diag_domain_placeholder: ["输入域名，例如 example.com", "Enter a domain, e.g. example.com"],
     diag_type_label: ["记录类型", "Record type"],
-    diag_query_btn: ["解析查询", "Lookup"],
-    diag_self_test_btn: ["测试当前 DoH 入口", "Test DoH Endpoint"],
-    diag_chips_label: ["快捷示例", "Quick examples"],
-    diag_examples: ["常用示例：", "Examples:"],
+    diag_query_btn: ["查询", "Look up"],
+    diag_self_test_btn: ["测试连接", "Test connection"],
     diag_retry: ["重试", "Retry"],
-    diag_empty_title: ["输入域名立即验证解析", "Enter a domain to test resolution"],
-    diag_empty_desc: [
-      "选择记录类型并按 Enter 发起查询，或点击「测试当前 DoH 入口」同时验证 RFC 8484 与 DNS JSON 链路。",
-      "Choose a record type and press Enter to query, or click Test DoH Endpoint to verify both RFC 8484 and DNS JSON."
-    ],
-    diag_no_records_title: ["响应中无匹配记录", "No records returned"],
-    diag_no_records_desc: [
-      "上游已正常响应（状态码：{status}），但该记录类型下没有 Answer 条目。",
-      "Upstream responded cleanly (status: {status}) with no Answer records for this query type."
-    ],
-    diag_invalid_domain: ["请输入合法的域名（例如 example.com）。", "Please enter a valid domain name (e.g. example.com)."],
-    diag_failed: ["解析请求失败：{reason}", "DNS lookup failed: {reason}"],
-    diag_timeout: ["请求超时，请检查上游网络连通性。", "Request timed out. Check upstream network connectivity."],
+    diag_no_records_title: ["没有此类型的记录", "No records of this type"],
+    diag_invalid_domain: ["请输入域名，例如 example.com。", "Enter a domain name such as example.com."],
+    diag_timeout: ["查询超时，请稍后重试。", "The request timed out. Try again."],
     diag_http_err: ["服务端返回 HTTP {code}", "Server returned HTTP {code}"],
-    diag_meta_summary: ["{count} 条记录 · 标志：{flags}", "{count} record(s) · Flags: {flags}"],
+    diag_meta_summary: ["{domain} · {type} · {count} 条记录", "{domain} · {type} · {count} answers"],
     diag_authority_tag: ["权威段", "Authority"],
-    diag_raw_json: ["查看原始 DNS JSON 响应", "Inspect raw DNS JSON response"],
+    diag_raw_json: ["原始响应", "Raw response"],
     diag_copy_value: ["复制", "Copy"],
-    diag_selftest_running: ["正在验证 /resolve 与 /dns-query（RFC 8484）链路…", "Testing /resolve and /dns-query (RFC 8484)…"],
-    diag_selftest_json_ok: ["DNS JSON (/resolve)：正常（{ms} ms）", "DNS JSON (/resolve): OK ({ms} ms)"],
-    diag_selftest_json_fail: ["DNS JSON (/resolve)：失败（{reason}）", "DNS JSON (/resolve): Failed ({reason})"],
-    diag_selftest_wire_ok: ["RFC 8484 (/dns-query)：正常（{ms} ms）", "RFC 8484 (/dns-query): OK ({ms} ms)"],
-    diag_selftest_wire_fail: ["RFC 8484 (/dns-query)：失败（{reason}）", "RFC 8484 (/dns-query): Failed ({reason})"],
     col_name: ["名称", "Name"],
     col_type: ["类型", "Type"],
     col_ttl: ["TTL", "TTL"],
     col_data: ["解析数据", "Data"],
     col_action: ["操作", "Action"],
-
-    guides_title: ["全平台客户端配置向导", "Client Setup Guide"],
-    guides_desc: [
-      "按设备或工具选择对应指引；系统级加密 DNS 生效后，浏览器无需重复配置。",
-      "Select your platform or CLI tool below. Once system-wide encrypted DNS is active, browser setup is optional."
-    ],
+    guides_title: ["设备设置", "Device setup"],
     guides_tabs_aria: ["客户端平台", "Client platforms"],
-    tab_apple: ["Apple（iOS / macOS）", "Apple (iOS / macOS)"],
-    apple_profile_title: ["一键生成加密 DNS 描述文件（.mobileconfig）", "Generate Encrypted DNS Profile (.mobileconfig)"],
-    apple_profile_desc: [
-      "在浏览器本地生成标准 Apple DNS 配置描述文件，零数据上传；支持 iOS 14+、iPadOS 14+ 与 macOS 11+。",
-      "Generated locally in your browser with zero external requests. Supports iOS 14+, iPadOS 14+, and macOS 11+."
-    ],
+    tab_apple: ["Apple", "Apple"],
+    apple_profile_title: ["加密 DNS 描述文件", "Encrypted DNS profile"],
+    apple_profile_desc: ["在本机生成，适用于 iPhone、iPad 和 Mac。", "Generated locally for iPhone, iPad and Mac."],
     apple_profile_label: ["描述文件名称", "Profile display name"],
     apple_profile_placeholder: ["描述文件名称", "Profile display name"],
     apple_download_btn: ["下载 .mobileconfig", "Download .mobileconfig"],
-    apple_step1_title: ["iOS / iPadOS 安装", "Install on iOS / iPadOS"],
-    apple_step1_body: [
-      "使用 Safari 下载描述文件后，打开「设置 → 已下载描述文件」（或「通用 → VPN 与设备管理」），点按安装并确认，随后在「DNS」中选中该配置。",
-      "Download with Safari, open Settings → Profile Downloaded (or General → VPN & Device Management), install it, then select it under DNS."
-    ],
-    apple_step2_title: ["macOS 安装", "Install on macOS"],
-    apple_step2_body: [
-      "双击下载的 .mobileconfig 文件，打开「系统设置 → 隐私与安全性 → 描述文件」，选中该描述文件并点击安装即可全局生效。",
-      "Double-click the downloaded .mobileconfig file, open System Settings → Privacy & Security → Profiles, and install it."
-    ],
-    win_step1_title: ["系统设置界面配置", "Windows Settings UI"],
-    step_win11: [
-      "设置 → 网络和 Internet → 当前网络（以太网或 WLAN）→ DNS 服务器分配 → 编辑 → IPv4 手动，打开加密 DNS，模板选「手动」并粘贴整段地址后保存。",
-      "Settings → Network & internet → active adapter (Ethernet or Wi-Fi) → DNS server assignment → Edit → Manual (IPv4), enable DNS over HTTPS with Manual template, paste the URL, and save."
-    ],
-    win_step2_title: ["PowerShell 参考命令（管理员）", "PowerShell Reference (Administrator)"],
-    win_step2_body: [
-      "将下方命令中的服务器 IP 替换为当前 DoH 入口解析出的公网 IP 后执行：",
-      "Replace the placeholder IP below with the resolved public IP of your DoH host and run as Administrator:"
-    ],
-    step_browser: [
-      "Chrome：⋮ → 设置 → 隐私和安全 → 安全 → 使用安全 DNS → 自定义，粘贴整段地址。Edge：「隐私、搜索和服务」→ 安全 → 使用安全 DNS → 自定义，其余相同。",
-      "Chrome: ⋮ → Settings → Privacy and security → Security → Use secure DNS → Custom, then paste the full URL. Edge: Privacy, search, and services → Security → Use secure DNS → Custom."
-    ],
-    step_firefox: [
-      "Firefox：设置 → 隐私与安全 → 基于 HTTPS 的 DNS → 选择「加强保护」或「最高保护」→ 提供商选「自定义」，粘贴整段 DoH 地址。",
-      "Firefox: Settings → Privacy & Security → DNS over HTTPS → choose Increased or Max Protection → Custom provider, then paste the full URL."
-    ],
-    android_notice_title: ["Android 原生加密 DNS 说明", "Note on Android Native Private DNS"],
-    android_notice_body: [
-      "Android 系统自带的「私人 DNS」仅支持 DoT（DNS over TLS），不支持 DoH。如需在 Android 使用当前 DoH 地址，请使用以下客户端：",
-      "Android's built-in Private DNS only supports DNS over TLS (DoT), not DoH. To use this DoH endpoint on Android, configure one of the apps below:"
-    ],
-    android_step1: [
-      "安装并打开 Intra 或 RethinkDNS → 配置 → 选择自定义 DNS over HTTPS（DoH）服务器 → 粘贴完整 https:// 端点地址并启用保护。",
-      "Install Intra or RethinkDNS → Configure → choose Custom DNS over HTTPS (DoH) server → paste the full https:// endpoint URL and enable."
-    ],
-    android_step2: [
-      "打开 AdGuard → DNS 保护 → DNS 服务器 → 添加自定义 DNS 服务器，直接粘贴完整 DoH 地址并保存启用。",
-      "Open AdGuard → DNS Protection → DNS Server → Add custom DNS server, paste the full DoH URL, and save."
-    ],
+    apple_step1_title: ["iPhone / iPad", "iPhone / iPad"],
+    apple_step1_body: ["用 Safari 下载后，打开「设置 → 已下载描述文件」，核对地址后安装。", "Download in Safari. Go to Settings → Profile Downloaded, check the URL and install."],
+    apple_step2_title: ["Mac", "Mac"],
+    apple_step2_body: ["打开下载的文件，在「系统设置 → 通用 → 设备管理」中核对并安装。", "Open the file, then review and install it in System Settings → General → Device Management."],
+    win_step1_title: ["网络设置", "Network settings"],
+    step_win11: ["打开「设置 → 网络和 Internet」，选择当前网络，编辑 DNS 服务器。填入服务的 IP，开启 DoH 后选择手动模板并粘贴 HTTPS 地址。", "Open Settings → Network & internet. Edit DNS for the active adapter, enter the server IP, turn on DoH and paste the HTTPS URL as a manual template."],
+    win_step2_title: ["PowerShell（管理员）", "Administrator PowerShell"],
+    win_step2_body: ["用服务器 IP 替换占位符。注册 HTTPS 模板后，仍需在网卡中选择该 DNS 服务器。", "Replace the placeholder with your server IP. This registers the HTTPS template. Select that DNS server on your adapter."],
+    step_browser: ["在设置中搜索「安全 DNS」，启用后选择自定义，粘贴完整 HTTPS 地址。", "Search Settings for “secure DNS”. Turn it on, choose Custom and paste the full HTTPS URL."],
+    step_firefox: ["打开「设置 → 隐私与安全 → 基于 HTTPS 的 DNS」，选增强或最高保护，自定义提供商并粘贴地址。", "In Settings → Privacy & Security → DNS over HTTPS, select Increased or Max Protection, then Custom and paste the URL."],
+    android_notice_title: ["使用支持 DoH 的客户端", "Use a DoH client"],
+    android_notice_body: ["系统「私人 DNS」只接受主机名，无法填入完整 DoH 地址。请在下方客户端中设置。", "Android Private DNS accepts a hostname. Use one of these apps for a full DoH URL."],
+    android_step1: ["在 DNS 设置中选择自定义 DNS over HTTPS 服务器，粘贴地址并启用。", "Choose a custom DNS over HTTPS server in DNS settings, paste the URL and enable it."],
+    android_step2: ["打开「DNS 保护 → DNS 服务器」，添加自定义服务器并保存地址。", "Open DNS Protection → DNS Server, add a custom server and save the URL."],
     cli_json_title: ["curl（DNS JSON /resolve）", "curl (DNS JSON /resolve)"],
     cli_rfc_title: ["curl（RFC 8484 二进制查询）", "curl (RFC 8484 binary wire query)"],
     copy_cmd: ["复制命令", "Copy command"],
-    help_summary: ["常见问题：DoH 与系统配置说明", "FAQ: DoH & system configuration notes"],
-    help_intro: [
-      "把上面的整段地址粘贴到对应设置。系统级加密 DNS 生效后，浏览器里不必重复配置；只配浏览器则只影响该浏览器。",
-      "Paste the full URL above into the corresponding setting. Once system-wide encrypted DNS is active, browser configuration is optional; configuring only the browser affects that browser alone."
-    ],
-    help_note: [
-      "本入口兼容 RFC 8484（GET/POST application/dns-message）以及标准 DNS JSON（GET /resolve）。所有配置导出与二维码均在本地浏览器生成，不向外部发起请求。",
-      "This endpoint supports RFC 8484 (GET/POST application/dns-message) and standard DNS JSON (GET /resolve). Profile downloads and QR codes are generated locally with zero external requests."
-    ],
-    qr_dialog_title: ["扫码获取 DoH 入口地址", "Scan DoH Endpoint QR Code"],
-    qr_dialog_desc: [
-      "使用手机相机或客户端扫描下方二维码，本地实时生成。",
-      "Scan with your phone camera or DNS app. Generated locally in your browser."
-    ],
+    help_summary: ["关于安全 DNS", "About secure DNS"],
+    help_intro: ["浏览器设置仅影响该浏览器，系统配置可供其他应用使用。仅使用支持完整 HTTPS 地址的 DoH 设置。", "Browser settings apply to that browser. Other apps can use the system profile. Choose a DoH setting that accepts a full HTTPS URL."],
+    help_note: ["测试连接会向当前入口查询 example.com 的 A 记录。二维码和配置文件在本机生成，最近查询仅保留在本页。", "The connection test queries example.com A on the current server. QR codes and profiles are generated locally. Recent lookups are kept only on this page."],
+    qr_dialog_title: ["DoH 地址", "DoH URL"],
+    qr_dialog_desc: ["用手机或 DNS 客户端扫码。", "Scan with your phone or DNS app."],
     qr_img_label: ["DoH 端点二维码", "DoH endpoint QR code"],
-    qr_too_long: [
-      "当前 DoH 地址过长，无法生成二维码，请直接点击下方按钮复制地址。",
-      "This DoH URL is too long to encode as a QR code. Copy the URL directly using the button below."
-    ],
-    close: ["关闭", "Close"]
+    qr_too_long: ["当前 DoH 地址过长，无法生成二维码，请直接点击下方按钮复制地址。", "This DoH URL is too long to encode as a QR code. Copy the URL directly using the button below."],
+    close: ["关闭", "Close"],
+    preview_warn: ["仅预览 HTTPS 地址。测试和查询仍使用当前 HTTP 连接。", "HTTPS preview only. Tests and lookups still use the current HTTP connection."],
+    diag_recent: ["最近", "Recent"],
+    diag_forget: ["清除", "Clear"],
+    diag_network: ["连接中断，请检查网络后重试。", "Connection lost. Check your network and try again."],
+    diag_invalid_reply: ["未收到匹配的 DNS 响应。", "No matching DNS response received."],
+    diag_too_large: ["响应过大，请指定更具体的记录类型。", "Response too large. Try a more specific record type."],
+    diag_copy_all: ["复制全部结果", "Copy all answers"],
+    diag_nxdomain: ["域名不存在", "Domain not found"],
+    diag_nxdomain_desc: ["请检查域名拼写或本地拦截规则。", "Check the spelling or local blocking rules."],
+    diag_no_data_desc: ["可切换记录类型再次查询。", "Try a different record type."],
+    diag_rcode: ["解析器返回 {status}", "Resolver returned {status}"],
+    diag_rcode_desc: ["请检查上游状态和解析规则。", "Check your upstream resolver and DNS rules."],
+    diag_truncated: ["响应不完整", "Truncated reply"],
+    diag_pages: ["查询结果分页", "DNS result pages"],
+    diag_prev: ["上一页", "Previous"],
+    diag_next: ["下一页", "Next"],
+    diag_copy_fail: ["复制失败", "Copy failed"],
+    diag_cancel: ["取消", "Cancel"],
+    diag_cancel_test: ["取消测试", "Cancel test"],
+    diag_slow: ["仍在等待解析…", "Waiting for DNS…"],
+    diag_testing: ["连接中…", "Connecting…"],
+    diag_test_ok: ["通过 · {ms} ms", "Passed · {ms} ms"],
+    diag_test_http: ["仅测试 HTTP", "HTTP only"],
+    diag_test_missing: ["未返回 A 记录", "No A record returned"],
+    tab_browsers: ["浏览器", "Browsers"],
+    profile_preview: ["文件使用未验证的 HTTPS 地址，请先确认服务可用。", "The profile uses an unverified HTTPS URL. Check it before installing."]
   });
 }
 
@@ -195,7 +140,7 @@ const currentResolveUrl = () => (previewHttps ? httpsPreviewResolveUrl : actualR
 
 // DOM elements
 const urlNode = document.querySelector("#doh-url");
-const endpointBadge = document.querySelector("#endpoint-badge");
+const httpMessage = document.querySelector("#http-message");
 const httpWarning = document.querySelector("#http-warning");
 const previewHttpsBtn = document.querySelector("#preview-https-btn");
 const copyButton = document.querySelector("#copy-doh-url");
@@ -252,8 +197,11 @@ const RRTYPE_NAMES = {
   16: "TXT",
   28: "AAAA",
   33: "SRV",
+  35: "NAPTR",
   43: "DS",
+  44: "SSHFP",
   46: "RRSIG",
+  47: "NSEC",
   48: "DNSKEY",
   52: "TLSA",
   64: "SVCB",
@@ -333,14 +281,19 @@ const syncEndpointUI = () => {
   if (previewHttpsBtn) {
     previewHttpsBtn.textContent = t(previewHttps ? "show_actual_url" : "preview_https");
   }
-  if (endpointBadge) {
-    endpointBadge.textContent = t(previewHttps ? "https_preview_badge" : "current_entry");
-  }
+  previewHttpsBtn.setAttribute("aria-pressed", String(previewHttps));
+  httpMessage.textContent = t(previewHttps ? "preview_warn" : "http_warn_body");
+  document.querySelector("#profile-preview").hidden = !isPlainHttp;
   syncCommandSnippets();
   if (qrDialog && qrDialog.open) {
     renderQRCode(url);
   }
 };
+
+// Endpoint paths can contain shell metacharacters. Keep the whole URL a
+// single literal argument even when the page is mounted under a subpath.
+const shellArg = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+const psArg = (value) => "'" + value.replaceAll("'", "''") + "'";
 
 const syncCommandSnippets = () => {
   const doh = currentDohUrl();
@@ -349,29 +302,24 @@ const syncCommandSnippets = () => {
   const cliJson = document.querySelector("#cli-curl-json");
   const cliRfc = document.querySelector("#cli-curl-rfc");
   const cliDoggo = document.querySelector("#cli-doggo");
-  const cliDaemon = document.querySelector("#cli-daemon");
+
 
   if (winCmd) {
     winCmd.textContent =
       `Add-DnsClientDohServerAddress -ServerAddress "<DOH_SERVER_IP>" \`\n` +
-      `  -DohTemplate "${httpsPreviewDohUrl}" -AllowFallbackToUdp $false -AutoUpgrade $true`;
+      `  -DohTemplate ${psArg(httpsPreviewDohUrl)} -AllowFallbackToUdp $false -AutoUpgrade $true`;
   }
   if (cliJson) {
-    cliJson.textContent = `curl -sS "${resolveUrl}?name=example.com&type=A" | jq .`;
+    cliJson.textContent = `curl -fsS ${shellArg(resolveUrl + "?name=example.com&type=A")} | jq .`;
   }
   if (cliRfc) {
     // Minimal RFC 8484 GET query for example.com IN A (ID=0x0000, RD=1)
-    const sampleB64 = "AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE";
-    cliRfc.textContent = `curl -sS -H "accept: application/dns-message" "${doh}?dns=${sampleB64}" | wc -c`;
+    cliRfc.textContent = `curl -fsS -H "accept: application/dns-message" ${shellArg(doh + "?dns=" + sampleQuery)} | wc -c`;
   }
   if (cliDoggo) {
-    cliDoggo.textContent = `doggo example.com A @${doh}`;
+    cliDoggo.textContent = `doggo example.com A ${shellArg("@" + httpsPreviewDohUrl)}`;
   }
-  if (cliDaemon) {
-    cliDaemon.textContent =
-      `# cloudflared\ncloudflared proxy-dns --port 5353 --upstream "${httpsPreviewDohUrl}"\n` +
-      `# dnscrypt-proxy (static entry)\nserver_names = ['my-doh']`;
-  }
+
 };
 
 // RFC 4122 UUID v4 generator (zero external deps)
@@ -400,7 +348,7 @@ const escapeXml = (raw) =>
     .replace(/'/g, "&apos;");
 
 const buildMobileConfig = (displayName, serverUrl) => {
-  const cleanName = String(displayName || "").trim() || "DoH Encrypted DNS";
+  const cleanName = String(displayName || "").replace(/[\u0000-\u001f\u007f]/g, "").trim() || "DoH Encrypted DNS";
   const hostSlug = String(window.location.hostname || "doh")
     .toLowerCase()
     .replace(/[^a-z0-9.-]/g, "-")
@@ -841,307 +789,509 @@ const closeQRDialog = () => {
   }
 };
 
-// Diagnostics rendering
-const setDiagBadge = (text, variant) => {
-  if (!diagStatusBadge) return;
-  diagStatusBadge.className = "ui-badge " + (variant || "ui-badge--plain");
-  diagStatusBadge.textContent = text;
+// Each lookup and connection test has its own cancellation scope. The UI
+// deadline includes both trips across the network as well as the server's
+// configurable DNS budget (up to 10 seconds).
+const requestDeadline = 20000;
+const pageSize = 25;
+const sampleQuery = "AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE";
+const diagCancel = document.querySelector("#diag-cancel");
+const diagCopyAll = document.querySelector("#diag-copy-all");
+const diagRaw = document.querySelector("#diag-raw-details");
+const diagRecent = document.querySelector("#diag-recent");
+const diagPages = document.querySelector("#diag-pages");
+const diagNext = document.querySelector("#diag-next");
+const diagPrev = document.querySelector("#diag-prev");
+let lookupController = null;
+let testController = null;
+let historyItems = [];
+
+class QueryError extends Error {
+  constructor(key, params) {
+    super(key);
+    this.key = key;
+    this.params = params;
+  }
+}
+
+const explainFailure = (error) => {
+  if (error instanceof QueryError) return t(error.key, error.params);
+  return t(error?.name === "AbortError" ? "diag_timeout" : "diag_network");
+};
+
+const readResponse = async (url, mediaType, maxBytes, signal) => {
+  const response = await fetch(url, {
+    headers: { Accept: mediaType },
+    cache: "no-store",
+    mode: "same-origin",
+    redirect: "error",
+    signal
+  });
+  const fail = (error) => {
+    response.body?.cancel().catch(() => {});
+    throw error;
+  };
+  if (!response.ok) fail(new QueryError("diag_http_err", { code: response.status }));
+  const type = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  if (type !== mediaType && !(mediaType === "application/dns-json" && type === "application/json")) {
+    fail(new QueryError("diag_invalid_reply"));
+  }
+  if (Number(response.headers.get("content-length")) > maxBytes) fail(new QueryError("diag_too_large"));
+  if (!response.body) throw new QueryError("diag_invalid_reply");
+  // Bound decoded bytes too, including compressed and chunked responses.
+  const reader = response.body.getReader();
+  let bytes = new Uint8Array(1024);
+  let length = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value.byteLength > maxBytes - length) {
+        reader.cancel().catch(() => {});
+        throw new QueryError("diag_too_large");
+      }
+      if (length + value.byteLength > bytes.byteLength) {
+        const next = new Uint8Array(Math.min(maxBytes, Math.max(length + value.byteLength, bytes.byteLength * 2)));
+        next.set(bytes);
+        bytes = next;
+      }
+      bytes.set(value, length);
+      length += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return bytes.subarray(0, length);
+};
+
+const normalizeDomain = (value) => {
+  let name = value.trim().toLowerCase().replace(/\.$/, "");
+  if (/[^\x00-\x7f]/.test(name)) {
+    if (!/^[\p{L}\p{M}\p{N}_.-]+$/u.test(name)) return "";
+    try {
+      name = new URL("https://" + name).hostname;
+    } catch {
+      return "";
+    }
+  }
+  return name.length <= 253 && name.split(".").every((label) => /^[a-z0-9_-]{1,63}$/.test(label)) ? name : "";
+};
+
+// PTR lookups take an owner name on the wire. Accept a literal address
+// here, keeping credentials, paths and zone IDs out of the DNS request.
+const reverseName = (value) => {
+  if (/^\d+(?:\.\d+){3}$/.test(value)) {
+    const octets = value.split(".");
+    if (!octets.every((part) => String(Number(part)) === part && Number(part) <= 255)) return "";
+    return octets.reverse().join(".") + ".in-addr.arpa";
+  }
+  if (!value.includes(":")) return normalizeDomain(value);
+  const host = value.replace(/^\[([0-9a-f:.]+)\]$/, "$1");
+  if (!/^[0-9a-f:.]+$/.test(host)) return "";
+  try {
+    const ip = new URL("https://[" + host + "]").hostname.slice(1, -1);
+    const [left, right] = ip.split("::").map((part) => part ? part.split(":") : []);
+    const words = right ? [...left, ...Array(8 - left.length - right.length).fill("0"), ...right] : left;
+    return words.map((word) => word.padStart(4, "0")).join("").split("").reverse().join(".") + ".ip6.arpa";
+  } catch {
+    return "";
+  }
+};
+
+const queryJSON = async (domain, rrType, signal) => {
+  const params = new URLSearchParams({ name: domain, type: rrType });
+  const bytes = await readResponse(actualResolveUrl + "?" + params, "application/dns-json", 1 << 20, signal);
+  let payload;
+  try {
+    payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    throw new QueryError("diag_invalid_reply");
+  }
+  const question = payload?.Question?.[0];
+  if (!Number.isInteger(payload?.Status) || payload.Status < 0 || payload.Status > 4095 ||
+      !Array.isArray(payload.Question) || payload.Question.length !== 1 ||
+      typeof question?.name !== "string" || normalizeDomain(question.name) !== domain ||
+      RRTYPE_NAMES[question.type] !== rrType) {
+    throw new QueryError("diag_invalid_reply");
+  }
+  const validRecord = (row) => typeof row?.name === "string" && typeof row.data === "string" &&
+    Number.isInteger(row.type) && Number.isInteger(row.TTL) && row.TTL >= 0;
+  for (const section of [payload.Answer, payload.Authority]) {
+    if (section === undefined) continue;
+    if (!Array.isArray(section) || !section.every(validRecord)) throw new QueryError("diag_invalid_reply");
+  }
+  return payload;
+};
+
+const requireAnswer = (status, truncated, hasA) => {
+  if (truncated) throw new QueryError("diag_truncated");
+  if (status !== 0) throw new QueryError("diag_rcode", { status: RCODE_NAMES[status] || status });
+  if (!hasA) throw new QueryError("diag_test_missing");
+};
+
+// The fixed wire probe asks for example.com IN A with ID zero. A header
+// alone, an echoed request or an unrelated DNS response is not a pass.
+const testWire = async (signal) => {
+  const bytes = await readResponse(actualDohUrl + "?dns=" + sampleQuery, "application/dns-message", 65535, signal);
+  const invalid = () => { throw new QueryError("diag_invalid_reply"); };
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const word = (pos) => {
+    if (pos + 2 > bytes.length) invalid();
+    return view.getUint16(pos);
+  };
+  if (word(0) !== 0 || (word(2) & 0xf800) !== 0x8000 || word(4) !== 1) invalid();
+  const question = atob(sampleQuery + "=");
+  for (let i = 12; i < question.length; i++) {
+    if (bytes[i] !== question.charCodeAt(i)) invalid();
+  }
+  const answerCount = word(6);
+  const total = answerCount + word(8) + word(10);
+  let pos = question.length;
+  let hasA = false;
+  for (let record = 0; record < total; record++) {
+    const start = pos;
+    while (true) {
+      if (pos >= bytes.length || pos - start > 254) invalid();
+      const label = bytes[pos++];
+      if (label === 0) break;
+      if ((label & 0xc0) === 0xc0) {
+        const ref = word(pos - 1) & 0x3fff;
+        if (ref < 12 || ref >= start) invalid();
+        pos++;
+        break;
+      }
+      if (label > 63) invalid();
+      pos += label;
+    }
+    const dataSize = word(pos + 8);
+    if (record < answerCount && word(pos) === 1 && word(pos + 2) === 1 && dataSize === 4) hasA = true;
+    pos += 10 + dataSize;
+    if (pos > bytes.length) invalid();
+  }
+  if (pos !== bytes.length) invalid();
+  requireAnswer(bytes[3] & 15, Boolean(bytes[2] & 2), hasA);
 };
 
 const renderSelfTest = () => {
-  if (!diagSelfTestBox) return;
-  if (!lastSelfTestState) {
-    diagSelfTestBox.hidden = true;
-    diagSelfTestBox.replaceChildren();
-    return;
-  }
-  diagSelfTestBox.hidden = false;
+  diagSelfTestBtn.textContent = t(testController ? "diag_cancel_test" : "diag_self_test_btn");
+  diagSelfTestBox.hidden = !lastSelfTestState;
   diagSelfTestBox.replaceChildren();
-  if (lastSelfTestState.loading) {
-    const span = document.createElement("span");
-    span.textContent = t("diag_selftest_running");
-    diagSelfTestBox.appendChild(span);
+  if (!lastSelfTestState) return;
+  if (isPlainHttp) {
+    const note = document.createElement("span");
+    note.textContent = t("diag_test_http");
+    diagSelfTestBox.append(note);
+  }
+  for (const [type, result] of Object.entries(lastSelfTestState)) {
+    const item = document.createElement("span");
+    item.className = "doh-selftest__item";
+    item.dataset.state = !result ? "loading" : result.error ? "error" : "success";
+    const label = type === "json" ? "DNS JSON" : "RFC 8484";
+    const message = !result ? t("diag_testing") : result.error ? explainFailure(result.error) : t("diag_test_ok", result);
+    item.textContent = label + " · " + message;
+    diagSelfTestBox.append(item);
+  }
+};
+
+const elapsed = (start) => Math.max(1, Math.round(performance.now() - start));
+
+const runEndpointSelfTest = async () => {
+  if (testController) {
+    testController.abort();
+    testController = null;
+    lastSelfTestState = null;
+    renderSelfTest();
     return;
   }
-  const items = [
-    {
-      ok: lastSelfTestState.jsonOk,
-      text: lastSelfTestState.jsonOk
-        ? t("diag_selftest_json_ok", { ms: lastSelfTestState.jsonMs })
-        : t("diag_selftest_json_fail", { reason: lastSelfTestState.jsonErr })
-    },
-    {
-      ok: lastSelfTestState.wireOk,
-      text: lastSelfTestState.wireOk
-        ? t("diag_selftest_wire_ok", { ms: lastSelfTestState.wireMs })
-        : t("diag_selftest_wire_fail", { reason: lastSelfTestState.wireErr })
+  const controller = new AbortController();
+  testController = controller;
+  lastSelfTestState = { wire: null, json: null };
+  renderSelfTest();
+  const timer = setTimeout(() => controller.abort(), requestDeadline);
+  const probe = async (key, check) => {
+    const start = performance.now();
+    let result;
+    try {
+      await check(controller.signal);
+      result = { ms: elapsed(start) };
+    } catch (error) {
+      result = { error };
     }
-  ];
-  for (const item of items) {
-    const wrap = document.createElement("span");
-    wrap.className = "doh-selftest__item";
-    const badge = document.createElement("span");
-    badge.className = "ui-badge " + (item.ok ? "ui-badge--success" : "ui-badge--danger");
-    badge.textContent = item.ok ? "OK" : "ERR";
-    const text = document.createElement("span");
-    text.textContent = item.text;
-    wrap.append(badge, text);
-    diagSelfTestBox.appendChild(wrap);
+    if (testController !== controller) return;
+    lastSelfTestState[key] = result;
+    renderSelfTest();
+  };
+  try {
+    await Promise.all([
+      probe("wire", testWire),
+      probe("json", async (signal) => {
+        const payload = await queryJSON("example.com", "A", signal);
+        requireAnswer(payload.Status, payload.TC, payload.Answer?.some((record) => record.type === 1 && record.data));
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (testController === controller) {
+      testController = null;
+      renderSelfTest();
+    }
   }
+};
+
+const copyResult = async (button, value, label) => {
+  const ok = await copyText(value).catch(() => false);
+  if (!button.isConnected) return;
+  button.textContent = t(ok ? "copied_short" : "diag_copy_fail");
+  setTimeout(() => { button.textContent = t(label); }, 1800);
+};
+
+const renderRows = () => {
+  const { payload, page } = lastDiagState;
+  const answers = payload.Answer || [];
+  const authorities = payload.Authority || [];
+  const count = answers.length + authorities.length;
+  const start = page * pageSize;
+  const end = Math.min(count, start + pageSize);
+  const fragment = document.createDocumentFragment();
+  for (let index = start; index < end; index++) {
+    const authority = index >= answers.length;
+    const rec = authority ? authorities[index - answers.length] : answers[index];
+    const row = document.createElement("tr");
+    const cell = (value, className = "") => {
+      const td = row.insertCell();
+      td.className = className;
+      td.textContent = value;
+      return td;
+    };
+    cell(rec.name + (authority ? " · " + t("diag_authority_tag") : ""), "ui-table__mono");
+    cell(RRTYPE_NAMES[rec.type] || "TYPE" + rec.type);
+    cell(rec.TTL + " s", "ui-table__num");
+    cell(rec.data, "ui-table__mono");
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "ui-btn ui-btn--ghost ui-btn--sm";
+    copy.textContent = t("diag_copy_value");
+    copy.addEventListener("click", () => copyResult(copy, rec.data, "diag_copy_value"));
+    cell("", "ui-table__actions").append(copy);
+    fragment.append(row);
+  }
+  diagTbody.replaceChildren(fragment);
+  document.querySelector("#diag-table-wrap").hidden = count === 0;
+  diagPages.hidden = count <= pageSize;
+  diagPrev.disabled = start === 0;
+  diagNext.disabled = end === count;
+  document.querySelector("#diag-range").textContent = (start + 1) + "–" + end + " / " + count;
+};
+
+const renderRaw = () => {
+  const { payload, parts } = lastDiagState;
+  if (!diagRaw.open || !payload) {
+    diagRawPre.textContent = "";
+    return;
+  }
+  // Show the actual replies, never the merged table as a DNS response.
+  const raw = parts ? Object.fromEntries(Object.entries(parts)
+    .filter(([, part]) => part?.payload).map(([type, part]) => [type, part.payload])) : payload;
+  diagRawPre.textContent = JSON.stringify(raw, null, 2);
 };
 
 const renderDiagState = () => {
-  if (!diagEmpty || !diagResults || !diagErrorBox) return;
-  if (lastDiagState.kind === "idle") {
-    setDiagBadge(t("diag_status_idle"), "ui-badge--plain");
-    if (diagLatency) diagLatency.hidden = true;
-    diagErrorBox.hidden = true;
-    diagResults.hidden = true;
-    diagEmpty.hidden = false;
-    if (diagEmptyTitle) diagEmptyTitle.textContent = t("diag_empty_title");
-    if (diagEmptyDesc) diagEmptyDesc.textContent = t("diag_empty_desc");
+  const { kind, payload, latencyMs, error, domain, rrType, slow, parts, failedType } = lastDiagState;
+  const loading = kind === "loading";
+  const ptr = diagType.value === "PTR";
+  diagDomain.placeholder = t(ptr ? "diag_ptr_placeholder" : "diag_domain_placeholder");
+  document.querySelector('label[for="diag-domain"]').textContent = t(ptr ? "diag_ptr_label" : "diag_domain_label");
+  diagSubmit.hidden = loading;
+  diagCancel.hidden = !loading;
+  diagForm.setAttribute("aria-busy", String(loading));
+  diagStatusBadge.hidden = !loading && !payload;
+  diagLatency.hidden = !payload || !!parts;
+  diagErrorBox.hidden = !error;
+  diagResults.hidden = !payload;
+  const invalid = error?.key === "diag_invalid_domain" || error?.key === "diag_invalid_ptr";
+  diagDomain.setAttribute("aria-invalid", String(invalid));
+  if (loading) {
+    diagStatusBadge.className = "";
+    diagStatusBadge.textContent = t(slow ? "diag_slow" : "diag_status_loading");
+  }
+  if (error) {
+    diagErrorText.textContent = parts
+      ? Object.entries(parts).filter(([, part]) => part?.error)
+        .map(([type, part]) => type + " · " + explainFailure(part.error)).join("  ")
+      : explainFailure(error);
+    diagRetryBtn.hidden = invalid || loading;
+    diagRetryBtn.textContent = failedType ? t("diag_retry_type", { type: failedType }) : t("diag_retry");
+  }
+  if (!payload) {
+    diagTbody.replaceChildren();
+    diagRaw.open = false;
+    diagRawPre.textContent = "";
     return;
   }
-  if (lastDiagState.kind === "loading") {
-    setDiagBadge(t("diag_status_loading"), "ui-badge--info");
-    if (diagLatency) diagLatency.hidden = true;
-    diagErrorBox.hidden = true;
-    return;
+  const status = payload.Status;
+  const answerCount = payload.Answer?.length || 0;
+  const name = RCODE_NAMES[status] || "RCODE " + status;
+  const variant = payload.TC || status === 3 ? "warning" : status === 0 ? "success" : "danger";
+  diagStatusBadge.className = "ui-badge ui-badge--" + variant;
+  diagStatusBadge.textContent = payload.TC ? t("diag_truncated") : name;
+  diagLatency.textContent = parts ? "" : latencyMs + " ms";
+  if (parts) {
+    const counts = Object.entries(parts).map(([type, part]) => {
+      if (!part) return type + " · " + t(slow ? "diag_slow" : "diag_status_loading");
+      if (part.error) return null;
+      const code = part.payload.Status;
+      const status = part.payload.TC ? t("diag_truncated") : code ? RCODE_NAMES[code] || "RCODE " + code : part.payload.Answer?.length || 0;
+      const suffix = typeof status === "number" && status > 0 ? "" : " (" + status + ")";
+      return type + suffix + "\u00a0" + part.ms + "\u00a0ms";
+    });
+    diagMeta.textContent = [domain, ...counts].filter(Boolean).join(" · ");
+    if (loading || error || parts.A?.payload?.Status !== parts.AAAA?.payload?.Status) {
+      diagStatusBadge.className = "";
+      diagStatusBadge.textContent = t(loading ? "diag_status_loading" : "diag_partial");
+    }
+  } else {
+    diagMeta.textContent = t(answerCount === 1 ? "diag_one_answer" : "diag_meta_summary", { domain, type: rrType, count: answerCount });
   }
-  if (lastDiagState.kind === "error") {
-    setDiagBadge("ERROR", "ui-badge--danger");
-    if (diagLatency) diagLatency.hidden = true;
-    diagResults.hidden = true;
-    diagEmpty.hidden = true;
-    diagErrorBox.hidden = false;
-    if (diagErrorText) {
-      diagErrorText.textContent =
-        lastDiagState.errorKey === "diag_invalid_domain"
-          ? t("diag_invalid_domain")
-          : t("diag_failed", { reason: lastDiagState.reasonText || t(lastDiagState.errorKey, lastDiagState.errorParams) });
-    }
-    return;
+  diagCopyAll.hidden = answerCount < 2;
+  diagEmpty.hidden = loading || !!error || (status === 0 && answerCount > 0);
+  if (!diagEmpty.hidden) {
+    const titleKey = status === 3 ? "diag_nxdomain" : status === 0 ? "diag_no_records_title" : "diag_rcode";
+    const hintKey = status === 3 ? "diag_nxdomain_desc" : status === 0 ? "diag_no_data_desc" : "diag_rcode_desc";
+    diagEmptyTitle.textContent = t(titleKey, { status: name });
+    diagEmptyDesc.textContent = t(hintKey);
   }
-  if (lastDiagState.kind === "result") {
-    const { payload, latencyMs } = lastDiagState;
-    const statusCode = Number(payload.Status || 0);
-    const statusName = RCODE_NAMES[statusCode] || `RCODE ${statusCode}`;
-    const variant =
-      statusCode === 0 ? "ui-badge--success" : statusCode === 3 ? "ui-badge--warning" : "ui-badge--danger";
-    setDiagBadge(statusName, variant);
-    if (diagLatency) {
-      diagLatency.hidden = false;
-      diagLatency.textContent = `${latencyMs} ms`;
-    }
-    diagErrorBox.hidden = true;
+  renderRows();
+  renderRaw();
+};
 
-    const answers = Array.isArray(payload.Answer) ? payload.Answer : [];
-    const authorities = Array.isArray(payload.Authority) ? payload.Authority : [];
-    const rows = [
-      ...answers.map((rec) => ({ ...rec, section: "answer" })),
-      ...authorities.map((rec) => ({ ...rec, section: "authority" }))
-    ];
-
-    if (diagRawPre) {
-      diagRawPre.textContent = JSON.stringify(payload, null, 2);
-    }
-
-    const activeFlags = ["RD", "RA", "AD", "CD", "TC"].filter((flag) => Boolean(payload[flag]));
-    if (diagMeta) {
-      diagMeta.textContent = t("diag_meta_summary", {
-        count: answers.length,
-        flags: activeFlags.length ? activeFlags.join(" ") : "—"
-      });
-    }
-
-    if (diagTbody) {
-      diagTbody.replaceChildren();
-      for (const rec of rows) {
-        const tr = document.createElement("tr");
-
-        const tdName = document.createElement("td");
-        tdName.className = "ui-table__mono";
-        tdName.textContent = String(rec.name || "");
-        if (rec.section === "authority") {
-          const authBadge = document.createElement("span");
-          authBadge.className = "ui-badge ui-badge--plain";
-          authBadge.style.marginInlineStart = "0.4rem";
-          authBadge.textContent = t("diag_authority_tag");
-          tdName.appendChild(authBadge);
-        }
-
-        const tdType = document.createElement("td");
-        const typeBadge = document.createElement("span");
-        typeBadge.className = "ui-badge ui-badge--plain";
-        typeBadge.textContent = RRTYPE_NAMES[rec.type] || String(rec.type || "");
-        tdType.appendChild(typeBadge);
-
-        const tdTTL = document.createElement("td");
-        tdTTL.className = "ui-table__num";
-        tdTTL.textContent = `${Number(rec.TTL || 0)} s`;
-
-        const tdData = document.createElement("td");
-        tdData.className = "ui-table__mono";
-        tdData.textContent = String(rec.data || "");
-
-        const tdAct = document.createElement("td");
-        tdAct.className = "ui-table__actions";
-        const rowCopy = document.createElement("button");
-        rowCopy.type = "button";
-        rowCopy.className = "ui-btn ui-btn--ghost ui-btn--sm";
-        rowCopy.textContent = t("diag_copy_value");
-        rowCopy.addEventListener("click", async () => {
-          const ok = await copyText(String(rec.data || ""));
-          if (ok) {
-            rowCopy.textContent = t("copied_short");
-            setTimeout(() => {
-              rowCopy.textContent = t("diag_copy_value");
-            }, 1800);
-          }
-        });
-        tdAct.appendChild(rowCopy);
-
-        tr.append(tdName, tdType, tdTTL, tdData, tdAct);
-        diagTbody.appendChild(tr);
-      }
-    }
-
-    if (rows.length === 0) {
-      diagResults.hidden = true;
-      diagEmpty.hidden = false;
-      if (diagEmptyTitle) diagEmptyTitle.textContent = t("diag_no_records_title");
-      if (diagEmptyDesc) diagEmptyDesc.textContent = t("diag_no_records_desc", { status: statusName });
-    } else {
-      diagEmpty.hidden = true;
-      diagResults.hidden = false;
-    }
+const renderRecent = () => {
+  const items = historyItems.filter((item) => item.domain !== lastDiagState.domain || item.rrType !== lastDiagState.rrType);
+  document.querySelector("#diag-history").hidden = !items.length;
+  diagRecent.replaceChildren();
+  for (const { domain, rrType } of items) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "ui-btn ui-btn--ghost ui-btn--sm";
+    button.textContent = domain + " · " + rrType;
+    button.title = button.textContent;
+    button.addEventListener("click", () => {
+      diagDomain.value = domain;
+      diagType.value = rrType;
+      diagDomain.focus();
+      runDiagLookup(domain, rrType);
+    });
+    diagRecent.append(button);
   }
 };
 
-const isValidDomainInput = (value) => {
-  const cleaned = String(value || "").trim().replace(/\.$/, "");
-  if (!cleaned || cleaned.length > 253) return false;
-  return cleaned.split(".").every((label) => /^[a-zA-Z0-9_-]{1,63}$/.test(label));
-};
-
-const runDiagLookup = async (domainRaw, rrTypeRaw) => {
-  const domain = String(domainRaw || "").trim().replace(/\.$/, "");
-  const rrType = String(rrTypeRaw || "A").trim().toUpperCase() || "A";
-  if (!isValidDomainInput(domain)) {
-    lastDiagState = { kind: "error", errorKey: "diag_invalid_domain" };
-    renderDiagState();
-    return;
-  }
-  lastDiagState = { kind: "loading" };
+const resetLookup = () => {
+  lookupController?.abort();
+  lookupController = null;
+  lastDiagState = { kind: "idle" };
   renderDiagState();
-  setBusy(diagSubmit, true);
-
-  const controller = typeof AbortController === "function" ? new AbortController() : null;
-  const timeout = controller ? setTimeout(() => controller.abort(), 8000) : null;
-  const started = performance.now();
-  try {
-    const queryUrl = `${actualResolveUrl}?name=${encodeURIComponent(domain)}&type=${encodeURIComponent(rrType)}`;
-    const response = await fetch(queryUrl, {
-      method: "GET",
-      headers: { Accept: "application/dns-json" },
-      cache: "no-store",
-      signal: controller ? controller.signal : undefined
-    });
-    const elapsed = Math.max(1, Math.round(performance.now() - started));
-    if (!response.ok) {
-      lastDiagState = { kind: "error", errorKey: "diag_http_err", errorParams: { code: response.status } };
-      renderDiagState();
-      return;
-    }
-    const payload = await response.json();
-    lastDiagState = { kind: "result", payload, latencyMs: elapsed };
-    renderDiagState();
-  } catch (err) {
-    if (err && err.name === "AbortError") {
-      lastDiagState = { kind: "error", errorKey: "diag_timeout" };
-    } else {
-      lastDiagState = { kind: "error", reasonText: err && err.message ? err.message : "network error" };
-    }
-    renderDiagState();
-  } finally {
-    if (timeout) clearTimeout(timeout);
-    setBusy(diagSubmit, false);
-  }
+  renderRecent();
 };
 
-const runEndpointSelfTest = async () => {
-  setBusy(diagSelfTestBtn, true);
-  lastSelfTestState = { loading: true };
-  renderSelfTest();
-
-  const state = {
-    loading: false,
-    jsonOk: false,
-    jsonMs: 0,
-    jsonErr: "",
-    wireOk: false,
-    wireMs: 0,
-    wireErr: ""
+// Keep the first family visible while the other is pending. A retry
+// replaces only failed responses and never reissues the successful lookup.
+const lookupAddresses = async (state, queryName, controller, retained) => {
+  const parts = state.parts = { A: retained?.A || null, AAAA: retained?.AAAA || null };
+  const update = () => {
+    const entries = Object.entries(parts);
+    const ready = entries.filter(([, item]) => item?.payload);
+    const failures = entries.filter(([, item]) => item?.error);
+    state.failedType = failures.length === 1 ? failures[0][0] : "";
+    state.error = failures[0]?.[1].error;
+    if (ready.length) {
+      const replies = ready.map(([, item]) => item.payload);
+      state.payload = {
+        Status: replies.some((reply) => reply.Status === 0) ? 0 : replies[0].Status,
+        TC: replies.some((reply) => reply.TC),
+        Answer: replies.flatMap((reply) => reply.Answer || []),
+        Authority: replies.flatMap((reply) => reply.Authority || [])
+      };
+    }
+    if (entries.every(([, item]) => item)) state.kind = state.payload ? "result" : "error";
+    renderDiagState();
   };
-
-  // 1. Test DNS JSON (/resolve)
-  const t1 = performance.now();
-  try {
-    const res = await fetch(`${actualResolveUrl}?name=example.com&type=A`, {
-      headers: { Accept: "application/dns-json" },
-      cache: "no-store"
-    });
-    state.jsonMs = Math.max(1, Math.round(performance.now() - t1));
-    if (!res.ok) {
-      state.jsonErr = `HTTP ${res.status}`;
-    } else {
-      const payload = await res.json();
-      state.jsonOk = typeof payload.Status === "number";
-      if (!state.jsonOk) {
-        state.jsonErr = "invalid JSON";
-      } else {
-        lastDiagState = { kind: "result", payload, latencyMs: state.jsonMs };
-        renderDiagState();
-      }
+  if (retained) update();
+  await Promise.all(Object.keys(parts).map(async (type) => {
+    if (parts[type]) return;
+    const start = performance.now();
+    try {
+      const payload = await queryJSON(queryName, type, controller.signal);
+      const status = payload.Status;
+      const error = payload.TC ? new QueryError("diag_truncated")
+        : status !== 0 && status !== 3 ? new QueryError("diag_rcode", { status: RCODE_NAMES[status] || status }) : null;
+      parts[type] = { payload, ms: elapsed(start), error };
+    } catch (error) {
+      parts[type] = { error };
     }
-  } catch (err) {
-    state.jsonErr = err && err.message ? err.message : "error";
-  }
+    if (lookupController === controller) update();
+  }));
+};
 
-  // 2. Test RFC 8484 (/dns-query) using standard example.com IN A wire query
-  const sampleB64 = "AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE";
-  const t2 = performance.now();
-  try {
-    const res = await fetch(`${actualDohUrl}?dns=${sampleB64}`, {
-      headers: { Accept: "application/dns-message" },
-      cache: "no-store"
-    });
-    state.wireMs = Math.max(1, Math.round(performance.now() - t2));
-    if (!res.ok) {
-      state.wireErr = `HTTP ${res.status}`;
-    } else {
-      const buf = await res.arrayBuffer();
-      const ct = String(res.headers.get("content-type") || "");
-      state.wireOk = ct.includes("application/dns-message") && buf.byteLength >= 12;
-      if (!state.wireOk) state.wireErr = "invalid wire response";
+const runDiagLookup = async (domainRaw, rrType, retry = false) => {
+  const ptr = rrType === "PTR";
+  const domain = ptr ? domainRaw.trim().toLowerCase() : normalizeDomain(domainRaw);
+  const queryName = ptr ? reverseName(domain) : domain;
+  if (lookupController && lastDiagState.domain === domain && lastDiagState.rrType === rrType) return;
+  lookupController?.abort();
+  if (!queryName) {
+    lookupController = null;
+    lastDiagState = { kind: "error", error: new QueryError(ptr ? "diag_invalid_ptr" : "diag_invalid_domain") };
+    renderDiagState();
+    diagDomain.focus();
+    return;
+  }
+  const controller = new AbortController();
+  lookupController = controller;
+  const previous = retry && lastDiagState.domain === domain && lastDiagState.rrType === rrType ? lastDiagState.parts : null;
+  const state = lastDiagState = { kind: "loading", domain, rrType, page: 0 };
+  renderDiagState();
+  renderRecent();
+  if (document.activeElement === document.body) diagDomain.focus({ preventScroll: true });
+  const start = performance.now();
+  const timeout = setTimeout(() => controller.abort(), requestDeadline);
+  const waiting = setTimeout(() => {
+    if (lookupController === controller) {
+      lastDiagState.slow = true;
+      renderDiagState();
     }
-  } catch (err) {
-    state.wireErr = err && err.message ? err.message : "error";
+  }, 2000);
+  try {
+    if (rrType === "A+AAAA") {
+      const retained = previous && Object.fromEntries(Object.entries(previous).filter(([, part]) => part?.payload && !part.error));
+      await lookupAddresses(state, queryName, controller, retained);
+    } else {
+      const payload = await queryJSON(queryName, rrType, controller.signal);
+      Object.assign(state, { kind: "result", payload, latencyMs: elapsed(start) });
+    }
+    if (lookupController !== controller || !state.payload) return;
+    historyItems = historyItems.filter((item) => item.domain !== domain || item.rrType !== rrType);
+    historyItems.unshift({ domain, rrType });
+    historyItems.length = Math.min(historyItems.length, 5);
+  } catch (error) {
+    if (lookupController === controller) lastDiagState = { kind: "error", error, domain, rrType };
+  } finally {
+    clearTimeout(timeout);
+    clearTimeout(waiting);
+    if (lookupController === controller) {
+      lookupController = null;
+      renderDiagState();
+      renderRecent();
+    }
   }
-
-  lastSelfTestState = state;
-  renderSelfTest();
-  setBusy(diagSelfTestBtn, false);
 };
 
 // Platform tabs
-const activatePlatformTab = (platform, focusTab = false) => {
+const activatePlatformTab = (platform, focusTab = false, reveal = true) => {
   for (const tab of platformTabs) {
     const selected = tab.dataset.platform === platform;
     tab.setAttribute("aria-selected", selected ? "true" : "false");
     tab.setAttribute("tabindex", selected ? "0" : "-1");
     if (selected) {
-      if (typeof tab.scrollIntoView === "function") {
+      if (reveal && typeof tab.scrollIntoView === "function") {
         tab.scrollIntoView({ inline: "nearest", block: "nearest" });
       }
       if (focusTab) tab.focus();
@@ -1151,6 +1301,15 @@ const activatePlatformTab = (platform, focusTab = false) => {
     panel.hidden = panel.id !== `panel-${platform}`;
   }
 };
+
+// Start with the local device's instructions without scrolling away from
+// the endpoint. No device information is sent to the server or stored.
+const platform = navigator.userAgentData?.platform || navigator.platform || "";
+const setupTab = /Android/i.test(navigator.userAgent) ? "android"
+  : /Win/i.test(platform) ? "windows"
+  : /Mac|iPhone|iPad/i.test(platform) ? "apple"
+  : /Linux/i.test(platform) ? "cli" : "browsers";
+activatePlatformTab(setupTab, false, false);
 
 for (let i = 0; i < platformTabs.length; i += 1) {
   const tab = platformTabs[i];
@@ -1189,7 +1348,9 @@ if (copyButton) {
   copyButton.addEventListener("click", async () => {
     setBusy(copyButton, true);
     try {
-      const copied = await copyText(currentDohUrl());
+      const url = currentDohUrl();
+      const copied = await copyText(url);
+      if (url !== currentDohUrl()) return;
       if (copyResetTimer) {
         clearTimeout(copyResetTimer);
         copyResetTimer = null;
@@ -1221,6 +1382,7 @@ if (urlNode) {
 
 if (previewHttpsBtn) {
   previewHttpsBtn.addEventListener("click", () => {
+    clearCopyFeedback();
     previewHttps = !previewHttps;
     syncEndpointUI();
   });
@@ -1257,43 +1419,49 @@ if (qrDialog) {
 }
 
 // Diagnostics events
-if (diagForm) {
-  diagForm.addEventListener("submit", (event) => {
+diagForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  runDiagLookup(diagDomain.value, diagType.value);
+});
+diagDomain.addEventListener("input", () => {
+  if (lastDiagState.kind !== "idle") resetLookup();
+});
+diagType.addEventListener("change", resetLookup);
+diagForm.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !event.isComposing) {
     event.preventDefault();
-    runDiagLookup(diagDomain ? diagDomain.value : "", diagType ? diagType.value : "A");
+    if (!lookupController) diagDomain.value = "";
+    resetLookup();
+    diagDomain.focus();
+  }
+});
+diagCancel.addEventListener("click", () => {
+  resetLookup();
+  diagDomain.focus();
+});
+diagRetryBtn.addEventListener("click", () => runDiagLookup(diagDomain.value, diagType.value, true));
+diagSelfTestBtn.addEventListener("click", runEndpointSelfTest);
+diagRaw.addEventListener("toggle", renderRaw);
+diagCopyAll.addEventListener("click", () => {
+  const values = lastDiagState.payload.Answer.map((record) => record.data).join("\n");
+  copyResult(diagCopyAll, values, "diag_copy_all");
+});
+for (const [button, delta] of [[diagNext, 1], [diagPrev, -1]]) {
+  button.addEventListener("click", () => {
+    lastDiagState.page += delta;
+    renderRows();
+    if (button.disabled) (delta === 1 ? diagPrev : diagNext).focus();
   });
 }
-
-if (diagDomain) {
-  diagDomain.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      diagDomain.value = "";
-      lastDiagState = { kind: "idle" };
-      renderDiagState();
-    }
-  });
-}
-
-for (const chip of document.querySelectorAll(".doh-chip")) {
-  chip.addEventListener("click", () => {
-    const domain = chip.getAttribute("data-diag-domain") || "example.com";
-    const rrType = chip.getAttribute("data-diag-type") || "A";
-    if (diagDomain) diagDomain.value = domain;
-    if (diagType) diagType.value = rrType;
-    runDiagLookup(domain, rrType);
-  });
-}
-
-if (diagRetryBtn) {
-  diagRetryBtn.addEventListener("click", () => {
-    runDiagLookup(diagDomain ? diagDomain.value : "", diagType ? diagType.value : "A");
-  });
-}
-
-if (diagSelfTestBtn) {
-  diagSelfTestBtn.addEventListener("click", runEndpointSelfTest);
-}
+document.querySelector("#diag-forget").addEventListener("click", () => {
+  historyItems = [];
+  renderRecent();
+  diagDomain.focus();
+});
+window.addEventListener("pagehide", () => {
+  if (lookupController) resetLookup();
+  if (testController) runEndpointSelfTest();
+});
 
 // Apple .mobileconfig download
 if (downloadMobileconfigBtn) {

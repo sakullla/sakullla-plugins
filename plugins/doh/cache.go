@@ -5,25 +5,42 @@ import (
 	"sync"
 )
 
+// The insertion list keeps FIFO eviction independent of cache capacity. Published
+// response bytes are immutable, so readers can copy them after unlocking.
 type memoryCacheRecord struct {
-	entry CacheEntry
-	size  int
-	order uint64
+	key          string
+	entry        CacheEntry
+	older, newer *memoryCacheRecord
 }
 
 // MemoryCache is the process-owned TTL cache. Keys must include the actual ECS
 // source so answers from request ECS, forwarded IP, and no-ECS stay isolated.
 type MemoryCache struct {
-	mu         sync.Mutex
-	entries    map[string]memoryCacheRecord
-	maxEntries int
-	maxBytes   int
-	bytes      int
-	order      uint64
+	mu             sync.Mutex
+	entries        map[string]*memoryCacheRecord
+	oldest, newest *memoryCacheRecord
+	maxEntries     int
+	maxBytes       int
+	bytes          int
 }
 
 func NewMemoryCache(maxEntries, maxBytes int) *MemoryCache {
-	return &MemoryCache{entries: make(map[string]memoryCacheRecord), maxEntries: maxEntries, maxBytes: maxBytes}
+	return &MemoryCache{entries: make(map[string]*memoryCacheRecord), maxEntries: maxEntries, maxBytes: maxBytes}
+}
+
+func (cache *MemoryCache) remove(record *memoryCacheRecord) {
+	if record.older == nil {
+		cache.oldest = record.newer
+	} else {
+		record.older.newer = record.newer
+	}
+	if record.newer == nil {
+		cache.newest = record.older
+	} else {
+		record.newer.older = record.older
+	}
+	delete(cache.entries, record.key)
+	cache.bytes -= len(record.key) + len(record.entry.Response)
 }
 
 func (cache *MemoryCache) Get(ctx context.Context, key string, now uint64) (CacheEntry, bool, error) {
@@ -31,51 +48,56 @@ func (cache *MemoryCache) Get(ctx context.Context, key string, now uint64) (Cach
 		return CacheEntry{}, false, err
 	}
 	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	record, exists := cache.entries[key]
-	if !exists {
+	record := cache.entries[key]
+	if record == nil {
+		cache.mu.Unlock()
 		return CacheEntry{}, false, nil
 	}
-	if now >= record.entry.ExpiresAt {
-		delete(cache.entries, key)
-		cache.bytes -= record.size
+	entry := record.entry
+	if now >= entry.ExpiresAt {
+		cache.remove(record)
+		cache.mu.Unlock()
 		return CacheEntry{}, false, nil
 	}
-	record.entry.Response = append([]byte(nil), record.entry.Response...)
-	return record.entry, true, nil
+	cache.mu.Unlock()
+	entry.Response = append([]byte(nil), entry.Response...)
+	return entry, true, nil
 }
 
 func (cache *MemoryCache) Put(ctx context.Context, key string, entry CacheEntry) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if len(key) == 0 || len(entry.Response) > cache.maxBytes {
+	if len(key) == 0 || cache.maxEntries <= 0 || len(key) > cache.maxBytes || len(entry.Response) > cache.maxBytes-len(key) {
 		return ErrCacheUnavailable
 	}
+	size := len(key) + len(entry.Response)
+	entry.Response = append([]byte(nil), entry.Response...)
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	if previous, exists := cache.entries[key]; exists {
-		cache.bytes -= previous.size
-		delete(cache.entries, key)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	cache.order++
-	record := memoryCacheRecord{entry: CacheEntry{Response: append([]byte(nil), entry.Response...), StoredAt: entry.StoredAt, ExpiresAt: entry.ExpiresAt}, size: len(key) + len(entry.Response), order: cache.order}
-	for len(cache.entries) >= cache.maxEntries || cache.bytes+record.size > cache.maxBytes {
-		var oldestKey string
-		var oldest uint64
-		for currentKey, current := range cache.entries {
-			if oldestKey == "" || current.order < oldest || current.order == oldest && currentKey < oldestKey {
-				oldestKey, oldest = currentKey, current.order
-			}
-		}
-		if oldestKey == "" {
-			return ErrCacheUnavailable
-		}
-		cache.bytes -= cache.entries[oldestKey].size
-		delete(cache.entries, oldestKey)
+	record := cache.entries[key]
+	if record != nil {
+		cache.remove(record)
 	}
+	for len(cache.entries) >= cache.maxEntries || cache.bytes > cache.maxBytes-size {
+		record = cache.oldest
+		cache.remove(record)
+	}
+	if record == nil {
+		record = new(memoryCacheRecord)
+	}
+	*record = memoryCacheRecord{key: key, entry: entry, older: cache.newest}
+	if cache.newest == nil {
+		cache.oldest = record
+	} else {
+		cache.newest.newer = record
+	}
+	cache.newest = record
 	cache.entries[key] = record
-	cache.bytes += record.size
+	cache.bytes += size
 	return nil
 }
 
@@ -84,7 +106,8 @@ func (cache *MemoryCache) Reset(ctx context.Context, _ string) error {
 		return err
 	}
 	cache.mu.Lock()
-	cache.entries = make(map[string]memoryCacheRecord)
+	cache.entries = make(map[string]*memoryCacheRecord)
+	cache.oldest, cache.newest = nil, nil
 	cache.bytes = 0
 	cache.mu.Unlock()
 	return nil

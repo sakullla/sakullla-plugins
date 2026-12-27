@@ -4,13 +4,13 @@ import (
 	"embed"
 	"errors"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"path"
 	"strings"
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
+	"github.com/sakullla/sakullla-plugins/internal/ui/assetcache"
 )
 
 const (
@@ -23,6 +23,8 @@ const (
 
 //go:embed static/index.html static/app.js static/style.css static/ui-kit.css static/ui-kit.js
 var pageAssets embed.FS
+
+var pageBundle = assetcache.New(pageAssets, "static")
 
 func (service *Service) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	kind := classifyPublicPath(request.URL.Path)
@@ -162,27 +164,9 @@ func (service *Service) servePage(writer http.ResponseWriter, request *http.Requ
 	case publicPathKitCSS:
 		name = pageKitStyleName
 	}
-	serveEmbeddedPage(writer, request, name)
-}
-
-func serveEmbeddedPage(writer http.ResponseWriter, request *http.Request, name string) {
-	file, err := pageAssets.Open(name)
-	if err != nil {
+	if !pageBundle.ServeFile(writer, request, name) {
 		http.NotFound(writer, request)
-		return
 	}
-	defer file.Close()
-	info, err := fs.Stat(pageAssets, name)
-	if err != nil {
-		http.NotFound(writer, request)
-		return
-	}
-	seeker, ok := file.(io.ReadSeeker)
-	if !ok {
-		http.Error(writer, "page asset is unavailable", http.StatusInternalServerError)
-		return
-	}
-	http.ServeContent(writer, request, path.Base(name), info.ModTime(), seeker)
 }
 
 func readDNSBody(request *http.Request) ([]byte, error) {

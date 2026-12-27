@@ -62,10 +62,10 @@ func TestHomepageServesChineseGuideWithoutDNS(t *testing.T) {
 		`id="download-mobileconfig"`,
 		`id="qr-dialog"`,
 		"复制地址",
-		`href="ui-kit.css"`,
-		`src="ui-kit.js"`,
-		`href="style.css"`,
-		`src="app.js"`,
+		`href="ui-kit.css?v=`,
+		`src="ui-kit.js?v=`,
+		`href="style.css?v=`,
+		`src="app.js?v=`,
 		"<details",
 		"ui-help",
 	} {
@@ -74,7 +74,7 @@ func TestHomepageServesChineseGuideWithoutDNS(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"仅支持 DoT",
+		"只接受主机名",
 	} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("homepage missing %q", want)

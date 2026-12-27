@@ -11,7 +11,7 @@ import (
 
 const (
 	PluginID                 = "doh"
-	PluginVersion            = "0.3.0"
+	PluginVersion            = "0.4.0"
 	ProviderID               = "default"
 	DNSQueryPath             = "/dns-query"
 	ResolvePath              = "/resolve"
@@ -498,7 +498,8 @@ type Service struct {
 	health         map[string]*upstreamHealth
 	fastestCounter atomic.Uint64
 	clockMu        sync.Mutex
-	clockSet       bool
+	flightMu       sync.Mutex
+	flights        map[string]*lookupFlight
 	lastNow        uint64
 }
 

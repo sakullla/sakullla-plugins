@@ -78,8 +78,9 @@ type pooledConn struct {
 }
 
 type streamConnPool struct {
-	mu    sync.Mutex
-	conns []pooledConn
+	mu     sync.Mutex
+	conns  []pooledConn
+	closed bool
 }
 
 func (pool *streamConnPool) get(now time.Time) net.Conn {
@@ -87,6 +88,7 @@ func (pool *streamConnPool) get(now time.Time) net.Conn {
 	defer pool.mu.Unlock()
 	for len(pool.conns) > 0 {
 		last := pool.conns[len(pool.conns)-1]
+		pool.conns[len(pool.conns)-1] = pooledConn{}
 		pool.conns = pool.conns[:len(pool.conns)-1]
 		if now.Sub(last.idleSince) <= streamIdleTTL {
 			return last.conn
@@ -107,8 +109,9 @@ func (pool *streamConnPool) put(conn net.Conn, now time.Time) {
 			_ = item.conn.Close()
 		}
 	}
+	clear(pool.conns[len(kept):])
 	pool.conns = kept
-	if len(pool.conns) >= maxIdleStreamConns {
+	if pool.closed || len(pool.conns) >= maxIdleStreamConns {
 		pool.mu.Unlock()
 		_ = conn.Close()
 		return
@@ -119,6 +122,7 @@ func (pool *streamConnPool) put(conn net.Conn, now time.Time) {
 
 func (pool *streamConnPool) closeAll() {
 	pool.mu.Lock()
+	pool.closed = true
 	conns := pool.conns
 	pool.conns = nil
 	pool.mu.Unlock()
@@ -463,12 +467,25 @@ func (resolver *upstreamResolver) returnStreamConn(pool *streamConnPool, conn ne
 	pool.put(conn, time.Now())
 }
 
-func exchangeOnConn(ctx context.Context, conn net.Conn, query []byte, limit int) ([]byte, error) {
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	} else {
-		_ = conn.SetDeadline(time.Now().Add(defaultHTTPClientTimeout))
+// DialContext stops governing a socket after it connects. Interrupt blocked
+// reads and writes when a caller leaves or another upstream wins. If the
+// callback started, its owner must discard this socket instead of pooling it.
+func interruptDNSConn(ctx context.Context, conn net.Conn) func() bool {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(defaultHTTPClientTimeout)
 	}
+	_ = conn.SetDeadline(deadline)
+	return context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+}
+
+func exchangeOnConn(ctx context.Context, conn net.Conn, query []byte, limit int) (answer []byte, err error) {
+	stop := interruptDNSConn(ctx, conn)
+	defer func() {
+		if !stop() || ctx.Err() != nil {
+			answer, err = nil, ctx.Err()
+		}
+	}()
 	if err := writeDNSMessage(conn, query); err != nil {
 		return nil, err
 	}
@@ -1061,23 +1078,40 @@ func readStampVLPBytes(payload []byte, offset int) ([][]byte, int, error) {
 	}
 }
 
-func exchangePacket(ctx context.Context, network, address string, query []byte, limit int) ([]byte, error) {
+// UDP answers are typically small. Keep the full datagram capacity in a
+// reusable buffer and publish only an owned copy of the bytes read.
+var dnsPacketBuffers = sync.Pool{New: func() any { return new([MaxDNSResponseBytes + 1]byte) }}
+
+func exchangePacket(ctx context.Context, network, address string, query []byte, limit int) (answer []byte, err error) {
+	if limit <= 0 || limit > MaxDNSResponseBytes {
+		return nil, ErrResponseTooLarge
+	}
 	dialer := net.Dialer{}
 	conn, err := dialer.DialContext(ctx, network, address)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, ErrUpstreamFailed
 	}
 	defer conn.Close()
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	}
+	stop := interruptDNSConn(ctx, conn)
+	defer func() {
+		if !stop() || ctx.Err() != nil {
+			answer, err = nil, ctx.Err()
+		}
+	}()
 	if _, err := conn.Write(query); err != nil {
 		return nil, ErrUpstreamFailed
 	}
-	buffer := make([]byte, limit)
-	read, err := conn.Read(buffer)
+	buffer := dnsPacketBuffers.Get().(*[MaxDNSResponseBytes + 1]byte)
+	defer dnsPacketBuffers.Put(buffer)
+	read, err := conn.Read(buffer[:])
 	if err != nil || read == 0 {
 		return nil, ErrUpstreamFailed
+	}
+	if read > limit {
+		return nil, ErrResponseTooLarge
 	}
 	return append([]byte(nil), buffer[:read]...), nil
 }
@@ -1345,9 +1379,8 @@ func exchangeDNSCryptWithCert(ctx context.Context, spec transportSpec, cert dnsC
 		return nil, ErrUpstreamFailed
 	}
 	defer conn.Close()
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	}
+	stop := interruptDNSConn(ctx, conn)
+	defer stop()
 	if _, err := conn.Write(packet); err != nil {
 		return nil, ErrUpstreamFailed
 	}

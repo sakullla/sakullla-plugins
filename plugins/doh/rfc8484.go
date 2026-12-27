@@ -25,10 +25,10 @@ const (
 )
 
 type parsedQuery struct {
-	wire, normalized, question []byte
-	key, digest, qtype         string
-	id                         uint16
-	hasECS                     bool
+	wire, question     []byte
+	key, digest, qtype string
+	id                 uint16
+	hasECS             bool
 }
 
 func parseHTTPRequest(request HTTPRequest) (parsedQuery, error) {
@@ -181,8 +181,8 @@ func parseDNSQuery(wire []byte) (parsedQuery, error) {
 	normalized[0], normalized[1] = 0, 0
 	copy(normalized[12:questionEnd], canonicalName)
 	digest := sha256.Sum256(normalized)
-	question := append([]byte(nil), normalized[12:questionEnd+4]...)
-	return parsedQuery{wire: append([]byte(nil), wire...), normalized: normalized, question: question, key: hex.EncodeToString(digest[:]), digest: hex.EncodeToString(digest[:8]), qtype: strconv.Itoa(int(qtype)), id: binary.BigEndian.Uint16(wire[:2]), hasECS: hasECS}, nil
+	question := normalized[12 : questionEnd+4 : questionEnd+4]
+	return parsedQuery{wire: append([]byte(nil), wire...), question: question, key: hex.EncodeToString(digest[:]), digest: hex.EncodeToString(digest[:8]), qtype: strconv.Itoa(int(qtype)), id: binary.BigEndian.Uint16(wire[:2]), hasECS: hasECS}, nil
 }
 
 func validateEDNSQuery(wire []byte, offset int) error {
@@ -268,14 +268,14 @@ func applyOutboundECS(query parsedQuery, forwarded net.IP) (wire []byte, ecsSour
 
 func applyOutboundECSWithConfig(query parsedQuery, forwarded net.IP, enabled bool, v4Prefix, v6Prefix uint8) (wire []byte, ecsSource string) {
 	if query.hasECS {
-		return append([]byte(nil), query.wire...), "query"
+		return query.wire, "query"
 	}
 	if !enabled || forwarded == nil || isPrivateOrNonGlobalIP(forwarded) {
-		return append([]byte(nil), query.wire...), "none"
+		return query.wire, "none"
 	}
 	injected, subnetKey, err := injectECSWithPrefix(query.wire, forwarded, v4Prefix, v6Prefix)
 	if err != nil {
-		return append([]byte(nil), query.wire...), "none"
+		return query.wire, "none"
 	}
 	return injected, "forwarded:" + subnetKey
 }
@@ -476,23 +476,33 @@ type responseMetadata struct {
 }
 
 func validateDNSResponse(query parsedQuery, wire []byte) (responseMetadata, []byte, error) {
+	metadata, err := inspectDNSResponse(query, wire)
+	if err != nil {
+		return responseMetadata{}, nil, err
+	}
+	normalized := append([]byte(nil), wire...)
+	normalized[0], normalized[1] = 0, 0
+	return metadata, normalized, nil
+}
+
+func inspectDNSResponse(query parsedQuery, wire []byte) (responseMetadata, error) {
 	if len(wire) > MaxDNSResponseBytes {
-		return responseMetadata{}, nil, ErrResponseTooLarge
+		return responseMetadata{}, ErrResponseTooLarge
 	}
 	if len(wire) < 17 || binary.BigEndian.Uint16(wire[:2]) != query.id {
-		return responseMetadata{}, nil, ErrResponseMismatch
+		return responseMetadata{}, ErrResponseMismatch
 	}
 	flags := binary.BigEndian.Uint16(wire[2:4])
 	if flags&0x8000 == 0 || flags&0x7800 != 0 || binary.BigEndian.Uint16(wire[4:6]) != 1 {
-		return responseMetadata{}, nil, ErrInvalidDNSMessage
+		return responseMetadata{}, ErrInvalidDNSMessage
 	}
 	questionEnd, canonicalName, err := parseQuestionName(wire, 12)
 	if err != nil || questionEnd+4 > len(wire) {
-		return responseMetadata{}, nil, ErrInvalidDNSMessage
+		return responseMetadata{}, ErrInvalidDNSMessage
 	}
 	question := append(canonicalName, wire[questionEnd:questionEnd+4]...)
 	if string(question) != string(query.question) {
-		return responseMetadata{}, nil, ErrResponseMismatch
+		return responseMetadata{}, ErrResponseMismatch
 	}
 	offset := questionEnd + 4
 	answerCount := int(binary.BigEndian.Uint16(wire[6:8]))
@@ -503,10 +513,10 @@ func validateDNSResponse(query parsedQuery, wire []byte) (responseMetadata, []by
 	for index := 0; index < answerCount+authorityCount+additionalCount; index++ {
 		record, recordErr := parseResourceRecord(wire, offset)
 		if recordErr != nil {
-			return responseMetadata{}, nil, ErrInvalidDNSMessage
+			return responseMetadata{}, ErrInvalidDNSMessage
 		}
 		if index < answerCount+authorityCount && record.class != 1 {
-			return responseMetadata{}, nil, ErrInvalidDNSMessage
+			return responseMetadata{}, ErrInvalidDNSMessage
 		}
 		if index < answerCount && (!answerSeen || record.ttl < minAnswerTTL) {
 			minAnswerTTL = record.ttl
@@ -515,7 +525,7 @@ func validateDNSResponse(query parsedQuery, wire []byte) (responseMetadata, []by
 		if index >= answerCount && index < answerCount+authorityCount && record.rrType == 6 {
 			minimum, soaErr := parseSOAMinimum(wire, record.rdataStart, record.rdataEnd)
 			if soaErr != nil {
-				return responseMetadata{}, nil, ErrInvalidDNSMessage
+				return responseMetadata{}, ErrInvalidDNSMessage
 			}
 			negativeTTL := record.ttl
 			if minimum < negativeTTL {
@@ -529,7 +539,7 @@ func validateDNSResponse(query parsedQuery, wire []byte) (responseMetadata, []by
 		offset = record.rdataEnd
 	}
 	if offset != len(wire) {
-		return responseMetadata{}, nil, ErrInvalidDNSMessage
+		return responseMetadata{}, ErrInvalidDNSMessage
 	}
 	rcode := flags & 0x000f
 	truncated := flags&0x0200 != 0
@@ -540,7 +550,7 @@ func validateDNSResponse(query parsedQuery, wire []byte) (responseMetadata, []by
 	switch {
 	case rcode == 0 && answerCount > 0:
 		if !answerSeen {
-			return responseMetadata{}, nil, ErrInvalidDNSMessage
+			return responseMetadata{}, ErrInvalidDNSMessage
 		}
 		metadata.ttl = minAnswerTTL
 		metadata.cacheable = !truncated && minAnswerTTL > 0
@@ -558,11 +568,9 @@ func validateDNSResponse(query parsedQuery, wire []byte) (responseMetadata, []by
 		metadata.ttl = 0
 		metadata.cacheable = false
 	default:
-		return responseMetadata{}, nil, ErrUpstreamFailed
+		return responseMetadata{}, ErrUpstreamFailed
 	}
-	normalized := append([]byte(nil), wire...)
-	normalized[0], normalized[1] = 0, 0
-	return metadata, normalized, nil
+	return metadata, nil
 }
 
 type resourceRecord struct {
@@ -592,42 +600,42 @@ func parseResourceRecord(wire []byte, offset int) (resourceRecord, error) {
 	}, nil
 }
 
-func clampDNSResponseTTLs(wire []byte, limit uint32) ([]byte, error) {
+// clampDNSResponseTTLsInPlace only operates on a private copy of a validated response.
+func clampDNSResponseTTLsInPlace(wire []byte, limit uint32) error {
 	if len(wire) < 17 {
-		return nil, ErrInvalidDNSMessage
+		return ErrInvalidDNSMessage
 	}
 	questionEnd, _, err := parseQuestionName(wire, 12)
 	if err != nil || questionEnd+4 > len(wire) {
-		return nil, ErrInvalidDNSMessage
+		return ErrInvalidDNSMessage
 	}
 	answerCount := int(binary.BigEndian.Uint16(wire[6:8]))
 	authorityCount := int(binary.BigEndian.Uint16(wire[8:10]))
 	additionalCount := int(binary.BigEndian.Uint16(wire[10:12]))
-	result := append([]byte(nil), wire...)
 	offset := questionEnd + 4
 	for index := 0; index < answerCount+authorityCount+additionalCount; index++ {
-		record, recordErr := parseResourceRecord(result, offset)
+		record, recordErr := parseResourceRecord(wire, offset)
 		if recordErr != nil {
-			return nil, recordErr
+			return recordErr
 		}
 		if record.rrType != 41 && record.ttl > limit {
-			binary.BigEndian.PutUint32(result[record.ttlOffset:record.ttlOffset+4], limit)
+			binary.BigEndian.PutUint32(wire[record.ttlOffset:record.ttlOffset+4], limit)
 		}
 		if index >= answerCount && index < answerCount+authorityCount && record.rrType == 6 {
-			minimum, soaErr := parseSOAMinimum(result, record.rdataStart, record.rdataEnd)
+			minimum, soaErr := parseSOAMinimum(wire, record.rdataStart, record.rdataEnd)
 			if soaErr != nil {
-				return nil, soaErr
+				return soaErr
 			}
 			if minimum > limit {
-				binary.BigEndian.PutUint32(result[record.rdataEnd-4:record.rdataEnd], limit)
+				binary.BigEndian.PutUint32(wire[record.rdataEnd-4:record.rdataEnd], limit)
 			}
 		}
 		offset = record.rdataEnd
 	}
-	if offset != len(result) {
-		return nil, ErrInvalidDNSMessage
+	if offset != len(wire) {
+		return ErrInvalidDNSMessage
 	}
-	return result, nil
+	return nil
 }
 
 func parseSOAMinimum(wire []byte, start, end int) (uint32, error) {

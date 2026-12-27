@@ -7,6 +7,20 @@ provider serves:
 - Standard DNS JSON API at `/resolve?name=<domain>&type=<RRType>` (and `GET /dns-query?name=...` with `Accept: application/dns-json`)
 - An interactive bilingual (`zh-CN` / `en-US`), standalone light/dark setup & online DNS diagnostic page at `/` with pure-frontend `.mobileconfig` generation and SVG QR codes
 
+## Set up and diagnose a resolver
+
+Copy the HTTPS endpoint or scan the QR code, then test the connection from
+the page. The diagnostic form accepts international domain names and converts
+IPv4 or IPv6 addresses for PTR lookups. A combined A and AAAA query displays
+each answer as it arrives. Retry just the failed family or cancel the running
+lookup. Raw replies are available per query. Clear history on shared devices.
+
+Version 0.4.0 shares matching cache misses inside one generation. The key
+keeps ECS and DNS request parameters separate. Each caller retains its own
+DNS ID and cancellation. The last caller to leave cancels the upstream read.
+An interrupted connection is discarded. A cancelled race loser does not
+count as an upstream failure.
+
 ## Capabilities
 
 - **Upstream transport pooling & certificate caching**: reuses TCP, DoT (TLS), DoH3 (HTTP/3), and DoQ (QUIC) connections per generation; caches verified DNSCrypt v2 resolver certificates (supporting both XSalsa20-Poly1305 and XChaCha20-Poly1305); falls back from truncated UDP (`TC=1`) to TCP automatically.
