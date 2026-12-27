@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
+	ippolicy "github.com/sakullla/sakullla-plugins/plugins/waf/ip"
 )
 
 //go:embed rules/managed.rules
@@ -20,7 +21,7 @@ var managedRulesSource string
 
 const (
 	PluginID      = "waf"
-	PluginVersion = "0.4.3"
+	PluginVersion = "0.5.0"
 
 	MaxRules             = 1024
 	MaxConditions        = 2048
@@ -548,8 +549,11 @@ type BlockResponseConfig struct {
 	Message    string `json:"message,omitempty"`
 }
 
-// Configuration is the canonical WAF plugin instance configuration matching Rust `config_json.rs`.
+// The Host consumes the two switches before constructing a policy chain.
+// Their zero values preserve existing installations and rule overrides.
 type Configuration struct {
+	WebDisabled         bool                     `json:"web_disabled,omitempty"`
+	IPDisabled          bool                     `json:"ip_disabled,omitempty"`
 	DefaultMode         string                   `json:"default_mode,omitempty"`
 	Profile             string                   `json:"profile,omitempty"`
 	AnomalyThreshold    int                      `json:"anomaly_threshold,omitempty"`
@@ -868,6 +872,15 @@ type BanListResult struct {
 
 // ParseConfiguration accepts saved v0.3 settings but only returns canonical fields.
 func ParseConfiguration(raw []byte) (Configuration, error) {
+	return parseConfiguration(raw, nil)
+}
+
+// Each API writes only its own stage. Keep the IP dictionary out of Web
+// settings, presets, exports and the JSON passed to the HTTP rule engine.
+func parseConfiguration(raw []byte, ip *ippolicy.Configuration) (Configuration, error) {
+	if ip != nil {
+		*ip = ippolicy.DefaultConfiguration()
+	}
 	config := Configuration{}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -880,14 +893,24 @@ func ParseConfiguration(raw []byte) (Configuration, error) {
 	// so saving from the management page never writes them back.
 	stored := struct {
 		*Configuration
-		Mode                *string `json:"mode"`
-		TruncatedBodyAction *string `json:"truncated_body_action"`
+		IPPolicy            json.RawMessage `json:"ip_policy"`
+		Mode                *string         `json:"mode"`
+		TruncatedBodyAction *string         `json:"truncated_body_action"`
 	}{Configuration: &config}
 	if err := decoder.Decode(&stored); err != nil {
 		return Configuration{}, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
 	}
 	if decoder.More() {
 		return Configuration{}, fmt.Errorf("%w: trailing tokens", ErrInvalidConfig)
+	}
+	if len(stored.IPPolicy) != 0 {
+		parsed, err := ippolicy.ParseConfiguration(stored.IPPolicy)
+		if err != nil {
+			return Configuration{}, fmt.Errorf("%w: ip_policy: %v", ErrInvalidConfig, err)
+		}
+		if ip != nil {
+			*ip = parsed
+		}
 	}
 	if stored.Mode != nil {
 		if !validConfigMode(*stored.Mode) {
@@ -1693,6 +1716,8 @@ func cloneEntryOverlay(o *EntryOverlay) *EntryOverlay {
 
 func cloneConfiguration(config Configuration) Configuration {
 	cloned := Configuration{
+		WebDisabled:         config.WebDisabled,
+		IPDisabled:          config.IPDisabled,
 		DefaultMode:         config.DefaultMode,
 		Profile:             config.Profile,
 		AnomalyThreshold:    config.AnomalyThreshold,

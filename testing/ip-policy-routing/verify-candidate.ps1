@@ -141,8 +141,8 @@ function Resolve-DatasetCache([string[]]$RequiredFiles) {
 
 function Build-IPPolicyArtifact {
   Require-Tool cargo
-  Invoke-Checked $pluginRoot go @('run', './cmd/nre-ci', 'plugin', '--id', 'ip-policy')
-  $artifact = Join-Path $pluginRoot 'target/nre-ci/ip-policy/plugin.wasm'
+  Invoke-Checked $pluginRoot go @('run', './cmd/nre-ci', 'plugin', '--id', 'waf')
+  $artifact = Join-Path $pluginRoot 'target/nre-ci/waf/plugin.wasm'
   if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) { throw "IP policy build did not produce $artifact" }
   return $artifact
 }
@@ -173,7 +173,7 @@ switch ($Suite) {
       Invoke-Checked $pluginRoot go @('run', './cmd/nre-ci', 'reproducible', '--root', '.', '--output', 'dist/bin', '--', 'pwsh', '-NoProfile', '-File', 'testing/ip-policy-routing/build-artifacts.ps1')
       Invoke-Checked $pluginRoot go @('run', './cmd/nre-ci', 'repository', '--root', '.')
     }
-    Invoke-Checked $pluginRoot go @('run', './cmd/nre-ci', 'plugin', '--id', 'ip-policy')
+    Invoke-Checked $pluginRoot go @('run', './cmd/nre-ci', 'plugin', '--id', 'waf')
     Invoke-Checked $pluginRoot go @('run', './cmd/nre-ci', 'plugin', '--id', 'shadowsocks-server')
   }
   'host-ci' {
@@ -196,14 +196,14 @@ switch ($Suite) {
   'e2e' {
     $null = Build-IPPolicyArtifact
     $sourceCache = Resolve-DatasetCache @('dlc.dat', 'loyalsoldier-geoip.dat')
-    Invoke-GoSelection -WorkingDirectory $pluginRoot -Prefix @('-count=1', '-timeout=180s') -Pattern 'IPPolicy|Managed|Routing|Sniff|TCPHandler|UDPUpstream' -Packages @('./plugins/ip-policy', './plugins/shadowsocks-server', './testing/integration/ip-policy', './testing/integration/shadowsocks-server')
-    Invoke-DockerGoSelection -Image 'golang:1.27.4-trixie' -Mounts @("${pluginRoot}:/plugins:ro", "${hostPath}:/host:ro", "${sourceCache}:/dataset-cache:ro") -WorkDir '/host/go-agent' -Environment @('NRE_SS_PLUGIN_ROOT=/plugins', 'NRE_IP_POLICY_WASM=/plugins/target/nre-ci/ip-policy/plugin.wasm', 'NRE_DATASET_SOURCE_CACHE=/dataset-cache') -Prefix @('-tags=integration,ssplugin', '-count=1', '-timeout=180s') -Pattern '^TestIntegrationRealShadowsocksDatasetSniffAndIPPolicy$' -Packages @('./internal/plugins/rpc')
+    Invoke-GoSelection -WorkingDirectory $pluginRoot -Prefix @('-count=1', '-timeout=180s') -Pattern 'IPPolicy|Managed|Routing|Sniff|TCPHandler|UDPUpstream' -Packages @('./plugins/waf/...', './plugins/shadowsocks-server', './testing/integration/waf', './testing/integration/shadowsocks-server')
+    Invoke-DockerGoSelection -Image 'golang:1.27.4-trixie' -Mounts @("${pluginRoot}:/plugins:ro", "${hostPath}:/host:ro", "${sourceCache}:/dataset-cache:ro") -WorkDir '/host/go-agent' -Environment @('NRE_SS_PLUGIN_ROOT=/plugins', 'NRE_IP_POLICY_WASM=/plugins/target/nre-ci/waf/plugin.wasm', 'NRE_DATASET_SOURCE_CACHE=/dataset-cache') -Prefix @('-tags=integration,ssplugin', '-count=1', '-timeout=180s') -Pattern '^TestIntegrationRealShadowsocksDatasetSniffAndIPPolicy$' -Packages @('./internal/plugins/rpc')
   }
   'performance' {
     $sourceCache = Resolve-DatasetCache @('geoip.dat', 'dlc.dat', 'dlc.tar.gz', 'dlc.zip', 'loyalsoldier-geoip.dat', 'loyalsoldier-geosite.dat', 'dbip-city-lite-2026-09.mmdb.gz')
     $null = Build-IPPolicyArtifact
     $mounts = @("${pluginRoot}:/plugins:ro", "${hostPath}:/host:ro", "${sourceCache}:/dataset-cache:ro")
     Invoke-DockerGoSelection -Image 'golang:1.27.4-trixie' -Mounts $mounts -WorkDir '/host/go-agent' -Environment @('NRE_DATASET_SOURCE_CACHE=/dataset-cache') -Prefix @('-tags=integration', '-count=1', '-timeout=300s') -Pattern '^TestIntegrationDatasetSources$' -Packages @('./pkg/datasets')
-    Invoke-DockerPerformanceSelection -Image 'golang:1.27.4-trixie' -Mounts $mounts -WorkDir '/host/go-agent' -Environment @('NRE_SS_PLUGIN_ROOT=/plugins', 'NRE_IP_POLICY_WASM=/plugins/target/nre-ci/ip-policy/plugin.wasm', 'NRE_DATASET_SOURCE_CACHE=/dataset-cache', 'NRE_SS_PERF=1') -Prefix @('-tags=integration,ssplugin', '-count=1', '-timeout=300s') -Pattern '^TestIntegrationRealShadowsocksDatasetSniffAndIPPolicy$' -Packages @('./internal/plugins/rpc')
+    Invoke-DockerPerformanceSelection -Image 'golang:1.27.4-trixie' -Mounts $mounts -WorkDir '/host/go-agent' -Environment @('NRE_SS_PLUGIN_ROOT=/plugins', 'NRE_IP_POLICY_WASM=/plugins/target/nre-ci/waf/plugin.wasm', 'NRE_DATASET_SOURCE_CACHE=/dataset-cache', 'NRE_SS_PERF=1') -Prefix @('-tags=integration,ssplugin', '-count=1', '-timeout=300s') -Pattern '^TestIntegrationRealShadowsocksDatasetSniffAndIPPolicy$' -Packages @('./internal/plugins/rpc')
   }
 }

@@ -25,7 +25,10 @@ func TestManifestPermissionsSatisfyHostHandshake(t *testing.T) {
 	for _, permission := range manifest.Permissions {
 		grants = append(grants, permission.Name)
 	}
-	required := pluginsdk.RequiredRPCFeaturesForExtensions(grants, manifest.ExtensionPoints)
+	required, err := pluginsdk.RequiredRPCFeaturesForExecutionScope(grants, manifest.ExtensionPoints, pluginsdk.HostScopeControlPlane)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, factory := range map[string]func() (pluginsdk.RPCLifecycle, error){
 		"runtime": newRuntimeController,
 		"probe": func() (pluginsdk.RPCLifecycle, error) {
@@ -36,6 +39,19 @@ func TestManifestPermissionsSatisfyHostHandshake(t *testing.T) {
 			controller, err := factory()
 			if err != nil {
 				t.Fatal(err)
+			}
+			var legacy []string
+			for _, feature := range required {
+				if feature != pluginsdk.RPCFeaturePolicyEntryOverlaysV1 {
+					legacy = append(legacy, feature)
+				}
+			}
+			if _, err := controller.Handshake(t.Context(), pluginsdk.RPCHandshakeRequest{
+				ABI: pluginsdk.RPCABIV1, PluginID: manifest.ID, PluginVersion: manifest.Version,
+				PackageDigest: "package", ArtifactDigest: "artifact", Generation: "legacy",
+				GrantedScopes: grants, RequiredFeatures: legacy,
+			}); err == nil {
+				t.Fatal("handshake accepted a host missing IP entry overlay support")
 			}
 			response, err := controller.Handshake(context.Background(), pluginsdk.RPCHandshakeRequest{
 				ABI: pluginsdk.RPCABIV1, PluginID: manifest.ID, PluginVersion: manifest.Version,
@@ -62,7 +78,7 @@ func TestHandshakeDoesNotAdvertiseUngrantedCapabilities(t *testing.T) {
 	}
 	request := pluginsdk.RPCHandshakeRequest{
 		ABI: pluginsdk.RPCABIV1, PluginID: PluginID, PluginVersion: PluginVersion,
-		PackageDigest: "package", ArtifactDigest: "artifact", GrantedScopes: requiredGrants(), Generation: "generation-1",
+		PackageDigest: "package", ArtifactDigest: "artifact", GrantedScopes: requiredGrants(), RequiredFeatures: controlPlaneFeatures(), Generation: "generation-1",
 	}
 	response, err := controller.Handshake(context.Background(), request)
 	if err != nil {

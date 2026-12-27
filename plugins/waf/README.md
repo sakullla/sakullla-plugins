@@ -1,6 +1,54 @@
-# Sakullla WAF
+# WAF and IP access control
 
-Official dual-face package: a control-plane `rpc-service` dedicated management console (`ui.route`) plus a nested Agent `nre:policy/v1` WebAssembly policy (`http.request`). Operators install one plugin; the host attaches the policy instance to HTTP entries and exposes the management page as the operator path.
+Version 0.5.0 combines the Web firewall and the former `ip-policy` plugin in
+one console and one Agent artifact, `artifacts/waf.wasm`. The control plane
+projects two independently configured stages. The Agent loads only the stages
+enabled for that entry.
+
+## Choose the protection you need
+
+Open the WAF overview. **Web protection** and **IP access control** each have
+an independent switch. Confirm the change, then check the node's applied
+revision. An offline node keeps its last applied configuration until it syncs.
+
+| Web | IP | HTTP requests | TCP, UDP and managed listeners |
+| --- | --- | --- | --- |
+| On | On | IP checks first, then Web | IP only |
+| On | Off | Web only | Neither |
+| Off | On | IP only, no WAF body read | IP only |
+| Off | Off | Neither | Neither |
+
+The table describes this package. A separately bound `rate-limit` policy still
+runs in its usual position between IP and Web on HTTP. **Off** removes the
+stage, including observation, evaluation and new events. It keeps saved rules,
+bindings and past events. **Observe** runs the checks and records matches.
+An enforced IP denial stops the chain before Web inspection.
+
+- New sites inherit the Web default. A site can follow the default, observe,
+  block or skip Web checks. Its IP rules remain independent.
+- Under **IP access control**, choose a node and an entry to set its mode or
+  exception rules. The current host pages through authorized targets in groups
+  of 64 and reads details for the selected entry. Older list APIs have a single
+  global 64-entry limit. The console reports a possible truncation.
+- Use the data tab to bind a geographic dataset. Keep a known-good version
+  available when changing sources. The IP config and overlay retain the
+  `sakullla.ip-policy/v1` and `sakullla.ip-policy-overlay/v1` formats.
+
+## Upgrade from a separate IP policy
+
+Upgrade the control plane and Agents to versions that support both stages
+before activating this package. Keep the old IP instance installed. The host
+verifies the official packages and expects a single source and destination in
+the same resource group, valid typed mode settings, no pending source change
+and an unused destination IP configuration. Resolve any conflict before
+retrying. Do not prepopulate `ip_policy` in the default configuration.
+
+The old instance remains active while the candidate is pending. A successful
+promotion moves global settings, entry modes, overlays and dataset bindings
+together. A disabled source stays disabled. Existing chain references and audit
+history survive the transition. Old console bookmarks open the IP tab, and old
+API writes return HTTP 410. A failed activation leaves the source in place.
+After adoption a Web-only rollback cannot preserve the IP rules and is refused.
 
 ## Detection engine & policy capabilities
 
@@ -12,6 +60,13 @@ Official dual-face package: a control-plane `rpc-service` dedicated management c
 - **Streamlined per-entry overlays**: Structured per-entry overrides up to 32 KiB (`mode` `"observe"|"deny"|"off"`, `profile`, `anomaly_threshold`, `body_inspect_max_bytes`, `body_truncated_action`, `disabled_groups`, `block_response`), with `{}` or `{"reset":true}` clearing back to global inheritance.
 
 ## Control-plane API & workflow
+
+`PUT /api/settings` accepts partial changes such as `{"web_enabled":false}`
+or `{"ip_enabled":false}`. An omitted switch stays unchanged. IP state is
+read through `GET /api/ip/state` with optional `section=entries`, `entry`,
+`events` or `datasets`. The write paths are `/api/ip/config`,
+`/api/ip/entry-mode`, `/api/ip/entry-rules`, `/api/ip/binding` and
+`/api/ip/dataset`. Read-only users can inspect state without write controls.
 
 - **Overview, settings & presets**: `GET /api/overview`, `GET/PUT /api/settings`, `GET /api/presets`, `POST /api/presets/apply` (with dry-run preview for `standard_web`, `emby_media`, `api_service`, `strict_admin`, and `observe_audit`).
 - **Managed & custom rules**: `GET /api/managed-rules` (with 10-category summary matrix), `PUT /api/managed-rules/groups/{group}`, `PUT /api/managed-rules/{id}`; `GET/POST /api/rules`, `PUT/DELETE /api/rules/{id}`, `POST /api/rules/bulk`, atomic `POST /api/rules/import` (with per-item validation errors), and `GET /api/rules/export`.
@@ -27,4 +82,4 @@ The manifest declares `instances`, `config`, `owned_data`, and `grants` as `dele
 
 - Go control plane & simulator: `go test -race -count=1 ./plugins/waf/...` and `go vet ./plugins/waf/...`
 - Official plugin build & ABI checks: `go run ./cmd/nre-ci plugin --id waf`
-- UI browser verification: `node --test plugins/waf/testing/ui/agents.test.mjs` and `node plugins/waf/testing/ui/run.mjs`
+- UI browser verification: `node --test plugins/waf/testing/ui/agents.test.mjs plugins/waf/testing/ui/latency.test.mjs`, `node plugins/waf/testing/ui/run.mjs` and `node plugins/waf/testing/ui/ip-run.mjs`

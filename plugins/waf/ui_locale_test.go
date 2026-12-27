@@ -31,8 +31,8 @@ func TestOfficialConfigUICopyIsChineseAndBindingsStayStable(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"Web 防火墙",
-		"观察中",
+		"WAF 与 IP 访问控制",
+		`data-mode="observe"`,
 		"拦截",
 		"放行例外",
 		"自定义规则",
@@ -62,20 +62,12 @@ func TestOfficialConfigUICopyIsChineseAndBindingsStayStable(t *testing.T) {
 		t.Fatal("waf management page still exposes host Handle copy")
 	}
 
-	ipManifest, err := os.ReadFile(filepath.Join(pluginsDir, "ip-policy", "plugin.yaml"))
-	if err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(filepath.Join(pluginsDir, "ip-policy", "plugin.yaml")); !os.IsNotExist(err) {
+		t.Fatal("IP rules must be served by WAF without another installable plugin")
 	}
-	if strings.Contains(string(ipManifest), "ui_schema:") || !strings.Contains(string(ipManifest), "ui_route_id: ip-policy") {
-		t.Fatal("ip-policy must use its dedicated management route")
-	}
-	ipPage, err := os.ReadFile(filepath.Join(pluginsDir, "ip-policy", "assets", "ui", "index.html"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"IP 策略", "中国大陆省份白名单", "地理数据", "诊断事件"} {
-		if !strings.Contains(string(ipPage), want) {
-			t.Fatalf("ip-policy management page missing %q", want)
+	for _, want := range []string{"IP 策略", "省份白名单", "地理数据", "入口规则"} {
+		if !strings.Contains(string(page), want) {
+			t.Fatalf("WAF IP panel missing %q", want)
 		}
 	}
 

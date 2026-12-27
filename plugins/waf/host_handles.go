@@ -421,6 +421,9 @@ func bindProductionHostCapabilities(config ControllerConfig) ControllerConfig {
 		return config
 	}
 	runtime := newHostCapabilityRuntime(client)
+	if config.IPRuntime == nil {
+		config.IPRuntime = client
+	}
 	if config.Catalog == nil {
 		config.Catalog = runtime
 	}

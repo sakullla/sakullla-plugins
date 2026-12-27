@@ -3,6 +3,7 @@
 
 mod config_json;
 mod engine;
+pub mod ip;
 pub mod ratelimit;
 
 pub use config_json::{
@@ -230,6 +231,19 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     core::arch::wasm32::unreachable()
 }
 
+// This no_std guest has no other heap allocator. Reserve complete, zeroed
+// Wasm pages once per bounded slot, never on the request processing path.
+// Linear offsets stay valid across memory.grow. The runtime frees all pages
+// when the generation is drained.
+#[cfg(target_arch = "wasm32")]
+const PAGE_BYTES: usize = 65536;
+
+#[cfg(target_arch = "wasm32")]
+fn reserve_pages(bytes: usize) -> Option<usize> {
+    let previous = core::arch::wasm32::memory_grow::<0>(bytes.div_ceil(PAGE_BYTES));
+    previous.checked_mul(PAGE_BYTES).filter(|base| *base != 0)
+}
+
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use core::cell::UnsafeCell;
@@ -247,8 +261,8 @@ mod wasm {
         AdaptiveBanOutcome, BodyWindow, ConfigDecodeError, DecisionReason, EntryOverlay,
         EvalScratch, Evaluation, EventPayloadFields, MAX_BODY_INSPECT_MAX_BYTES, PreparedConfig,
         RateDecision, RateLimitEngine, RateRequest, RequestContext, TrustedSource, WafEngine,
-        WafMode, compute_source_digest, decode_config_into, decode_entry_overlay,
-        has_active_rate_policy, write_event_json,
+        WafMode, compute_source_digest, decode_entry_overlay, has_active_rate_policy,
+        write_event_json,
     };
 
     const INIT_ARENA_BYTES: usize = MAX_INIT_FRAME_BYTES; // 1 MiB
@@ -276,16 +290,32 @@ mod wasm {
 
     // All statics below are all-zero initialized so the linker places them in `.bss`
     // (0 bytes in the compiled `.wasm` binary and zero large stack allocations).
-    static ARENA: Shared<[u8; INIT_ARENA_BYTES + OUTPUT_BYTES]> =
-        Shared(UnsafeCell::new([0; INIT_ARENA_BYTES + OUTPUT_BYTES]));
+    static ARENA: Shared<[u8; EVAL_INPUT_BYTES + OUTPUT_BYTES]> =
+        Shared(UnsafeCell::new([0; EVAL_INPUT_BYTES + OUTPUT_BYTES]));
 
     static HOST: Shared<WafHost> = Shared(UnsafeCell::new(HostClient::new_zeroed(WasmHost)));
 
+    // Host calls are serialized for each WASM instance. Each stage has its own
+    // instance and generation even when the module and plugin ID are shared.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Stage {
+        Uninitialized,
+        Ip,
+        Web,
+    }
+
+    static IP: Shared<crate::ip::wasm::Stage> =
+        Shared(UnsafeCell::new(crate::ip::wasm::Stage::EMPTY));
+
     struct RuntimeState {
         cursor: usize,
+        large_init: usize,
+        init_capacity: usize,
+        output: u64,
+        web_buffers: Option<&'static mut WebBuffers>,
         config: PreparedConfig,
         rate_limiter: RateLimitEngine,
-        initialized: bool,
+        stage: Stage,
         has_rate_grants: bool,
         overlay_inited: bool,
         overlay_dirty: bool,
@@ -293,17 +323,33 @@ mod wasm {
 
     static STATE: Shared<RuntimeState> = Shared(UnsafeCell::new(RuntimeState {
         cursor: 0,
+        large_init: 0,
+        init_capacity: 0,
         config: PreparedConfig::managed_only(WafMode::Observe),
         rate_limiter: RateLimitEngine::NEW,
-        initialized: false,
+        stage: Stage::Uninitialized,
+        output: 0,
+        web_buffers: None,
         has_rate_grants: false,
         overlay_inited: false,
         overlay_dirty: false,
     }));
 
-    static EVAL_SCRATCH: Shared<EvalScratch> = Shared(UnsafeCell::new(EvalScratch::new_zeroed()));
+    // Only the Web stage needs HTTP normalization and body storage.
+    // Keep both buffers disjoint and reuse them for the entire generation.
+    struct WebBuffers {
+        eval: EvalScratch,
+        body: [u8; MAX_BODY_BYTES],
+    }
 
-    static BODY_BUF: Shared<[u8; MAX_BODY_BYTES]> = Shared(UnsafeCell::new([0; MAX_BODY_BYTES]));
+    fn reserve_web_buffers() -> Option<&'static mut WebBuffers> {
+        const _: () = assert!(core::mem::align_of::<WebBuffers>() <= super::PAGE_BYTES);
+        let base = super::reserve_pages(core::mem::size_of::<WebBuffers>())?;
+        // SAFETY: fresh Wasm pages are private, aligned, and zero-filled. This
+        // type contains only byte arrays. There is exactly one owning reference,
+        // held in STATE for the lifetime of this serially entered instance.
+        Some(unsafe { &mut *(base as *mut WebBuffers) })
+    }
 
     static OVERLAY_BUF: Shared<MaybeUninit<EntryOverlay>> =
         Shared(UnsafeCell::new(MaybeUninit::zeroed()));
@@ -313,7 +359,9 @@ mod wasm {
     struct FallbackBuf {
         path: [u8; MAX_PATH_BYTES],
         query: [u8; MAX_QUERY_BYTES],
-        headers: [u8; MAX_HEADERS_BYTES],
+        // Imported snapshots fit in one WafHost response. Inline snapshots
+        // still support the full MAX_HEADERS_BYTES without a fallback copy.
+        headers: [u8; HOST_RESPONSE_BYTES],
         source: [u8; MAX_SOURCE_BYTES],
         method: [u8; MAX_METHOD_BYTES],
     }
@@ -321,7 +369,7 @@ mod wasm {
     static FALLBACK: Shared<FallbackBuf> = Shared(UnsafeCell::new(FallbackBuf {
         path: [0; MAX_PATH_BYTES],
         query: [0; MAX_QUERY_BYTES],
-        headers: [0; MAX_HEADERS_BYTES],
+        headers: [0; HOST_RESPONSE_BYTES],
         source: [0; MAX_SOURCE_BYTES],
         method: [0; MAX_METHOD_BYTES],
     }));
@@ -336,26 +384,68 @@ mod wasm {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn nre_policy_alloc(length: u32) -> u32 {
-        let length = length as usize;
-        if length == 0 || length > INIT_ARENA_BYTES {
-            return 0;
-        }
         // SAFETY: the host serializes calls into one policy instance.
         let state = unsafe { &mut *STATE.0.get() };
-        state.cursor = length;
-        // SAFETY: ARENA is instance-owned and serially accessed.
-        let arena = unsafe { &mut *ARENA.0.get() };
-        arena.as_mut_ptr() as u32
+        if state.cursor != 0
+            || state.output != 0
+            || !crate::ip::valid_input_allocation(length, INIT_ARENA_BYTES)
+        {
+            return 0;
+        }
+        // Size the first large init to the frame rather than the ABI ceiling.
+        // Retries normally reuse it. A larger retry may follow allocation of
+        // a staging arena, so never assume adjacent memory still belongs to
+        // the input. Reserve at most one replacement, before publication.
+        let bytes = length as usize;
+        if bytes > EVAL_INPUT_BYTES {
+            if state.stage != Stage::Uninitialized {
+                return 0;
+            }
+            if bytes > state.init_capacity {
+                let capacity = if state.init_capacity == 0 {
+                    bytes.next_multiple_of(super::PAGE_BYTES)
+                } else {
+                    INIT_ARENA_BYTES
+                };
+                let Some(base) = super::reserve_pages(capacity) else {
+                    return 0;
+                };
+                state.large_init = base;
+                state.init_capacity = capacity;
+            }
+        }
+        state.cursor = length as usize;
+        allocation_pointer(state)
+    }
+
+    fn allocation_pointer(state: &RuntimeState) -> u32 {
+        if state.cursor > EVAL_INPUT_BYTES {
+            state.large_init as u32
+        } else {
+            ARENA.0.get().cast::<u8>() as u32
+        }
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn nre_policy_free(_pointer: u32, _length: u32) {
-        // The fixed arena is instance-owned. The next allocation reclaims it.
+    pub extern "C" fn nre_policy_free(pointer: u32, length: u32) {
+        // SAFETY: the host serializes calls into one policy instance.
+        let state = unsafe { &mut *STATE.0.get() };
+        if pointer == allocation_pointer(state) && length as usize == state.cursor {
+            state.cursor = 0;
+        } else if state.output == pack_policy_buffer(pointer, length) {
+            state.output = 0;
+        }
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn nre_policy_init(pointer: u32, length: u32) -> u32 {
-        let input = match guest_input(pointer, length, INIT_ARENA_BYTES) {
+        // SAFETY: the host serializes calls into one policy instance.
+        let state = unsafe { &mut *STATE.0.get() };
+        let lifecycle = crate::ip::init_lifecycle_status(state.stage != Stage::Uninitialized);
+        if lifecycle != AbiStatus::Ok {
+            return lifecycle as u32;
+        }
+        let input = match guest_input(pointer, length, state) {
             Some(input) => input,
             None => return AbiStatus::InvalidArgument as u32,
         };
@@ -363,6 +453,14 @@ mod wasm {
             Ok(request) => request,
             Err(error) => return error.status as u32,
         };
+        if crate::ip::wasm::is_ip_stage(request.config) {
+            // SAFETY: the host serializes calls into one policy instance.
+            let status = unsafe { &mut *IP.0.get() }.initialize(request);
+            if status == AbiStatus::Ok {
+                state.stage = Stage::Ip;
+            }
+            return status as u32;
+        }
         for required in ["http.inspect", "event.emit", "policy.trusted-source"] {
             match request.granted_scopes.contains(required) {
                 Ok(true) => {}
@@ -384,23 +482,33 @@ mod wasm {
         };
         let has_rate_grants = has_read && has_atomic && has_clock;
 
+        if !crate::engine::reserve_web_arena() {
+            return AbiStatus::ResourceExhausted as u32;
+        }
+        // Reserve once with the Web staging slot. A rejected configuration
+        // may be retried in the same instance without growing a second time.
+        if state.web_buffers.is_none() {
+            state.web_buffers = reserve_web_buffers();
+            if state.web_buffers.is_none() {
+                return AbiStatus::ResourceExhausted as u32;
+            }
+        }
         let mut next_config = PreparedConfig::managed_only(WafMode::Observe);
-        if decode_config_into(request.config, &mut next_config).is_err() {
+        if crate::config_json::decode_config_into_staging(request.config, &mut next_config).is_err()
+        {
             return AbiStatus::InvalidArgument as u32;
         }
-        // SAFETY: the host serializes calls into one policy instance.
-        let state = unsafe { &mut *STATE.0.get() };
         if has_active_rate_policy(&next_config) && !has_rate_grants {
-            if state.initialized {
-                state.config.commit_arena_slot();
-            }
             return AbiStatus::PermissionDenied as u32;
         }
 
+        // A rejected grant must leave the staging arena reusable, just like
+        // malformed JSON. Only a fully authorized config becomes active.
+        next_config.commit_arena_slot();
         state.config = next_config;
         state.rate_limiter.reset_clock();
         state.has_rate_grants = has_rate_grants;
-        state.initialized = true;
+        state.stage = Stage::Web;
         AbiStatus::Ok as u32
     }
 
@@ -409,8 +517,16 @@ mod wasm {
         // SAFETY: the host serializes calls into one policy instance; STATE is
         // borrowed once here and `cursor` is passed explicitly so no nested alias occurs.
         let state = unsafe { &mut *STATE.0.get() };
+        if state.output != 0 || state.cursor > EVAL_INPUT_BYTES {
+            return 0;
+        }
+        state.output = evaluate(state, pointer, length);
+        state.output
+    }
+
+    fn evaluate(state: &mut RuntimeState, pointer: u32, length: u32) -> u64 {
         let cursor = state.cursor;
-        let input = match guest_input(pointer, length, EVAL_INPUT_BYTES) {
+        let input = match guest_input(pointer, length, state) {
             Some(input) => input,
             None => {
                 return error_response(cursor, RuntimeErrorCode::InvalidArgument, "invalid input");
@@ -426,12 +542,31 @@ mod wasm {
                 );
             }
         };
-        if !state.initialized {
+        if state.stage == Stage::Uninitialized {
             return error_response(
                 cursor,
                 RuntimeErrorCode::Unavailable,
                 "policy not initialized",
             );
+        }
+
+        if request.request_id.is_empty()
+            || !(request.extension_point == "http.request"
+                || (state.stage == Stage::Ip && request.extension_point == "l4.accept"))
+        {
+            return error_response(
+                cursor,
+                RuntimeErrorCode::InvalidArgument,
+                "invalid policy entry",
+            );
+        }
+        if state.stage == Stage::Ip {
+            // SAFETY: only successful IP initialization sets Stage::Ip. The
+            // host serializes requests, giving this call exclusive IP access.
+            return match unsafe { (&mut *IP.0.get()).evaluate(request.payload) } {
+                Ok(action) => success_response(cursor, action, &[]),
+                Err((code, message)) => error_response(cursor, code, message),
+            };
         }
 
         // Decode per-entry overlay into `.bss` (fast-pathing empty and legacy mode-only overlays).
@@ -518,7 +653,10 @@ mod wasm {
     pub extern "C" fn nre_policy_reset() -> u32 {
         // SAFETY: the host serializes calls into one policy instance.
         let state = unsafe { &mut *STATE.0.get() };
-        state.cursor = 0;
+        let lifecycle = crate::ip::reset_lifecycle_status(state.cursor != 0, state.output != 0);
+        if lifecycle != AbiStatus::Ok {
+            return lifecycle as u32;
+        }
         if state.overlay_inited && state.overlay_dirty {
             // SAFETY: host serializes calls and `overlay_inited` is true.
             let overlay_buf = unsafe { (*OVERLAY_BUF.0.get()).assume_init_mut() };
@@ -791,6 +929,13 @@ mod wasm {
         }
 
         // Demand-driven chunked body window read (4088B chunks up to effective body cap <= 64 KiB).
+        let Some(buffers) = state.web_buffers.as_deref_mut() else {
+            return error_response(
+                cursor,
+                RuntimeErrorCode::Unavailable,
+                "policy not initialized",
+            );
+        };
         let engine = WafEngine::new(&state.config);
         let body_window = if body_length == 0 {
             if body_complete {
@@ -819,8 +964,7 @@ mod wasm {
                         return error_response(cursor, runtime_error(status), "host read failed");
                     }
                 };
-                // SAFETY: host serializes calls; BODY_BUF is exclusively owned here.
-                let body_buf = unsafe { &mut *BODY_BUF.0.get() };
+                let body_buf = &mut buffers.body;
                 let mut offset = 0_usize;
                 let mut any_found = false;
                 while offset < target_len {
@@ -874,7 +1018,6 @@ mod wasm {
             }
         };
 
-        // Evaluate WAF rules using `.bss` EvalScratch.
         let req_ctx = RequestContext {
             method,
             path,
@@ -888,9 +1031,7 @@ mod wasm {
             },
             body: body_window,
         };
-        // SAFETY: host serializes calls; EVAL_SCRATCH is exclusively owned here.
-        let eval_scratch = unsafe { &mut *EVAL_SCRATCH.0.get() };
-        let evaluation = engine.evaluate_request(&req_ctx, overlay, eval_scratch);
+        let evaluation = engine.evaluate_request(&req_ctx, overlay, &mut buffers.eval);
 
         // Post-detection adaptive ban hook.
         if state.config.adaptive_ban().enabled {
@@ -1290,8 +1431,8 @@ mod wasm {
     }
 
     fn success_response(cursor: usize, action: PolicyAction, payload: &[u8]) -> u64 {
-        let start = cursor.min(INIT_ARENA_BYTES);
-        // SAFETY: `ARENA` has length `INIT_ARENA_BYTES + OUTPUT_BYTES` and `start <= INIT_ARENA_BYTES`,
+        let start = cursor.min(EVAL_INPUT_BYTES);
+        // SAFETY: `ARENA` has length `EVAL_INPUT_BYTES + OUTPUT_BYTES` and `start <= EVAL_INPUT_BYTES`,
         // so `[start..start + OUTPUT_BYTES]` is strictly in-bounds and disjoint from `[0..start]`.
         let output = unsafe {
             slice::from_raw_parts_mut(ARENA.0.get().cast::<u8>().add(start), OUTPUT_BYTES)
@@ -1303,8 +1444,8 @@ mod wasm {
     }
 
     fn error_response(cursor: usize, code: RuntimeErrorCode, message: &str) -> u64 {
-        let start = cursor.min(INIT_ARENA_BYTES);
-        // SAFETY: `ARENA` has length `INIT_ARENA_BYTES + OUTPUT_BYTES` and `start <= INIT_ARENA_BYTES`,
+        let start = cursor.min(EVAL_INPUT_BYTES);
+        // SAFETY: `ARENA` has length `EVAL_INPUT_BYTES + OUTPUT_BYTES` and `start <= EVAL_INPUT_BYTES`,
         // so `[start..start + OUTPUT_BYTES]` is strictly in-bounds and disjoint from `[0..start]`.
         let output = unsafe {
             slice::from_raw_parts_mut(ARENA.0.get().cast::<u8>().add(start), OUTPUT_BYTES)
@@ -1315,9 +1456,9 @@ mod wasm {
         }
     }
 
-    fn guest_input(pointer: u32, length: u32, max_bytes: usize) -> Option<&'static [u8]> {
+    fn guest_input(pointer: u32, length: u32, state: &RuntimeState) -> Option<&'static [u8]> {
         let length = length as usize;
-        if pointer == 0 || length == 0 || length > max_bytes {
+        if pointer != allocation_pointer(state) || length == 0 || length != state.cursor {
             return None;
         }
         // SAFETY: the host supplies the exact guest allocation returned by

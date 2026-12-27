@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// R6 component consistency audit. It opens the ten registered plugin pages with
+// R6 component consistency audit. It opens the nine registered plugin pages with
 // their own preview fixtures, inspects the live DOM for the primary button,
 // input, table, badge, dialog and empty state, and checks that each rendered
 // component uses the shared kit class and the canonical --ui-* tokens.
@@ -394,10 +394,10 @@ export async function buildComponentReport() {
 
   const presentTotal = CATEGORIES.reduce((sum, category) => sum + byCategory[category[0]].filter((item) => item.data.present).length, 0);
   const lines = [
-    "# 十页组件一致性审计",
+    "# 九页组件一致性审计",
     "",
     "> 本文件由 `node testing/ui/component-consistency.mjs` 从当前页面实时生成；请勿手改。",
-    "> 检查对象为 R6 覆盖的十页：accelerator-sources、cloudflare-dns、docker-app、doh、ip-policy、rate-limit、reverse-l4、shadowsocks-server、waf、webdav。",
+    "> 检查对象为 R6 覆盖的九页：accelerator-sources、cloudflare-dns、docker-app、doh、rate-limit、reverse-l4、shadowsocks-server、waf、webdav。",
     "",
     `- 主题：light；视口：1440×900；场景：各页主流程及必要子视图（如 mirrors、limits、login、routing、files）；空状态优先使用页面自带的空数据场景。`,
     `- 夹具中隐藏的空数据容器（docker-app #app-empty、shadowsocks-server #app-empty、waf #event-empty）在测量时临时解除自身与祖先的 hidden，测量后立即恢复；元素列标注该测量方式。`,
@@ -428,7 +428,7 @@ export async function buildComponentReport() {
     "",
   ];
   if (failures.length) lines.push("## 未消除项", "", ...failures.map((failure) => `- ${failure}`), "");
-  else lines.push("## 结论", "", "十页主流程实际出现的组件均使用共享 kit 类名与 `--ui-*` token；夹具中隐藏的空数据状态按标注的临时解除 hidden 方式测量，尺寸与布局差异均落在 kit token 变体内，差异已消除。", "");
+  else lines.push("## 结论", "", "九页主流程实际出现的组件均使用共享 kit 类名与 `--ui-*` token；夹具中隐藏的空数据状态按标注的临时解除 hidden 方式测量，尺寸与布局差异均落在 kit token 变体内，差异已消除。", "");
 
   return { markdown: lines.join("\n"), failures };
 }

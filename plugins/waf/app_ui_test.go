@@ -30,7 +30,7 @@ func TestPluginYAMLDeclaresDedicatedManagementPage(t *testing.T) {
 	if !strings.Contains(text, "ui.route") || !strings.Contains(text, "ui_route_id: waf") {
 		t.Fatalf("plugin.yaml must declare ui.route: %s", text)
 	}
-	if !strings.Contains(text, "ui.nav.group: 安全") || !strings.Contains(text, "ui.nav.label: Web 防火墙") {
+	if !strings.Contains(text, "ui.nav.group: 安全") || !strings.Contains(text, "ui.nav.label: WAF 与 IP 访问控制") {
 		t.Fatalf("plugin.yaml must declare host nav metadata: %s", text)
 	}
 	if !strings.Contains(text, "host_scope: control-plane") {
@@ -108,7 +108,7 @@ func TestManagementPageServesChineseCopy(t *testing.T) {
 	page := httptest.NewRecorder()
 	controller.ServeHTTP(page, uiRequest(http.MethodGet, "/", ""))
 	body := page.Body.String()
-	if page.Code != http.StatusOK || !strings.Contains(body, `id="waf-app"`) || !strings.Contains(body, "Web 防火墙") {
+	if page.Code != http.StatusOK || !strings.Contains(body, `id="waf-app"`) || !strings.Contains(body, "WAF 与 IP 访问控制") {
 		t.Fatalf("page status=%d body=%s", page.Code, body)
 	}
 	if strings.Contains(body, "{{") {
@@ -604,7 +604,7 @@ func newUIController(t *testing.T, opts uiControllerOptions) *Controller {
 	}
 	if _, err := controller.Handshake(context.Background(), pluginsdk.RPCHandshakeRequest{
 		ABI: pluginsdk.RPCABIV1, PluginID: PluginID, PluginVersion: PluginVersion,
-		PackageDigest: "package", ArtifactDigest: "artifact", GrantedScopes: requiredGrants(), Generation: "generation-1",
+		PackageDigest: "package", ArtifactDigest: "artifact", GrantedScopes: requiredGrants(), RequiredFeatures: controlPlaneFeatures(), Generation: "generation-1",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -882,5 +882,76 @@ func TestStateResponseScopedIncludeFlags(t *testing.T) {
 	payload = decodeWAFState(t, rec.Body.Bytes())
 	if rec.Code != http.StatusOK || !payload.Ready || source.listCalls.Load() != 0 || source.eventCalls.Load() != 0 || len(payload.ManagedRules) != 0 {
 		t.Fatalf("all false payload = %+v list=%d events=%d", payload, source.listCalls.Load(), source.eventCalls.Load())
+	}
+}
+
+func TestProtectionSwitchesPreserveModesAndRules(t *testing.T) {
+	store := newMemoryConfigStore()
+	controller := newUIController(t, uiControllerOptions{catalog: newMemoryCatalog(), configs: store})
+	for _, step := range []struct {
+		body    string
+		web, ip bool
+	}{
+		{`{"default_mode":"deny","profile":"strict","ip_enabled":false}`, true, false},
+		{`{"web_enabled":false}`, false, false},
+		{`{"ip_enabled":true}`, false, true},
+		{`{"web_enabled":true}`, true, true},
+	} {
+		out := httptest.NewRecorder()
+		controller.ServeHTTP(out, uiJSONRequest(http.MethodPut, "/api/settings", step.body))
+		var result wafAPIResponse
+		if out.Code != http.StatusOK || json.Unmarshal(out.Body.Bytes(), &result) != nil || result.WebEnabled != step.web || result.IPEnabled != step.ip {
+			t.Fatalf("settings %s returned %d %s", step.body, out.Code, out.Body)
+		}
+		raw, err := json.Marshal(store.snapshot())
+		if err != nil {
+			t.Fatal(err)
+		}
+		roundTrip, err := ParseConfiguration(raw)
+		if err != nil || roundTrip.WebDisabled == step.web || roundTrip.IPDisabled == step.ip || roundTrip.DefaultMode != ModeDeny || roundTrip.Profile != ProfileStrict {
+			t.Fatalf("config after %s = %s, %v", step.body, raw, err)
+		}
+	}
+}
+
+func TestReadOnlyManagementRetainsInspectionAndRejectsMutations(t *testing.T) {
+	t.Parallel()
+	source := &countingConcurrentSource{}
+	c := newUIController(t, uiControllerOptions{catalog: source, events: source, policyState: &overviewBanCounter{}})
+	for _, projection := range []string{"false", "invalid"} {
+		for _, tc := range []struct{ method, path string }{
+			{http.MethodPut, "/api/settings"},
+			{http.MethodPost, "/api/presets/apply"},
+			{http.MethodDelete, "/api/rules/one"},
+			{http.MethodPost, "/api/ip/entry-rules"},
+			{http.MethodPost, "/api/ip/dataset"},
+		} {
+			req := uiJSONRequest(tc.method, tc.path, `{"web_enabled":false,"ip_enabled":false}`)
+			req.Header.Set(pluginsdk.HeaderPluginCanWrite, projection)
+			rec := httptest.NewRecorder()
+			c.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("%s %s under %q: %d", tc.method, tc.path, projection, rec.Code)
+			}
+		}
+	}
+	for _, path := range []string{"/api/overview?section=controls", "/api/overview", "/api/state?agent_id=agent-1"} {
+		req := uiRequest(http.MethodGet, path, "")
+		req.Header.Set(pluginsdk.HeaderPluginCanWrite, "false")
+		rec := httptest.NewRecorder()
+		c.ServeHTTP(rec, req)
+		var result struct {
+			Access overviewAccess `json:"access"`
+		}
+		if json.Unmarshal(rec.Body.Bytes(), &result) != nil || rec.Code != http.StatusOK || !result.Access.CanRead || result.Access.CanWrite {
+			t.Fatalf("read permission on %s = %+v status %d", path, result.Access, rec.Code)
+		}
+	}
+	req := uiJSONRequest(http.MethodPost, "/api/simulate", `{"method":"GET","path":"/"}`)
+	req.Header.Set(pluginsdk.HeaderPluginCanWrite, "false")
+	rec := httptest.NewRecorder()
+	c.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("read-only simulation = %d %s", rec.Code, rec.Body.String())
 	}
 }

@@ -3,29 +3,21 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Web 防火墙</title>
+    <title>WAF 与 IP 访问控制</title>
     <script src="ui-kit.js"></script>
     <link rel="stylesheet" href="ui-kit.css" />
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="ip.css" />
+    <script src="ip.js" defer fetchpriority="high"></script>
+    <script src="app.js" defer fetchpriority="high"></script>
   </head>
   <body>
     <main id="waf-app" class="ui-page ui-page--wide" data-ready="false">
       <!-- Top Command Bar -->
       <header class="ui-page-head waf-topbar">
         <div class="ui-page-head__copy waf-brand">
-          <span class="waf-brand__mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-              <path d="M12 3 19.5 6v5.2c0 4.6-3.1 8-7.5 9.8-4.4-1.8-7.5-5.2-7.5-9.8V6L12 3Z" stroke-linejoin="round" />
-              <path d="m9 12.2 2 2 4.2-4.4" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-          </span>
-          <div class="waf-title-row">
-            <h1 class="ui-title waf-title">Web 防火墙</h1>
-            <span id="header-posture" class="ui-badge" hidden>仅观察</span>
-            <span id="header-scope-pill" class="waf-scope-chip ui-sr-only" hidden></span>
-          </div>
+          <h1 class="ui-title waf-title">WAF 与 IP 访问控制</h1>
         </div>
-
         <div class="ui-page-actions waf-topbar__controls">
           <div class="waf-node-picker">
             <span id="agent-picker-label" class="ui-sr-only">节点</span>
@@ -34,9 +26,10 @@
           </div>
           <button
             id="open-settings-btn"
+            aria-label="Web 设置"
             class="ui-btn ui-btn--secondary ui-btn--sm"
             type="button"
-            title="调整全局防护设置与场景预设"
+            title="调整 Web 防护设置与场景预设"
           >
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
               <path d="M3.5 5.5h8.5m3 0h1.5M3.5 10h2.5m3 0h7.5M3.5 14.5h6.5m3 0h3.5" stroke-linecap="round" />
@@ -44,7 +37,7 @@
               <circle cx="7.5" cy="10" r="1.75" />
               <circle cx="11.5" cy="14.5" r="1.75" />
             </svg>
-            <span>防护设置</span>
+            <span>Web 设置</span>
           </button>
           <button
             id="refresh-state"
@@ -81,7 +74,7 @@
             <path d="M10 7.4v4.1M10 14.3v.1" stroke-linecap="round" />
           </svg>
         </span>
-        <h2 class="ui-error-state__title" id="app-unavailable-title">暂时无法加载 Web 防火墙</h2>
+        <h2 class="ui-error-state__title" id="app-unavailable-title">暂时无法加载防护设置</h2>
         <p class="ui-error-state__desc" id="app-unavailable-desc">
           页面没有拿到防护状态。请检查网络与宿主连接后重试。
         </p>
@@ -104,7 +97,7 @@
             <path d="M7.2 8.5V6.2a2.8 2.8 0 0 1 5.6 0v2.3" stroke-linecap="round" />
           </svg>
         </span>
-        <h2 class="ui-error-state__title" id="app-denied-title">无权管理 Web 防火墙</h2>
+        <h2 class="ui-error-state__title" id="app-denied-title">无权管理防护设置</h2>
         <p class="ui-error-state__desc" id="app-denied-desc">
           当前账号没有该节点的防火墙管理权限。请确认节点归属，或联系管理员开通权限后重试。
         </p>
@@ -127,7 +120,7 @@
           </span>
           <h2 class="ui-empty__title">未选择节点</h2>
           <p class="ui-empty__desc">
-            请先在右上角选择一台已安装 Web 防火墙的节点，再查看该节点的防护态势、站点覆盖与实时事件。
+            请先选择已安装 WAF 的节点。
           </p>
         </div>
 
@@ -169,8 +162,7 @@
               aria-controls="view-scope"
               data-view="scope"
             >
-              <span>防护站点</span>
-              <span id="tab-scope-count" class="ui-segmented__count">0</span>
+              <span class="wide-label">防护站点</span><span class="short-label" aria-hidden="true">站点</span>
             </button>
             <button
               id="tab-rules"
@@ -181,8 +173,11 @@
               aria-controls="view-rules"
               data-view="rules"
             >
-              <span>规则与频控</span>
-              <span id="tab-rules-count" class="ui-segmented__count">0</span>
+              <span class="wide-label">Web 规则</span><span class="short-label" aria-hidden="true">规则</span>
+            </button>
+            <button id="tab-ip" class="ui-tab" type="button" role="tab" aria-selected="false"
+              aria-controls="view-ip" tabindex="-1" data-view="ip">
+              <span class="wide-label">IP 策略</span><span class="short-label" aria-hidden="true">IP</span><span id="ip-unsaved" hidden>未保存</span>
             </button>
             <button
               id="tab-events"
@@ -193,8 +188,7 @@
               aria-controls="view-events"
               data-view="events"
             >
-              <span>安全事件</span>
-              <span id="tab-events-count" class="ui-segmented__count">0</span>
+              <span class="wide-label">安全事件</span><span class="short-label" aria-hidden="true">事件</span>
             </button>
             <button
               id="tab-simulator"
@@ -205,129 +199,47 @@
               aria-controls="view-simulator"
               data-view="simulator"
             >
-              <span>模拟调试</span>
+              <span class="wide-label">模拟调试</span><span class="short-label" aria-hidden="true">模拟</span>
             </button>
           </div>
           <div id="workspace-notice" class="waf-inline-notice" hidden></div>
         </nav>
 
         <!-- ==================== VIEW 1: OVERVIEW ==================== -->
+        <p id="waf-readonly" class="ui-help-text" hidden>当前账号只有查看权限</p>
+        <div id="stage-notice" class="waf-stage-notice" role="status" hidden>
+          <span id="stage-notice-text"></span>
+          <button id="stage-reenable" type="button" class="ui-btn ui-btn--ghost ui-btn--sm">重新开启</button>
+        </div>
         <section id="view-overview" class="waf-view" role="tabpanel" aria-labelledby="tab-overview">
-          <!-- Hero Posture Card -->
-          <article class="ui-card waf-hero-card">
-            <div class="waf-hero-card__main">
-              <div class="waf-hero-card__eyebrow">
-                <span id="protection-badge" class="ui-badge ui-badge--info">观察中</span>
-                <span id="hero-profile-pill" class="waf-meta-text">平衡档位 · 阈值 5</span>
-                <span class="waf-meta-sep" aria-hidden="true">·</span>
-                <span id="hero-body-pill" class="waf-meta-text">请求体 8 KiB</span>
-              </div>
-              <h2 id="protection-title" class="waf-hero-card__title">正在确认节点防护状态</h2>
-              <p id="protection-desc" class="waf-hero-card__desc">
-                基于当前节点的入口挂载与实例全局策略评估实时防护覆盖。
-              </p>
-              <div class="waf-hero-card__actions">
-                <button id="hero-open-settings" class="ui-btn ui-btn--sm" type="button">调整防护与预设</button>
-                <button id="hero-open-scope" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">检查站点</button>
-                <button id="hero-open-simulator" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">在线模拟调试</button>
-              </div>
-            </div>
-
-            <div class="waf-hero-card__coverage">
-              <div class="waf-coverage-head">
-                <span class="waf-coverage-head__label">站点防护覆盖</span>
-                <span id="coverage-ratio" class="waf-coverage-head__value">0 / 0</span>
-              </div>
-              <div
-                id="coverage-bar"
-                class="waf-coverage-bar"
-                role="img"
-                aria-label="入口防护覆盖分布"
-              ></div>
-              <div id="coverage-legend" class="waf-coverage-legend"></div>
-              <div class="waf-policy-footprint">
-                <span class="waf-policy-footprint__label">当前策略资产</span>
-                <span id="policy-counts-summary" class="waf-policy-footprint__value">正在统计…</span>
-              </div>
-            </div>
-          </article>
-
-          <!-- 3-Card Interactive KPI Row -->
-          <div class="ui-metric-grid waf-kpi-grid">
-            <button
-              type="button"
-              class="ui-metric ui-metric--interactive"
-              data-tone="danger"
-              data-jump-event-mode="deny"
-            >
-              <span class="ui-metric__label">已拦截</span>
-              <span id="stat-deny" class="ui-metric__value">0</span>
-              <span class="ui-metric__hint">命中规则并拒绝 · 查看事件</span>
-            </button>
-            <button
-              type="button"
-              class="ui-metric ui-metric--interactive"
-              data-tone="primary"
-              data-jump-event-mode="observe"
-            >
-              <span class="ui-metric__label">仅观察命中</span>
-              <span id="stat-observe" class="ui-metric__value">0</span>
-              <span class="ui-metric__hint">记录命中并放行 · 查看事件</span>
-            </button>
-            <button
-              type="button"
-              class="ui-metric ui-metric--interactive"
-              data-tone="warning"
-              data-jump-event-mode="skip"
-            >
-              <span class="ui-metric__label">检查未完成</span>
-              <span id="stat-skip" class="ui-metric__value">0</span>
-              <span class="ui-metric__hint">请求体超窗或来源未验 · 排查原因</span>
-            </button>
-          </div>
-
-          <!-- 2-Column Insight Grid -->
-          <div class="waf-insight-grid">
-            <article class="ui-card waf-attention-card">
-              <div class="ui-card__head">
-                <div>
-                  <h3 class="ui-card__title">需要关注</h3>
-                  <p class="ui-card__desc">优先处理防护缺口、观察态入口与检查异常。</p>
-                </div>
-              </div>
-              <div id="attention-list" class="waf-attention-list"></div>
-            </article>
-
-            <article class="ui-card waf-insights-card">
-              <div class="ui-card__head">
-                <div>
-                  <h3 class="ui-card__title">攻击洞察</h3>
-                  <p class="ui-card__desc">点击任意条形可跳转至筛选后的安全事件。</p>
-                </div>
-                <div class="ui-segmented waf-insight-tabs" role="group" aria-label="攻击洞察维度">
-                  <button type="button" class="ui-segmented__btn is-active" data-insight-dim="categories" aria-pressed="true">Top 分类</button>
-                  <button type="button" class="ui-segmented__btn" data-insight-dim="rules" aria-pressed="false">高频规则</button>
-                  <button type="button" class="ui-segmented__btn" data-insight-dim="paths" aria-pressed="false">高频路径</button>
-                  <button type="button" class="ui-segmented__btn" data-insight-dim="sources" aria-pressed="false">高频来源</button>
-                </div>
-              </div>
-              <div id="insight-bars" class="waf-bar-list"></div>
-              <p class="waf-footnote">统计基于当前宿主事件窗口内返回的记录，不代表全历史统计。</p>
-            </article>
-          </div>
-
-          <!-- Compact Recent Events -->
-          <article class="ui-card waf-recent-card">
-            <div class="ui-card__head">
+          <div class="waf-protection" role="group" aria-label="全局防护开关">
+            <div class="waf-stage" data-stage="web">
               <div>
-                <h3 class="ui-card__title">最近事件</h3>
-                <p class="ui-card__desc">快速审视最新命中与跳过记录，点击行可打开完整诊断抽屉。</p>
+                <h2>Web 防护</h2>
+                <p id="web-stage-summary">HTTP 站点</p>
               </div>
-              <div class="ui-card__actions">
-                <button id="overview-view-all-events" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
-                  查看全部
-                </button>
+              <button id="web-switch" class="waf-switch" type="button" role="switch" aria-label="Web 防护"
+                aria-checked="false" aria-describedby="web-stage-summary" disabled></button>
+            </div>
+            <div class="waf-stage" data-stage="ip">
+              <div>
+                <h2>IP 访问控制</h2>
+                <p id="ip-stage-summary">HTTP、TCP、UDP 和受管入口</p>
               </div>
+              <button id="ip-switch" class="waf-switch" type="button" role="switch" aria-label="IP 访问控制"
+                aria-checked="false" aria-describedby="ip-stage-summary" disabled></button>
+            </div>
+          </div>
+          <div id="attention-list" class="waf-attention-list" hidden></div>
+          <article class="waf-recent-card">
+            <div class="waf-recent-heading">
+              <h2 class="ui-section-title">最近事件</h2>
+              <button id="overview-view-all-events" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">查看全部</button>
+            </div>
+            <div class="waf-event-summary" role="group" aria-label="最近的 Web 事件">
+              <button type="button" data-jump-event-mode="deny"><strong id="stat-deny">0</strong> 已拦截</button>
+              <button type="button" data-jump-event-mode="observe"><strong id="stat-observe">0</strong> 仅观察</button>
+              <button type="button" data-jump-event-mode="skip"><strong id="stat-skip">0</strong> 检查未完成</button>
             </div>
             <div id="recent-events-wrap" class="ui-table-wrap">
               <table class="ui-table" aria-label="最近安全事件">
@@ -344,9 +256,22 @@
               </table>
             </div>
             <div id="recent-events-empty" class="waf-inline-empty" hidden>
-              当前节点近期没有返回安全事件记录。
+              暂无 Web 安全事件。
             </div>
           </article>
+          <details class="waf-insights-card">
+            <summary>攻击洞察</summary>
+            <div class="waf-insight-controls">
+                <div class="ui-segmented waf-insight-tabs" role="group" aria-label="攻击洞察维度">
+                  <button type="button" class="ui-segmented__btn is-active" data-insight-dim="categories" aria-pressed="true">分类</button>
+                  <button type="button" class="ui-segmented__btn" data-insight-dim="rules" aria-pressed="false">规则</button>
+                  <button type="button" class="ui-segmented__btn" data-insight-dim="paths" aria-pressed="false">路径</button>
+                  <button type="button" class="ui-segmented__btn" data-insight-dim="sources" aria-pressed="false">来源</button>
+                </div>
+              </div>
+              <div id="insight-bars" class="waf-bar-list"></div>
+            <p class="ui-help-text">统计范围为当前节点的近期事件。</p>
+          </details>
         </section>
 
         <!-- ==================== VIEW 2: SCOPE (SITES) ==================== -->
@@ -354,32 +279,32 @@
           <div class="waf-view-head">
             <div class="waf-view-head__title-row">
               <h2 class="ui-section-title">防护站点</h2>
-              <span class="waf-scope-tag">当前节点</span>
+              <span id="entry-total-meta" class="ui-toolbar__meta"></span>
             </div>
             <div class="waf-view-head__actions">
-              <button id="entries-all-observe" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">全部仅检测</button>
+              <button id="entries-all-observe" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">全部观察</button>
               <button id="entries-all-deny" class="ui-btn ui-btn--sm" type="button">全部拦截</button>
             </div>
           </div>
 
-          <div class="ui-toolbar waf-toolbar">
+          <div class="ui-toolbar waf-toolbar waf-site-filter">
             <div class="ui-toolbar__grow">
               <input
                 id="entry-query"
                 class="ui-input"
                 type="search"
-                placeholder="搜索站点域名、后端地址或入口 ID"
+                placeholder="搜索域名、后端或 ID"
                 aria-label="搜索防护站点"
               />
             </div>
-            <div id="entry-mode-pills" class="ui-segmented" role="group" aria-label="入口状态筛选">
-              <button type="button" class="ui-segmented__btn is-active" data-entry-mode="" aria-pressed="true">全部</button>
-              <button type="button" class="ui-segmented__btn" data-entry-mode="deny" aria-pressed="false">拦截中</button>
-              <button type="button" class="ui-segmented__btn" data-entry-mode="observe" aria-pressed="false">仅检测</button>
-              <button type="button" class="ui-segmented__btn" data-entry-mode="skip" aria-pressed="false">未挂载</button>
-              <button type="button" class="ui-segmented__btn" data-entry-mode="disabled" aria-pressed="false">已停用</button>
-            </div>
-            <span id="entry-total-meta" class="ui-toolbar__meta"></span>
+            <select id="entry-mode-filter" class="ui-select" aria-label="入口状态筛选">
+              <option value="">全部状态</option>
+              <option value="deny">拦截</option>
+              <option value="observe">观察</option>
+              <option value="off">防护关闭</option>
+              <option value="skip">未防护</option>
+              <option value="disabled">入口停用</option>
+            </select>
           </div>
 
           <div id="entry-table-wrap" class="ui-table-wrap">
@@ -387,7 +312,6 @@
               <thead>
                 <tr>
                   <th>站点 / 后端</th>
-                  <th>状态</th>
                   <th>覆盖策略</th>
                   <th>防护模式</th>
                   <th class="ui-table__num">操作</th>
@@ -427,7 +351,6 @@
                 data-rules-tab="managed"
               >
                 <span>内置规则库</span>
-                <span id="managed-count" class="ui-segmented__count">0</span>
               </button>
               <button
                 id="subtab-custom"
@@ -439,7 +362,6 @@
                 data-rules-tab="custom"
               >
                 <span>自定义规则</span>
-                <span id="custom-count" class="ui-segmented__count">0</span>
               </button>
               <button
                 id="subtab-exclusions"
@@ -451,7 +373,6 @@
                 data-rules-tab="exclusions"
               >
                 <span>放行例外</span>
-                <span id="exclusion-count" class="ui-segmented__count">0</span>
               </button>
               <button
                 id="subtab-ratelimit"
@@ -463,38 +384,32 @@
                 data-rules-tab="ratelimit"
               >
                 <span>频控与封禁</span>
-                <span id="ratelimit-count" class="ui-segmented__count">0</span>
               </button>
             </div>
             <div class="waf-view-head__actions">
-              <span class="waf-scope-tag">全局生效</span>
-              <button id="rules-primary-add" class="ui-btn ui-btn--sm" type="button">新建自定义规则</button>
+              <button id="rules-primary-add" hidden class="ui-btn ui-btn--sm" type="button">新建自定义规则</button>
             </div>
           </div>
 
           <!-- Sub-view 3.1: Built-in Managed Rules -->
           <div id="panel-managed" class="waf-subpanel" role="tabpanel" aria-labelledby="subtab-managed">
-            <div class="waf-cat-header">
-              <div class="waf-cat-header__copy">
-                <h3 class="waf-subhead">攻击分类矩阵</h3>
-                <span class="waf-subdesc">点击按分类筛选，或调整整组处置模式</span>
-              </div>
-              <button id="managed-clear-cat" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" hidden>
-                显示全部分类
-              </button>
-            </div>
-            <div id="managed-category-grid" class="waf-category-grid" aria-label="内置规则 10 大分类"></div>
-
+            <details class="waf-category-tools">
+              <summary>按分类筛选或批量调整</summary>
+              <button id="managed-clear-cat" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" hidden>显示全部分类</button>
+              <div id="managed-category-grid" class="waf-category-grid" aria-label="内置规则分类"></div>
+            </details>
             <div class="ui-toolbar waf-toolbar">
               <div class="ui-toolbar__grow">
                 <input
                   id="managed-query"
                   class="ui-input"
                   type="search"
-                  placeholder="搜索规则 ID、名称、说明或特征模式"
+                  placeholder="搜索规则、编号或特征"
                   aria-label="搜索内置规则"
                 />
               </div>
+              <button type="button" id="managed-more" class="ui-btn ui-btn--secondary" aria-controls="managed-filters" aria-expanded="false">筛选</button>
+              <div id="managed-filters">
               <select id="managed-profile" class="ui-select waf-compact-select" aria-label="最低档位">
                 <option value="">全部档位</option>
                 <option value="relaxed">宽松</option>
@@ -519,6 +434,7 @@
                 <span class="ui-switch__track" aria-hidden="true"></span>
                 <span class="ui-switch__label">仅看已覆写</span>
               </label>
+              </div>
             </div>
 
             <div class="ui-table-wrap">
@@ -842,11 +758,694 @@
         </section>
 
         <!-- ==================== VIEW 4: SECURITY EVENTS ==================== -->
+        <section id="view-ip" class="waf-view ip-page" role="tabpanel" aria-labelledby="tab-ip" hidden>
+          <p id="status" class="ip-status" role="status" aria-live="polite" data-failed="false">
+            正在连接管理服务…
+          </p>
+
+          <section id="denied-state" class="ui-denied ip-message" role="alert" hidden>
+            <h2 class="ui-error-state__title">没有访问策略的权限</h2>
+            <p id="denied-desc" class="ui-denied__desc">
+              当前账号只能查看部分信息，无法读取或保存 IP 策略。请联系管理员授予策略管理权限。
+            </p>
+          </section>
+
+          <section id="load-error" class="ui-error-state ip-message" role="alert" hidden>
+            <h2 class="ui-error-state__title">暂时无法读取策略状态</h2>
+            <p id="load-error-desc" class="ui-error-state__desc">
+              管理服务没有返回可用状态，请检查节点连接后重试。
+            </p>
+            <p id="load-error-detail" class="ui-help-text ip-error-detail" hidden></p>
+            <div class="ui-error-state__actions">
+              <button id="retry-load" class="ui-btn ui-btn--secondary" type="button">重新加载</button>
+            </div>
+          </section>
+
+          <section id="workspace" hidden>
+            <section class="ip-context" aria-label="IP 策略状态">
+              <span id="readonly-badge" hidden>只读</span>
+              <span id="dirty-badge" hidden>有未保存修改</span>
+              <span id="ip-node-info" class="ui-sr-only"></span>
+            </section>
+
+            <div class="ip-tabbar">
+              <div class="ui-tabs" role="tablist" aria-label="策略设置" data-ui-tabs>
+                <button
+                  id="tab-global-tab"
+                  class="ui-tab"
+                  data-tab="global"
+                  role="tab"
+                  aria-selected="true"
+                  aria-controls="ip-tab-global"
+                  type="button"
+                >
+                  <span>全局规则</span>
+                </button>
+                <button
+                  id="tab-entry-tab"
+                  class="ui-tab"
+                  data-tab="entry"
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="ip-tab-entry"
+                  tabindex="-1"
+                  type="button"
+                >
+                  <span>入口规则</span>
+                </button>
+                <button
+                  id="tab-data-tab"
+                  class="ui-tab"
+                  data-tab="data"
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="ip-tab-data"
+                  tabindex="-1"
+                  type="button"
+                >
+                  <span>地理数据</span>
+                </button>
+                <button
+                  id="tab-events-tab"
+                  class="ui-tab"
+                  data-tab="events"
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="ip-tab-events"
+                  tabindex="-1"
+                  type="button"
+                >
+                  <span>诊断事件</span>
+                </button>
+              </div>
+            </div>
+
+            <section
+              id="ip-tab-global"
+              class="ip-view"
+              role="tabpanel"
+              aria-labelledby="tab-global-tab"
+            >
+              <section id="global-behavior" class="ip-behavior" aria-label="全局行为">
+                <div class="ip-mode-field">
+                  <span class="ui-label">全局模式</span>
+                  <div class="ui-segmented" role="group" aria-label="全局模式">
+                    <button type="button" class="ui-segmented__btn" data-mode="observe" aria-pressed="true">观察</button>
+                    <button type="button" class="ui-segmented__btn" data-mode="enforce" aria-pressed="false">拦截</button>
+                  </div>
+                </div>
+                <label class="ip-default-field">
+                  <span class="ui-label">未命中时</span>
+                  <select id="default-action" class="ui-select">
+                    <option value="allow">允许访问</option>
+                    <option value="deny">拒绝访问</option>
+                  </select>
+                </label>
+                <a class="ui-btn ui-btn--ghost ui-btn--sm" href="#province-whitelist">省份白名单</a>
+              </section>
+              <p id="ip-action-hint" class="ui-help-text"></p>
+
+              <section id="global-rules" class="ui-card">
+                <div class="ui-card__head">
+                  <div>
+                    <h2 class="ui-card__title ip-title-inline">
+                      <span>全局规则</span>
+                      <span id="rule-quota" class="ip-quota-text">0 / 256</span>
+                    </h2>
+                    <p class="ui-card__desc">
+                      拒绝规则优先于允许规则。
+                    </p>
+                  </div>
+                </div>
+                <form id="rule-form" class="ip-rule-form" aria-label="新增全局规则">
+                  <div class="ui-field">
+                    <label class="ui-label" for="rule-action">处理方式</label>
+                    <select id="rule-action" class="ui-select" name="action">
+                      <option value="deny">拒绝访问</option>
+                      <option value="allow">允许访问</option>
+                    </select>
+                  </div>
+                  <div class="ui-field">
+                    <label class="ui-label" for="rule-type">匹配来源</label>
+                    <select id="rule-type" class="ui-select" name="type">
+                      <option value="ip">单个 IP</option>
+                      <option value="cidr">IP 网段</option>
+                      <option value="classification">国家或地区</option>
+                    </select>
+                  </div>
+                  <div class="ui-field" data-value-field>
+                    <label class="ui-label" for="rule-value">IP 地址</label>
+                    <input
+                      id="rule-value"
+                      class="ui-input"
+                      name="value"
+                      placeholder="例如 192.0.2.1"
+                      required
+                    />
+                  </div>
+                  <div class="ui-field" data-class-field hidden>
+                    <label class="ui-label" for="rule-classification">国家或地区</label>
+                    <select id="rule-classification" class="ui-select" name="classification"></select>
+                  </div>
+                  <button class="ui-btn ip-rule-submit" type="submit">添加规则</button>
+                </form>
+                <p class="ip-inline-hint classification-hint" hidden>
+                  先在“地理数据”中选择数据源和分类。
+                </p>
+                <div class="ui-table-wrap">
+                  <table class="ui-table ip-rule-table" aria-label="全局规则">
+                    <thead>
+                      <tr>
+                        <th scope="col">匹配来源</th>
+                        <th scope="col" class="ip-type-col">类型</th>
+                        <th scope="col">处理方式</th>
+                        <th scope="col" class="ip-actions-col"><span class="ui-sr-only">操作</span></th>
+                      </tr>
+                    </thead>
+                    <tbody id="rules"></tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section id="province-whitelist" class="ui-card">
+                <div class="ui-card__head">
+                  <div>
+                    <h2 class="ui-card__title">省份白名单</h2>
+                    <p class="ui-card__desc">
+                      启用后，只有所选省份继续匹配规则；其它省份、境外和无法确认归属的地址会被拒绝。
+                    </p>
+                  </div>
+                  <span id="province-coverage" class="ip-quota-text">尚未配置</span>
+                </div>
+                <div id="province-empty" class="ui-empty ip-province-empty">
+                  <h3 class="ui-empty__title">先准备省份数据</h3>
+                  <p class="ui-empty__desc">选择包含中国省份分类的数据源，使用版本后即可勾选省份。</p>
+                  <div class="ui-empty__actions">
+                    <button id="setup-provinces" class="ui-btn ui-btn--secondary" type="button">
+                      配置省份数据
+                    </button>
+                  </div>
+                </div>
+                <div id="province-settings" hidden>
+                  <div class="ui-field ip-province-source">
+                    <label class="ui-label" for="province-dataset">省份数据来源</label>
+                    <select id="province-dataset" class="ui-select"></select>
+                  </div>
+                  <p id="province-count" class="ip-province-count"></p>
+                  <div class="ui-toolbar ip-province-toolbar">
+                    <div class="ui-field ui-toolbar__grow">
+                      <label class="ui-sr-only" for="province-search">搜索省份</label>
+                      <input
+                        id="province-search"
+                        class="ui-input"
+                        type="search"
+                        placeholder="搜索省份名称"
+                        autocomplete="off"
+                      />
+                    </div>
+                    <button id="province-all" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+                      全选可见
+                    </button>
+                    <button id="province-clear" class="ui-btn ui-btn--ghost ui-btn--sm" type="button">
+                      清空并停用
+                    </button>
+                  </div>
+                  <div id="provinces" class="ip-province-grid"></div>
+                  <p id="province-selected" class="ip-province-selected"></p>
+                  <p id="province-hint" class="ui-help-text"></p>
+                </div>
+              </section>
+
+              <div id="save-bar" hidden class="ui-save-bar ip-save-bar" data-dirty="false">
+                <span id="draft-status" class="ui-save-bar__status">配置已保存</span>
+                <div class="ip-save-bar__actions">
+                  <button id="discard" class="ui-btn ui-btn--ghost" type="button" hidden>
+                    放弃修改
+                  </button>
+                  <button id="save" class="ui-btn" type="button">保存配置</button>
+                </div>
+              </div>
+            </section>
+
+            <section
+              id="ip-tab-entry"
+              class="ip-view"
+              role="tabpanel"
+              aria-labelledby="tab-entry-tab"
+              hidden
+            >
+              <section class="ui-card">
+                <div class="ip-entry-picker">
+                  <div class="ui-field">
+                    <label class="ui-card__title" for="entry-select">选择入口</label>
+                    <select id="entry-select" class="ui-select">
+                      <option value="">请先选择节点</option>
+                    </select>
+                  </div>
+                  <div class="pagination ip-entry-pages" id="entry-pages" hidden>
+                    <button type="button" id="entry-prev" class="ui-btn ui-btn--ghost ui-btn--sm" aria-controls="entry-select" disabled>上一页</button>
+                    <span id="entry-page" class="ui-help-text" role="status"></span>
+                    <button type="button" id="entry-next" class="ui-btn ui-btn--ghost ui-btn--sm" aria-controls="entry-select" disabled>下一页</button>
+                  </div>
+                </div>
+                <p id="entry-hint" class="ui-help-text" role="status"></p>
+                <button type="button" id="entry-retry" class="ui-btn ui-btn--secondary ui-btn--sm" hidden>刷新入口</button>
+                <div id="ip-entry-empty" class="ui-empty ip-entry-empty">
+                  <h3 id="entry-empty-title" class="ui-empty__title">尚未选择入口</h3>
+                  <p id="ip-entry-empty-desc" class="ui-empty__desc">
+                    选择节点上的域名或监听端口后，可查看并设置它自己的规则和模式。
+                  </p>
+                </div>
+                <fieldset id="entry-controls" class="ip-entry-controls" disabled hidden>
+                  <legend class="ui-sr-only">所选入口的设置</legend>
+
+                  <div class="ip-entry-posture" id="entry-posture" role="status">
+                    <span id="entry-phase"></span>
+                    <span id="applied-mode"></span>
+                    <span id="entry-generation"></span>
+                  </div>
+
+                  <div class="ui-card__head ip-entry-mode-head">
+                    <div>
+                      <h3 class="ui-label">入口模式</h3>
+                      <p id="entry-mode-hint" class="ui-help-text"></p>
+                    </div>
+                    <div class="ip-segmented" role="group" aria-label="入口模式">
+                      <button
+                        id="entry-reset"
+                        class="ui-btn ui-btn--secondary ui-btn--sm"
+                        type="button"
+                        aria-pressed="false"
+                      >
+                        继承全局
+                      </button>
+                      <button
+                        id="entry-observe"
+                        class="ui-btn ui-btn--secondary ui-btn--sm"
+                        type="button"
+                        aria-pressed="false"
+                      >
+                        观察
+                      </button>
+                      <button
+                        id="entry-enforce"
+                        class="ui-btn ui-btn--secondary ui-btn--sm"
+                        type="button"
+                        aria-pressed="false"
+                      >
+                        拦截
+                      </button>
+                    </div>
+                  </div>
+                  <h3 class="ui-card__title ip-title-inline">
+                    <span>入口规则</span>
+                    <span id="entry-rule-count" class="ip-quota-text">0 / 64</span>
+                  </h3>
+                  <p class="ui-card__desc ip-rule-note">仅限此入口，允许规则不能覆盖全局拒绝。</p>
+                  <form id="entry-rule-form" class="ip-rule-form" aria-label="新增入口规则">
+                    <div class="ui-field">
+                      <label class="ui-label" for="entry-rule-action">处理方式</label>
+                      <select id="entry-rule-action" class="ui-select" name="action">
+                        <option value="deny">拒绝访问</option>
+                        <option value="allow">允许访问</option>
+                      </select>
+                    </div>
+                    <div class="ui-field">
+                      <label class="ui-label" for="entry-rule-type">匹配来源</label>
+                      <select id="entry-rule-type" class="ui-select" name="type">
+                        <option value="ip">单个 IP</option>
+                        <option value="cidr">IP 网段</option>
+                        <option value="classification">国家或地区</option>
+                      </select>
+                    </div>
+                    <div class="ui-field" data-value-field>
+                      <label class="ui-label" for="entry-rule-value">IP 地址</label>
+                      <input
+                        id="entry-rule-value"
+                        class="ui-input"
+                        name="value"
+                        placeholder="例如 192.0.2.1"
+                        required
+                      />
+                    </div>
+                    <div class="ui-field" data-class-field hidden>
+                      <label class="ui-label" for="entry-classification">国家或地区</label>
+                      <select
+                        id="entry-classification"
+                        class="ui-select"
+                        name="classification"
+                      ></select>
+                    </div>
+                    <button class="ui-btn ip-rule-submit" type="submit">添加并保存</button>
+                  </form>
+                  <p class="ip-inline-hint classification-hint" hidden>
+                    请先在“地理数据”中添加分类。
+                  </p>
+                  <div class="ui-table-wrap">
+                    <table class="ui-table ip-rule-table" aria-label="入口规则">
+                      <thead>
+                        <tr>
+                          <th scope="col">匹配来源</th>
+                          <th scope="col" class="ip-type-col">类型</th>
+                          <th scope="col">处理方式</th>
+                          <th scope="col" class="ip-actions-col"><span class="ui-sr-only">操作</span></th>
+                        </tr>
+                      </thead>
+                      <tbody id="entry-rules"></tbody>
+                    </table>
+                  </div>
+                </fieldset>
+              </section>
+
+              <details class="ui-help">
+                <summary>入口规则如何与全局规则配合？</summary>
+                <div class="ui-help__body">
+                  <p>入口规则只在选中的域名或监听端口上生效，不能放宽全局拒绝规则。</p>
+                  <p>
+                    入口模式可以继承全局、单独观察或单独拦截。恢复继承会同时删除该入口的专属规则。
+                  </p>
+                </div>
+              </details>
+            </section>
+
+            <section
+              id="ip-tab-data"
+              class="ip-view"
+              role="tabpanel"
+              aria-labelledby="tab-data-tab"
+              hidden
+            >
+              <section class="ui-card">
+                <div class="ui-card__head">
+                  <h2 class="ui-card__title">地理数据</h2>
+                  <button id="add-source" class="ui-btn ui-btn--secondary" type="button">
+                    添加数据源
+                  </button>
+                </div>
+                <p id="catalog-status" class="ui-help-text"></p>
+                <form id="binding-form" class="ip-binding-form">
+                  <div class="ui-form-grid">
+                    <div class="ui-field">
+                      <label class="ui-label" for="source-select">数据源</label>
+                      <select id="source-select" class="ui-select" required>
+                        <option value="">选择数据源</option>
+                      </select>
+                    </div>
+                    <div class="ui-field">
+                      <label class="ui-label" for="version-select">版本</label>
+                      <select id="version-select" class="ui-select" required>
+                        <option value="">先选择数据源</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div id="version-info" class="version-info"></div>
+                  <div class="ui-card__head ip-classes-head">
+                    <h3 class="ui-card__title">选择分类</h3>
+                    <div class="ip-class-actions">
+                      <button
+                        id="select-province-classes"
+                        type="button"
+                        class="ui-btn ui-btn--ghost ui-btn--sm"
+                      >
+                        选中大陆省份
+                      </button>
+                      <button id="clear-classes" type="button" class="ui-btn ui-btn--ghost ui-btn--sm">
+                        清空
+                      </button>
+                    </div>
+                  </div>
+                  <div class="ui-field">
+                    <label class="ui-sr-only" for="classification-search">搜索数据分类</label>
+                    <input
+                      id="classification-search"
+                      class="ui-input"
+                      type="search"
+                      placeholder="搜索国家、省份或分类名称"
+                      autocomplete="off"
+                    />
+                  </div>
+                  <div id="catalog-classes" class="classification-grid"></div>
+                  <button
+                    id="more-classes"
+                    type="button"
+                    class="ui-btn ui-btn--secondary ui-btn--sm"
+                    hidden
+                  >
+                    加载更多分类
+                  </button>
+                  <p id="binding-hint" class="ui-help-text"></p>
+                  <p id="binding-draft-note" class="ip-inline-hint" hidden>
+                    当前有未保存的全局修改，绑定数据时将一并提交保存。
+                  </p>
+                  <div class="ip-form-actions">
+                    <button id="bind" class="ui-btn" type="submit" disabled>使用所选数据</button>
+                  </div>
+                </form>
+              </section>
+              <section class="ui-card">
+                <div class="ui-card__head">
+                  <div>
+                    <h2 class="ui-card__title">已使用的数据</h2>
+                  </div>
+                </div>
+                <div id="datasets" class="cards"></div>
+              </section>
+              <details class="ui-help">
+                <summary>数据版本、分类和删除行为</summary>
+                <div class="ui-help__body">
+                  <p>
+                    数据按版本绑定；更换版本会重新校验。已有配置中的分类会保留，删除版本前会检查使用和回退引用。
+                  </p>
+                  <p>数据存入共享目录；卸载插件只清理本插件的配置和引用。</p>
+                </div>
+              </details>
+            </section>
+
+            <section
+              id="ip-tab-events"
+              class="ip-view"
+              role="tabpanel"
+              aria-labelledby="tab-events-tab"
+              hidden
+            >
+              <section class="ui-card">
+                <div class="ui-card__head">
+                  <h2 class="ui-card__title">诊断事件</h2>
+                  <button id="events-refresh" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+                    刷新
+                  </button>
+                </div>
+                <p id="event-retention" class="ui-help-text">选择节点后查看本插件的事件。</p>
+                <div class="ui-form-grid ip-event-filters">
+                  <div class="ui-field">
+                    <label class="ui-sr-only" for="ip-event-mode">结果</label>
+                    <select id="ip-event-mode" class="ui-select">
+                      <option value="">全部结果</option>
+                      <option value="deny">已拦截</option>
+                      <option value="observe">仅观察</option>
+                      <option value="skip">跳过检查</option>
+                    </select>
+                  </div>
+                  <div class="ui-field">
+                    <label class="ui-sr-only" for="event-window">时间范围</label>
+                    <select id="event-window" class="ui-select">
+                      <option value="">全部时间</option>
+                      <option value="1h">最近 1 小时</option>
+                      <option value="24h">最近 24 小时</option>
+                      <option value="7d">最近 7 天</option>
+                    </select>
+                  </div>
+                  <div class="ui-field">
+                    <label class="ui-sr-only" for="ip-event-path">请求路径</label>
+                    <input
+                      id="ip-event-path"
+                      class="ui-input"
+                      type="search"
+                      placeholder="路径，如 /api/"
+                      autocomplete="off"
+                    />
+                  </div>
+                  <div class="ui-field">
+                    <label class="ui-sr-only" for="event-search">搜索</label>
+                    <input
+                      id="event-search"
+                      class="ui-input"
+                      type="search"
+                      placeholder="搜索 IP、入口或规则"
+                      autocomplete="off"
+                    />
+                  </div>
+                </div>
+                <div class="ui-table-wrap">
+                  <table class="ui-table ip-events-table" aria-label="诊断事件">
+                    <thead>
+                      <tr>
+                        <th scope="col">时间</th>
+                        <th scope="col">来源 IP</th>
+                        <th scope="col">请求路径</th>
+                        <th scope="col">入口 / 规则</th>
+                        <th scope="col">结果</th>
+                        <th scope="col">原因</th>
+                        <th scope="col" class="ip-actions-col"><span class="ui-sr-only">操作</span></th>
+                      </tr>
+                    </thead>
+                    <tbody id="events"></tbody>
+                  </table>
+                </div>
+                <p id="events-empty" class="ui-empty ip-events-empty" hidden></p>
+                <div class="pagination">
+                  <button
+                    id="events-prev"
+                    class="ui-btn ui-btn--secondary ui-btn--sm"
+                    type="button"
+                    disabled
+                  >
+                    上一页
+                  </button>
+                  <span id="events-page" class="ui-help-text">第 1 页</span>
+                  <button
+                    id="events-next"
+                    class="ui-btn ui-btn--secondary ui-btn--sm"
+                    type="button"
+                    disabled
+                  >
+                    下一页
+                  </button>
+                </div>
+              </section>
+              <details class="ui-help">
+                <summary>为什么这里不是完整拦截历史？</summary>
+                <div class="ui-help__body">
+                  <p>
+                    页面只读取现有接口返回的最近记录，翻页只对本次结果分组，不代表完整历史，也不能据此判断没有发生拦截。
+                  </p>
+                  <p>记录保存和清理由控制面板统一管理。</p>
+                </div>
+              </details>
+            </section>
+          </section>
+
+        <dialog id="source-dialog" class="ui-dialog" data-ui-dialog aria-labelledby="source-title">
+          <form id="source-form" class="ui-stack">
+            <div class="ui-dialog__head">
+              <div>
+                <p class="ui-eyebrow">地理数据</p>
+                <h2 class="ui-dialog__title" id="source-title">导入地理数据</h2>
+                <p class="ui-dialog__desc">
+                  选择数据文件，系统自动完成上传和校验。省份白名单使用包含省份信息的 MMDB 数据。
+                </p>
+              </div>
+              <button
+                id="source-close"
+                type="button"
+                class="ui-btn ui-btn--icon ui-btn--ghost"
+                aria-label="关闭"
+              >
+                ×
+              </button>
+            </div>
+            <div class="ui-dialog__body">
+              <div class="ui-field">
+                <label class="ui-label" for="source-file">数据文件</label>
+                <input
+                  id="source-file"
+                  class="ui-input"
+                  name="file"
+                  type="file"
+                  accept=".mmdb,.dat,.txt"
+                  required
+                />
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="source-format">数据类型</label>
+                <select id="source-format" class="ui-select" name="format">
+                  <option value="geo-mmdb">省份数据库（MMDB）</option>
+                  <option value="geoip">国家数据库（GeoIP）</option>
+                  <option value="cidr">IP 网段列表（文本）</option>
+                </select>
+              </div>
+              <div class="ui-field">
+                <label class="ui-label" for="source-name">显示名称</label>
+                <input
+                  id="source-name"
+                  class="ui-input"
+                  name="name"
+                  maxlength="128"
+                  placeholder="默认使用文件名"
+                />
+              </div>
+              <details class="ui-help">
+                <summary>来源说明（可选）</summary>
+                <div class="ui-help__body">
+                  <div class="ui-field">
+                    <label class="ui-label" for="source-license">数据许可页面</label>
+                    <input
+                      id="source-license"
+                      class="ui-input"
+                      name="license_url"
+                      type="url"
+                      placeholder="https://…"
+                    />
+                  </div>
+                </div>
+              </details>
+              <p class="ui-help-text">
+                单个文件最多 128 MiB。只导入一次，不自动下载或在插件中另存副本。数据存入共享目录；卸载插件会清理本插件的配置和引用，共享数据可在没有使用者后删除。
+              </p>
+              <p id="source-error" class="ui-error-text" role="alert"></p>
+            </div>
+            <div class="ui-dialog__footer">
+              <button type="submit" class="ui-btn">导入并校验</button>
+            </div>
+          </form>
+        </dialog>
+
+        <dialog id="ip-confirm-dialog" class="ui-dialog" data-ui-dialog aria-labelledby="ip-confirm-title">
+          <div class="ui-dialog__head">
+            <div>
+              <h2 class="ui-dialog__title" id="ip-confirm-title">确认修改</h2>
+              <p class="ui-dialog__desc" id="confirm-message"></p>
+            </div>
+          </div>
+          <div class="ui-dialog__footer">
+            <button id="ip-confirm-cancel" class="ui-btn ui-btn--secondary" type="button">取消</button>
+            <button id="confirm-ok" class="ui-btn ui-btn--danger" type="button">确定</button>
+          </div>
+        </dialog>
+
+        <dialog
+          id="ip-event-dialog"
+          class="ui-dialog ui-dialog--drawer"
+          data-ui-dialog
+          aria-labelledby="ip-event-dialog-title"
+        >
+          <div class="ui-dialog__head">
+            <div>
+              <p class="ui-eyebrow">诊断事件</p>
+              <h2 class="ui-dialog__title" id="ip-event-dialog-title">事件详情</h2>
+              <p class="ui-dialog__desc" id="event-dialog-subtitle"></p>
+            </div>
+            <button
+              id="ip-event-dialog-close"
+              type="button"
+              class="ui-btn ui-btn--icon ui-btn--ghost"
+              aria-label="关闭"
+            >
+              ×
+            </button>
+          </div>
+          <div id="event-dialog-body" class="ui-dialog__body ip-event-detail-body"></div>
+          <div class="ui-dialog__footer">
+            <button id="event-dialog-done" type="button" class="ui-btn ui-btn--secondary">关闭</button>
+          </div>
+        </dialog>
+
+        </section>
+
         <section id="view-events" class="waf-view" role="tabpanel" aria-labelledby="tab-events" hidden>
           <div class="waf-view-head">
             <div class="waf-view-head__title-row">
               <h2 class="ui-section-title">安全事件</h2>
-              <span class="waf-scope-tag">当前节点</span>
             </div>
             <div class="waf-view-head__actions">
               <button id="events-bans-link" class="ui-btn ui-btn--danger-soft ui-btn--sm" type="button" hidden>
@@ -1106,7 +1705,6 @@
         <div class="ui-dialog__head">
           <div>
             <h2 id="event-dialog-title" class="ui-dialog__title">安全事件详情</h2>
-            <p class="ui-dialog__desc">审视追踪号、命中载荷与异常评分，可直接重放模拟或快捷放行误报。</p>
           </div>
           <button id="event-dialog-close" class="ui-btn ui-btn--ghost ui-btn--icon" type="button" data-dialog-close aria-label="关闭事件详情">✕</button>
         </div>
@@ -1114,6 +1712,7 @@
         <div class="ui-dialog__footer waf-event-footer">
           <div id="event-exclusion-preview" class="waf-exclusion-preview" hidden></div>
           <div class="waf-event-footer__actions">
+            <button id="event-to-ip" type="button" class="ui-btn ui-btn--secondary" hidden>添加 IP 规则</button>
             <button id="event-replay-sim" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">带入模拟调试</button>
             <span class="ui-spacer"></span>
             <button id="event-exclude-path" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">排除此路径</button>
@@ -1152,7 +1751,7 @@
               <div class="ui-field">
                 <label class="ui-label" for="cfg-default-mode">默认防护模式</label>
                 <select id="cfg-default-mode" class="ui-select">
-                  <option value="observe">仅检测（观察中）</option>
+                  <option value="observe">观察</option>
                   <option value="deny">检测并拦截</option>
                   <option value="off">已关闭</option>
                 </select>
@@ -1196,6 +1795,7 @@
                   <option value="400">400 Bad Request</option>
                   <option value="406">406 Not Acceptable</option>
                   <option value="429">429 Too Many Requests</option>
+                  <option value="451">451 Unavailable For Legal Reasons</option>
                 </select>
               </div>
               <div class="ui-field">
@@ -1228,7 +1828,7 @@
               <label class="ui-label" for="ov-mode">防护模式</label>
               <select id="ov-mode" class="ui-select">
                 <option value="">继承全局</option>
-                <option value="observe">仅检测</option>
+                <option value="observe">观察</option>
                 <option value="deny">检测并拦截</option>
                 <option value="off">已关闭</option>
               </select>
@@ -1280,6 +1880,7 @@
                 <option value="400">400 Bad Request</option>
                 <option value="406">406 Not Acceptable</option>
                 <option value="429">429 Too Many Requests</option>
+                <option value="451">451 Unavailable For Legal Reasons</option>
               </select>
             </div>
             <div class="ui-field">
@@ -1515,7 +2116,7 @@
               <label class="ui-label" for="rr-action">超限动作</label>
               <select id="rr-action" class="ui-select">
                 <option value="deny">拦截返回 429 (deny)</option>
-                <option value="observe">仅检测记录 (observe)</option>
+                <option value="observe">观察</option>
               </select>
             </div>
             <div class="ui-field">
@@ -1610,6 +2211,5 @@
       </dialog>
     </main>
 
-    <script src="app.js"></script>
   </body>
 </html>

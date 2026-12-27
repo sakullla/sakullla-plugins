@@ -1,3 +1,4 @@
+import { ipPreview } from "./ip-preview.mjs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
@@ -170,7 +171,10 @@ const presets = [
   },
 ];
 
+let switchDelay = 0;
 let settings = {
+  web_enabled: true,
+  ip_enabled: true,
   default_mode: "observe",
   profile: "balanced",
   anomaly_threshold: 0,
@@ -284,6 +288,7 @@ const server = createServer(async (req, res) => {
       res.end(JSON.stringify(body));
     };
 
+    if (ipPreview(url, (code, payload) => json(payload, code))) return;
     if (url.pathname === "/panel-api/agents") return json({ agents });
     if (url.pathname === "/panel-api/plugins/waf") {
       return json({ instances: [{ targets: ["local", "remote"] }] });
@@ -314,6 +319,7 @@ const server = createServer(async (req, res) => {
         },
         recent_events: events,
         presets,
+        bans_available: true,
         active_bans_count: activeBans.length,
       });
     }
@@ -321,6 +327,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/settings") {
       if (req.method === "GET") return json({ ready: true, ...settings });
       const body = await readBody(req);
+      if (switchDelay) await new Promise((resolve) => setTimeout(resolve, switchDelay));
       settings = {
         ...settings,
         ...body,
@@ -557,7 +564,7 @@ const server = createServer(async (req, res) => {
     }
 
     const name = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
-    if (!["index.html", "app.js", "style.css", "ui-kit.css", "ui-kit.js"].includes(name)) {
+    if (!["index.html", "app.js", "style.css", "ip.js", "ip.css", "ui-kit.css", "ui-kit.js"].includes(name)) {
       res.statusCode = 404;
       return res.end();
     }
@@ -566,6 +573,8 @@ const server = createServer(async (req, res) => {
       {
         "index.html": "text/html; charset=utf-8",
         "app.js": "text/javascript; charset=utf-8",
+        "ip.js": "text/javascript; charset=utf-8",
+        "ip.css": "text/css; charset=utf-8",
         "style.css": "text/css; charset=utf-8",
         "ui-kit.css": "text/css; charset=utf-8",
         "ui-kit.js": "text/javascript; charset=utf-8",
@@ -634,15 +643,43 @@ try {
   await fill(".agent-search-select__search-input", "本机");
   await page.key("ArrowDown");
   await page.key("Enter");
-  await page.waitVisible("#view-overview #stat-deny");
+  await page.waitVisible('#view-overview[data-activity="ready"] #stat-deny');
   assert.equal(await page.evaluate("document.querySelector('#stat-deny').textContent"), "16");
   assert.equal(
-    await page.evaluate("document.querySelectorAll('[role=tablist][data-ui-tabs]').length === 2 && document.querySelectorAll('dialog[data-ui-dialog]').length === 8"),
+    await page.evaluate("document.querySelectorAll('[role=tablist][data-ui-tabs]').length === 3 && document.querySelectorAll('dialog[data-ui-dialog]').length === 11 && new Set([...document.querySelectorAll('[id]')].map(el => el.id)).size === document.querySelectorAll('[id]').length"),
     true,
   );
 
+  // Neither switch may update optimistically or submit a second write while
+  // the first one is in flight. Cancel and re-enable must keep saved modes.
+  const switches = () => page.evaluate(`["web","ip"].map(k => document.querySelector("#"+k+"-switch").getAttribute("aria-checked"))`);
+  assert.deepEqual(await switches(), ["true", "true"]);
+  await page.click("#web-switch");
+  await page.waitVisible("#confirm-dialog[open]");
+  await page.key("Escape");
+  await eventually(() => page.evaluate("!document.querySelector('#confirm-dialog').open"), "cancel switch");
+  assert.deepEqual(await switches(), ["true", "true"]);
+  const priorWrites = calls.filter(c => c.path === "/api/settings" && c.method === "PUT").length;
+  switchDelay = 1600;
+  await page.click("#web-switch");
+  await page.click("#confirm-accept");
+  await eventually(() => page.evaluate("document.querySelector('#web-switch').disabled"), "switch pending");
+  assert.deepEqual(await switches(), ["true", "true"]);
+  await page.evaluate("document.querySelector('#ip-switch').click();document.querySelector('#web-switch').click()");
+  await eventually(() => page.evaluate("!document.querySelector('#web-switch').disabled"), "delayed switch");
+  assert.deepEqual(await switches(), ["false", "true"]);
+  assert.equal(calls.filter(c => c.path === "/api/settings" && c.method === "PUT").length, priorWrites+1);
+  switchDelay = 0;
+  for (const [kind, expected] of [["ip", ["false","false"]],["web", ["true","false"]],["ip", ["true","true"]]]) {
+    await page.click("#"+kind+"-switch");
+    await page.click("#confirm-accept");
+    await eventually(async () => (await switches()).join() === expected.join(), "switch "+kind);
+  }
+  assert.equal(settings.default_mode, "observe");
+  console.log("PASS independent switches, cancellation, and duplicate suppression on delayed saves");
+
   // 2. Settings & Scenario Presets Drawer
-  await page.click("#hero-open-settings");
+  await page.click("#open-settings-btn");
   await page.waitVisible("#settings-drawer[open]");
   await fill("#cfg-profile", "strict");
   await page.click("#save-global-settings");
@@ -677,6 +714,7 @@ try {
 
   // 4. Rules: 10-Category Matrix, Overridden Only, Visual IF-THEN Custom Rule Builder, Bulk Import
   await page.click("#tab-rules");
+  await page.click(".waf-category-tools summary");
   await page.waitVisible("#managed-category-grid .waf-cat-card");
   assert.equal(await page.evaluate("document.querySelectorAll('#managed-category-grid .waf-cat-card').length"), 10);
   await page.evaluate(`(() => {
@@ -738,6 +776,15 @@ try {
   const legacyText = await page.evaluate("document.querySelector('#event-detail').textContent");
   assert.ok(legacyText.includes("规则 ID 未上报（请升级节点 Agent）"));
   assert.ok(legacyText.includes("198.51.100.77"));
+  const beforePrefill = calls.filter(c => c.path === "/api/ip/config").length;
+  await page.click("#event-to-ip");
+  await page.waitVisible("#view-ip #rule-value");
+  await eventually(() => page.evaluate("document.querySelector('#rule-value').value === '198.51.100.77'"), "prefill exact source IP");
+  assert.equal(calls.filter(c => c.path === "/api/ip/config").length, beforePrefill);
+  await page.click("#tab-events");
+  await page.waitVisible("#event-list tr");
+  await page.click("#event-list tr:nth-child(2) button");
+  await page.waitVisible("#event-dialog[open]");
   await page.click("#event-exclude-path");
   await page.waitVisible("#exclusion-dialog[open]");
   assert.equal(await page.evaluate("document.querySelector('#excl-path').value"), "/emby/Items/101/Images");

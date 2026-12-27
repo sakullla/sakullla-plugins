@@ -13,7 +13,7 @@ func TestMarketRenderingIsStableAndSorted(t *testing.T) {
 		SDKABI:        "nre:policy/v1",
 		Packages: []MarketPackage{
 			validMarketPackage("waf", strings.Repeat("b", 64)),
-			validMarketPackage("ip-policy", strings.Repeat("c", 64)),
+			validMarketPackage("rate-limit", strings.Repeat("c", 64)),
 		},
 	}
 	first, err := RenderMarket(market)
@@ -30,7 +30,7 @@ func TestMarketRenderingIsStableAndSorted(t *testing.T) {
 	if !strings.HasSuffix(string(first), "\n") || strings.Contains(string(first), "\r") {
 		t.Fatalf("market is not canonical LF text: %q", first)
 	}
-	if strings.Index(string(first), `id: "ip-policy"`) > strings.Index(string(first), `id: "waf"`) {
+	if strings.Index(string(first), `id: "rate-limit"`) > strings.Index(string(first), `id: "waf"`) {
 		t.Fatal("market packages are not sorted")
 	}
 }

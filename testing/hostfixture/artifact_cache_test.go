@@ -30,7 +30,6 @@ type policyArtifactCache struct {
 
 var (
 	wafArtifactCache       policyArtifactCache
-	ipPolicyArtifactCache  policyArtifactCache
 	rateLimitArtifactCache policyArtifactCache
 )
 
@@ -40,15 +39,6 @@ func buildWAFArtifact(t *testing.T) []byte {
 		packageName: "sakullla-waf",
 		target:      "wasm32-unknown-unknown",
 		fileName:    "sakullla_waf.wasm",
-	})
-}
-
-func buildIPPolicyArtifact(t *testing.T) []byte {
-	t.Helper()
-	return cachedPolicyArtifact(t, &ipPolicyArtifactCache, policyArtifactSpec{
-		packageName: "sakullla-ip-policy",
-		target:      "wasm32-unknown-unknown",
-		fileName:    "sakullla_ip_policy.wasm",
 	})
 }
 

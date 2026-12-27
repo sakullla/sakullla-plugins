@@ -16,7 +16,7 @@ import (
 type Stage string
 
 const (
-	StageIPPolicy  Stage = "ip-policy"
+	StageIPPolicy  Stage = "ip"
 	StageRateLimit Stage = "rate-limit"
 	StageWAF       Stage = "waf"
 )

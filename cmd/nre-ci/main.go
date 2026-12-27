@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -542,11 +543,6 @@ func pluginArtifactSpecFor(repositoryRoot, pluginID string) (pluginArtifactSpec,
 			return pluginArtifactSpec{}, err
 		}
 	}
-	if pluginID == "ip-policy" {
-		if err := requireOfficialIPPolicyDualFace(manifest); err != nil {
-			return pluginArtifactSpec{}, err
-		}
-	}
 	if pluginID == "rate-limit" {
 		if err := requireOfficialRateLimitDualFace(manifest); err != nil {
 			return pluginArtifactSpec{}, err
@@ -561,8 +557,6 @@ func pluginArtifactSpecFor(repositoryRoot, pluginID string) (pluginArtifactSpec,
 	switch pluginID {
 	case "rate-limit":
 		return pluginArtifactSpec{kind: artifactRPCService, sourcePath: "./plugins/rate-limit/cmd/rate-limit", artifactName: "rate-limit", packageName: "sakullla-rate-limit"}, nil
-	case "ip-policy":
-		return pluginArtifactSpec{kind: artifactRPCService, sourcePath: "./plugins/ip-policy/cmd/ip-policy", artifactName: "ip-policy", packageName: "sakullla-ip-policy"}, nil
 	case "waf":
 		return pluginArtifactSpec{kind: artifactRPCService, sourcePath: "./plugins/waf/cmd/waf", artifactName: "waf", packageName: "sakullla-waf"}, nil
 	case "reverse-l4", "docker-app", "accelerator-sources", "doh", "cloudflare-dns", "shadowsocks-server", "webdav":
@@ -573,11 +567,28 @@ func pluginArtifactSpecFor(repositoryRoot, pluginID string) (pluginArtifactSpec,
 }
 
 func requireOfficialWAFDualFace(manifest pluginmanifest.Manifest) error {
-	return requireOfficialDualFace(manifest, "waf", "waf", "artifacts/waf.wasm", true)
-}
-
-func requireOfficialIPPolicyDualFace(manifest pluginmanifest.Manifest) error {
-	return requireOfficialDualFace(manifest, "ip-policy", "ip", "artifacts/ip-policy.wasm", false)
+	if err := requireOfficialDualFace(manifest, "waf", "waf", "artifacts/waf.wasm", true); err != nil {
+		return err
+	}
+	// The SDK projects only the Web stage. The signed opt-in is required for
+	// the host's additional IP stage, served by the same WASM artifact.
+	if manifest.Metadata["policy.ip-stage"] != "v1" || manifest.Metadata["policy.mode.handling"] != string(pluginsdk.PolicyModeHandlingRaw) ||
+		!slices.Contains(manifest.ExtensionPoints, pluginsdk.ExtensionL4Accept) {
+		return errors.New("waf must declare the IP stage with raw-decision-v1 and l4.accept")
+	}
+	for _, scope := range []string{"dataset.manage", "dataset.bind", "dataset.query", "dataset.resolve", "policy.control", "policy.entry-overlays", "policy.trusted-source", "l4.inspect"} {
+		found := false
+		for _, permission := range manifest.Permissions {
+			if permission.Name == scope {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("waf IP stage requires permission %q", scope)
+		}
+	}
+	return nil
 }
 
 func requireOfficialRateLimitDualFace(manifest pluginmanifest.Manifest) error {

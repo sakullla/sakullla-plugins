@@ -198,14 +198,13 @@ func TestOfficialSourcesCarryChineseDisplayCopy(t *testing.T) {
 		declaredUI bool
 	}{
 		"accelerator-sources": {name: "资源加速"},
-		"ip-policy":           {name: "IP 策略"},
 		"rate-limit":          {name: "速率限制"},
 		"cloudflare-dns":      {name: "多 DNS 凭证中心"},
 		"docker-app":          {name: "Docker 应用"},
 		"doh":                 {name: "HTTPS 域名解析"},
 		"reverse-l4":          {name: "四层反向穿透"},
 		"shadowsocks-server":  {name: "Shadowsocks 服务"},
-		"waf":                 {name: "Web 防火墙"},
+		"waf":                 {name: "WAF 与 IP 访问控制"},
 		"webdav":              {name: "文件共享"},
 	}
 	pluginsRoot := filepath.Join("..", "..", "plugins")
@@ -234,14 +233,14 @@ func TestOfficialSourcesCarryChineseDisplayCopy(t *testing.T) {
 				t.Fatalf("accelerator-sources provider must stay default/资源加速: %#v", manifest.HTTPBackendProviders)
 			}
 		}
-		if id == "waf" || id == "ip-policy" || id == "rate-limit" {
+		if id == "waf" || id == "rate-limit" {
 			if !pluginsdk.RuntimeProjectsControlPlaneUIAndAgentPolicy(manifest.Runtime) {
 				t.Fatalf("%s dual-face runtime = %+v", id, manifest.Runtime)
 			}
 			if manifest.UISchema != "" {
 				t.Fatalf("%s must not declare ui.schema.json as the operator path", id)
 			}
-			if manifest.Runtime.PolicyKind != map[string]string{"waf": "waf", "ip-policy": "ip", "rate-limit": "rate"}[id] || manifest.Runtime.Policy == nil || manifest.Runtime.Policy.Kind != RuntimeWASMPolicy || manifest.Runtime.Policy.Entry != "artifacts/"+id+".wasm" {
+			if manifest.Runtime.PolicyKind != map[string]string{"waf": "waf", "rate-limit": "rate"}[id] || manifest.Runtime.Policy == nil || manifest.Runtime.Policy.Kind != RuntimeWASMPolicy || manifest.Runtime.Policy.Entry != "artifacts/"+id+".wasm" {
 				t.Fatalf("%s nested wasm-policy = %+v", id, manifest.Runtime)
 			}
 			projection, ok := pluginsdk.ProjectAgentPolicy(manifest)

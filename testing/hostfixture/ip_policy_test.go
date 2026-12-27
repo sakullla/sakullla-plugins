@@ -19,14 +19,14 @@ func ipPolicyOptions() wafArtifactOptions {
 	source := &pluginsdk.PolicyTrustedSource{InstanceID: "ip-instance", Generation: "generation-1", EntryID: "entry-1", PeerAddress: netip.MustParseAddr("192.0.2.10"), SourceAddress: netip.MustParseAddr("192.0.2.10"), Authority: pluginsdk.PolicySourceSocket}
 	return wafArtifactOptions{
 		config: ipPolicyConfig(), generation: "generation-1", extensionPoint: "http.request",
-		grants:        []string{string(pluginsdk.CapabilityDatasetResolve), string(pluginsdk.CapabilityDatasetQuery), string(pluginsdk.CapabilityPolicyTrustedSource), "http.inspect", "l4.inspect", "event.emit"},
+		grants:        []string{string(pluginsdk.CapabilityDatasetResolve), string(pluginsdk.CapabilityDatasetQuery), string(pluginsdk.CapabilityPolicyTrustedSource), "http.inspect", "l4.inspect", "event.emit", "policy.read", "policy.atomic-state", "policy.monotonic-clock"},
 		trustedSource: source, datasetReferences: map[string]pluginsdk.DatasetReference{"dbip-cn-province": reference},
 		datasetMatches: map[string]pluginsdk.DatasetMatch{"region:cn-44": {Matched: true, Coverage: pluginsdk.DatasetCovered}},
 	}
 }
 
 func TestIPPolicyArtifactUsesTrustedSourceAndImmutableDataset(t *testing.T) {
-	artifact := buildIPPolicyArtifact(t)
+	artifact := buildWAFArtifact(t)
 	options := ipPolicyOptions()
 	if err := pluginsdk.ValidatePolicyV1WASMForHost(artifact, pluginsdk.PolicyV1MaxMemoryBytes, options.grants, options.grants, policyHostImports()); err != nil {
 		t.Fatalf("IP policy artifact violates current Host contract: %v", err)
@@ -51,7 +51,7 @@ func TestIPPolicyArtifactUsesTrustedSourceAndImmutableDataset(t *testing.T) {
 }
 
 func TestIPPolicyProvinceUnknownAndExplicitCIDRDeny(t *testing.T) {
-	artifact := buildIPPolicyArtifact(t)
+	artifact := buildWAFArtifact(t)
 	t.Run("unknown province coverage", func(t *testing.T) {
 		unknown := ipPolicyOptions()
 		unknown.datasetMatches["region:cn-44"] = pluginsdk.DatasetMatch{Coverage: pluginsdk.DatasetUnknown}
@@ -82,7 +82,7 @@ func TestIPPolicyProvinceUnknownAndExplicitCIDRDeny(t *testing.T) {
 }
 
 func TestIPPolicyTrustedSourceAcrossHTTPAndL4EntryKinds(t *testing.T) {
-	artifact := buildIPPolicyArtifact(t)
+	artifact := buildWAFArtifact(t)
 	for _, test := range []struct {
 		name, extension, entry string
 		authority              pluginsdk.PolicySourceAuthority
@@ -107,7 +107,7 @@ func TestIPPolicyTrustedSourceAcrossHTTPAndL4EntryKinds(t *testing.T) {
 }
 
 func TestIPPolicyReportsTypedSourceDatasetAndBudgetFailures(t *testing.T) {
-	artifact := buildIPPolicyArtifact(t)
+	artifact := buildWAFArtifact(t)
 	for _, test := range []struct {
 		name       string
 		configure  func(*wafArtifactOptions)
@@ -138,7 +138,7 @@ func TestIPPolicyReportsTypedSourceDatasetAndBudgetFailures(t *testing.T) {
 }
 
 func TestIPPolicyProvinceWhitelistMatrixAndCountryCannotExpandIt(t *testing.T) {
-	artifact := buildIPPolicyArtifact(t)
+	artifact := buildWAFArtifact(t)
 	config := []byte(`{"schema":"sakullla.ip-policy/v1","default_action":"allow","datasets":[{"id":"province-data","source_id":"dbip-cn-province","classifications":[{"id":"beijing","name":"cn-11","kind":"region"},{"id":"jiangsu","name":"cn-32","kind":"region"},{"id":"guangdong","name":"cn-44","kind":"region"},{"id":"guangxi","name":"cn-45","kind":"region"},{"id":"china","name":"cn","kind":"country"}]}],"province_whitelist":[{"dataset_id":"province-data","classification_id":"jiangsu"},{"dataset_id":"province-data","classification_id":"guangdong"}],"rules":[{"id":"allow-china","action":"allow","selector":{"type":"classification","dataset_id":"province-data","classification_id":"china"}}]}`)
 	for _, test := range []struct {
 		name, matched string
@@ -173,7 +173,7 @@ func TestIPPolicyProvinceWhitelistMatrixAndCountryCannotExpandIt(t *testing.T) {
 }
 
 func TestIPPolicyGenerationIsolationAndGlobalDenyOverEntryAllow(t *testing.T) {
-	artifact := buildIPPolicyArtifact(t)
+	artifact := buildWAFArtifact(t)
 	first := ipPolicyOptions()
 	first.trustedSource.SourceAddress = netip.MustParseAddr("198.51.100.7")
 	first.trustedSource.PeerAddress = first.trustedSource.SourceAddress
@@ -207,7 +207,7 @@ func TestIPPolicyGenerationIsolationAndGlobalDenyOverEntryAllow(t *testing.T) {
 }
 
 func TestIPPolicyCanonicalIPv6CIDR(t *testing.T) {
-	artifact := buildIPPolicyArtifact(t)
+	artifact := buildWAFArtifact(t)
 	options := ipPolicyOptions()
 	options.config = []byte(`{"schema":"sakullla.ip-policy/v1","default_action":"allow","datasets":[],"province_whitelist":[],"rules":[{"id":"deny-v6","action":"deny","selector":{"type":"cidr","value":"2001:db8::/32"}}]}`)
 	options.datasetReferences = nil
@@ -222,7 +222,7 @@ func TestIPPolicyCanonicalIPv6CIDR(t *testing.T) {
 }
 
 func TestIPPolicyPooledInstanceResetPreservesGenerationAcrossRequests(t *testing.T) {
-	artifact := buildIPPolicyArtifact(t)
+	artifact := buildWAFArtifact(t)
 	options := ipPolicyOptions()
 	session, status := startWAFArtifact(t, artifact, options)
 	defer session.Close()
@@ -256,7 +256,7 @@ func TestIPPolicyPooledInstanceResetPreservesGenerationAcrossRequests(t *testing
 }
 
 func TestIPPolicyL4ConsumesHostProjectedOverlay(t *testing.T) {
-	artifact := buildIPPolicyArtifact(t)
+	artifact := buildWAFArtifact(t)
 	options := ipPolicyOptions()
 	options.extensionPoint = pluginsdk.ExtensionL4Accept
 	options.trustedSource.EntryID = "tcp-8"

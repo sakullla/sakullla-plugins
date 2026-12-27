@@ -1,3 +1,4 @@
+import { ipPreview, ipScenes } from "./ip-preview.mjs";
 // Web firewall overview, events, rules, and scope over a fixed node fixture.
 // The shared runner owns the browser, viewport, and gallery.
 import { createServer } from "node:http";
@@ -330,12 +331,13 @@ const buildCategoriesSummary = (managed) => {
 export const id = "waf";
 
 export const scenes = [
+  ...ipScenes,
   {
     name: "overview",
     title: "防护总览",
     run: async (ui) => {
-      await ui.waitFor('#waf-app[data-ready="true"] #view-overview #stat-deny');
-      await ui.waitFor("#protection-title");
+      await ui.waitFor('#waf-app[data-ready="true"] #view-overview[data-activity="ready"] #stat-deny');
+      await ui.waitFor('#web-switch[aria-checked="true"]');
     },
   },
   {
@@ -364,7 +366,6 @@ export const scenes = [
     run: async (ui) => {
       await ui.waitFor('#waf-app[data-ready="true"] #tab-rules');
       await ui.click("#tab-rules");
-      await ui.waitFor("#managed-category-grid .waf-cat-card");
       await ui.waitFor("#managed-list tr");
     },
   },
@@ -398,12 +399,16 @@ export async function startPreview({ root = moduleRoot } = {}) {
         response.writeHead(204);
         return response.end();
       }
+      if (ipPreview(url, json)) return;
       if (url.pathname === "/panel-api/agents") return json(200, { agents });
       if (url.pathname === "/panel-api/plugins/waf") return json(200, { instances: [{ targets: ["edge"] }] });
 
       if (url.pathname === "/api/overview") {
         return json(200, {
           ready: true,
+          web_enabled: true,
+          ip_enabled: true,
+          bans_available: true,
           default_mode: "observe",
           profile: "balanced",
           anomaly_threshold: 0,
@@ -433,6 +438,9 @@ export async function startPreview({ root = moduleRoot } = {}) {
       if (url.pathname === "/api/settings") {
         return json(200, {
           ready: true,
+          web_enabled: true,
+          ip_enabled: true,
+          bans_available: true,
           default_mode: "observe",
           profile: "balanced",
           anomaly_threshold: 0,

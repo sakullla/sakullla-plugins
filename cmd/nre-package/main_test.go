@@ -86,7 +86,7 @@ post_quantum_signer:
 	binaryDigest := sha256.Sum256(binary)
 	artifact := write("built-plugin", binary)
 	notices := write("NOTICE", []byte("test notice\n"))
-	for _, plugin := range []string{"doh", "ip-policy"} {
+	for _, plugin := range []string{"doh", "waf"} {
 		t.Run(plugin, func(t *testing.T) {
 			sourcePath := filepath.Join("..", "..", "plugins", plugin, "plugin.yaml")
 			sourceBytes := read(sourcePath)
@@ -122,9 +122,9 @@ post_quantum_signer:
 				checkRejected("wrong-public-pin", makeLock("wrong.lock", wrongKey.PublicKey()), true)
 			}
 			var wasm []byte
-			if plugin == "ip-policy" {
+			if plugin == "waf" {
 				wasm = []byte{0, 'a', 's', 'm', 1, 0, 0, 0}
-				args = append(args, "--additional-artifact", "artifacts/ip-policy.wasm="+write("plugin.wasm", wasm))
+				args = append(args, "--additional-artifact", "artifacts/waf.wasm="+write("plugin.wasm", wasm))
 			}
 			output := filepath.Join(root, plugin)
 			args = append(args, "--official-trust-lock", trustFile, "--isolated-signer", "--output", output)

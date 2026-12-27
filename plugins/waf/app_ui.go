@@ -12,10 +12,14 @@ import (
 	"time"
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
+	"github.com/sakullla/sakullla-plugins/internal/ui/assetcache"
+	"github.com/sakullla/sakullla-plugins/plugins/waf/internal/uiaccess"
 )
 
 //go:embed assets/ui/*
 var appUIAssets embed.FS
+
+var appUIBundle = assetcache.New(appUIAssets, "assets/ui")
 
 const (
 	unavailableMessage   = "暂时无法管理 Web 防火墙。"
@@ -26,6 +30,8 @@ const (
 )
 
 type wafAPIResponse struct {
+	WebEnabled                bool                     `json:"web_enabled"`
+	IPEnabled                 bool                     `json:"ip_enabled"`
 	ManagedRules              []ManagedRule            `json:"managed_rules,omitempty"`
 	Coverage                  map[string]int           `json:"coverage,omitempty"`
 	Ready                     bool                     `json:"ready"`
@@ -60,14 +66,15 @@ type wafAPIResponse struct {
 }
 
 type wafStateOptions struct {
-	includeEntries bool
-	includeEvents  bool
-	includeManaged bool
+	partialCoverage bool
+	includeEntries  bool
+	includeEvents   bool
+	includeManaged  bool
 }
 
 func (controller *Controller) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	pluginsdk.SetPluginUIResponseHeaders(writer.Header())
-	if pluginsdk.ServePluginUIAsset(writer, request, appUIAssets, "assets/ui") {
+	if appUIBundle.Serve(writer, request) {
 		return
 	}
 	if !controller.uiReady() {
@@ -79,6 +86,26 @@ func (controller *Controller) ServeHTTP(writer http.ResponseWriter, request *htt
 	}
 
 	path := request.URL.Path
+	if request.Method != http.MethodGet && request.Method != http.MethodHead &&
+		!(path == "/api/simulate" && request.Method == http.MethodPost) && !uiaccess.CanWrite(request) {
+		writeWAFJSON(writer, http.StatusForbidden, wafAPIResponse{Error: deniedMessage})
+		return
+	}
+	if strings.HasPrefix(path, "/api/ip/") {
+		controller.mu.RLock()
+		handle := controller.commit
+		controller.mu.RUnlock()
+		if err := handle.Use(request.Context(), func(ctx context.Context, epoch *commitEpoch) error {
+			if !epoch.live.Load() {
+				return ErrUnavailable
+			}
+			epoch.ip.ServeHTTP(writer, request.WithContext(ctx))
+			return nil
+		}); err != nil {
+			writeWAFJSON(writer, http.StatusServiceUnavailable, wafAPIResponse{Error: unavailableMessage})
+		}
+		return
+	}
 	switch path {
 	case "/api/state":
 		controller.serveState(writer, request)
@@ -217,6 +244,7 @@ func (controller *Controller) serveState(writer http.ResponseWriter, request *ht
 		includeManaged: query.Get("include_managed") != "false",
 	}
 	response := controller.stateResponseWithOptions(request.Context(), agentID, "", opts)
+	response.Access.CanWrite = response.Access.CanWrite && uiaccess.CanWrite(request)
 	if err := paginateWAFState(&response, query, opts); err != nil {
 		writeWAFJSON(writer, http.StatusBadRequest, wafAPIResponse{Error: "分页或筛选参数无效。"})
 		return
@@ -266,7 +294,7 @@ func paginateWAFState(response *wafAPIResponse, query url.Values, opts wafStateO
 		return err
 	}
 	entryMode, eventMode := query.Get("entry_mode"), query.Get("event_mode")
-	if entryMode != "" && entryMode != ModeObserve && entryMode != ModeDeny && entryMode != ModeOff && entryMode != "skip" {
+	if entryMode != "" && entryMode != ModeObserve && entryMode != ModeDeny && entryMode != ModeOff && entryMode != "skip" && entryMode != "disabled" {
 		return ErrInvalidMode
 	}
 	if eventMode != "" && eventMode != ModeObserve && eventMode != ModeDeny && eventMode != "skip" {
@@ -301,11 +329,7 @@ func paginateWAFState(response *wafAPIResponse, query url.Values, opts wafStateO
 	if opts.includeEntries {
 		entries := make([]HTTPEntry, 0, len(response.Entries))
 		for _, entry := range response.Entries {
-			mode := entry.Mode
-			if entry.OverlayInvalid || !entry.Attached {
-				mode = "skip"
-			}
-			if entryMode != "" && mode != entryMode {
+			if entryMode != "" && entryFilterMode(entry) != entryMode {
 				continue
 			}
 			if entryQuery != "" {
@@ -423,19 +447,24 @@ func (controller *Controller) serveExclusions(writer http.ResponseWriter, reques
 	})
 }
 
+func entryFilterMode(entry HTTPEntry) string {
+	if !entry.Enabled {
+		return "disabled"
+	}
+	if !entry.Attached || entry.OverlayInvalid {
+		return "skip"
+	}
+	return entry.Mode
+}
+
 func computeEntriesCoverage(entries []HTTPEntry) map[string]int {
-	coverage := map[string]int{"total": 0, "deny": 0, "observe": 0, "off": 0, "unprotected": 0, "disabled": 0}
+	coverage := map[string]int{"total": len(entries), "deny": 0, "observe": 0, "off": 0, "unprotected": 0, "disabled": 0}
 	for _, entry := range entries {
-		coverage["total"]++
-		if !entry.Enabled {
-			coverage["disabled"]++
-			continue
+		mode := entryFilterMode(entry)
+		if mode == "skip" {
+			mode = "unprotected"
 		}
-		if !entry.Attached || entry.OverlayInvalid {
-			coverage["unprotected"]++
-			continue
-		}
-		coverage[entry.Mode]++
+		coverage[mode]++
 	}
 	return coverage
 }
@@ -453,8 +482,10 @@ func (controller *Controller) stateResponseWithEvents(ctx context.Context, agent
 }
 
 func (controller *Controller) stateResponseWithOptions(ctx context.Context, agentID, failed string, opts wafStateOptions) wafAPIResponse {
-	config := controller.currentConfig()
+	config := controller.configSnapshot()
 	response := wafAPIResponse{
+		WebEnabled:                !config.WebDisabled,
+		IPEnabled:                 !config.IPDisabled,
 		Ready:                     true,
 		DefaultMode:               config.EffectiveDefaultMode(),
 		Profile:                   config.EffectiveProfile(),
@@ -524,12 +555,16 @@ func (controller *Controller) stateResponseWithOptions(ctx context.Context, agen
 		if entriesErr != nil {
 			response.Ready = false
 			response.Error = publicWAFError(entriesErr)
-			return response
-		}
-		response.Entries = entries
-		response.Coverage = computeEntriesCoverage(entries)
-		if len(entries) == 0 {
-			response.Notice = emptyEntriesNotice
+			if !opts.partialCoverage {
+				return response
+			}
+			response.Coverage = nil
+		} else {
+			response.Entries = entries
+			response.Coverage = computeEntriesCoverage(entries)
+			if len(entries) == 0 {
+				response.Notice = emptyEntriesNotice
+			}
 		}
 	}
 	if !opts.includeEvents {

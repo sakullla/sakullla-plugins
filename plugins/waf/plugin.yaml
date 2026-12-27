@@ -1,8 +1,8 @@
 schema_version: 1
 id: waf
-version: 0.4.3
-name: Web 防火墙
-description: 用专用管理页查看 HTTP 入口防护、切换观察拦截，并检查托管规则与有界自定义规则
+version: 0.5.0
+name: WAF 与 IP 访问控制
+description: 管理 Web 防护、IP 与地区访问规则，查看 HTTP、TCP、UDP 和受管入口的安全事件
 compatibility:
   host: "*"
   agent: "*"
@@ -42,13 +42,18 @@ artifacts:
 extension_points:
   - ui.route
   - http.request
+  - l4.accept
 ui_route_id: waf
 metadata:
   ui.nav.group: 安全
-  ui.nav.label: Web 防火墙
+  ui.nav.label: WAF 与 IP 访问控制
+  policy.mode.handling: raw-decision-v1
+  policy.ip-stage: v1
 assets:
   - assets/ui/index.html
   - assets/ui/app.js
+  - assets/ui/ip.js
+  - assets/ui/ip.css
   - assets/ui/style.css
   - assets/ui/ui-kit.css
   - assets/ui/ui-kit.js
@@ -58,6 +63,13 @@ permissions:
   - name: event.emit
   - name: storage.read
   - name: storage.write
+  - name: dataset.manage
+  - name: dataset.bind
+  - name: dataset.query
+  - name: dataset.resolve
+  - name: policy.control
+  - name: policy.entry-overlays
+  - name: l4.inspect
   - name: http.inspect
   - name: http.respond
   - name: policy.read

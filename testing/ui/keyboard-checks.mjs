@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// R6 keyboard evidence audit. For each of the ten pages it opens the page's
+// R6 keyboard evidence audit. For each of the nine pages it opens the page's
 // main flow, presses real Tab/Enter/Escape keys through CDP, and verifies:
 //   - Tab lands on the declared trigger with a visible focus indicator;
 //   - Enter activates the trigger (opens its dialog, copies the converter
@@ -68,8 +68,8 @@ const CASES = {
     dialog: "#qr-dialog",
     coverage: "二维码主流程：Tab 到 #qr-open-btn，Enter 打开二维码对话框；Esc 关闭并还焦",
   },
-  "ip-policy": {
-    scene: "data",
+  "waf-ip": {
+    scene: "ip-data",
     tabTarget: "#add-source",
     enterTarget: "#add-source",
     enterKind: "dialog",
@@ -280,10 +280,13 @@ export async function buildKeyboardReport() {
     for (const plugin of plugins) {
       const spec = CASES[plugin.id];
       if (!spec) throw new Error(`缺少 ${plugin.id} 的键盘检查配置`);
-      if (spec.scene !== MAIN_SCENES[plugin.id] && plugin.id !== "waf" && plugin.id !== "ip-policy") {
+      if (spec.scene !== MAIN_SCENES[plugin.id] && plugin.id !== "waf") {
         throw new Error(`${plugin.id} 的键盘场景 ${spec.scene} 必须与主流程场景 ${MAIN_SCENES[plugin.id]} 一致`);
       }
-      results.push(await runCase(browser, plugin, { ...spec, escKind: spec.escKind || (spec.dialog ? "dialog" : "no-dialog") }));
+      const checks = plugin.id === "waf" ? [spec, CASES["waf-ip"]] : [spec];
+      for (const check of checks) {
+        results.push(await runCase(browser, plugin, { ...check, escKind: check.escKind || (check.dialog ? "dialog" : "no-dialog") }));
+      }
     }
   });
 
@@ -292,10 +295,10 @@ export async function buildKeyboardReport() {
     .map((kind) => `${result.page}/${kind === "tab" ? "Tab" : kind === "enter" ? "Enter" : "Esc"}：${result[kind].result}`));
 
   const lines = [
-    "# 十页键盘检查",
+    "# 九页键盘检查",
     "",
     "> 本文件由 `node testing/ui/keyboard-checks.mjs` 从当前页面实时生成；请勿手改。",
-    "> 检查对象为 R6 覆盖的十页：accelerator-sources、cloudflare-dns、docker-app、doh、ip-policy、rate-limit、reverse-l4、shadowsocks-server、waf、webdav。",
+    "> 检查对象为 R6 覆盖的九页：accelerator-sources、cloudflare-dns、docker-app、doh、rate-limit、reverse-l4、shadowsocks-server、waf、webdav。",
     "",
     "- 主题：light；视口：1440×900；按键通过 CDP 真实派发 `Tab`、`Enter`、`Escape`。",
     "- 焦点可见：`:focus-visible` 为真，且存在 outline 或 box-shadow；对话框页的 Esc 还必须把焦点还给触发元素。",

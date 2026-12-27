@@ -8,27 +8,46 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
   };
   window.NREUI.i18n.registerPhrases({
     exact: {
-      "Web 防火墙": "Web Application Firewall",
+      "筛选": "Filter",
+      "分类": "Category",
+      "来源": "Source",
+      "内置规则分类": "Managed rule categories",
+      "站点": "Sites",
+      "事件": "Events",
+      "模拟": "Test",
+      "Web 防护": "Web protection",
+      "Web 规则": "Web rules",
+      "IP 访问控制": "IP access control",
+      "全局防护开关": "Global protection switches",
+      "未保存": "Unsaved",
+      "重新开启": "Enable",
+      "最近的 Web 事件": "Recent Web events",
+      "暂无 Web 安全事件。": "No recent Web events.",
+      "查看全部": "View all",
+      "按分类筛选或批量调整": "Filter or edit rule groups",
+      "搜索规则、编号或特征": "Find rules by name, ID or pattern",
+      "添加 IP 规则": "Add IP rule",
+      "统计范围为当前节点的近期事件。": "Based on recent events on this node.",
+      "WAF 与 IP 访问控制": "WAF and IP access",
       "安全 / 请求防护": "Security / Request Protection",
       "集中观测节点防护态势，精细编排站点覆盖、规则引擎、频控封禁与在线模拟调试。":
         "Monitor node security posture and configure site overlays, rule engine, rate limits, bans, and dry-run simulation.",
       "节点": "Node",
-      "防护设置": "Protection Settings",
-      "调整全局防护设置与场景预设": "Configure global protection settings and scenario presets",
+      "Web 设置": "Web settings",
+      "调整 Web 防护设置与场景预设": "Configure global protection settings and scenario presets",
       "刷新数据": "Refresh",
       "正在加载防护状态…": "Loading protection status...",
       "正在刷新…": "Refreshing...",
-      "暂时无法加载 Web 防火墙": "Unable to load Web Application Firewall",
+      "暂时无法加载防护设置": "Unable to load Web Application Firewall",
       "页面没有拿到防护状态。请检查网络与宿主连接后重试。":
         "Could not load protection status. Check network and host connectivity, then retry.",
       "重新加载": "Reload",
-      "无权管理 Web 防火墙": "Access denied to Web Application Firewall",
+      "无权管理防护设置": "Access denied to Web Application Firewall",
       "当前账号没有该节点的防火墙管理权限。请确认节点归属，或联系管理员开通权限后重试。":
         "Your account does not have permission to manage WAF on this node. Verify node ownership or contact an administrator.",
       "重新检查权限": "Recheck Permissions",
       "未选择节点": "No node selected",
-      "请先在右上角选择一台已安装 Web 防火墙的节点，再查看该节点的防护态势、站点覆盖与实时事件。":
-        "Select a node with WAF installed from the top-right selector to inspect posture, sites, and live events.",
+      "请先选择已安装 WAF 的节点。": "Select a node with WAF installed.",
       "防护执行面暂时不可用": "Protection runtime temporarily unavailable",
       "管理页已打开，但暂时无法读取该节点上的 HTTP 入口防护状态。请刷新重试或确认节点策略面已投影。":
         "The console opened, but HTTP entry protection cannot be read yet. Refresh or verify the node's policy runtime.",
@@ -84,14 +103,17 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "全局生效": "Global Policy",
       "管理当前节点上每个 HTTP 入口的防护模式，或通过覆盖配置按站点独立微调档位、阈值与停用规则组。":
         "Manage protection modes per HTTP entry on this node or fine-tune profile, threshold, and disabled groups via site overlays.",
-      "全部仅检测": "All Observe",
-      "全部拦截": "All Block",
-      "搜索站点域名、后端地址或入口 ID": "Search domain, backend, or entry ID",
+      "全部观察": "Observe all",
+      "全部状态": "All statuses",
+      "防护关闭": "Protection off",
+      "入口停用": "Entry disabled",
+      "全部拦截": "Block all",
+      "搜索域名、后端或 ID": "Domain, backend or ID",
       "搜索防护站点": "Search protected sites",
       "入口状态筛选": "Filter by entry status",
       "全部": "All",
       "仅检测": "Observe",
-      "未挂载": "Unprotected",
+      "未防护": "Unprotected",
       "已停用": "Disabled",
       "HTTP 入口防护列表": "HTTP entry protection list",
       "站点 / 后端": "Site / Backend",
@@ -139,7 +161,7 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "已启用": "Enabled",
       "仅看已覆写": "Overridden Only",
       "内置规则明细": "Managed rules table",
-      "规则": "Rule",
+      "规则": "Rules",
       "分类 / 档位": "Category / Profile",
       "分值": "Score",
       "模式覆写": "Mode Override",
@@ -150,7 +172,7 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "搜索自定义规则": "Search custom rules",
       "动作筛选": "Filter by action",
       "全部动作": "All Actions",
-      "拦截": "Deny",
+      "拦截": "Block",
       "放行跳过": "Allow Skip",
       "累加异常分": "Add Score",
       "状态筛选": "Filter by status",
@@ -340,7 +362,7 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "仅填写需要覆盖的项目，留空则继承全局策略。":
         "Only fill fields to override; leave others empty to inherit global policy.",
       "关闭覆盖配置": "Close overlay configuration",
-      "继承全局": "Inherit Global",
+      "继承全局": "Inherit",
       "异常评分阈值（0=继承）": "Anomaly Threshold (0 = inherit)",
       "静默放行": "Allow Silently",
       "记录跳过事件": "Log Skipped Event",
@@ -377,7 +399,7 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "+ 添加条件": "+ Add Condition",
       "执行动作": "Execute action",
       "命中动作": "Action",
-      "拦截 (deny)": "Deny",
+      "拦截 (deny)": "Block",
       "仅观察 (observe)": "Observe",
       "放行跳过 (allow_skip)": "Allow Skip",
       "累加异常分 (score)": "Add Score",
@@ -417,7 +439,7 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "频控规则 ID": "Rate Rule ID",
       "例如 login-qps": "e.g. login-qps",
       "超限动作": "Limit Action",
-      "拦截返回 429 (deny)": "Deny with 429 (deny)",
+      "拦截返回 429 (deny)": "Block with 429",
       "仅检测记录 (observe)": "Observe Only (observe)",
       "路径前缀（可选）": "Path Prefix (optional)",
       "例如 /api/login": "e.g. /api/login",
@@ -464,7 +486,7 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "删除": "Delete",
       "详情": "Details",
       "解封": "Unban",
-      "覆盖配置": "Overlay",
+      "覆盖配置": "Overrides",
       "继承全局策略": "Inherits Global",
       "搜索节点...": "Search nodes...",
       "搜索节点": "Search nodes",
@@ -498,6 +520,7 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "还没有 HTTP 入口。": "No HTTP entries yet.",
       "无权管理 Web 防火墙。": "Permission denied to manage WAF.",
       "防护执行面暂时不可用。": "Protection runtime is temporarily unavailable.",
+      "当前账号只有查看权限": "Read-only access",
       "全局策略已保存。": "Global policy saved.",
       "站点覆盖配置已保存。": "Site overlay saved.",
       "已清除站点覆盖，恢复继承全局策略。": "Site overlay cleared; inheriting global policy.",
@@ -557,7 +580,6 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "事件追踪号": "Event ID",
       "请求追踪号": "Request ID",
       "发生时间": "Timestamp",
-      "站点": "Site",
       "命中规则": "Matched Rule",
       "异常分值": "Anomaly Score",
       "检查说明": "Inspection Notes",
@@ -834,7 +856,7 @@ const modeLabel = (mode) =>
 
 const actionLabel = (action) =>
   ({
-    deny: pickL("拦截", "Deny"),
+    deny: pickL("拦截", "Block"),
     observe: pickL("仅观察", "Observe"),
     allow_skip: pickL("放行跳过", "Allow Skip"),
     score: pickL("累加异常分", "Add Score"),
@@ -1140,7 +1162,7 @@ const failureCopy = (error) => {
         }
       : {
           kind: "denied",
-          title: "无权管理 Web 防火墙",
+          title: "无权管理防护设置",
           desc: "当前账号没有该节点的防火墙管理权限。请确认节点归属，或联系管理员开通权限后重试。",
           label: "重新检查权限",
         };
@@ -1169,7 +1191,7 @@ const failureCopy = (error) => {
   }
   return {
     kind: "unavailable",
-    title: "暂时无法加载 Web 防火墙",
+    title: "暂时无法加载防护设置",
     desc: isInformativeServerMessage(message)
       ? `${message}请重新加载；若问题持续，请联系管理员。`
       : "页面没有拿到防护状态。请重新加载；若问题持续，请联系管理员。",
@@ -1181,62 +1203,97 @@ const failureCopy = (error) => {
 // HTTP Helpers & Panel Agent Discovery
 // ============================================================================
 
-const panelJSON = async (path) => {
-  let response;
+// Both panels share one deadline for headers and body. A canceled tab
+// cannot commit a late response, even if its transport ignores the signal.
+const wafRequestJSON = async (path, options = {}) => {
+  const { signal: parent, timeoutMs, readOnly, ...init } = options;
+  const read = readOnly || !init.method || init.method === "GET";
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (parent?.aborted) throw new DOMException("Aborted", "AbortError");
+  parent?.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(abort, timeoutMs || (read ? 45000 : 90000));
   try {
-    response = await fetch(path, {
-      credentials: "same-origin",
-      headers: { Accept: "application/json" },
-    });
+    const response = await fetch(path, { credentials: "same-origin", ...init, signal: controller.signal });
+    let data = {};
+    if (response.status !== 204) {
+      try {
+        data = await response.json();
+        if (!data || typeof data !== "object") throw new Error();
+      } catch {
+        if (response.ok) {
+          const message = read ? pickL("响应不完整，请重试", "Incomplete response. Try again.")
+            : pickL("响应不完整，请刷新核对保存结果", "Incomplete response. Refresh to check if changes were saved.");
+          throw Object.assign(new Error(message), { status: 502, isUserMessage: true });
+        }
+        data = {};
+      }
+    }
+    if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
+    if (!response.ok) {
+      const message = data.error || data.message;
+      throw Object.assign(new Error(message || pickL("请求失败", "Request failed")), {
+        status: response.status,
+        denied: response.status === 401 || response.status === 403,
+        isUserMessage: Boolean(message) && response.status < 500,
+      });
+    }
+    return data;
   } catch (err) {
-    const error = new Error(err && err.message ? err.message : "network error");
-    error.network = true;
-    throw error;
+    if (parent?.aborted) throw new DOMException("Aborted", "AbortError");
+    if (controller.signal.aborted) {
+      const message = read ? pickL("读取超时，请重试", "Request timed out. Try again.")
+        : pickL("操作响应超时，请刷新核对结果", "Operation timed out. Refresh to check the outcome.");
+      throw Object.assign(new Error(message), { status: 504, isUserMessage: true });
+    }
+    if (!err.status) err.network = true;
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    parent?.removeEventListener("abort", abort);
   }
-  let data = {};
-  try {
-    data = await response.json();
-  } catch {
-    data = {};
-  }
-  if (!response.ok) {
-    const error = new Error(data.error || data.message || "请求失败");
-    error.status = response.status;
-    error.denied = response.status === 401 || response.status === 403;
-    throw error;
-  }
-  return data;
 };
+
+const panelJSON = (path) => wafRequestJSON(path, { headers: { Accept: "application/json" } });
 
 const apiJSON = async (path, options = {}) => {
   const method = options.method || "GET";
+  const privileged = method !== "GET" && path !== "api/simulate";
+  const write = privileged && !options.body?.dry_run;
+  if (privileged && appState.overview?.access?.can_write === false) {
+    throw new Error(pickL("当前账号只有查看权限", "Read-only access"));
+  }
+  if (write && (appState.writePending || window.WAFIPPanel?.busy)) {
+    throw new Error(pickL("正在保存，请稍候", "A change is being saved. Please wait."));
+  }
   const headers = { Accept: "application/json", ...(options.headers || {}) };
   let body = options.body;
   if (body !== undefined && typeof body !== "string") {
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(body);
   }
-  let response;
+  const node = selectedAgentID;
+  if (write) setWritePending(true);
   try {
-    response = await fetch(path, { credentials: "same-origin", method, headers, body });
-  } catch (err) {
-    const error = new Error(err && err.message ? err.message : "network error");
-    error.network = true;
+    const saved = await wafRequestJSON(path, { method, headers, body, signal: options.signal, readOnly: !write });
+    if (write && saved.ready !== true) {
+      throw Object.assign(new Error(pickL("未确认保存结果，请刷新核对", "Refresh to check whether the change was saved.")), { status: 502 });
+    }
+    if (node === selectedAgentID && write) {
+      const kind = path.split("/")[1]?.split("?")[0];
+      cancelRead(kind === "adaptive-ban" ? "rate-rules" : kind);
+      if (["entries", "settings", "presets"].includes(kind)) cancelRead("overview");
+      if (kind === "entries") cancelRead("activity");
+    }
+    return saved;
+  } catch (error) {
+    if (write && error.network) {
+      error.message = pickL("连接中断，请刷新核对保存结果", "Connection lost. Refresh to check whether the change was saved.");
+    }
     throw error;
+  } finally {
+    if (write) setWritePending(false);
   }
-  let data = {};
-  try {
-    data = await response.json();
-  } catch {
-    data = {};
-  }
-  if (!response.ok) {
-    const error = new Error(data.error || data.message || "请求失败");
-    error.status = response.status;
-    error.denied = response.status === 401 || response.status === 403;
-    throw error;
-  }
-  return data;
 };
 
 // ============================================================================
@@ -1468,6 +1525,7 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
       const opt = document.createElement("button");
       opt.type = "button";
       opt.className = "agent-search-select__option";
+      opt.dataset.node = agent.id;
       opt.setAttribute("role", "option");
       opt.setAttribute("aria-selected", agent.id === picker.selected ? "true" : "false");
       const dot = document.createElement("span");
@@ -1594,7 +1652,8 @@ const loadAgents = async () => {
     agents.forEach((agent) => deployed.add(agent.id));
   }
   agentsCache = agents.filter((agent) => deployed.has(agent.id));
-  const requested = new URLSearchParams(window.location.search).get("agent_id") || "";
+  const params = new URLSearchParams(window.location.search);
+  const requested = params.get("agent_id") || params.get("node_id") || "";
   selectedAgentID = agentsCache.some((agent) => agent.id === requested)
     ? requested
     : agentsCache.length === 1
@@ -1612,6 +1671,10 @@ const appState = {
   rulesTab: "managed",
   insightDim: "categories",
   overview: null,
+  activity: null,
+  banCount: null,
+  staleOverview: false,
+  writePending: false,
   settings: null,
   presets: [],
   entries: [],
@@ -1691,6 +1754,7 @@ const appState = {
   simRequest: null,
   currentEvent: null,
   editingEntry: null,
+  entryMutation: null,
   editingRuleId: "",
   editingExclId: "",
   editingRateId: "",
@@ -1706,6 +1770,7 @@ const appState = {
 
 const openModal = (dialog) => {
   if (!dialog) return;
+  syncWriteControls();
   if (window.NREUI && typeof window.NREUI.openDialog === "function") {
     window.NREUI.openDialog(dialog);
   } else if (typeof dialog.showModal === "function") {
@@ -1788,7 +1853,10 @@ const showTopState = (state, errorCopy = null) => {
 const confirmAction = ({ title, desc, acceptLabel = "确认", danger = false, bodyHTML = "" }) =>
   new Promise((resolve) => {
     const dialog = $("#confirm-dialog");
-    if (!dialog) return resolve(true);
+    if (!dialog || dialog.open) return resolve(false);
+    // close is queued by the browser. Settle an earlier Escape here if the
+    // next prompt was opened before the earlier close event was delivered.
+    appState.confirmResolve?.(false);
     $("#confirm-title").textContent = title || "确认操作";
     $("#confirm-desc").textContent = desc || "";
     const body = $("#confirm-body");
@@ -1860,14 +1928,16 @@ const switchView = (nextView, { skipFetch = false } = {}) => {
     tab.setAttribute("aria-selected", active ? "true" : "false");
     tab.setAttribute("tabindex", active ? "0" : "-1");
   });
-  ["overview", "scope", "rules", "events", "simulator"].forEach((name) => {
+  ["overview", "scope", "rules", "ip", "events", "simulator"].forEach((name) => {
     const panel = $(`#view-${name}`);
     if (panel) panel.hidden = name !== nextView;
   });
+  renderStageNotice();
   if (!skipFetch && selectedAgentID) {
     if (nextView === "overview") loadOverview();
     else if (nextView === "scope") loadEntries();
     else if (nextView === "rules") loadActiveRulesSubtab();
+    else if (nextView === "ip") openIPPanel();
     else if (nextView === "events") loadEvents();
     else if (nextView === "simulator") syncSimulatorEntryOptions();
   }
@@ -1886,6 +1956,7 @@ const switchRulesSubtab = (subtab, { skipFetch = false } = {}) => {
   });
   const addBtn = $("#rules-primary-add");
   if (addBtn) {
+    addBtn.hidden = subtab === "managed";
     if (subtab === "exclusions") addBtn.textContent = "新建放行例外";
     else if (subtab === "ratelimit") addBtn.textContent = "新建频控规则";
     else addBtn.textContent = "新建自定义规则";
@@ -1905,58 +1976,334 @@ const loadActiveRulesSubtab = () => {
 // Data Loaders
 // ============================================================================
 
-const syncHeaderPosture = () => {
-  const pill = $("#header-posture");
-  const scopePill = $("#header-scope-pill");
-  const ov = appState.overview;
-  if (pill && ov) {
-    const mode = ov.default_mode || "observe";
-    pill.hidden = false;
-    pill.className = `ui-badge ${
-      mode === "deny" ? "ui-badge--success" : mode === "off" ? "ui-badge--warning" : "ui-badge--info"
-    }`;
-    pill.textContent = modeLabel(mode);
+const openIPPanel = async (options = {}) => {
+  try {
+    if (!window.WAFIPPanel) throw new Error(pickL("IP 策略未加载，请刷新页面", "Reload the page to load IP rules"));
+    await window.WAFIPPanel.open({
+      node: selectedAgentID,
+      agents: agentsCache.map((a) => ({ ...a, online: isAgentOnline(a) })),
+      ...options,
+    });
+  } catch (err) {
+    if (err.name !== "AbortError") showStatus(err.message, "danger");
   }
-  if (scopePill) {
-    const agent = agentsCache.find((a) => a.id === selectedAgentID);
-    if (agent) {
-      scopePill.hidden = false;
-      scopePill.textContent = `${pickL("节点：", "Node: ")}${agentDisplayName(agent)}`;
-    } else {
-      scopePill.hidden = true;
+};
+
+const stageEnabled = (kind) => appState.overview?.[kind + "_enabled"] === true;
+const stageName = (kind) => kind === "web" ? pickL("Web 防护", "Web protection") : pickL("IP 访问控制", "IP access control");
+const stageForView = () => appState.view === "ip" ? "ip" : "web";
+const renderStageNotice = () => {
+  const notice = $("#stage-notice");
+  if (!notice) return;
+  const kind = stageForView();
+  notice.hidden = appState.view === "overview" || !appState.overview || stageEnabled(kind);
+  if (!notice.hidden) {
+    $("#stage-notice-text").textContent = pickL(
+      stageName(kind) + "已关闭，不检测或记录新事件。保存的设置将在重新开启后生效。",
+      stageName(kind) + " is off. No new checks or events. Saved settings apply when enabled.",
+    );
+  }
+};
+
+const writeControls = [
+  "#stage-reenable", "#entries-all-observe", "#entries-all-deny", "[data-entry-switch]",
+  "#rules-primary-add", "[data-rule-override]", "[data-group-mode]",
+  "#custom-import-btn", "#add-rule", "#custom-empty-add", "#custom-select-all", "[data-custom-check]",
+  "[data-custom-toggle]", "[data-custom-del]", "#custom-bulk-bar button",
+  "#exclusion-import-btn", "#add-exclusion", "#exclusion-empty-add", "#exclusion-select-all",
+  "[data-excl-check]", "[data-excl-toggle]", "[data-excl-del]", "#exclusion-bulk-bar button",
+  "#add-rate-rule", "[data-rr-del]", "[data-unban]", "#adaptive-ban-form :is(input,select,button)",
+  "#event-to-ip", "#event-exclude-path", "#event-exclude-group", "#event-create-exclusion",
+  "#save-global-settings", "#preset-grid button", "#global-settings-form :is(input,select)",
+  "#ov-reset-btn", "#ov-save-btn", "#custom-submit-btn", "#exclusion-submit-btn", "#rr-submit-btn",
+  ":is(#overlay-form,#custom-rule-form,#exclusion-form,#rate-rule-form) :is(input,select,textarea,button)",
+  "#import-dry-run-btn", "#import-commit-btn", "#import-json-input", "[data-rule-template]",
+].join(",");
+let controlsLocked = false;
+const syncWriteControls = () => {
+  const readOnly = appState.overview?.access?.can_write === false;
+  const locked = readOnly || appState.writePending || window.WAFIPPanel?.busy;
+  if (!locked && !controlsLocked) return;
+  controlsLocked = locked;
+  $("#waf-readonly").hidden = !readOnly;
+  if (locked) {
+    for (const control of $$(writeControls)) {
+      if (control.disabled) continue;
+      control.dataset.wafLocked = "";
+      control.disabled = true;
+    }
+  } else {
+    for (const control of $$("[data-waf-locked]")) {
+      delete control.dataset.wafLocked;
+      control.disabled = false;
     }
   }
 };
 
-const loadOverview = async () => {
-  if (!selectedAgentID) return;
-  const data = await apiJSON(`api/overview?agent_id=${encodeURIComponent(selectedAgentID)}`);
-  appState.overview = data;
-  appState.settings = {
-    default_mode: data.default_mode || "observe",
-    profile: data.profile || "balanced",
-    anomaly_threshold: Number(data.anomaly_threshold) || 0,
-    effective_anomaly_threshold: Number(data.effective_anomaly_threshold) || 5,
-    body_inspect_max_bytes: Number(data.body_inspect_max_bytes) || 8192,
-    body_truncated_action: data.body_truncated_action || "observe_skip",
-    block_response: data.block_response || null,
+// All Web mutations change the same policy revision. Keep filters and
+// navigation usable during a slow write, without committing a second edit.
+const setWritePending = (pending) => {
+  appState.writePending = pending;
+  window.WAFIPPanel?.setWebPending(pending);
+  const workspace = $(".waf-workspace");
+  workspace?.setAttribute("aria-busy", String(pending));
+  for (const dialog of $$(pending ? "dialog[open]" : "dialog[aria-busy]")) {
+    if (pending) dialog.setAttribute("aria-busy", "true");
+    else dialog.removeAttribute("aria-busy");
+  }
+  renderSwitches();
+  syncSiteActions();
+};
+
+const renderSwitches = () => {
+  const ov = appState.overview;
+  agentPicker.setDisabled(appState.writePending || appState.switchPending || window.WAFIPPanel?.busy);
+  window.WAFIPPanel?.setStageEnabled(appState.staleOverview ? null : ov?.ip_enabled ?? null);
+  const cov = appState.activity?.coverage;
+  for (const kind of ["web", "ip"]) {
+    const control = $("#" + kind + "-switch");
+    if (!control) continue;
+    const enabled = stageEnabled(kind);
+    control.setAttribute("aria-checked", String(enabled));
+    control.disabled = !ov || appState.staleOverview || appState.writePending || appState.switchPending || window.WAFIPPanel?.busy || ov.access?.can_write === false;
+    const off = pickL("已关闭，保留设置", "Off · Settings retained");
+    const description = kind === "web"
+      ? !cov
+        ? appState.activity ? pickL("站点状态暂不可用", "Site status unavailable") : pickL("正在读取站点…", "Loading sites…")
+        : cov.total
+        ? pickL(`当前节点 · ${cov.deny || 0} 个站点拦截，${cov.observe || 0} 个观察`, `This node · ${cov.deny || 0} blocking, ${cov.observe || 0} observing`)
+        : pickL("当前节点暂无 HTTP 站点", "No HTTP sites on this node")
+      : pickL("HTTP、TCP、UDP 和受管入口", "HTTP, TCP, UDP and managed listeners");
+    $("#" + kind + "-stage-summary").textContent = enabled ? description : off;
+  }
+  renderStageNotice();
+  syncWriteControls();
+};
+
+const toggleStage = async (kind) => {
+  const ov = appState.overview;
+  if (!ov || appState.staleOverview || appState.writePending || appState.switchPending || window.WAFIPPanel?.busy || ov.access?.can_write === false) return;
+  const enable = !stageEnabled(kind);
+  const name = stageName(kind);
+  const scope = kind === "ip" ? pickL("所有节点的 HTTP、TCP、UDP 和受管入口", "HTTP, TCP, UDP and managed listeners on all nodes")
+    : pickL("所有节点的 HTTP 站点", "HTTP sites on all nodes");
+  const confirmed = await confirmAction({
+    title: enable ? pickL("开启" + name + "？", "Enable " + name + "?") : pickL("关闭" + name + "？", "Turn off " + name + "?"),
+    desc: enable
+      ? pickL(scope + "将恢复已保存的模式和规则，拦截设置也会生效。", "Restore saved rules and blocking settings for " + scope + ".")
+      : pickL(scope + "将跳过此项检测和观察。已有规则和历史事件会保留。", "Stop checks and observation for " + scope + ". Rules and past events are kept."),
+    acceptLabel: enable ? pickL("开启", "Enable") : pickL("确认关闭", "Turn off"),
+    danger: !enable,
+  });
+  if (!confirmed || ov !== appState.overview) return;
+  cancelRead("overview");
+  appState.switchPending = true;
+  renderSwitches();
+  try {
+    const key = kind + "_enabled";
+    const saved = await apiJSON("api/settings", { method: "PUT", body: { [key]: enable } });
+    if (saved[key] !== enable) throw new Error(pickL("无法确认开关状态，请刷新", "Refresh to verify the switch"));
+    if (ov !== appState.overview) return;
+    for (const stage of ["web_enabled", "ip_enabled"]) {
+      if (typeof saved[stage] === "boolean") ov[stage] = saved[stage];
+    }
+    if (kind === "web") loadBanCount();
+    renderOverview();
+    showStatus(name + (enable ? pickL("已开启", " enabled") : pickL("已关闭", " disabled")), "success");
+  } catch (err) {
+    showStatus(err.message, "danger");
+    // Never replay a settings change. Re-read the server after a conflict
+    // or a lost write response before making the switches interactive again.
+    if (ov === appState.overview) await loadOverview({ reconcile: true });
+  } finally {
+    appState.switchPending = false;
+    renderSwitches();
+  }
+};
+
+const requests = new Map();
+const cancelRead = (key) => {
+  const pending = requests.get(key);
+  if (!pending) return;
+  requests.delete(key);
+  pending.controller.abort();
+};
+const cancelNodeReads = () => {
+  for (const key of requests.keys()) cancelRead(key);
+  window.WAFIPPanel?.cancelReads();
+};
+
+const resetNodeData = () => {
+  for (const dialog of $$("dialog[open]")) closeModal(dialog);
+  for (const form of $$("dialog form, #sim-form")) form.reset();
+  $("#sim-curl-input").value = "";
+  $("#import-json-input").value = "";
+  for (const id of ["event-detail", "sim-result", "preset-grid", "import-preview-box", "confirm-body"]) {
+    $("#" + id)?.replaceChildren();
+  }
+  appState.settingsDirty = false;
+  appState.editingEntry = null;
+  appState.entryMutation = null;
+  appState.editingRuleId = "";
+  appState.editingExclId = "";
+  appState.editingRateId = "";
+  appState.simRequest = null;
+  appState.simResult = null;
+  renderSimResult();
+  appState.overview = null;
+  syncWriteControls();
+  appState.activity = null;
+  appState.banCount = null;
+  appState.settings = null;
+  appState.presets = [];
+  appState.events.items = [];
+  appState.events.nextCursor = "";
+  appState.events.total = 0;
+  appState.entryFilter.page = 1;
+  appState.events.cursorStack = [""];
+  appState.events.cursorIndex = 0;
+  appState.entries = [];
+  appState.currentEvent = null;
+  appState.entriesPage.total = 0;
+  for (const list of [appState.custom, appState.exclusions, appState.rateRules, appState.managed]) {
+    list.items = [];
+    list.selected?.clear();
+    if ("total" in list) list.total = 0;
+  }
+  appState.managed.categories = [];
+  appState.managed.groupOverrides = {};
+  appState.managed.expandedId = "";
+  appState.rateRules.dirty = false;
+  for (const id of ["custom-list", "managed-list", "managed-category-grid", "exclusion-list", "rate-rules-list"]) {
+    $("#" + id)?.replaceChildren();
+  }
+  renderEntries();
+  renderEvents();
+  renderRecentEvents([]);
+  syncSimulatorEntryOptions();
+  applyBans({ available: false });
+  $("#attention-list")?.replaceChildren();
+  $("#insight-bars")?.replaceChildren();
+  renderSwitches();
+};
+
+const listFields = {
+  entries: "entries", events: "events", bans: "bans", "managed-rules": "items",
+  rules: "items", exclusions: "items", "rate-rules": "items",
+};
+
+const validRead = (key, node, data) => {
+  if (data?.ready !== true || (data.agent_id && data.agent_id !== node)) return false;
+  if (key === "overview") return typeof data.web_enabled === "boolean" && typeof data.ip_enabled === "boolean";
+  if (key === "settings") return ["observe", "deny", "off"].includes(data.default_mode) &&
+    ["balanced", "relaxed", "strict"].includes(data.profile) && Number.isInteger(data.anomaly_threshold) &&
+    Number.isInteger(data.body_inspect_max_bytes) && data.body_inspect_max_bytes >= 4096 && data.body_inspect_max_bytes <= 65536 &&
+    ["allow_silent", "observe_skip", "deny"].includes(data.body_truncated_action);
+  if (key === "presets") return Array.isArray(data.presets);
+  if (key === "preset-preview") return data.dry_run === true && !!data.preset?.id && !!data.preview?.profile &&
+    !!data.preview?.default_mode && Number.isInteger(data.preview.body_inspect_max_bytes);
+  if (key === "activity") return typeof data.events_available === "boolean" &&
+    (!data.events_available || (data.event_summary && Array.isArray(data.recent_events)));
+  if (key === "ban-count") return typeof data.bans_available === "boolean" &&
+    (!data.bans_available || (Number.isSafeInteger(data.active_bans_count) && data.active_bans_count >= 0));
+  return !listFields[key] || Array.isArray(data[listFields[key]]);
+};
+
+// One live read per table, shared by identical callers. Both failed and
+// successful completions are scoped to the node and filter that started them.
+const readLatest = (key, path, apply, onError, options = {}) => {
+  const node = selectedAgentID;
+  const previous = requests.get(key);
+  if (!options.body && previous?.node === node && previous.path === path) return previous.promise;
+  cancelRead(key);
+  const controller = new AbortController();
+  const read = { controller, node, path };
+  requests.set(key, read);
+  const current = () => requests.get(key) === read && node === selectedAgentID;
+  read.promise = (async () => {
+    try {
+      const data = await apiJSON(path, { ...options, signal: controller.signal });
+      if (!current()) return false;
+      if (!validRead(key, node, data)) throw new Error(pickL("响应不完整，请重试", "Incomplete response. Try again."));
+      apply(data);
+      syncWriteControls();
+      return true;
+    } catch (err) {
+      if (!current() || err.name === "AbortError") return false;
+      if (err.denied || (key === "overview" && !appState.overview)) {
+        cancelNodeReads();
+        resetNodeData();
+        const copy = failureCopy(err);
+        showTopState(copy.kind, copy);
+      } else if (onError) {
+        onError(err);
+      } else {
+        if (key === "overview") {
+          appState.staleOverview = true;
+          renderSwitches();
+        }
+        showStatus(pickL("刷新失败，请重试。", "Refresh failed. Try again. ") + err.message, "danger");
+      }
+      return false;
+    } finally {
+      if (requests.get(key) === read) requests.delete(key);
+    }
+  })();
+  return read.promise;
+};
+
+const overviewURL = (section) => `api/overview?agent_id=${encodeURIComponent(selectedAgentID)}&section=${section}`;
+
+const loadActivity = () => {
+  const update = (data) => {
+    appState.activity = data;
+    renderOverview();
   };
-  if (Array.isArray(data.presets) && data.presets.length) {
-    appState.presets = data.presets;
+  return readLatest("activity", overviewURL("activity"), update, () => update({ events_available: false }));
+};
+
+const loadBanCount = () => {
+  const update = (data) => {
+    appState.banCount = data.bans_available ? data.active_bans_count : null;
+    updateBansIndicator(appState.banCount);
+    renderAttentionList(appState.activity?.coverage || {}, appState.banCount);
+  };
+  if (!stageEnabled("web")) {
+    cancelRead("ban-count");
+    update({ bans_available: false });
+    return;
   }
-  if (data.adaptive_ban) {
-    appState.rateRules.adaptiveBan = data.adaptive_ban;
-  }
-  if (typeof data.active_bans_count === "number") {
-    updateBansIndicator(data.active_bans_count);
-  }
-  syncHeaderPosture();
-  renderOverview();
-  const notice = $("#workspace-notice");
-  if (notice) {
-    notice.textContent = data.notice || "";
-    notice.hidden = !data.notice;
-  }
+  return readLatest("ban-count", overviewURL("bans"), update, () => update({ bans_available: false }));
+};
+
+const loadOverview = async ({ reconcile = false } = {}) => {
+  if (!selectedAgentID || (appState.switchPending && !reconcile)) return false;
+  const controls = readLatest("overview", overviewURL("controls"), (data) => {
+    appState.staleOverview = false;
+    appState.overview = data;
+    appState.settings = {
+      default_mode: data.default_mode || "observe",
+      profile: data.profile || "balanced",
+      anomaly_threshold: Number(data.anomaly_threshold) || 0,
+      effective_anomaly_threshold: Number(data.effective_anomaly_threshold) || 5,
+      body_inspect_max_bytes: Number(data.body_inspect_max_bytes) || 8192,
+      body_truncated_action: data.body_truncated_action || "observe_skip",
+      block_response: data.block_response || null,
+    };
+    if (Array.isArray(data.presets) && data.presets.length) {
+      appState.presets = data.presets;
+    }
+    if (data.adaptive_ban) {
+      appState.rateRules.adaptiveBan = data.adaptive_ban;
+    }
+    renderOverview();
+    syncSiteActions();
+    if (appState.view === "overview") loadBanCount();
+  });
+  // Controls and recent activity have independent deadlines and failure modes.
+  // A direct link to the IP editor needs neither Web traffic nor live bans.
+  if (!reconcile && appState.view === "overview") loadActivity();
+  return controls;
 };
 
 const loadEntries = async () => {
@@ -1969,20 +2316,17 @@ const loadEntries = async () => {
   });
   if (f.q) qs.set("q", f.q);
   if (f.mode) qs.set("mode", f.mode);
-  const data = await apiJSON(`api/entries?${qs.toString()}`);
-  appState.entries = Array.isArray(data.entries) ? data.entries : [];
-  appState.entriesPage = data.entries_page || {
-    page: f.page || 1,
-    page_size: 12,
-    total: appState.entries.length,
-  };
-  if (data.coverage && appState.overview) {
-    appState.overview.coverage = data.coverage;
-  }
-  const tabCount = $("#tab-scope-count");
-  if (tabCount) tabCount.textContent = String(data.coverage?.total ?? appState.entriesPage.total ?? appState.entries.length);
-  renderEntries();
-  syncSimulatorEntryOptions();
+  return readLatest("entries", `api/entries?${qs.toString()}`, (data) => {
+    appState.entries = Array.isArray(data.entries) ? data.entries : [];
+    appState.entriesPage = data.entries_page || {
+      page: f.page || 1,
+      page_size: 12,
+      total: appState.entries.length,
+    };
+    if (data.coverage && appState.activity) appState.activity.coverage = data.coverage;
+    renderEntries();
+    syncSimulatorEntryOptions();
+  });
 };
 
 const loadManagedRules = async () => {
@@ -1997,16 +2341,17 @@ const loadManagedRules = async () => {
   if (m.target) qs.set("target", m.target);
   if (m.enabled) qs.set("enabled", m.enabled);
   if (m.overridden) qs.set("overridden", "true");
-  const data = await apiJSON(`api/managed-rules?${qs.toString()}`);
-  m.items = Array.isArray(data.items) ? data.items : [];
-  m.total = Number(data.total) || m.items.length;
-  m.page = Number(data.page) || 1;
-  m.groupOverrides = data.group_overrides || {};
-  if (Array.isArray(data.categories) && data.categories.length) {
-    m.categories = data.categories;
-  }
-  renderManagedCategoryGrid();
-  renderManagedRulesTable();
+  return readLatest("managed-rules", `api/managed-rules?${qs.toString()}`, (data) => {
+    m.items = Array.isArray(data.items) ? data.items : [];
+    m.total = Number(data.total) || m.items.length;
+    m.page = Number(data.page) || 1;
+    m.groupOverrides = data.group_overrides || {};
+    if (Array.isArray(data.categories) && data.categories.length) {
+      m.categories = data.categories;
+    }
+    renderManagedCategoryGrid();
+    renderManagedRulesTable();
+  });
 };
 
 const loadCustomRules = async () => {
@@ -2018,14 +2363,14 @@ const loadCustomRules = async () => {
   if (c.q) qs.set("q", c.q);
   if (c.action) qs.set("action", c.action);
   if (c.enabled) qs.set("enabled", c.enabled);
-  const data = await apiJSON(`api/rules?${qs.toString()}`);
-  c.items = Array.isArray(data.items) ? data.items : [];
-  c.total = Number(data.total) || 0;
-  c.page = Number(data.page) || 1;
-  c.quota = data.quota || { used: c.total, limit: 1024 };
-  c.selected.clear();
-  renderCustomRules();
-  syncCountsFromTab();
+  return readLatest("rules", `api/rules?${qs.toString()}`, (data) => {
+    c.items = Array.isArray(data.items) ? data.items : [];
+    c.total = Number(data.total) || 0;
+    c.page = Number(data.page) || 1;
+    c.quota = data.quota || { used: c.total, limit: 1024 };
+    c.selected.clear();
+    renderCustomRules();
+  });
 };
 
 const loadExclusions = async () => {
@@ -2037,61 +2382,46 @@ const loadExclusions = async () => {
   if (e.q) qs.set("q", e.q);
   if (e.rule_group) qs.set("rule_group", e.rule_group);
   if (e.entry_id) qs.set("entry_id", e.entry_id);
-  const data = await apiJSON(`api/exclusions?${qs.toString()}`);
-  e.items = Array.isArray(data.items) ? data.items : [];
-  e.total = Number(data.total) || 0;
-  e.page = Number(data.page) || 1;
-  e.quota = data.quota || { used: e.total, limit: 1024 };
-  e.selected.clear();
-  renderExclusions();
-  syncCountsFromTab();
+  return readLatest("exclusions", `api/exclusions?${qs.toString()}`, (data) => {
+    e.items = Array.isArray(data.items) ? data.items : [];
+    e.total = Number(data.total) || 0;
+    e.page = Number(data.page) || 1;
+    e.quota = data.quota || { used: e.total, limit: 1024 };
+    e.selected.clear();
+    renderExclusions();
+  });
 };
 
-const loadRateLimitsAndBans = async () => {
-  const rrQs = new URLSearchParams();
-  if (appState.rateRules.entry_id) rrQs.set("entry_id", appState.rateRules.entry_id);
-  const [rrData, abData, bansData] = await Promise.all([
-    apiJSON(`api/rate-rules${rrQs.toString() ? "?" + rrQs.toString() : ""}`),
-    apiJSON("api/adaptive-ban").catch(() => null),
-    selectedAgentID
-      ? apiJSON(`api/bans?agent_id=${encodeURIComponent(selectedAgentID)}`).catch((err) => ({
-          available: false,
-          bans: [],
-          error: err.message,
-        }))
-      : Promise.resolve({ available: false, bans: [] }),
-  ]);
-  appState.rateRules.items = Array.isArray(rrData.items) ? rrData.items : [];
-  const ab = (abData && (abData.adaptive_ban || abData)) || rrData.adaptive_ban;
-  if (ab && typeof ab === "object") {
-    appState.rateRules.adaptiveBan = ab;
-  }
+const applyBans = (data) => {
   appState.bans = {
-    available: bansData.available !== false,
-    items: Array.isArray(bansData.bans) ? bansData.bans : [],
-    error: bansData.error || "",
+    available: data.available !== false,
+    items: Array.isArray(data.bans) ? data.bans : [],
+    error: data.error || "",
   };
-  updateBansIndicator(appState.bans.items.length);
-  renderRateRules();
-  renderAdaptiveBanForm();
+  cancelRead("ban-count");
+  appState.banCount = appState.bans.available ? appState.bans.items.length : null;
+  updateBansIndicator(appState.banCount);
   renderBans();
-  syncCountsFromTab();
 };
 
 const loadBansOnly = async () => {
   if (!selectedAgentID) return;
-  const bansData = await apiJSON(`api/bans?agent_id=${encodeURIComponent(selectedAgentID)}`).catch((err) => ({
-    available: false,
-    bans: [],
-    error: err.message,
-  }));
-  appState.bans = {
-    available: bansData.available !== false,
-    items: Array.isArray(bansData.bans) ? bansData.bans : [],
-    error: bansData.error || "",
-  };
-  updateBansIndicator(appState.bans.items.length);
-  renderBans();
+  return readLatest("bans", `api/bans?agent_id=${encodeURIComponent(selectedAgentID)}`, applyBans,
+    (err) => applyBans({ available: false, bans: [], error: err.message }));
+};
+
+const loadRateLimitsAndBans = async () => {
+  const qs = new URLSearchParams();
+  if (appState.rateRules.entry_id) qs.set("entry_id", appState.rateRules.entry_id);
+  // Rate rules already carry the adaptive ban settings. A slow node's live
+  // ban list must not hold up local rule editing.
+  const rules = readLatest("rate-rules", `api/rate-rules${qs.size ? "?" + qs : ""}`, (data) => {
+    appState.rateRules.items = Array.isArray(data.items) ? data.items : [];
+    if (data.adaptive_ban) appState.rateRules.adaptiveBan = data.adaptive_ban;
+    renderRateRules();
+    renderAdaptiveBanForm();
+  });
+  await Promise.all([rules, loadBansOnly()]);
 };
 
 const eventSinceTimestamp = (windowKey) => {
@@ -2118,12 +2448,13 @@ const loadEvents = async () => {
   const cursor = ev.cursorStack[ev.cursorIndex] || "";
   if (cursor) qs.set("cursor", cursor);
 
-  const data = await apiJSON(`api/events?${qs.toString()}`);
-  ev.available = data.events_available !== false;
-  ev.items = Array.isArray(data.events) ? data.events : [];
-  ev.nextCursor = data.next_cursor || "";
-  ev.total = Number(data.total) || ev.items.length;
-  renderEvents();
+  return readLatest("events", `api/events?${qs.toString()}`, (data) => {
+    ev.available = data.events_available !== false;
+    ev.items = Array.isArray(data.events) ? data.events : [];
+    ev.nextCursor = data.next_cursor || "";
+    ev.total = Number(data.total) || ev.items.length;
+    renderEvents();
+  });
 };
 
 const updateBansIndicator = (count) => {
@@ -2136,250 +2467,67 @@ const updateBansIndicator = (count) => {
   if (bansCount) bansCount.textContent = String(n);
 };
 
-const syncCountsFromTab = () => {
-  const ov = appState.overview;
-  const counts = (ov && ov.counts) || {};
-  const managedTotal = counts.managed_total ?? appState.managed.total ?? 0;
-  const customTotal = appState.custom.quota?.used ?? counts.custom_total ?? 0;
-  const exclTotal = appState.exclusions.quota?.used ?? counts.exclusions_total ?? 0;
-  const rlTotal = appState.rateRules.items.length || counts.rate_rules_total || 0;
-
-  if ($("#managed-count")) $("#managed-count").textContent = String(managedTotal);
-  if ($("#custom-count")) $("#custom-count").textContent = String(customTotal);
-  if ($("#exclusion-count")) $("#exclusion-count").textContent = String(exclTotal);
-  if ($("#ratelimit-count")) $("#ratelimit-count").textContent = String(rlTotal);
-  if ($("#tab-rules-count")) {
-    $("#tab-rules-count").textContent = String(customTotal + exclTotal + rlTotal);
-  }
-};
-
-// ============================================================================
-// Renderers: View 1 — Overview Cockpit
-// ============================================================================
-
 const renderOverview = () => {
   const ov = appState.overview;
   if (!ov) return;
 
-  const cov = ov.coverage || { total: 0, deny: 0, observe: 0, unprotected: 0, disabled: 0 };
-  const summary = ov.event_summary || { deny: 0, observe: 0, skip: 0 };
-  const counts = ov.counts || {};
-  const bodyKiB = Math.round((Number(ov.body_inspect_max_bytes) || 8192) / 1024);
-  const threshold = Number(ov.effective_anomaly_threshold) || Number(ov.anomaly_threshold) || 5;
-
-  // Tab badges
-  if ($("#tab-scope-count")) $("#tab-scope-count").textContent = String(cov.total || 0);
-  if ($("#tab-events-count")) {
-    $("#tab-events-count").textContent = String((summary.deny || 0) + (summary.observe || 0) + (summary.skip || 0));
+  const activity = appState.activity;
+  const summary = activity?.events_available && activity.event_summary;
+  renderSwitches();
+  for (const key of ["deny", "observe", "skip"]) {
+    const stat = $("#stat-" + key);
+    if (stat) stat.textContent = summary ? String(summary[key] || 0) : "—";
   }
-  if ($("#managed-count")) $("#managed-count").textContent = String(counts.managed_total || 0);
-  if ($("#custom-count")) $("#custom-count").textContent = String(counts.custom_total || 0);
-  if ($("#exclusion-count")) $("#exclusion-count").textContent = String(counts.exclusions_total || 0);
-  if ($("#ratelimit-count")) $("#ratelimit-count").textContent = String(counts.rate_rules_total || 0);
-  if ($("#tab-rules-count")) {
-    $("#tab-rules-count").textContent = String(
-      (counts.custom_total || 0) + (counts.exclusions_total || 0) + (counts.rate_rules_total || 0),
-    );
+  const notice = $("#workspace-notice");
+  if (notice) {
+    notice.textContent = activity?.notice || "";
+    notice.hidden = !activity?.notice;
   }
-
-  // Hero Posture Card
-  const badge = $("#protection-badge");
-  const title = $("#protection-title");
-  const desc = $("#protection-desc");
-  const profilePill = $("#hero-profile-pill");
-  const bodyPill = $("#hero-body-pill");
-
-  if (profilePill) profilePill.textContent = `${profileLabel(ov.profile)}${pickL("档位 · 阈值 ", " · Threshold ")}${threshold}`;
-  if (bodyPill) bodyPill.textContent = `${pickL("请求体 ", "Body ")}${bodyKiB} KiB`;
-
-  let posture = { tone: "info", label: "观察中", headline: "部分站点处于仅观察模式", detail: "" };
-  if (cov.total === 0) {
-    posture = {
-      tone: "",
-      label: "未挂载",
-      headline: "当前节点暂无可用站点",
-      detail: pickL("请先在该节点添加 HTTP 入口，再按站点开启拦截或观察防护。", "Add an HTTP entry on this node first to configure site protection."),
-    };
-  } else if (cov.unprotected > 0) {
-    posture = {
-      tone: "warning",
-      label: "发现缺口",
-      headline: "发现未挂载防护的站点",
-      detail: pickL(
-        `当前节点有 ${cov.unprotected} 个入口未挂载 Web 防火墙，建议前往“防护站点”确认配置。`,
-        `${cov.unprotected} entry(ies) on this node are unprotected. Inspect Protected Sites to attach WAF.`,
-      ),
-    };
-  } else if (cov.deny > 0 && cov.observe === 0) {
-    posture = {
-      tone: "success",
-      label: "拦截中",
-      headline: "所有站点防护正常",
-      detail: pickL(
-        `已为当前节点全部 ${cov.deny} 个活跃站点开启检测并拦截，命中规则的攻击请求将被即时阻断。`,
-        `All ${cov.deny} active sites on this node are in Block mode, denying matched attacks immediately.`,
-      ),
-    };
-  } else {
-    posture = {
-      tone: "info",
-      label: "观察中",
-      headline: "部分站点处于仅观察模式",
-      detail: pickL(
-        `${cov.deny} 个站点拦截中、${cov.observe} 个站点仅观察。确认无误报后可一键切换为全部拦截。`,
-        `${cov.deny} site(s) blocking and ${cov.observe} in observe-only mode. Switch to Block after verifying false positives.`,
-      ),
-    };
-  }
-
-  if (badge) {
-    badge.className = `ui-badge${posture.tone ? " ui-badge--" + posture.tone : ""}`;
-    badge.textContent = posture.label;
-  }
-  if (title) title.textContent = posture.headline;
-  if (desc) desc.textContent = posture.detail;
-
-  // Coverage Progress Bar
-  const protectedCount = (cov.deny || 0) + (cov.observe || 0);
-  if ($("#coverage-ratio")) $("#coverage-ratio").textContent = `${protectedCount} / ${cov.total || 0}`;
-  const bar = $("#coverage-bar");
-  const legend = $("#coverage-legend");
-  const total = Math.max(1, cov.total || 0);
-  const segs = [
-    { key: "deny", count: cov.deny || 0, label: `拦截 ${cov.deny || 0}` },
-    { key: "observe", count: cov.observe || 0, label: `仅检测 ${cov.observe || 0}` },
-    { key: "unprotected", count: cov.unprotected || 0, label: `未挂载 ${cov.unprotected || 0}` },
-    { key: "disabled", count: cov.disabled || 0, label: `已停用 ${cov.disabled || 0}` },
-  ];
-  if (bar) {
-    bar.innerHTML = segs
-      .filter((s) => s.count > 0)
-      .map((s) => `<span class="waf-coverage-seg waf-coverage-seg--${s.key}" style="width:${((s.count / total) * 100).toFixed(2)}%"></span>`)
-      .join("");
-  }
-  if (legend) {
-    legend.innerHTML = segs
-      .map(
-        (s) =>
-          `<span class="waf-legend-item"><span class="waf-legend-dot waf-legend-dot--${s.key}"></span><span>${escapeText(s.label)}</span></span>`,
-      )
-      .join("");
-  }
-
-  const footprint = $("#policy-counts-summary");
-  if (footprint) {
-    const mEnabled = counts.managed_enabled ?? counts.managed_active ?? counts.managed_total ?? 0;
-    footprint.textContent = `${mEnabled} 条内置 · ${counts.custom_total || 0} 条自定义 · ${counts.exclusions_total || 0} 条例外 · ${counts.rate_rules_total || 0} 条频控`;
-  }
-
-  // 3 KPI Cards
-  if ($("#stat-deny")) $("#stat-deny").textContent = String(summary.deny || 0);
-  if ($("#stat-observe")) $("#stat-observe").textContent = String(summary.observe || 0);
-  if ($("#stat-skip")) $("#stat-skip").textContent = String(summary.skip || 0);
-
-  // Attention List
-  renderAttentionList(cov, summary, ov.active_bans_count || 0);
-
-  // Attack Insights
+  $("#view-overview").dataset.activity = activity ? "ready" : "loading";
+  renderAttentionList(activity?.coverage || {}, appState.banCount);
   renderInsights();
-
-  // Recent Events
-  renderRecentEvents(Array.isArray(ov.recent_events) ? ov.recent_events : []);
+  renderRecentEvents(activity?.events_available ? activity.recent_events : []);
+  const empty = $("#recent-events-empty");
+  if (empty && !empty.hidden) {
+    empty.textContent = !activity ? pickL("正在读取事件…", "Loading events…")
+      : !activity.events_available ? pickL("事件暂不可用，请稍后刷新。", "Events unavailable. Refresh to try again.")
+      : pickL("暂无 Web 安全事件。", "No Web security events.");
+  }
 };
 
-const renderAttentionList = (cov, summary, activeBans) => {
+const renderAttentionList = (cov, activeBans) => {
   const container = $("#attention-list");
   if (!container) return;
-  const items = [];
-  if (cov.unprotected > 0) {
-    items.push({
-      tone: "warning",
-      title: `${cov.unprotected} 个站点尚未挂载防护`,
-      desc: pickL("这些站点的请求未经 WAF 检查，请前往防护站点核对挂载状态。", "Traffic on these sites bypasses WAF inspection."),
-      action: "查看站点",
-      onClick: () => {
-        appState.entryFilter.mode = "skip";
-        syncEntryModePills();
-        switchView("scope");
-      },
-    });
-  }
-  if ((summary.skip || 0) > 0) {
-    items.push({
-      tone: "warning",
-      title: "存在未完成的请求检查",
-      desc: "请求体截断或来源无法验证，建议排查受影响站点。",
-      action: "调查原因",
-      onClick: () => jumpToEvents({ mode: "skip" }),
-    });
-  }
-  if (activeBans > 0) {
-    items.push({
-      tone: "danger",
-      title: `当前节点有 ${activeBans} 条活跃临时封禁`,
-      desc: pickL("部分异常来源正处于自动临时封禁期，可查看详情或手动解封。", "Sources are currently temporarily banned on this node."),
-      action: "查看封禁",
-      onClick: () => {
-        switchView("rules", { skipFetch: true });
-        switchRulesSubtab("ratelimit");
-      },
-    });
-  }
-  if (cov.observe > 0) {
-    items.push({
-      tone: "info",
-      title: `${cov.observe} 个站点处于仅观察模式`,
-      desc: pickL("命中规则仅记录不阻断，确认业务无误报后建议切为拦截。", "Matches are logged without blocking. Switch to Block after validation."),
-      action: "查看站点",
-      onClick: () => {
-        appState.entryFilter.mode = "observe";
-        syncEntryModePills();
-        switchView("scope");
-      },
-    });
-  }
-  if (!items.length) {
-    items.push({
-      tone: "success",
-      title: "当前没有待处理的配置问题",
-      desc: "请持续关注安全事件，留意误报和检查异常。",
-      action: "",
-    });
-  }
   container.replaceChildren();
-  items.forEach((item) => {
-    const row = document.createElement("div");
-    row.className = "waf-attention-item";
-    row.dataset.tone = item.tone;
-    const dot = document.createElement("span");
-    dot.className = "waf-attention-item__dot";
-    dot.setAttribute("aria-hidden", "true");
-    const copy = document.createElement("div");
-    copy.className = "waf-attention-item__copy";
-    const t = document.createElement("p");
-    t.className = "waf-attention-item__title";
-    t.textContent = item.title;
-    const d = document.createElement("p");
-    d.className = "waf-attention-item__desc";
-    d.textContent = item.desc;
-    copy.append(t, d);
-    row.append(dot, copy);
-    if (item.action && item.onClick) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "ui-btn ui-btn--secondary ui-btn--sm";
-      btn.textContent = item.action;
-      btn.addEventListener("click", item.onClick);
-      row.append(btn);
-    }
-    container.append(row);
-  });
+  const action = (text, callback) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "ui-btn ui-btn--ghost ui-btn--sm";
+    button.textContent = text;
+    button.addEventListener("click", callback);
+    container.append(button);
+  };
+  if (stageEnabled("web") && cov.unprotected > 0) {
+    action(pickL(cov.unprotected + " 个站点尚未启用防护", cov.unprotected === 1 ? "1 unprotected site" : cov.unprotected + " unprotected sites"), () => {
+      appState.entryFilter = { q: "", mode: "skip", page: 1 };
+      $("#entry-query").value = "";
+      $("#entry-mode-filter").value = appState.entryFilter.mode;
+      switchView("scope");
+    });
+  }
+  if (stageEnabled("web") && activeBans > 0) {
+    action(pickL(activeBans + " 条临时封禁", activeBans === 1 ? "1 temporary ban" : activeBans + " temporary bans"), () => {
+      switchView("rules", { skipFetch: true });
+      switchRulesSubtab("ratelimit");
+    });
+  }
+  container.hidden = !container.childElementCount;
 };
 
 const renderInsights = () => {
   const container = $("#insight-bars");
   if (!container) return;
-  const ov = appState.overview || {};
+  const ov = appState.activity || {};
   const agg = ov.event_aggregations || ov.aggregations || {};
   const dim = appState.insightDim;
   const map = {
@@ -2475,14 +2623,6 @@ const renderRecentEvents = (events) => {
 // Renderers: View 2 — Protected Sites (Scope)
 // ============================================================================
 
-const syncEntryModePills = () => {
-  $$("#entry-mode-pills [data-entry-mode]").forEach((btn) => {
-    const active = btn.dataset.entryMode === appState.entryFilter.mode;
-    btn.classList.toggle("is-active", active);
-    btn.setAttribute("aria-pressed", active ? "true" : "false");
-  });
-};
-
 const entryStatusInfo = (entry) => {
   if (!entry.enabled) return { tone: "", label: pickL("入口已停用", "Entry Disabled") };
   if (entry.overlay_invalid) return { tone: "danger", label: pickL("防护配置异常", "Config Error") };
@@ -2502,15 +2642,17 @@ const overlaySummaryPills = (overlay) => {
     parts.push(`<span class="waf-overlay-item">${escapeText(pickL(`阈值 ${overlay.anomaly_threshold}`, `Threshold ${overlay.anomaly_threshold}`))}</span>`);
   }
   if (Number(overlay.body_inspect_max_bytes) > 0) {
-    const kb = Math.round(Number(overlay.body_inspect_max_bytes) / 1024);
-    parts.push(`<span class="waf-overlay-item">${escapeText(pickL(`请求体 ${kb} KiB`, `Body ${kb} KiB`))}</span>`);
+    const bytes = Number(overlay.body_inspect_max_bytes);
+    const size = bytes % 1024 ? bytes + " B" : bytes / 1024 + " KiB";
+    parts.push(`<span class="waf-overlay-item">${escapeText(pickL("请求体 ", "Body ") + size)}</span>`);
   }
   if (Array.isArray(overlay.disabled_groups) && overlay.disabled_groups.length > 0) {
-    parts.push(`<span class="waf-overlay-item waf-overlay-item--warn">${escapeText(pickL(`已停用 ${overlay.disabled_groups.length} 组`, `${overlay.disabled_groups.length} groups off`))}</span>`);
+    parts.push(`<span class="waf-overlay-item waf-overlay-item--warn">${escapeText(pickL(`已停用 ${overlay.disabled_groups.length} 组`, overlay.disabled_groups.length === 1 ? "1 group off" : `${overlay.disabled_groups.length} groups off`))}</span>`);
   }
   if (overlay.block_response && Number(overlay.block_response.status_code) > 0) {
     parts.push(`<span class="waf-overlay-item waf-overlay-item--danger">${escapeText(pickL(`自定义响应 ${overlay.block_response.status_code}`, `Custom ${overlay.block_response.status_code}`))}</span>`);
   }
+  if (!parts.length && overlay.mode) return `<span class="waf-overlay-inherit">${escapeText(pickL("仅模式", "Mode only"))}</span>`;
   if (!parts.length) {
     return `<span class="waf-overlay-inherit">${escapeText(pickL("继承全局策略", "Inherits Global"))}</span>`;
   }
@@ -2527,7 +2669,8 @@ const renderEntries = () => {
 
   const items = appState.entries;
   const page = appState.entriesPage;
-  if (meta) meta.textContent = `${page.total || items.length} ${pickL("个站点", "sites")}`;
+  const count = page.total ?? items.length;
+  if (meta) meta.textContent = `${count} ${pickL("个站点", count === 1 ? "site" : "sites")}`;
 
   if (!items.length) {
     if (wrap) wrap.hidden = true;
@@ -2550,7 +2693,12 @@ const renderEntries = () => {
     const tr = document.createElement("tr");
     const status = entryStatusInfo(entry);
     const canSwitch = entry.enabled && entry.attached && !entry.overlay_invalid;
-    const currentMode = entry.mode === "deny" ? "deny" : "observe";
+    const modes = [["off", pickL("关闭", "Off")], ["observe", pickL("观察", "Observe")], ["deny", pickL("拦截", "Block")]];
+    const modePicker = canSwitch
+      ? `<div class="ui-segmented" role="group" aria-label="${escapeText(pickL("切换站点防护模式", "Switch site protection mode"))}">
+          ${modes.map(([mode, label]) => `<button type="button" class="ui-segmented__btn${entry.mode === mode ? " is-active" : ""}" aria-pressed="${entry.mode === mode}" data-entry-switch="${mode}">${escapeText(label)}</button>`).join("")}
+        </div>`
+      : `<span class="waf-site-state" data-tone="${status.tone}">${escapeText(status.label)}</span>`;
     tr.innerHTML = `
       <td>
         <div class="waf-cell-stack">
@@ -2558,16 +2706,10 @@ const renderEntries = () => {
           <span class="waf-cell-secondary waf-cell-mono">${escapeText(`#${entry.rule_ref} · ${entry.backend || pickL("未配置", "Unconfigured")}`)}</span>
         </div>
       </td>
-      <td><span class="ui-badge${status.tone ? " ui-badge--" + status.tone : ""}">${escapeText(status.label)}</span></td>
-      <td><div class="waf-tag-wrap">${overlaySummaryPills(entry.overlay)}</div></td>
-      <td>
-        <div class="ui-segmented" role="group" aria-label="${escapeText(pickL("切换站点防护模式", "Switch site protection mode"))}">
-          <button type="button" class="ui-segmented__btn${currentMode === "observe" ? " is-active" : ""}" data-entry-switch="observe" ${canSwitch ? "" : "disabled"}>${escapeText(pickL("仅检测", "Observe"))}</button>
-          <button type="button" class="ui-segmented__btn${currentMode === "deny" ? " is-active" : ""}" data-entry-switch="deny" ${canSwitch ? "" : "disabled"}>${escapeText(pickL("拦截", "Block"))}</button>
-        </div>
-      </td>
+      <td><div class="waf-tag-wrap">${entry.attached ? overlaySummaryPills(entry.overlay) : ""}</div></td>
+      <td>${modePicker}</td>
       <td class="ui-table__num">
-        <button type="button" class="ui-btn ui-btn--secondary ui-btn--sm" data-overlay-edit="${escapeText(entry.rule_ref)}" ${entry.attached ? "" : "disabled"}>${escapeText(pickL("覆盖配置", "Overlay"))}</button>
+        ${entry.attached ? `<button type="button" class="ui-btn ui-btn--secondary ui-btn--sm" data-overlay-edit="${escapeText(entry.rule_ref)}">${escapeText(pickL("覆盖配置", "Overrides"))}</button>` : ""}
       </td>
     `;
     $$("[data-entry-switch]", tr).forEach((btn) => {
@@ -2578,30 +2720,84 @@ const renderEntries = () => {
     tbody.append(tr);
   });
 
+  syncSiteActions();
   renderPagination($("#entry-pagination"), page, (nextPage) => {
     appState.entryFilter.page = nextPage;
     loadEntries();
   });
 };
 
+const syncSiteActions = () => {
+  const busy = Boolean(appState.entryMutation || appState.writePending || window.WAFIPPanel?.busy);
+  const disabled = busy || !appState.overview || appState.overview.access?.can_write === false;
+  for (const button of $$("#entries-all-observe, #entries-all-deny, #entry-list button")) {
+    button.disabled = button.hasAttribute("data-overlay-edit") ? busy : disabled;
+  }
+  $("#entry-table-wrap").setAttribute("aria-busy", String(busy));
+};
+
 const quickSwitchEntryMode = async (entry, nextMode) => {
-  if (!selectedAgentID || !entry) return;
+  const node = selectedAgentID;
+  if (!node || !appState.overview || appState.entryMutation || appState.writePending || appState.overview.access?.can_write === false ||
+      (entry && (!appState.entries.includes(entry) || entry.mode === nextMode))) return;
+  if (!entry || nextMode === "off") {
+    const site = entry?.frontend_url || (entry ? "#" + entry.rule_ref : "");
+    const title = entry ? pickL("关闭此站点的 Web 防护？", "Turn off Web protection for this site?")
+      : nextMode === "deny" ? pickL("全部切换为拦截？", "Block on all sites?") : pickL("全部切换为观察？", "Observe on all sites?");
+    const desc = entry ? pickL(site + " 将停止 Web 检测和观察，IP 控制不受影响。", site + " will skip Web checks. IP controls are unchanged.")
+      : pickL("这会修改当前节点所有已挂载且启用的站点，包括筛选结果之外的站点。", "Applies to all enabled, attached sites on this node, including sites outside the current filter.");
+    const ok = await confirmAction({ title, desc, acceptLabel: pickL("确认", "Confirm"), danger: true });
+    if (!ok || node !== selectedAgentID || appState.entryMutation || (entry && !appState.entries.includes(entry))) return;
+  }
+  const job = {};
+  appState.entryMutation = job;
+  syncSiteActions();
   try {
-    const merged = buildOverlayPayload({ ...(entry.overlay || {}), mode: nextMode });
-    await apiJSON(`api/entries/${encodeURIComponent(entry.rule_ref)}/overlay?agent_id=${encodeURIComponent(selectedAgentID)}`, {
-      method: "PUT",
-      body: { agent_id: selectedAgentID, overlay: merged },
-    });
-    showStatus(`${entry.frontend_url || "#" + entry.rule_ref} 已切为${nextMode === "deny" ? "拦截" : "仅检测"}。`, "success");
-    await Promise.all([loadEntries(), loadOverview()]);
+    if (entry) {
+      const overlay = buildOverlayPayload({ ...(entry.overlay || {}), mode: nextMode });
+      await apiJSON(`api/entries/${encodeURIComponent(entry.rule_ref)}/overlay?agent_id=${encodeURIComponent(node)}`, {
+        method: "PUT", body: { agent_id: node, overlay },
+      });
+    } else {
+      await apiJSON("api/entries/mode-all", { method: "POST", body: { agent_id: node, mode: nextMode } });
+    }
+    if (appState.entryMutation === job) {
+      showStatus(pickL("站点防护模式已保存。", "Site mode saved."), "success");
+    }
   } catch (err) {
-    showStatus(err.message || "请求失败", "danger");
+    if (appState.entryMutation === job) showStatus(err.message || "请求失败", "danger");
+  } finally {
+    // A batch can be interrupted after some sites commit. Reconcile from
+    // the host and never replay a write on a dropped connection.
+    if (appState.entryMutation === job) {
+      await Promise.all([loadEntries(), loadOverview()]);
+      if (appState.entryMutation === job) {
+        appState.entryMutation = null;
+        syncSiteActions();
+      }
+    }
   }
 };
 
 // ============================================================================
 // Renderers: View 3 — Rules & Rate Limit
 // ============================================================================
+
+const changeManagedMode = async (select, previous, endpoint, success) => {
+  const mode = select.value;
+  if (mode === previous) return;
+  try {
+    await apiJSON(endpoint, { method: "PUT", body: { mode } });
+    showStatus(success, "success");
+  } catch (err) {
+    select.value = previous;
+    showStatus(err.message || "请求失败", "danger");
+    if (err.status && err.status < 500 && err.status !== 409) return;
+    // The service may have committed before the response was interrupted.
+    cancelRead("managed-rules");
+  }
+  await loadManagedRules();
+};
 
 const renderManagedCategoryGrid = () => {
   const grid = $("#managed-category-grid");
@@ -2634,7 +2830,7 @@ const renderManagedCategoryGrid = () => {
       <div class="waf-cat-footer">
         <select class="ui-select waf-cat-select${isOverridden ? " is-overridden" : ""}" data-group-mode="${escapeText(cat.key)}" aria-label="${escapeText(pickL(cat.zh, cat.en))}">
           <option value="inherit"${grpMode === "inherit" || !grpMode ? " selected" : ""}>${escapeText(pickL("默认", "Default"))}</option>
-          <option value="deny"${grpMode === "deny" ? " selected" : ""}>${escapeText(pickL("拦截", "Deny"))}</option>
+          <option value="deny"${grpMode === "deny" ? " selected" : ""}>${escapeText(pickL("拦截", "Block"))}</option>
           <option value="observe"${grpMode === "observe" ? " selected" : ""}>${escapeText(pickL("观察", "Observe"))}</option>
           <option value="off"${grpMode === "off" ? " selected" : ""}>${escapeText(pickL("关闭", "Off"))}</option>
         </select>
@@ -2661,16 +2857,7 @@ const renderManagedCategoryGrid = () => {
       sel.addEventListener("click", (ev) => ev.stopPropagation());
       sel.addEventListener("change", async (ev) => {
         ev.stopPropagation();
-        try {
-          await apiJSON(`api/managed-rules/groups/${encodeURIComponent(cat.key)}`, {
-            method: "PUT",
-            body: { mode: sel.value },
-          });
-          showStatus("规则组覆盖已更新。", "success");
-          await loadManagedRules();
-        } catch (err) {
-          showStatus(err.message || "请求失败", "danger");
-        }
+        await changeManagedMode(sel, grpMode, `api/managed-rules/groups/${encodeURIComponent(cat.key)}`, "规则组覆盖已更新。");
       });
     }
     grid.append(card);
@@ -2715,7 +2902,7 @@ const renderManagedRulesTable = () => {
       <td>
         <select class="ui-select waf-cat-select${isOverridden ? " is-overridden" : ""}" data-rule-override="${escapeText(rule.id)}" aria-label="${escapeText(rule.id)}">
           <option value="inherit"${ovMode === "inherit" ? " selected" : ""}>${escapeText(pickL("默认", "Default"))}</option>
-          <option value="deny"${ovMode === "deny" ? " selected" : ""}>${escapeText(pickL("拦截", "Deny"))}</option>
+          <option value="deny"${ovMode === "deny" ? " selected" : ""}>${escapeText(pickL("拦截", "Block"))}</option>
           <option value="observe"${ovMode === "observe" ? " selected" : ""}>${escapeText(pickL("观察", "Observe"))}</option>
           <option value="off"${ovMode === "off" ? " selected" : ""}>${escapeText(pickL("关闭", "Off"))}</option>
         </select>
@@ -2726,21 +2913,13 @@ const renderManagedRulesTable = () => {
       toggleBtn.addEventListener("click", () => {
         m.expandedId = m.expandedId === rule.id ? "" : rule.id;
         renderManagedRulesTable();
+        syncWriteControls();
       });
     }
     const sel = $("select", tr);
     if (sel) {
       sel.addEventListener("change", async () => {
-        try {
-          await apiJSON(`api/managed-rules/${encodeURIComponent(rule.id)}`, {
-            method: "PUT",
-            body: { mode: sel.value },
-          });
-          showStatus("内置规则覆写已更新。", "success");
-          await loadManagedRules();
-        } catch (err) {
-          showStatus(err.message || "请求失败", "danger");
-        }
+        await changeManagedMode(sel, ovMode, `api/managed-rules/${encodeURIComponent(rule.id)}`, "内置规则覆写已更新。");
       });
     }
     tbody.append(tr);
@@ -3495,6 +3674,8 @@ const renderSimResult = () => {
 
 const openEventDetail = (ev) => {
   appState.currentEvent = ev;
+  const ipAction = $("#event-to-ip");
+  if (ipAction) ipAction.hidden = !window.WAFIPPanel?.validAddress(ev.source_address?.trim());
   const body = $("#event-detail");
   if (!body) return;
   const excl = eventDetailExclusionState(ev);
@@ -3621,20 +3802,40 @@ const openEventDetail = (ev) => {
 };
 
 const openSettingsDrawer = async () => {
-  try {
-    const [settingsData, presetsData] = await Promise.all([
-      apiJSON("api/settings").catch(() => appState.settings || {}),
-      appState.presets.length ? Promise.resolve({ presets: appState.presets }) : apiJSON("api/presets").catch(() => ({ presets: [] })),
-    ]);
-    appState.settings = { ...(appState.settings || {}), ...settingsData };
-    if (Array.isArray(presetsData.presets) && presetsData.presets.length) {
-      appState.presets = presetsData.presets;
-    }
-  } catch {
-    /* Fall back to cached overview settings. */
+  const trigger = $("#open-settings-btn");
+  if (!selectedAgentID || !appState.overview || trigger.disabled) return;
+  trigger.disabled = true;
+  trigger.setAttribute("aria-busy", "true");
+  // Presets are optional. A late response must never restore form fields over
+  // a draft. Only a fresh settings response can open an editable drawer.
+  if (!appState.presets.length) {
+    readLatest("presets", "api/presets", (data) => {
+      appState.presets = data.presets;
+      if ($("#settings-drawer").open) renderPresets();
+    }, () => {});
   }
-  renderSettingsDrawer();
-  openModal($("#settings-drawer"));
+  try {
+    await readLatest("settings", "api/settings", (data) => {
+      appState.settings = data;
+      renderSettingsDrawer();
+      openModal($("#settings-drawer"));
+    });
+  } finally {
+    trigger.disabled = false;
+    trigger.removeAttribute("aria-busy");
+  }
+};
+
+const setBodyWindow = (select, value) => {
+  // The API accepts every integer from 4096 through 65536. Keep custom
+  // values editable even when they are outside the common KiB choices.
+  select.querySelector("[data-custom-window]")?.remove();
+  if (![...select.options].some(item => item.value === String(value))) {
+    const option = new Option(value + " B", String(value));
+    option.dataset.customWindow = "";
+    select.append(option);
+  }
+  select.value = String(value);
 };
 
 const renderSettingsDrawer = () => {
@@ -3642,13 +3843,18 @@ const renderSettingsDrawer = () => {
   if ($("#cfg-default-mode")) $("#cfg-default-mode").value = s.default_mode || "observe";
   if ($("#cfg-profile")) $("#cfg-profile").value = s.profile || "balanced";
   if ($("#cfg-threshold")) $("#cfg-threshold").value = String(s.anomaly_threshold ?? 0);
-  if ($("#cfg-body-bytes")) $("#cfg-body-bytes").value = String(s.body_inspect_max_bytes || 8192);
+  setBodyWindow($("#cfg-body-bytes"), s.body_inspect_max_bytes);
   if ($("#cfg-body-trunc")) $("#cfg-body-trunc").value = s.body_truncated_action || "observe_skip";
   if ($("#cfg-block-status")) $("#cfg-block-status").value = String(s.block_response?.status_code || 0);
   if ($("#cfg-block-message")) $("#cfg-block-message").value = s.block_response?.message || "";
   appState.settingsDirty = false;
   if ($("#settings-dirty-badge")) $("#settings-dirty-badge").hidden = true;
 
+  renderPresets();
+};
+
+const renderPresets = () => {
+  const s = appState.settings || {};
   const grid = $("#preset-grid");
   if (!grid) return;
   grid.replaceChildren();
@@ -3682,11 +3888,15 @@ const renderSettingsDrawer = () => {
 
 const applyPresetWithPreview = async (preset) => {
   try {
-    const dry = await apiJSON("api/presets/apply", {
-      method: "POST",
-      body: { preset_id: preset.id, dry_run: true },
-    });
-    const pv = dry.preview || preset.settings || {};
+    const drawer = $("#settings-drawer");
+    if (!drawer.open || controlsLocked) return;
+    const settings = appState.settings;
+    let pv;
+    const okPreview = await readLatest("preset-preview", "api/presets/apply", (data) => {
+      if (data.preset.id === preset.id) pv = data.preview;
+    }, undefined, { method: "POST", body: { preset_id: preset.id, dry_run: true } });
+    if (!okPreview || !drawer.open || settings !== appState.settings) return;
+    if (!pv) throw new Error(pickL("预设已变化，请重新选择", "The preset changed. Select it again."));
     const kb = Math.round((Number(pv.body_inspect_max_bytes) || 8192) / 1024);
     const diffHTML = `
       <div class="waf-diff-list">
@@ -3704,7 +3914,7 @@ const applyPresetWithPreview = async (preset) => {
       acceptLabel: "应用预设",
       bodyHTML: diffHTML,
     });
-    if (!ok) return;
+    if (!ok || !drawer.open || settings !== appState.settings) return;
     await apiJSON("api/presets/apply", {
       method: "POST",
       body: { preset_id: preset.id, dry_run: false },
@@ -3726,7 +3936,7 @@ const openOverlayDrawer = (entry) => {
   if ($("#ov-mode")) $("#ov-mode").value = ov.mode || "";
   if ($("#ov-profile")) $("#ov-profile").value = ov.profile || "";
   if ($("#ov-threshold")) $("#ov-threshold").value = String(ov.anomaly_threshold || 0);
-  if ($("#ov-body-bytes")) $("#ov-body-bytes").value = String(ov.body_inspect_max_bytes || 0);
+  setBodyWindow($("#ov-body-bytes"), ov.body_inspect_max_bytes || 0);
   if ($("#ov-body-trunc")) $("#ov-body-trunc").value = ov.body_truncated_action || "";
   if ($("#ov-block-status")) $("#ov-block-status").value = String(ov.block_response?.status_code || 0);
   if ($("#ov-block-message")) $("#ov-block-message").value = ov.block_response?.message || "";
@@ -3983,24 +4193,28 @@ const renderPagination = (el, page, onPage) => {
 // Workspace Refresh & Event Wiring
 // ============================================================================
 
+let refreshSequence = 0;
 const refreshWorkspace = async () => {
+  if (appState.writePending || appState.switchPending || window.WAFIPPanel?.busy) return;
+  const seq = ++refreshSequence;
   if (!selectedAgentID) {
     showTopState("no-node");
     return;
   }
   setLoading(true, "正在刷新…");
   try {
-    await loadOverview();
+    if (!await loadOverview() || seq !== refreshSequence) return;
     showTopState("ready");
     if (appState.view === "scope") await loadEntries();
     else if (appState.view === "rules") await loadActiveRulesSubtab();
+    else if (appState.view === "ip") await openIPPanel({ force: true });
     else if (appState.view === "events") await loadEvents();
     else if (appState.view === "simulator") await loadEntries();
   } catch (err) {
     const copy = failureCopy(err);
     showTopState(copy.kind, copy);
   } finally {
-    setLoading(false);
+    if (seq === refreshSequence) setLoading(false);
   }
 };
 
@@ -4033,7 +4247,8 @@ const bindEvents = () => {
     });
   });
 
-  $("#confirm-dialog")?.addEventListener("close", () => {
+  $("#confirm-dialog")?.addEventListener("close", (event) => {
+    if (event.currentTarget.open) return;
     if (appState.confirmResolve) {
       const res = appState.confirmResolve;
       appState.confirmResolve = null;
@@ -4042,6 +4257,7 @@ const bindEvents = () => {
   });
 
   $("#confirm-accept")?.addEventListener("click", () => {
+    if (!$("#confirm-dialog").open) return;
     if (appState.confirmResolve) {
       const res = appState.confirmResolve;
       appState.confirmResolve = null;
@@ -4050,14 +4266,27 @@ const bindEvents = () => {
     closeModal($("#confirm-dialog"));
   });
 
+  $("#managed-more")?.addEventListener("click", (event) => {
+    const button = event.currentTarget;
+    button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
+  });
+
   // Top Command Bar
   agentPicker.onChange = (nextId) => {
+    if (appState.writePending || window.WAFIPPanel?.busy || appState.switchPending) {
+      agentPicker.refresh(selectedAgentID);
+      return;
+    }
+    if (nextId === selectedAgentID) return;
+    cancelNodeReads();
     selectedAgentID = nextId;
+    resetNodeData();
+    showStatus("");
+    showTopState("loading");
     const url = new URL(window.location.href);
     if (nextId) url.searchParams.set("agent_id", nextId);
     else url.searchParams.delete("agent_id");
     window.history?.replaceState?.(null, "", url.toString());
-    syncHeaderPosture();
     refreshWorkspace();
   };
 
@@ -4072,9 +4301,18 @@ const bindEvents = () => {
   });
 
   // Overview actions
-  $("#hero-open-settings")?.addEventListener("click", openSettingsDrawer);
-  $("#hero-open-scope")?.addEventListener("click", () => switchView("scope"));
-  $("#hero-open-simulator")?.addEventListener("click", () => switchView("simulator"));
+  for (const kind of ["web", "ip"]) {
+    $("#" + kind + "-switch")?.addEventListener("click", () => toggleStage(kind));
+  }
+  $("#stage-reenable")?.addEventListener("click", () => toggleStage(stageForView()));
+  $("#view-ip")?.addEventListener("ip-busy", renderSwitches);
+  $("#event-to-ip")?.addEventListener("click", () => {
+    const address = appState.currentEvent?.source_address?.trim();
+    if (!window.WAFIPPanel?.validAddress(address)) return;
+    closeModal($("#event-dialog"));
+    switchView("ip", { skipFetch: true });
+    openIPPanel({ address });
+  });
   $("#overview-view-all-events")?.addEventListener("click", () => jumpToEvents({}));
 
   $$("[data-jump-event-mode]").forEach((btn) => {
@@ -4103,48 +4341,14 @@ const bindEvents = () => {
     }),
   );
 
-  $$("#entry-mode-pills [data-entry-mode]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      appState.entryFilter.mode = btn.dataset.entryMode;
-      appState.entryFilter.page = 1;
-      syncEntryModePills();
-      loadEntries();
-    });
+  $("#entry-mode-filter")?.addEventListener("change", (event) => {
+    appState.entryFilter.mode = event.currentTarget.value;
+    appState.entryFilter.page = 1;
+    loadEntries();
   });
 
-  $("#entries-all-observe")?.addEventListener("click", async () => {
-    if (!selectedAgentID) return;
-    try {
-      await apiJSON("api/entries/mode-all", {
-        method: "POST",
-        body: { agent_id: selectedAgentID, mode: "observe" },
-      });
-      showStatus("已更新当前节点的入口防护模式。", "success");
-      await Promise.all([loadEntries(), loadOverview()]);
-    } catch (err) {
-      showStatus(err.message || "请求失败", "danger");
-    }
-  });
-
-  $("#entries-all-deny")?.addEventListener("click", async () => {
-    if (!selectedAgentID) return;
-    const ok = await confirmAction({
-      title: "切换全部站点为拦截",
-      desc: "将把当前节点所有已挂载入口切换为检测并拦截：命中规则的请求将被立即拒绝。",
-      acceptLabel: "确认切换",
-    });
-    if (!ok) return;
-    try {
-      await apiJSON("api/entries/mode-all", {
-        method: "POST",
-        body: { agent_id: selectedAgentID, mode: "deny" },
-      });
-      showStatus("已更新当前节点的入口防护模式。", "success");
-      await Promise.all([loadEntries(), loadOverview()]);
-    } catch (err) {
-      showStatus(err.message || "请求失败", "danger");
-    }
-  });
+  $("#entries-all-observe")?.addEventListener("click", () => quickSwitchEntryMode(null, "observe"));
+  $("#entries-all-deny")?.addEventListener("click", () => quickSwitchEntryMode(null, "deny"));
 
   // Rules sub-tabs & contextual primary button
   $$('#waf-rules-tabs [role="tab"]').forEach((tab) => {
@@ -4284,6 +4488,7 @@ const bindEvents = () => {
   });
   $("#adaptive-ban-form")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    if (controlsLocked) return;
     const durations = $("#ab-durations")
       .value.split(",")
       .map((s) => Number(s.trim()))
@@ -4439,6 +4644,10 @@ const bindEvents = () => {
     });
   });
   $("#sim-clear")?.addEventListener("click", () => {
+    cancelRead("simulate");
+    appState.simRequest = null;
+    $("#sim-curl-input").value = "";
+    $("#sim-result").replaceChildren();
     fillSimulator({ method: "GET", host: "", source_ip: "", path: "/", query: "", headers: "", body: "", body_truncated: false });
     appState.simResult = null;
     renderSimResult();
@@ -4464,8 +4673,10 @@ const bindEvents = () => {
     };
     appState.simRequest = payload;
     try {
-      appState.simResult = await apiJSON("api/simulate", { method: "POST", body: payload });
-      renderSimResult();
+      await readLatest("simulate", "api/simulate", (data) => {
+        appState.simResult = data;
+        renderSimResult();
+      }, (err) => showStatus(err.message || "请求失败", "danger"), { method: "POST", body: payload });
     } catch (err) {
       showStatus(err.message || "请求失败", "danger");
     } finally {
@@ -4477,12 +4688,17 @@ const bindEvents = () => {
   });
 
   // Settings Drawer Form
+  $("#settings-drawer")?.addEventListener("close", (event) => {
+    if (!event.currentTarget.open) cancelRead("preset-preview");
+  });
   $("#global-settings-form")?.addEventListener("input", () => {
     appState.settingsDirty = true;
     if ($("#settings-dirty-badge")) $("#settings-dirty-badge").hidden = false;
   });
   $("#global-settings-form")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    if (!$("#settings-drawer").open || !appState.settings || $("#save-global-settings").disabled) return;
+    cancelRead("preset-preview");
     const btn = $("#save-global-settings");
     if (btn) btn.disabled = true;
     const statusCode = Number($("#cfg-block-status").value) || 0;
@@ -4504,6 +4720,7 @@ const bindEvents = () => {
       showStatus(err.message || "请求失败", "danger");
     } finally {
       if (btn) btn.disabled = false;
+      syncWriteControls();
     }
   });
 
@@ -4511,7 +4728,7 @@ const bindEvents = () => {
   $("#overlay-form")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const entry = appState.editingEntry;
-    if (!entry || !selectedAgentID) return;
+    if (!entry || !selectedAgentID || $("#ov-save-btn").disabled) return;
     const disabled_groups = $$('#ov-disabled-groups input[type="checkbox"]:checked').map((cb) => cb.value);
     const statusCode = Number($("#ov-block-status").value) || 0;
     const msg = $("#ov-block-message").value.trim();
@@ -4619,6 +4836,7 @@ const bindEvents = () => {
 
   $("#custom-rule-form")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    if (controlsLocked) return;
     const errEl = $("#custom-form-error");
     const payload = readCustomRuleForm();
     if (!/^[a-z][a-z0-9-]{0,47}$/.test(payload.id)) {
@@ -4650,6 +4868,7 @@ const bindEvents = () => {
   // Exclusion Modal Form
   $("#exclusion-form")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    if (controlsLocked) return;
     const errEl = $("#excl-form-error");
     const pathKind = $("#excl-path-kind").value;
     const pathVal = $("#excl-path").value.trim();
@@ -4694,6 +4913,7 @@ const bindEvents = () => {
   // Rate Rule Modal Form
   $("#rate-rule-form")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    if (controlsLocked) return;
     const errEl = $("#rr-form-error");
     const id = $("#rr-id").value.trim();
     const qps = Number($("#rr-qps").value) || 0;
@@ -4800,7 +5020,6 @@ const bindEvents = () => {
   // Re-render dynamic UI cleanly on live locale change
   if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.onChange === "function") {
     window.NREUI.i18n.onChange(() => {
-      syncHeaderPosture();
       if (appState.overview) renderOverview();
       if (appState.entries.length) renderEntries();
       if (appState.managed.items.length) {
@@ -4813,6 +5032,7 @@ const bindEvents = () => {
       if (appState.bans.items.length) renderBans();
       if (appState.events.items.length) renderEvents();
       if (appState.simResult) renderSimResult();
+      syncWriteControls();
     });
   }
 };
@@ -4860,6 +5080,7 @@ const exportJSON = async (endpoint, filename) => {
 let eventsBound = false;
 
 const start = async () => {
+  const seq = ++refreshSequence;
   if (!eventsBound) {
     eventsBound = true;
     bindEvents();
@@ -4867,19 +5088,20 @@ const start = async () => {
   setLoading(true, "正在加载防护状态…");
   try {
     await loadAgents();
-    syncHeaderPosture();
+    if (seq !== refreshSequence) return;
     if (!selectedAgentID) {
       showTopState("no-node");
       return;
     }
-    await loadOverview();
+    if (new URLSearchParams(window.location.search).get("view") === "ip") appState.view = "ip";
+    if (!await loadOverview() || seq !== refreshSequence) return;
     showTopState("ready");
-    switchView(appState.view, { skipFetch: true });
+    switchView(appState.view, { skipFetch: appState.view === "overview" });
   } catch (err) {
     const copy = failureCopy(err);
     showTopState(copy.kind, copy);
   } finally {
-    setLoading(false);
+    if (seq === refreshSequence) setLoading(false);
   }
 };
 

@@ -33,7 +33,6 @@ type chainWasmArtifact struct {
 }
 
 var (
-	chainIPArtifact   chainWasmArtifact
 	chainRateArtifact chainWasmArtifact
 	chainWAFArtifact  chainWasmArtifact
 )
@@ -468,8 +467,8 @@ func (s *chainWasmStage) evaluator() Evaluator {
 	}
 }
 
-func TestThreePluginCoexistenceZeroKeyCollisionsAndDeterministicOrdering(t *testing.T) {
-	ipArtifact := loadChainArtifact(t, &chainIPArtifact, "sakullla-ip-policy", "sakullla_ip_policy.wasm")
+func TestSharedWAFArtifactKeepsIPRateAndWebStagesIsolated(t *testing.T) {
+
 	rateArtifact := loadChainArtifact(t, &chainRateArtifact, "sakullla-rate-limit", "sakullla_rate_limit.wasm")
 	wafArtifact := loadChainArtifact(t, &chainWAFArtifact, "sakullla-waf", "sakullla_waf.wasm")
 
@@ -491,7 +490,7 @@ func TestThreePluginCoexistenceZeroKeyCollisionsAndDeterministicOrdering(t *test
 		}
 	}`)
 
-	ipStage := startChainWasmStage(t, StageIPPolicy, ipArtifact, ipCfg, []string{
+	ipStage := startChainWasmStage(t, StageIPPolicy, wafArtifact, ipCfg, []string{
 		"policy.read", "event.emit",
 		string(pluginsdk.CapabilityPolicyTrustedSource),
 		string(pluginsdk.CapabilityDatasetResolve),
@@ -551,10 +550,10 @@ func TestThreePluginCoexistenceZeroKeyCollisionsAndDeterministicOrdering(t *test
 		}
 	}
 
-	// 1. Blocked IP short-circuits at ip-policy (rate-limit and waf never run).
+	// 1. Blocked IP short-circuits at ip (rate-limit and waf never run).
 	tr1 := harness.Evaluate(context.Background(), makeReq("req-1", "198.51.100.99", chainHTTPRequest{Method: "GET", Path: "/etc/passwd"}))
 	if tr1.Decision.Action != pluginsdk.PolicyActionDeny || !reflect.DeepEqual(tr1.Stages, []Stage{StageIPPolicy}) {
-		t.Fatalf("blocked IP trace = %#v, want Deny at [ip-policy]", tr1)
+		t.Fatalf("blocked IP trace = %#v, want Deny at [ip]", tr1)
 	}
 
 	// 2. Clean POST /api/login from 203.0.113.10 passes all 3 plugins (burst 1/2 WAF, 1/4 rate-limit).
@@ -569,7 +568,7 @@ func TestThreePluginCoexistenceZeroKeyCollisionsAndDeterministicOrdering(t *test
 		t.Fatalf("clean login #2 trace = %#v, want Allow across all 3 stages", tr3)
 	}
 
-	// 4. Third immediate POST /api/login passes ip-policy & rate-limit (3/4), denied by WAF QPS (429) & installs waf:ban!
+	// 4. Third immediate POST /api/login passes ip & rate-limit (3/4), denied by WAF QPS (429) & installs waf:ban!
 	tr4 := harness.Evaluate(context.Background(), makeReq("req-4", "203.0.113.10", chainHTTPRequest{Method: "POST", Path: "/api/login"}))
 	if tr4.Decision.Action != pluginsdk.PolicyActionDeny || !reflect.DeepEqual(tr4.Stages, FixedStages()) {
 		t.Fatalf("WAF QPS breach trace = %#v, want Deny at waf", tr4)
@@ -578,7 +577,7 @@ func TestThreePluginCoexistenceZeroKeyCollisionsAndDeterministicOrdering(t *test
 		t.Fatalf("unexpected WAF QPS deny payload: %s", tr4.Decision.Reason)
 	}
 
-	// 5. Fourth immediate request to benign /api/home passes ip-policy & rate-limit (4/4), denied by WAF active_ban!
+	// 5. Fourth immediate request to benign /api/home passes ip & rate-limit (4/4), denied by WAF active_ban!
 	tr5 := harness.Evaluate(context.Background(), makeReq("req-5", "203.0.113.10", chainHTTPRequest{Method: "GET", Path: "/api/home"}))
 	if tr5.Decision.Action != pluginsdk.PolicyActionDeny || !reflect.DeepEqual(tr5.Stages, FixedStages()) {
 		t.Fatalf("WAF active_ban trace = %#v, want Deny at waf", tr5)
@@ -590,10 +589,10 @@ func TestThreePluginCoexistenceZeroKeyCollisionsAndDeterministicOrdering(t *test
 	// 6. Fifth immediate request from 203.0.113.10 exceeds rate-limit burst=4 -> short-circuits at rate-limit!
 	tr6 := harness.Evaluate(context.Background(), makeReq("req-6", "203.0.113.10", chainHTTPRequest{Method: "GET", Path: "/api/home"}))
 	if tr6.Decision.Action != pluginsdk.PolicyActionDeny || !reflect.DeepEqual(tr6.Stages, []Stage{StageIPPolicy, StageRateLimit}) {
-		t.Fatalf("rate-limit short-circuit trace = %#v, want Deny at [ip-policy, rate-limit]", tr6)
+		t.Fatalf("rate-limit short-circuit trace = %#v, want Deny at [ip, rate-limit]", tr6)
 	}
 
-	// 7. Distinct IP 203.0.113.20 sending SQLi passes ip-policy & rate-limit, denied 403 by WAF!
+	// 7. Distinct IP 203.0.113.20 sending SQLi passes ip & rate-limit, denied 403 by WAF!
 	tr7 := harness.Evaluate(context.Background(), makeReq("req-7", "203.0.113.20", chainHTTPRequest{Method: "GET", Path: "/search", Query: "q=1 UNION SELECT 1"}))
 	if tr7.Decision.Action != pluginsdk.PolicyActionDeny || !reflect.DeepEqual(tr7.Stages, FixedStages()) {
 		t.Fatalf("WAF SQLi trace = %#v, want Deny at waf", tr7)

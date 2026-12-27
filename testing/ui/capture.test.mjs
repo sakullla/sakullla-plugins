@@ -1101,8 +1101,8 @@ test("component consistency and keyboard evidence match the current pages", { ti
     });
     assert.equal(run.status, 0, outputOf(run));
     const body = await readFile(join(repo, "testing/ui", report), "utf8");
-    assert.match(body, /十页/);
-    for (const page of ["accelerator-sources", "cloudflare-dns", "docker-app", "doh", "ip-policy", "rate-limit", "reverse-l4", "shadowsocks-server", "waf", "webdav"]) {
+    assert.match(body, /九页/);
+    for (const page of ["accelerator-sources", "cloudflare-dns", "docker-app", "doh", "rate-limit", "reverse-l4", "shadowsocks-server", "waf", "webdav"]) {
       assert.match(body, new RegExp(page));
     }
   }

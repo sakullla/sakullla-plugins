@@ -15,8 +15,8 @@ import (
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 	"github.com/sakullla/nginx-reverse-emby/plugin-sdk/go/protoschema"
-	ippolicy "github.com/sakullla/sakullla-plugins/plugins/ip-policy"
 	"github.com/sakullla/sakullla-plugins/plugins/waf"
+	ippolicy "github.com/sakullla/sakullla-plugins/plugins/waf/ip"
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 	"google.golang.org/protobuf/proto"
@@ -117,15 +117,6 @@ func benchWAFArtifact(tb testing.TB) []byte {
 		packageName: "sakullla-waf",
 		target:      "wasm32-unknown-unknown",
 		fileName:    "sakullla_waf.wasm",
-	})
-}
-
-func benchIPPolicyArtifact(tb testing.TB) []byte {
-	tb.Helper()
-	return cachedBenchArtifact(tb, &ipPolicyArtifactCache, policyArtifactSpec{
-		packageName: "sakullla-ip-policy",
-		target:      "wasm32-unknown-unknown",
-		fileName:    "sakullla_ip_policy.wasm",
 	})
 }
 
@@ -756,7 +747,7 @@ func benchIPPolicyCIDRConfig() []byte {
 }
 
 func BenchmarkIPPolicyWasmEvalCIDRAllow(b *testing.B) {
-	artifact := benchIPPolicyArtifact(b)
+	artifact := benchWAFArtifact(b)
 	opts := ipPolicyOptions()
 	opts.config = benchIPPolicyCIDRConfig()
 	opts.datasetReferences = nil
@@ -767,7 +758,7 @@ func BenchmarkIPPolicyWasmEvalCIDRAllow(b *testing.B) {
 }
 
 func BenchmarkIPPolicyWasmEvalCIDRDenyIPv6(b *testing.B) {
-	artifact := benchIPPolicyArtifact(b)
+	artifact := benchWAFArtifact(b)
 	opts := ipPolicyOptions()
 	opts.config = benchIPPolicyCIDRConfig()
 	opts.datasetReferences = nil
@@ -778,7 +769,7 @@ func BenchmarkIPPolicyWasmEvalCIDRDenyIPv6(b *testing.B) {
 }
 
 func BenchmarkIPPolicyWasmEvalDatasetProvinceAllow(b *testing.B) {
-	artifact := benchIPPolicyArtifact(b)
+	artifact := benchWAFArtifact(b)
 	opts := ipPolicyOptions()
 	opts.config = []byte(`{"schema":"sakullla.ip-policy/v1","default_action":"allow","datasets":[{"id":"province-data","source_id":"dbip-cn-province","classifications":[{"id":"beijing","name":"cn-11","kind":"region"},{"id":"jiangsu","name":"cn-32","kind":"region"},{"id":"guangdong","name":"cn-44","kind":"region"}]}],"province_whitelist":[{"dataset_id":"province-data","classification_id":"guangdong"},{"dataset_id":"province-data","classification_id":"jiangsu"}],"rules":[{"id":"deny-probe","action":"deny","selector":{"type":"cidr","value":"198.51.100.0/24"}}]}`)
 	opts.datasetMatches = map[string]pluginsdk.DatasetMatch{
@@ -790,7 +781,7 @@ func BenchmarkIPPolicyWasmEvalDatasetProvinceAllow(b *testing.B) {
 }
 
 func BenchmarkIPPolicyWasmEvalWithOverlay(b *testing.B) {
-	artifact := benchIPPolicyArtifact(b)
+	artifact := benchWAFArtifact(b)
 	opts := ipPolicyOptions()
 	opts.overlay = []byte(`{"schema":"sakullla.ip-policy-overlay/v1","rules":[{"id":"entry-allow-office","action":"allow","selector":{"type":"cidr","value":"192.0.2.0/24"}},{"id":"entry-deny-bot","action":"deny","selector":{"type":"ip","value":"198.51.100.99"}}]}`)
 	runWasmEvalBenchmark(b, artifact, opts, false, pluginsdk.PolicyActionAllow, nil)
@@ -927,14 +918,15 @@ func newBenchWAFController(b *testing.B) *waf.Controller {
 	if err != nil {
 		b.Fatal(err)
 	}
-	grants := []string{"http.rule", "ui.dynamic", "event.emit", "storage.read", "storage.write"}
+	grants := []string{"http.rule", "ui.dynamic", "event.emit", "storage.read", "storage.write", "dataset.manage", "dataset.bind", "dataset.query", "dataset.resolve", "policy.control", "policy.entry-overlays"}
 	if _, err := controller.Handshake(context.Background(), pluginsdk.RPCHandshakeRequest{
 		ABI:           pluginsdk.RPCABIV1,
 		PluginID:      waf.PluginID,
 		PluginVersion: waf.PluginVersion,
 		PackageDigest: "bench-pkg", ArtifactDigest: "bench-art",
-		GrantedScopes: grants,
-		Generation:    "bench-gen-1",
+		GrantedScopes:    grants,
+		RequiredFeatures: pluginsdk.RPCFeaturesWithExecutionScope(pluginsdk.RequiredRPCFeatures(grants)),
+		Generation:       "bench-gen-1",
 	}); err != nil {
 		b.Fatal(err)
 	}
@@ -1105,19 +1097,19 @@ func benchIPPolicyControlConfig() []byte {
 	return []byte(fmt.Sprintf(`{"schema":"sakullla.ip-policy/v1","default_action":"allow","datasets":[{"id":"province-data","source_id":"dbip-cn-province","classifications":[{"id":"guangdong","name":"cn-44","kind":"region"},{"id":"jiangsu","name":"cn-32","kind":"region"}]},{"id":"country-data","source_id":"dbip-country","classifications":[{"id":"china","name":"cn","kind":"country"}]}],"province_whitelist":[{"dataset_id":"province-data","classification_id":"guangdong"}],"rules":[%s]}`, strings.Join(rules, ",")))
 }
 
-func newBenchIPPolicyController(b *testing.B) *ippolicy.Controller {
+func newBenchIPPolicyController(b *testing.B) *waf.Controller {
 	b.Helper()
 	runtime := newBenchIPRuntimeStub()
-	controller, err := ippolicy.NewController(ippolicy.ControllerConfig{
+	controller, err := waf.NewController(waf.ControllerConfig{
 		PackageDigest:  "bench-pkg",
 		ArtifactDigest: "bench-art",
-		Runtime:        runtime,
+		IPRuntime:      runtime,
 	})
 	if err != nil {
 		b.Fatal(err)
 	}
 	grants := []string{
-		"ui.dynamic", "storage.read", "storage.write", "event.emit",
+		"http.rule", "ui.dynamic", "storage.read", "storage.write", "event.emit",
 		string(pluginsdk.CapabilityDatasetManage), string(pluginsdk.CapabilityDatasetBind),
 		string(pluginsdk.CapabilityDatasetQuery), string(pluginsdk.CapabilityDatasetResolve),
 		string(pluginsdk.CapabilityPolicyControl), string(pluginsdk.CapabilityPolicyEntryOverlays),
@@ -1125,8 +1117,8 @@ func newBenchIPPolicyController(b *testing.B) *ippolicy.Controller {
 	features := pluginsdk.RPCFeaturesWithExecutionScope(pluginsdk.RequiredRPCFeatures(grants))
 	if _, err := controller.Handshake(context.Background(), pluginsdk.RPCHandshakeRequest{
 		ABI:              pluginsdk.RPCABIV1,
-		PluginID:         ippolicy.PluginID,
-		PluginVersion:    ippolicy.PluginVersion,
+		PluginID:         waf.PluginID,
+		PluginVersion:    waf.PluginVersion,
 		PackageDigest:    "bench-pkg",
 		ArtifactDigest:   "bench-art",
 		Generation:       "bench-gen-1",
@@ -1137,7 +1129,7 @@ func newBenchIPPolicyController(b *testing.B) *ippolicy.Controller {
 	}
 	if resp := controller.Prepare(context.Background(), pluginsdk.LifecycleRequest{
 		Generation: "bench-gen-1",
-		Config:     benchIPPolicyControlConfig(),
+		Config:     append(append([]byte(`{"ip_policy":`), benchIPPolicyControlConfig()...), '}'),
 	}); resp.Error != nil {
 		b.Fatal(resp.Error)
 	}
@@ -1152,7 +1144,7 @@ func BenchmarkIPPolicyControlPlaneState(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		req := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/ip/state", nil)
 		req.Header.Set(pluginsdk.HeaderPluginActor, "panel/admin")
 		rec := httptest.NewRecorder()
 		controller.ServeHTTP(rec, req)
@@ -1204,7 +1196,7 @@ func BenchmarkIPPolicyControlPlaneConfigMutation(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewReader(payload))
+		req := httptest.NewRequest(http.MethodPost, "/api/ip/config", bytes.NewReader(payload))
 		req.Header.Set(pluginsdk.HeaderPluginActor, "panel/admin")
 		req.Header.Set(pluginsdk.HeaderPluginOperationKey, fmt.Sprintf("bench-op-%d", i))
 		req.Header.Set("Content-Type", "application/json")

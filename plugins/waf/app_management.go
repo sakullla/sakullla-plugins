@@ -314,6 +314,14 @@ func (controller *Controller) serveEntryModes(writer http.ResponseWriter, reques
 			if !entry.Enabled || !entry.Attached || entry.OverlayInvalid || entry.RuleRef == "" {
 				continue
 			}
+			// An inherited mode still needs an explicit override. Do not
+			// publish a second revision for an identical saved override.
+			if entry.Overlay != nil && entry.Overlay.Mode == body.Mode {
+				continue
+			}
+			if err = request.Context().Err(); err != nil {
+				break
+			}
 			if err = controller.writeEntryMode(request.Context(), body.AgentID, entry, body.Mode); err != nil {
 				break
 			}
@@ -415,35 +423,26 @@ type overviewAccess struct {
 }
 
 type overviewResponse struct {
-	Ready                     bool                     `json:"ready"`
-	DefaultMode               string                   `json:"default_mode"`
-	Profile                   string                   `json:"profile"`
-	AnomalyThreshold          int                      `json:"anomaly_threshold"`
-	EffectiveAnomalyThreshold int                      `json:"effective_anomaly_threshold"`
-	BodyInspectMaxBytes       int                      `json:"body_inspect_max_bytes"`
-	BodyTruncatedAction       string                   `json:"body_truncated_action"`
-	RuleGroupOverrides        map[string]GroupOverride `json:"rule_group_overrides,omitempty"`
-	AdaptiveBan               *AdaptiveBanConfig       `json:"adaptive_ban,omitempty"`
-	BlockResponse             *BlockResponseConfig     `json:"block_response,omitempty"`
-	Counts                    overviewCounts           `json:"counts"`
-	Coverage                  map[string]int           `json:"coverage,omitempty"`
-	EventsAvailable           bool                     `json:"events_available"`
-	EventSummary              map[string]int           `json:"event_summary,omitempty"`
-	RecentEvents              []SecurityEvent          `json:"recent_events,omitempty"`
-	EventAggregations         EventAggregations        `json:"event_aggregations"`
-	Aggregations              EventAggregations        `json:"aggregations"`
-	TopRules                  []EventAggregationBucket `json:"top_rules"`
-	TopPaths                  []EventAggregationBucket `json:"top_paths"`
-	TopSources                []EventAggregationBucket `json:"top_sources"`
-	TopCategories             []EventAggregationBucket `json:"top_categories"`
-	WindowNote                string                   `json:"window_note"`
-	BansAvailable             bool                     `json:"bans_available"`
-	ActiveBansCount           int                      `json:"active_bans_count"`
-	BansError                 string                   `json:"bans_error,omitempty"`
-	Presets                   []PresetDefinition       `json:"presets"`
-	Access                    overviewAccess           `json:"access"`
-	Error                     string                   `json:"error,omitempty"`
-	Notice                    string                   `json:"notice,omitempty"`
+	overviewControls
+	RuleGroupOverrides map[string]GroupOverride `json:"rule_group_overrides,omitempty"`
+	Counts             overviewCounts           `json:"counts"`
+	Coverage           map[string]int           `json:"coverage,omitempty"`
+	EventsAvailable    bool                     `json:"events_available"`
+	EventSummary       map[string]int           `json:"event_summary,omitempty"`
+	RecentEvents       []SecurityEvent          `json:"recent_events,omitempty"`
+	EventAggregations  EventAggregations        `json:"event_aggregations"`
+	Aggregations       EventAggregations        `json:"aggregations"`
+	TopRules           []EventAggregationBucket `json:"top_rules"`
+	TopPaths           []EventAggregationBucket `json:"top_paths"`
+	TopSources         []EventAggregationBucket `json:"top_sources"`
+	TopCategories      []EventAggregationBucket `json:"top_categories"`
+	WindowNote         string                   `json:"window_note"`
+	BansAvailable      bool                     `json:"bans_available"`
+	ActiveBansCount    int                      `json:"active_bans_count"`
+	BansError          string                   `json:"bans_error,omitempty"`
+	Presets            []PresetDefinition       `json:"presets"`
+	Error              string                   `json:"error,omitempty"`
+	Notice             string                   `json:"notice,omitempty"`
 }
 
 func (controller *Controller) serveOverview(writer http.ResponseWriter, request *http.Request) {
@@ -456,7 +455,17 @@ func (controller *Controller) serveOverview(writer http.ResponseWriter, request 
 		writeJSONAny(writer, http.StatusForbidden, map[string]any{"error": deniedMessage})
 		return
 	}
-	cfg := controller.currentConfig()
+	query := request.URL.Query()
+	agentID := strings.TrimSpace(query.Get("agent_id"))
+	if agentID != "" && !validAgentID(agentID) {
+		writeJSONAny(writer, http.StatusBadRequest, map[string]string{"error": ErrAgentRequired.Error()})
+		return
+	}
+	if section := query.Get("section"); section != "" {
+		controller.serveOverviewSection(writer, request, agentID, section)
+		return
+	}
+	cfg := controller.configSnapshot()
 	managedEnabled := 0
 	managedOverridden := 0
 	for _, r := range cachedManagedRules {
@@ -487,16 +496,8 @@ func (controller *Controller) serveOverview(writer http.ResponseWriter, request 
 		TopCategories: []EventAggregationBucket{},
 	}
 	resp := overviewResponse{
-		Ready:                     true,
-		DefaultMode:               cfg.EffectiveDefaultMode(),
-		Profile:                   cfg.EffectiveProfile(),
-		AnomalyThreshold:          cfg.AnomalyThreshold,
-		EffectiveAnomalyThreshold: cfg.EffectiveAnomalyThreshold(),
-		BodyInspectMaxBytes:       cfg.EffectiveBodyInspectMaxBytes(),
-		BodyTruncatedAction:       cfg.EffectiveBodyTruncatedAction(),
-		RuleGroupOverrides:        cfg.RuleGroupOverrides,
-		AdaptiveBan:               cfg.AdaptiveBan,
-		BlockResponse:             cfg.BlockResponse,
+		overviewControls:   controlsFor(cfg, request),
+		RuleGroupOverrides: cfg.RuleGroupOverrides,
 		Counts: overviewCounts{
 			ManagedTotal:      len(cachedManagedRules),
 			ManagedEnabled:    managedEnabled,
@@ -516,15 +517,9 @@ func (controller *Controller) serveOverview(writer http.ResponseWriter, request 
 		TopCategories:     []EventAggregationBucket{},
 		WindowNote:        windowStatsNotice,
 		Presets:           builtInPresets(),
-		Access:            overviewAccess{CanRead: true, CanWrite: true},
 	}
 
-	agentID := strings.TrimSpace(request.URL.Query().Get("agent_id"))
 	if agentID != "" {
-		if !validAgentID(agentID) {
-			writeJSONAny(writer, http.StatusBadRequest, map[string]any{"error": ErrAgentRequired.Error()})
-			return
-		}
 		state := controller.stateResponseWithOptions(request.Context(), agentID, "", wafStateOptions{
 			includeEntries: true,
 			includeEvents:  true,
@@ -576,6 +571,8 @@ func hasManagedRuleOverride(cfg Configuration, r ManagedRule) bool {
 }
 
 type settingsUpdateRequest struct {
+	WebEnabled          *bool                    `json:"web_enabled,omitempty"`
+	IPEnabled           *bool                    `json:"ip_enabled,omitempty"`
 	DefaultMode         *string                  `json:"default_mode"`
 	Profile             *string                  `json:"profile"`
 	AnomalyThreshold    *int                     `json:"anomaly_threshold"`
@@ -597,6 +594,8 @@ func (controller *Controller) serveSettings(writer http.ResponseWriter, request 
 		cfg := controller.currentConfig()
 		writeJSONAny(writer, http.StatusOK, map[string]any{
 			"ready":                       true,
+			"web_enabled":                 !cfg.WebDisabled,
+			"ip_enabled":                  !cfg.IPDisabled,
 			"default_mode":                cfg.EffectiveDefaultMode(),
 			"profile":                     cfg.EffectiveProfile(),
 			"anomaly_threshold":           cfg.AnomalyThreshold,
@@ -615,6 +614,12 @@ func (controller *Controller) serveSettings(writer http.ResponseWriter, request 
 			return
 		}
 		saved, err := controller.mutateConfig(request.Context(), func(cfg *Configuration) error {
+			if req.WebEnabled != nil {
+				cfg.WebDisabled = !*req.WebEnabled
+			}
+			if req.IPEnabled != nil {
+				cfg.IPDisabled = !*req.IPEnabled
+			}
 			if req.DefaultMode != nil {
 				cfg.DefaultMode = strings.TrimSpace(*req.DefaultMode)
 			}
@@ -656,6 +661,8 @@ func (controller *Controller) serveSettings(writer http.ResponseWriter, request 
 		}
 		writeJSONAny(writer, http.StatusOK, map[string]any{
 			"ready":                       true,
+			"web_enabled":                 !saved.WebDisabled,
+			"ip_enabled":                  !saved.IPDisabled,
 			"default_mode":                saved.EffectiveDefaultMode(),
 			"profile":                     saved.EffectiveProfile(),
 			"anomaly_threshold":           saved.AnomalyThreshold,
@@ -1905,11 +1912,7 @@ func (controller *Controller) serveEntriesList(writer http.ResponseWriter, reque
 	}
 	filtered := make([]HTTPEntry, 0, len(entries))
 	for _, entry := range entries {
-		m := entry.Mode
-		if entry.OverlayInvalid || !entry.Attached {
-			m = "skip"
-		}
-		if modeFilter != "" && m != modeFilter {
+		if modeFilter != "" && entryFilterMode(entry) != modeFilter {
 			continue
 		}
 		if q != "" {

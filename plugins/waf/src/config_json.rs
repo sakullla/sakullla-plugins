@@ -37,7 +37,7 @@ pub fn decode_config(input: &[u8]) -> Result<PreparedConfig, ConfigDecodeError> 
 }
 
 /// Decode JSON WAF configuration atomically into `out` without large stack copies.
-/// On error, `out` (and its backing `.bss` arena slot on `wasm32`) remains untouched.
+/// On error, `out` (and its backing arena slot on `wasm32`) remains untouched.
 #[allow(dead_code)]
 pub fn decode_config_into(input: &[u8], out: &mut PreparedConfig) -> Result<(), ConfigDecodeError> {
     let mut staging = PreparedConfig::managed_only(WafMode::Observe);
@@ -47,11 +47,15 @@ pub fn decode_config_into(input: &[u8], out: &mut PreparedConfig) -> Result<(), 
     Ok(())
 }
 
-fn decode_config_into_staging(
+pub(crate) fn decode_config_into_staging(
     input: &[u8],
     out: &mut PreparedConfig,
 ) -> Result<(), ConfigDecodeError> {
     out.reset();
+    // The Web stage has already reserved its staging slot. Claim it before
+    // the first read to avoid also reserving an empty sentinel.
+    #[cfg(target_arch = "wasm32")]
+    let _ = out.arena_mut();
     let trimmed = trim_ascii(input);
     if trimmed.is_empty() {
         out.rebuild_indexes();

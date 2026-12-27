@@ -8,6 +8,7 @@ import (
 
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 	"github.com/sakullla/nginx-reverse-emby/plugin-sdk/go/rpcplugin"
+	ippolicy "github.com/sakullla/sakullla-plugins/plugins/waf/ip"
 )
 
 const generationHandleScope = "ui.dynamic"
@@ -42,6 +43,7 @@ type PolicyStateManager interface {
 }
 
 type ControllerConfig struct {
+	IPRuntime                                                  ippolicy.RuntimeClient
 	PackageDigest, ArtifactDigest                              string
 	PrepareTimeout, ActivateTimeout, StopTimeout, DrainTimeout time.Duration
 	Catalog                                                    HTTPEntryCatalog
@@ -53,6 +55,7 @@ type ControllerConfig struct {
 
 type Controller struct {
 	*rpcplugin.Adapter
+	ipRuntime   ippolicy.RuntimeClient
 	mu          sync.RWMutex
 	writeMu     sync.Mutex
 	config      Configuration
@@ -66,6 +69,7 @@ type Controller struct {
 }
 
 type commitEpoch struct {
+	ip         *ippolicy.Controller
 	generation string
 	live       atomic.Bool
 }
@@ -73,6 +77,7 @@ type commitEpoch struct {
 func NewController(config ControllerConfig) (*Controller, error) {
 	timeouts := (rpcplugin.Timeouts{Prepare: config.PrepareTimeout, Activate: config.ActivateTimeout, Stop: config.StopTimeout, Drain: config.DrainTimeout}).WithDefaults(rpcplugin.UniformTimeouts(time.Second))
 	controller := &Controller{
+		ipRuntime:   config.IPRuntime,
 		catalog:     config.Catalog,
 		overlaysW:   config.Overlays,
 		events:      config.Events,
@@ -82,8 +87,8 @@ func NewController(config ControllerConfig) (*Controller, error) {
 	adapter, err := rpcplugin.NewAdapter(rpcplugin.Config{
 		PluginID: PluginID, PluginVersion: PluginVersion, PackageDigest: config.PackageDigest, ArtifactDigest: config.ArtifactDigest,
 		Capabilities: requiredGrants(), RequiredGrants: requiredGrants(),
-		SupportedFeatures: []string{pluginsdk.RPCFeatureDurableActionsV1},
-		Timeouts:          timeouts,
+		SupportedFeatures: controlPlaneFeatures(), RequiredFeatures: controlPlaneFeatures(),
+		Timeouts: timeouts,
 	}, rpcplugin.HookFuncs{PrepareFunc: controller.prepare, ActivateFunc: controller.activate, StopFunc: controller.stop})
 	if err != nil {
 		return nil, err
@@ -93,15 +98,25 @@ func NewController(config ControllerConfig) (*Controller, error) {
 }
 
 func requiredGrants() []string {
-	return []string{"http.rule", "ui.dynamic", "event.emit", "storage.read", "storage.write"}
+	return []string{
+		"http.rule", "ui.dynamic", "event.emit", "storage.read", "storage.write",
+		string(pluginsdk.CapabilityDatasetManage), string(pluginsdk.CapabilityDatasetBind),
+		string(pluginsdk.CapabilityDatasetQuery), string(pluginsdk.CapabilityDatasetResolve),
+		string(pluginsdk.CapabilityPolicyControl), string(pluginsdk.CapabilityPolicyEntryOverlays),
+	}
+}
+
+func controlPlaneFeatures() []string {
+	return pluginsdk.RPCFeaturesWithExecutionScope(pluginsdk.RequiredRPCFeatures(requiredGrants()))
 }
 
 func (controller *Controller) prepare(ctx context.Context, generation *rpcplugin.Generation, config []byte) error {
-	parsed, err := ParseConfiguration(config)
+	var ipConfig ippolicy.Configuration
+	parsed, err := parseConfiguration(config, &ipConfig)
 	if err != nil {
 		return err
 	}
-	epoch := &commitEpoch{generation: generation.ID()}
+	epoch := &commitEpoch{generation: generation.ID(), ip: ippolicy.NewController(controller.ipRuntime, ipConfig)}
 	epoch.live.Store(true)
 	handle, err := rpcplugin.BindHandle(generation, generationHandleScope, epoch, func(epoch *commitEpoch) {
 		epoch.live.Store(false)
@@ -154,10 +169,16 @@ func (controller *Controller) uiReady() bool {
 	return controller.epoch != nil && controller.epoch.live.Load()
 }
 
-func (controller *Controller) currentConfig() Configuration {
+// configSnapshot is immutable. Each activation and successful update
+// publishes a fresh deep copy. Use currentConfig when editing any field.
+func (controller *Controller) configSnapshot() Configuration {
 	controller.mu.RLock()
 	defer controller.mu.RUnlock()
-	return cloneConfiguration(controller.config)
+	return controller.config
+}
+
+func (controller *Controller) currentConfig() Configuration {
+	return cloneConfiguration(controller.configSnapshot())
 }
 
 func (controller *Controller) currentMode() string {

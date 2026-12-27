@@ -3,6 +3,18 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "web_disabled": {
+      "type": "boolean",
+      "default": false,
+      "hostInjected": true,
+      "description": "关闭 Web 防护后，节点不执行 Web 检测或观察，保留站点和规则配置。"
+    },
+    "ip_disabled": {
+      "type": "boolean",
+      "default": false,
+      "hostInjected": true,
+      "description": "关闭 IP 访问控制后，所有入口都跳过 IP 检测和观察，保留已有规则。"
+    },
     "mode": {
       "type": "string",
       "enum": ["deny", "observe", "off"],
@@ -341,6 +353,201 @@
           "type": "string",
           "maxLength": 256
         }
+      }
+    },
+    "ip_policy": {
+      "title": "IP 策略配置",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "default_action",
+        "datasets",
+        "province_whitelist",
+        "rules"
+      ],
+      "properties": {
+        "schema": {
+          "const": "sakullla.ip-policy/v1"
+        },
+        "default_action": {
+          "type": "string",
+          "enum": [
+            "allow",
+            "deny"
+          ]
+        },
+        "datasets": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "source_id",
+              "classifications"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,31}$"
+              },
+              "source_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,31}$"
+              },
+              "classifications": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "name",
+                    "kind"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9-]{0,31}$"
+                    },
+                    "name": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.!@+-]{0,127}$"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "cidr",
+                        "country",
+                        "region"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "province_whitelist": {
+          "type": "array",
+          "maxItems": 31,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "dataset_id",
+              "classification_id"
+            ],
+            "properties": {
+              "dataset_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,31}$"
+              },
+              "classification_id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,31}$"
+              }
+            }
+          }
+        },
+        "rules": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "action",
+              "selector"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,31}$"
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "allow",
+                  "deny"
+                ]
+              },
+              "selector": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "value"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "ip"
+                      },
+                      "value": {
+                        "type": "string",
+                        "maxLength": 64
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "value"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "cidr"
+                      },
+                      "value": {
+                        "type": "string",
+                        "maxLength": 64
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "type",
+                      "dataset_id",
+                      "classification_id"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "classification"
+                      },
+                      "dataset_id": {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9-]{0,31}$"
+                      },
+                      "classification_id": {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9-]{0,31}$"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "hostInjected": true,
+      "default": {
+        "schema": "sakullla.ip-policy/v1",
+        "default_action": "allow",
+        "datasets": [],
+        "province_whitelist": [],
+        "rules": []
       }
     }
   }

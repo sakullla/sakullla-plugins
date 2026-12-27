@@ -691,64 +691,62 @@ mod wasm_arena {
     // SAFETY: A WASM policy instance is single-threaded and entered serially by its host.
     unsafe impl<T> Sync for Shared<T> {}
 
-    // All-zero `.bss` empty sentinel (wrapped in `UnsafeCell` so LLVM places it in `.bss`
-    // rather than `.rodata`, saving ~780 KiB in the compiled `.wasm` binary; never mutated).
-    static EMPTY_ARENA: Shared<PreparedArena> = Shared(UnsafeCell::new(PreparedArena::EMPTY));
-
-    // Two `.bss` slots (active + staging) allow atomic `decode_config` / `decode_config_into`
-    // without touching the previously active config on error, while keeping `PreparedConfig`
-    // tiny (<= 64 bytes) on the 1 MiB WASM stack.
-    static SLOTS: Shared<[PreparedArena; 2]> = Shared(UnsafeCell::new([PreparedArena::EMPTY; 2]));
+    // Slot zero is the read-only sentinel. Slots 1 and 2 preserve the atomic
+    // active/staging contract. Only the slot used by this Web generation is
+    // actually reserved. IP instances never allocate a Web arena.
+    static SLOTS: Shared<[usize; 3]> = Shared(UnsafeCell::new([0; 3]));
     static ACTIVE_SLOT: Shared<u8> = Shared(UnsafeCell::new(0));
+
+    fn next_slot() -> u8 {
+        // SAFETY: The host serializes access to this module instance.
+        if unsafe { *ACTIVE_SLOT.0.get() } == 1 {
+            2
+        } else {
+            1
+        }
+    }
+
+    fn reserve(slot: u8) -> Option<*mut PreparedArena> {
+        const _: () = assert!(core::mem::align_of::<PreparedArena>() <= 65536);
+        // SAFETY: Each slot is initialized once, on this serially entered
+        // guest. Addresses are disjoint, page aligned and live until teardown.
+        let slots = unsafe { &mut *SLOTS.0.get() };
+        let base = slots.get_mut(usize::from(slot))?;
+        if *base == 0 {
+            *base = crate::reserve_pages(core::mem::size_of::<PreparedArena>())?;
+            // SAFETY: The region is fresh, aligned, and large enough for the
+            // arena. Initialize in place without constructing a stack copy.
+            unsafe { (*base as *mut PreparedArena).write(PreparedArena::EMPTY) };
+        }
+        Some(*base as *mut PreparedArena)
+    }
+
+    pub(super) fn reserve_staging() -> bool {
+        reserve(next_slot()).is_some()
+    }
 
     #[inline]
     pub(crate) fn get(slot: u8) -> &'static PreparedArena {
-        match slot {
-            1 => {
-                // SAFETY: host serializes calls into a single policy instance.
-                unsafe { &(*SLOTS.0.get())[0] }
-            }
-            2 => {
-                // SAFETY: host serializes calls into a single policy instance.
-                unsafe { &(*SLOTS.0.get())[1] }
-            }
-            _ => {
-                // SAFETY: `EMPTY_ARENA` is never mutated after zero-initialization in `.bss`.
-                unsafe { &*EMPTY_ARENA.0.get() }
-            }
-        }
+        let ptr = reserve(slot).unwrap_or_else(|| core::arch::wasm32::unreachable());
+        // SAFETY: PreparedArena::EMPTY is all zero, the same invariant used by
+        // alloc_empty_arena on native targets. Slot zero is never mutated.
+        unsafe { &*ptr }
     }
 
     #[inline]
     pub(crate) fn get_or_alloc_mut(slot: &mut u8) -> &'static mut PreparedArena {
-        if *slot != 1 && *slot != 2 {
-            // SAFETY: host serializes calls into a single policy instance.
-            let active = unsafe { *ACTIVE_SLOT.0.get() };
-            let chosen_slot = if active == 1 { 2_u8 } else { 1_u8 };
-            let arena = match chosen_slot {
-                2 => {
-                    // SAFETY: host serializes calls; constant index 1 is in-bounds.
-                    unsafe { &mut (*SLOTS.0.get())[1] }
-                }
-                _ => {
-                    // SAFETY: host serializes calls; constant index 0 is in-bounds.
-                    unsafe { &mut (*SLOTS.0.get())[0] }
-                }
-            };
+        let fresh = *slot == 0;
+        if fresh {
+            *slot = next_slot();
+        }
+        let ptr = reserve(*slot).unwrap_or_else(|| core::arch::wasm32::unreachable());
+        // SAFETY: Only the staging config is mutable during decoding. The
+        // active config and the empty sentinel have separate slots.
+        let arena = unsafe { &mut *ptr };
+        if fresh {
             arena.reset();
-            *slot = chosen_slot;
-            return arena;
         }
-        match *slot {
-            2 => {
-                // SAFETY: host serializes calls; constant index 1 is in-bounds.
-                unsafe { &mut (*SLOTS.0.get())[1] }
-            }
-            _ => {
-                // SAFETY: host serializes calls; constant index 0 is in-bounds.
-                unsafe { &mut (*SLOTS.0.get())[0] }
-            }
-        }
+        arena
     }
 
     #[inline]
@@ -758,6 +756,11 @@ mod wasm_arena {
             *ACTIVE_SLOT.0.get() = if slot == 1 || slot == 2 { slot } else { 0 };
         }
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn reserve_web_arena() -> bool {
+    wasm_arena::reserve_staging()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -772,8 +775,8 @@ fn alloc_empty_arena() -> Box<PreparedArena> {
 
 /// Fixed-capacity compiled WAF configuration.
 ///
-/// On `wasm32` (`no_std`), `arena_slot` is a tiny 1-byte handle into a 2-slot `.bss`
-/// arena pool (`0` = all-zero empty sentinel, `1`/`2` = active/staging `.bss` slots),
+/// On `wasm32` (`no_std`), `arena_slot` is a tiny 1-byte handle into a lazily allocated
+/// arena pool (`0` = all-zero empty sentinel, `1`/`2` = active/staging slots),
 /// keeping `size_of::<PreparedConfig>()` <= 64 bytes so `nre_policy_init` never blows
 /// the 1 MiB WASM stack. On native targets, `arena` is heap-boxed on demand.
 #[cfg_attr(target_arch = "wasm32", derive(Clone, Copy))]
@@ -1632,22 +1635,49 @@ impl<'a> ViewSlice<'a> {
         if bytes.is_empty() {
             return Self::EMPTY;
         }
-        let mut lo = 0_u64;
-        let mut hi = 0_u64;
-        for &s in bytes {
-            let b = s.to_ascii_lowercase();
-            if b < 64 {
-                lo |= 1_u64 << b;
-            } else if b < 128 {
-                hi |= 1_u64 << (b - 64);
-            }
-        }
+        let (lo, hi) = ascii_mask(bytes);
         Self {
             bytes,
             lowered: false,
             mask_lo: lo,
             mask_hi: hi,
         }
+    }
+
+    // The presence mask already visits each input byte. Use it to prove
+    // when BODY normalization would leave every byte unchanged. Reuse that
+    // input directly, including on binary data. Any possible decoding, case
+    // change, null/whitespace removal or truncation takes the full path.
+    fn body_views(bytes: &'a [u8], scratch: &'a mut [u8]) -> (Self, Self) {
+        if bytes.is_empty() {
+            return (Self::EMPTY, Self::EMPTY);
+        }
+        let (lo, hi) = ascii_presence(bytes);
+        let raw = Self {
+            bytes,
+            lowered: false,
+            mask_lo: lo,
+            mask_hi: fold_ascii_mask(hi),
+        };
+        const BODY_TRIGGERS: u64 = (1_u64 << (b' ' + 1)) - 1
+            | (1_u64 << b'%')
+            | (1_u64 << b'+')
+            | (1_u64 << b'&')
+            | (1_u64 << b'*');
+        if lo & BODY_TRIGGERS == 0 && hi & UPPERCASE == 0 && bytes.len() <= scratch.len() {
+            return (
+                raw,
+                Self {
+                    lowered: true,
+                    ..raw
+                },
+            );
+        }
+        let result = normalize_into(bytes, scratch, NormalizeOptions::BODY);
+        (
+            raw,
+            Self::from_normalized(scratch.get(..result.len).unwrap_or(&[])),
+        )
     }
 
     #[inline]
@@ -1895,7 +1925,7 @@ impl<'a> WafEngine<'a> {
     }
 
     /// Full evaluation pipeline with structured `RequestContext`, optional `EntryOverlay`,
-    /// and caller-provided `EvalScratch` (for `.bss` zero-copy use in WASM).
+    /// and caller-provided `EvalScratch` reused over the lifetime of a WASM instance.
     pub fn evaluate_request(
         &self,
         req: &RequestContext<'_>,
@@ -1944,11 +1974,7 @@ impl<'a> WafEngine<'a> {
             &mut scratch.headers_norm,
             NormalizeOptions::HEADERS,
         );
-        let body_norm_res = normalize_into(
-            inspected_body,
-            &mut scratch.body_norm,
-            NormalizeOptions::BODY,
-        );
+        let (body_raw, body_norm) = ViewSlice::body_views(inspected_body, &mut scratch.body_norm);
 
         let effective_host = if !req.host.is_empty() {
             req.host
@@ -1985,10 +2011,8 @@ impl<'a> WafEngine<'a> {
                     .get(..headers_norm_res.len)
                     .unwrap_or(&[]),
             ),
-            body_raw: ViewSlice::from_raw(inspected_body),
-            body_norm: ViewSlice::from_normalized(
-                scratch.body_norm.get(..body_norm_res.len).unwrap_or(&[]),
-            ),
+            body_raw,
+            body_norm,
         };
 
         let mut acc = MatchAccumulator::new();
@@ -2112,11 +2136,7 @@ impl<'a> WafEngine<'a> {
             &mut scratch.headers_norm,
             NormalizeOptions::HEADERS,
         );
-        let body_norm_res = normalize_into(
-            inspected_body,
-            &mut scratch.body_norm,
-            NormalizeOptions::BODY,
-        );
+        let (body_raw, body_norm) = ViewSlice::body_views(inspected_body, &mut scratch.body_norm);
 
         let effective_host = if !req.host.is_empty() {
             req.host
@@ -2153,10 +2173,8 @@ impl<'a> WafEngine<'a> {
                     .get(..headers_norm_res.len)
                     .unwrap_or(&[]),
             ),
-            body_raw: ViewSlice::from_raw(inspected_body),
-            body_norm: ViewSlice::from_normalized(
-                scratch.body_norm.get(..body_norm_res.len).unwrap_or(&[]),
-            ),
+            body_raw,
+            body_norm,
         };
 
         let mut acc = MatchAccumulator::new();
@@ -2277,7 +2295,7 @@ impl<'a> WafEngine<'a> {
         let path_canon_slice = canon_buf.get(..canon_res.len).unwrap_or(&[]);
 
         if !body_bytes.is_empty() {
-            let body_norm_res = normalize_into(body_bytes, body_scratch, NormalizeOptions::BODY);
+            let (body_raw, body_norm) = ViewSlice::body_views(body_bytes, body_scratch);
             let views = PreparedViews {
                 method: b"POST",
                 host: &[],
@@ -2291,10 +2309,8 @@ impl<'a> WafEngine<'a> {
                 query_norm: ViewSlice::EMPTY,
                 headers_raw: ViewSlice::EMPTY,
                 headers_norm: ViewSlice::EMPTY,
-                body_raw: ViewSlice::from_raw(body_bytes),
-                body_norm: ViewSlice::from_normalized(
-                    body_scratch.get(..body_norm_res.len).unwrap_or(&[]),
-                ),
+                body_raw,
+                body_norm,
             };
             if let Some(short_circuit) =
                 self.eval_custom_rules(&views, &policy, true, &mut acc, &mut skips)
@@ -3914,11 +3930,19 @@ fn eq_ignore_ascii_lower(a: &[u8], lower_b: &[u8]) -> bool {
             .all(|(x, y)| x.to_ascii_lowercase() == y.to_ascii_lowercase())
 }
 
-pub(crate) fn ascii_mask(bytes: &[u8]) -> (u64, u64) {
+// Bits 1..=26 of the high word represent ASCII A..=Z. Fold them into
+// a..=z once per view instead of converting every byte in a large body.
+const UPPERCASE: u64 = ((1_u64 << 26) - 1) << (b'A' - 64);
+
+#[inline]
+fn fold_ascii_mask(hi: u64) -> u64 {
+    (hi & !UPPERCASE) | ((hi & UPPERCASE) << 32)
+}
+
+fn ascii_presence(bytes: &[u8]) -> (u64, u64) {
     let mut lo = 0_u64;
     let mut hi = 0_u64;
-    for &byte in bytes {
-        let b = byte.to_ascii_lowercase();
+    for &b in bytes {
         if b < 64 {
             lo |= 1_u64 << b;
         } else if b < 128 {
@@ -3926,6 +3950,11 @@ pub(crate) fn ascii_mask(bytes: &[u8]) -> (u64, u64) {
         }
     }
     (lo, hi)
+}
+
+pub(crate) fn ascii_mask(bytes: &[u8]) -> (u64, u64) {
+    let (lo, hi) = ascii_presence(bytes);
+    (lo, fold_ascii_mask(hi))
 }
 
 #[inline]
@@ -4142,3 +4171,65 @@ pub(crate) struct ManagedRule {
 }
 
 include!(concat!(env!("OUT_DIR"), "/managed_rules.rs"));
+
+#[cfg(test)]
+mod body_view_tests {
+    use super::*;
+
+    fn reference_mask(bytes: &[u8]) -> (u64, u64) {
+        let mut bits = 0_u128;
+        for byte in bytes.iter().copied().filter(u8::is_ascii) {
+            bits |= 1_u128 << byte.to_ascii_lowercase();
+        }
+        (bits as u64, (bits >> 64) as u64)
+    }
+
+    fn check(bytes: &[u8], capacity: usize) {
+        let mut actual = [0xa5; 256];
+        let mut expected = [0x5a; 256];
+        let (raw, normalized) = ViewSlice::body_views(bytes, &mut actual[..capacity]);
+        let result = normalize_into(bytes, &mut expected[..capacity], NormalizeOptions::BODY);
+        assert_eq!(raw.bytes, bytes);
+        assert_eq!(
+            normalized.bytes,
+            &expected[..result.len],
+            "input: {bytes:?}"
+        );
+        for view in [raw, normalized] {
+            assert_eq!((view.mask_lo, view.mask_hi), reference_mask(view.bytes));
+        }
+    }
+
+    #[test]
+    fn body_views_match_full_normalization_and_mask_for_all_byte_pairs() {
+        for a in 0..=u8::MAX {
+            for b in 0..=u8::MAX {
+                check(&[a, b], 2);
+            }
+        }
+        for bytes in [
+            &b""[..],
+            b"plain-123",
+            b"\\x",
+            b"<a>Example</a>",
+            b"hello    WORLD",
+            b"%2520+q=a&amp;b",
+            b"&#x41;/*!99 demo*/",
+            b" \x00a\x0bb\tc ",
+            b"\xff\xc3\xa9",
+        ] {
+            for n in 0..=bytes.len() + 1 {
+                check(bytes, n);
+            }
+        }
+    }
+
+    #[test]
+    fn unchanged_body_borrows_the_original_buffer() {
+        let input = br##"{"color":"#ffaa00","item":"episode","ok":true}"##;
+        let mut scratch = [0xa5; 256];
+        let (_, view) = ViewSlice::body_views(input, &mut scratch);
+        assert!(core::ptr::eq(view.bytes, input.as_slice()));
+        assert_eq!(scratch, [0xa5; 256]);
+    }
+}

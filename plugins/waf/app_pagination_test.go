@@ -162,3 +162,51 @@ func TestEventsAPICursorPaginationFiltersAggregationsAndLegacyFallback(t *testin
 		t.Fatalf("filtered events = %+v", payload.Events)
 	}
 }
+
+func TestEntriesFiltersMatchOverview(t *testing.T) {
+	t.Parallel()
+	catalog := newMemoryCatalog()
+	catalog.entries["agent-1"] = []HTTPEntry{
+		{RuleRef: "1", Enabled: false, Attached: true, Mode: ModeDeny},
+		{RuleRef: "2", Enabled: true, Attached: true, Mode: ModeOff},
+		{RuleRef: "3", Enabled: true, Attached: true, Mode: ModeDeny},
+		{RuleRef: "4", Enabled: true, Attached: true, Mode: ModeObserve},
+		{RuleRef: "5", Enabled: true, Attached: false},
+	}
+	c := newUIController(t, uiControllerOptions{catalog: catalog, omitEvents: true})
+	for mode, ref := range map[string]string{"disabled": "1", "off": "2", "deny": "3", "observe": "4", "skip": "5"} {
+		for _, path := range []string{
+			"/api/entries?agent_id=agent-1&mode=" + mode,
+			"/api/state?agent_id=agent-1&include_events=false&page_size=10&entry_mode=" + mode,
+		} {
+			rec := httptest.NewRecorder()
+			c.ServeHTTP(rec, uiRequest(http.MethodGet, path, ""))
+			var got struct {
+				Entries  []HTTPEntry    `json:"entries"`
+				Coverage map[string]int `json:"coverage"`
+			}
+			if json.Unmarshal(rec.Body.Bytes(), &got) != nil || rec.Code != http.StatusOK || len(got.Entries) != 1 || got.Entries[0].RuleRef != ref {
+				t.Errorf("%s: got %d %+v", path, rec.Code, got.Entries)
+			}
+			if got.Coverage != nil && (got.Coverage["total"] != 5 || got.Coverage["disabled"] != 1 || got.Coverage["deny"] != 1 || got.Coverage["unprotected"] != 1) {
+				t.Errorf("%s: coverage = %v", path, got.Coverage)
+			}
+		}
+	}
+}
+
+func TestModeAllOnlySkipsExplicitIdenticalOverrides(t *testing.T) {
+	t.Parallel()
+	catalog := newMemoryCatalog()
+	catalog.entries["agent-1"] = []HTTPEntry{
+		{RuleRef: "12", Enabled: true, Attached: true, Mode: ModeObserve, Overlay: &EntryOverlay{Mode: ModeObserve}},
+		{RuleRef: "13", Enabled: true, Attached: true, Mode: ModeObserve},
+	}
+	trace := &writeTrace{inner: catalog, store: newMemoryConfigStore()}
+	c := newUIController(t, uiControllerOptions{catalog: catalog, overlays: trace, configs: trace})
+	rec := httptest.NewRecorder()
+	c.ServeHTTP(rec, uiJSONRequest(http.MethodPost, "/api/entries/mode-all", `{"agent_id":"agent-1","mode":"observe"}`))
+	if steps := trace.snapshot(); rec.Code != http.StatusOK || len(steps) != 1 || steps[0] != "overlay:13" {
+		t.Fatalf("mode-all status=%d steps=%v", rec.Code, steps)
+	}
+}

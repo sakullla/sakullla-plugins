@@ -17,7 +17,7 @@ type PolicyArtifactInit struct {
 // GateCanonicalPolicyChain requires the actual artifacts to initialize in the
 // fixed IP→rate→WAF order. It does not invent a resource or host wire contract.
 func GateCanonicalPolicyChain(results []PolicyArtifactInit) error {
-	want := [...]string{"ip-policy", "rate-limit", "waf"}
+	want := [...]string{"ip", "rate-limit", "waf"}
 	if len(results) != len(want) {
 		return fmt.Errorf("%w: got %d artifacts, want %d", ErrCanonicalPolicyChainUnavailable, len(results), len(want))
 	}

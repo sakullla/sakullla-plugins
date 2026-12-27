@@ -25,7 +25,7 @@ async function load({
 } = {}) {
   const requests = [];
   const context = createContext({
-    URLSearchParams,
+    URLSearchParams, AbortController, DOMException, setTimeout, clearTimeout,
     document: {
       querySelector: () => null,
       querySelectorAll: () => [],

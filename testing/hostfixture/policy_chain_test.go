@@ -8,11 +8,11 @@ import (
 )
 
 func TestPolicyChainCanonicalArtifactsFailClosedWithoutCapabilities(t *testing.T) {
-	ipArtifact := buildIPPolicyArtifact(t)
+	ipArtifact := buildWAFArtifact(t)
 	rateArtifact := buildRateLimitArtifact(t)
 	wafArtifact := buildWAFArtifact(t)
 	for name, artifact := range map[string][]byte{
-		"ip-policy":  ipArtifact,
+		"ip":         ipArtifact,
 		"rate-limit": rateArtifact,
 		"waf":        wafArtifact,
 	} {
@@ -29,7 +29,7 @@ func TestPolicyChainCanonicalArtifactsFailClosedWithoutCapabilities(t *testing.T
 	}()
 	ipSession, ipStatus := startWAFArtifact(t, ipArtifact, ipPolicyOptions())
 	sessions = append(sessions, ipSession)
-	results := []PolicyArtifactInit{{Stage: "ip-policy", Status: ipStatus}}
+	results := []PolicyArtifactInit{{Stage: "ip", Status: ipStatus}}
 	for _, stage := range []struct {
 		name     string
 		artifact []byte
@@ -69,7 +69,7 @@ func TestPolicyChainCanonicalArtifactsFailClosedWithoutCapabilities(t *testing.T
 		t.Fatalf("rate artifact with monotonic/atomic capabilities status = %d, want OK", rateOKStatus)
 	}
 	if err := GateCanonicalPolicyChain([]PolicyArtifactInit{
-		{Stage: "ip-policy", Status: ipStatus},
+		{Stage: "ip", Status: ipStatus},
 		{Stage: "rate-limit", Status: rateOKStatus},
 		{Stage: "waf", Status: wafStatus},
 	}); err != nil {
@@ -80,7 +80,7 @@ func TestPolicyChainCanonicalArtifactsFailClosedWithoutCapabilities(t *testing.T
 func TestPolicyChainCanonicalArtifactOrderIsMandatory(t *testing.T) {
 	err := GateCanonicalPolicyChain([]PolicyArtifactInit{
 		{Stage: "rate-limit", Status: pluginsdk.PolicyStatusOK},
-		{Stage: "ip-policy", Status: pluginsdk.PolicyStatusOK},
+		{Stage: "ip", Status: pluginsdk.PolicyStatusOK},
 		{Stage: "waf", Status: pluginsdk.PolicyStatusOK},
 	})
 	if !errors.Is(err, ErrCanonicalPolicyChainUnavailable) {
