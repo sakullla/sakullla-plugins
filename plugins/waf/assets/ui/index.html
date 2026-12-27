@@ -1710,14 +1710,15 @@
         </div>
         <div id="event-detail" class="ui-dialog__body"></div>
         <div class="ui-dialog__footer waf-event-footer">
-          <div id="event-exclusion-preview" class="waf-exclusion-preview" hidden></div>
+          <div id="event-exclusion-options" role="group" aria-label="添加放行例外" hidden>
+            <button id="event-create-exclusion" class="ui-btn ui-btn--ghost" type="button"><span>排除此规则</span><small></small></button>
+            <button id="event-exclude-group" class="ui-btn ui-btn--ghost" type="button"><span>排除规则组</span><small></small></button>
+            <button id="event-exclude-path" class="ui-btn ui-btn--ghost" type="button"><span>排除此路径</span><small></small></button>
+          </div>
           <div class="waf-event-footer__actions">
-            <button id="event-to-ip" type="button" class="ui-btn ui-btn--secondary" hidden>添加 IP 规则</button>
-            <button id="event-replay-sim" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">带入模拟调试</button>
-            <span class="ui-spacer"></span>
-            <button id="event-exclude-path" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">排除此路径</button>
-            <button id="event-exclude-group" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">排除规则组</button>
-            <button id="event-create-exclusion" class="ui-btn ui-btn--sm" type="button">排除此规则</button>
+            <button id="event-to-ip" type="button" class="ui-btn ui-btn--ghost ui-btn--sm" hidden>添加 IP 规则</button>
+            <button id="event-exclusion-toggle" type="button" class="ui-btn ui-btn--ghost ui-btn--sm" aria-controls="event-exclusion-options" aria-expanded="false">放行例外</button>
+            <button id="event-replay-sim" class="ui-btn ui-btn--sm" type="button">模拟调试</button>
           </div>
         </div>
       </dialog>

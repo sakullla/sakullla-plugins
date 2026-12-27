@@ -1292,7 +1292,9 @@ const apiJSON = async (path, options = {}) => {
     }
     throw error;
   } finally {
-    if (write) setWritePending(false);
+    // A switch also owns the verification read after an ambiguous reply.
+    // Keep both editors locked until toggleStage has reconciled that read.
+    if (write && !appState.switchPending) setWritePending(false);
   }
 };
 
@@ -2013,7 +2015,7 @@ const writeControls = [
   "#exclusion-import-btn", "#add-exclusion", "#exclusion-empty-add", "#exclusion-select-all",
   "[data-excl-check]", "[data-excl-toggle]", "[data-excl-del]", "#exclusion-bulk-bar button",
   "#add-rate-rule", "[data-rr-del]", "[data-unban]", "#adaptive-ban-form :is(input,select,button)",
-  "#event-to-ip", "#event-exclude-path", "#event-exclude-group", "#event-create-exclusion",
+  "#event-to-ip", "#event-exclusion-toggle", "#event-exclude-path", "#event-exclude-group", "#event-create-exclusion",
   "#save-global-settings", "#preset-grid button", "#global-settings-form :is(input,select)",
   "#ov-reset-btn", "#ov-save-btn", "#custom-submit-btn", "#exclusion-submit-btn", "#rr-submit-btn",
   ":is(#overlay-form,#custom-rule-form,#exclusion-form,#rate-rule-form) :is(input,select,textarea,button)",
@@ -2117,7 +2119,7 @@ const toggleStage = async (kind) => {
     if (ov === appState.overview) await loadOverview({ reconcile: true });
   } finally {
     appState.switchPending = false;
-    renderSwitches();
+    setWritePending(false);
   }
 };
 
@@ -3672,6 +3674,13 @@ const renderSimResult = () => {
 // Drawers & Modals: Event Detail, Global Settings, Overlay, Custom Rule, Exclusion, Rate Rule, Import
 // ============================================================================
 
+const setEventExclusionsOpen = (open) => {
+  const choices = $("#event-exclusion-options");
+  choices.hidden = !open;
+  $("#event-exclusion-toggle").setAttribute("aria-expanded", String(open));
+  if (open) $("button:not([hidden]):enabled", choices)?.focus();
+};
+
 const openEventDetail = (ev) => {
   appState.currentEvent = ev;
   const ipAction = $("#event-to-ip");
@@ -3685,119 +3694,75 @@ const openEventDetail = (ev) => {
       ? pickL("规则 ID 未上报（请升级节点 Agent）", "Rule ID not reported (upgrade node Agent)")
       : reasonLabel(ev.reason, ev);
 
+  const copyable = (label, value, id) => `
+    <div class="waf-detail-item">
+      <span class="waf-detail-item__label">${escapeText(label)}</span>
+      <div class="waf-event-value">
+        <span class="waf-cell-mono">${escapeText(value || "-")}</span>
+        ${value ? `<button id="${id}" type="button" class="ui-btn ui-btn--ghost ui-btn--sm" aria-label="${escapeText(pickL("复制" + label, "Copy " + label))}">${escapeText(pickL("复制", "Copy"))}</button>` : ""}
+      </div>
+    </div>`;
+  const notes = reasonLabel(ev.reason, ev);
+  const showNotes = notes !== ruleDisplay && (excl.legacyMissingRule || (ev.reason && !["rule_match", "rule_matched"].includes(ev.reason)));
   body.innerHTML = `
     <div class="waf-drawer-stack">
-      <div class="ui-row">
+      <div class="ui-row waf-event-meta">
         ${eventBadgeHTML(ev)}
-        ${ev.category ? `<span class="waf-mini-pill">${escapeText(categoryLabel(ev.category))}</span>` : ""}
-        ${Number(ev.score) > 0 ? `<span class="waf-mini-pill waf-mini-pill--warn">${escapeText(pickL(`异常分 ${ev.score}`, `Score ${ev.score}`))}</span>` : ""}
+        ${ev.category ? `<span>${escapeText(categoryLabel(ev.category))}</span>` : ""}
+        ${Number(ev.score) > 0 ? `<span>${escapeText(pickL(`异常分 ${ev.score}`, `Score ${ev.score}`))}</span>` : ""}
+        <time>${escapeText(formatEventTime(ev.created_at))}</time>
       </div>
-
-      <div class="waf-detail-grid">
+      <div class="waf-detail-item">
+        <span class="waf-detail-item__label">${escapeText(pickL("请求摘要", "Request Summary"))}</span>
+        <span class="waf-cell-mono">${escapeText(`${ev.method || "GET"} ${ev.site || ""}${ev.path || "/"}`)}</span>
+      </div>
+      ${copyable(pickL("来源地址", "Source IP"), ev.source_address, "copy-event-ip")}
+      <div class="waf-detail-item">
+        <span class="waf-detail-item__label">${escapeText(pickL("命中规则", "Matched Rule"))}</span>
+        <span class="waf-cell-mono">${escapeText(ruleDisplay)}</span>
+        ${showNotes ? `<span>${escapeText(notes)}</span>` : ""}
+      </div>
+      ${ev.matched_sample ? `
         <div class="waf-detail-item">
-          <span class="waf-detail-item__label">${escapeText(pickL("事件追踪号", "Event ID"))}</span>
           <div class="ui-row">
-            <span class="waf-detail-item__value waf-cell-mono">${escapeText(ev.event_id || "-")}</span>
-            ${ev.event_id ? `<button id="copy-event-id" type="button" class="ui-btn ui-btn--ghost ui-btn--sm">${escapeText(pickL("复制", "Copy"))}</button>` : ""}
+            <span class="waf-detail-item__label">${escapeText(pickL("脱敏命中载荷", "Redacted Matched Payload"))}</span>
+            <span class="ui-spacer"></span>
+            <button id="copy-event-sample" type="button" class="ui-btn ui-btn--ghost ui-btn--sm">${escapeText(pickL("复制", "Copy"))}</button>
           </div>
-        </div>
-        <div class="waf-detail-item">
-          <span class="waf-detail-item__label">${escapeText(pickL("请求追踪号", "Request ID"))}</span>
-          <span class="waf-detail-item__value waf-cell-mono">${escapeText(ev.request_id || "-")}</span>
-        </div>
-        <div class="waf-detail-item">
-          <span class="waf-detail-item__label">${escapeText(pickL("发生时间", "Timestamp"))}</span>
-          <span class="waf-detail-item__value waf-cell-mono">${escapeText(formatEventTime(ev.created_at))}</span>
-        </div>
-        <div class="waf-detail-item">
-          <span class="waf-detail-item__label">${escapeText(pickL("来源地址", "Source IP"))}</span>
-          <span class="waf-detail-item__value waf-cell-mono">${escapeText(ev.source_address || "-")}</span>
-        </div>
-        <div class="waf-detail-item waf-detail-item--full">
-          <span class="waf-detail-item__label">${escapeText(pickL("请求摘要", "Request Summary"))}</span>
-          <span class="waf-detail-item__value waf-cell-mono">${escapeText(`${ev.method || "GET"} ${ev.site || ""}${ev.path || "/"}`)}</span>
-        </div>
-        <div class="waf-detail-item waf-detail-item--full">
-          <span class="waf-detail-item__label">${escapeText(pickL("命中规则", "Matched Rule"))}</span>
-          <span class="waf-detail-item__value waf-cell-mono">${escapeText(ruleDisplay)}</span>
-        </div>
-        <div class="waf-detail-item waf-detail-item--full">
-          <span class="waf-detail-item__label">${escapeText(pickL("检查说明", "Inspection Notes"))}</span>
-          <span class="waf-detail-item__value">${escapeText(reasonLabel(ev.reason, ev))}</span>
-        </div>
-      </div>
-
-      ${
-        ev.matched_sample
-          ? `<div class="waf-drawer-section">
-              <div class="ui-row">
-                <span class="waf-subhead">${escapeText(pickL("脱敏命中载荷", "Redacted Matched Payload"))}</span>
-                <span class="ui-spacer"></span>
-                <button id="copy-event-sample" type="button" class="ui-btn ui-btn--ghost ui-btn--sm">${escapeText(pickL("复制", "Copy"))}</button>
-              </div>
-              <pre class="waf-code-block">${escapeText(ev.matched_sample)}</pre>
-            </div>`
-          : ""
-      }
+          <pre class="waf-code-block">${escapeText(ev.matched_sample)}</pre>
+        </div>` : ""}
+      ${ev.event_id || ev.request_id ? `
+        <details class="waf-event-trace">
+          <summary>${escapeText(pickL("追踪信息", "Trace details"))}</summary>
+          ${ev.event_id ? copyable(pickL("事件追踪号", "Event ID"), ev.event_id, "copy-event-id") : ""}
+          ${ev.request_id ? copyable(pickL("请求追踪号", "Request ID"), ev.request_id, "copy-request-id") : ""}
+        </details>` : ""}
     </div>
   `;
 
-  const copyIdBtn = $("#copy-event-id", body);
-  if (copyIdBtn) copyIdBtn.addEventListener("click", () => copyText(ev.event_id, copyIdBtn));
-  const copySampleBtn = $("#copy-event-sample", body);
-  if (copySampleBtn) copySampleBtn.addEventListener("click", () => copyText(ev.matched_sample, copySampleBtn));
+  for (const [selector, value] of [
+    ["#copy-event-id", ev.event_id], ["#copy-request-id", ev.request_id],
+    ["#copy-event-ip", ev.source_address], ["#copy-event-sample", ev.matched_sample],
+  ]) {
+    const button = $(selector, body);
+    button?.addEventListener("click", () => copyText(value, button));
+  }
 
-  const btnRule = $("#event-create-exclusion");
-  const btnGroup = $("#event-exclude-group");
-  const btnPath = $("#event-exclude-path");
-  const preview = $("#event-exclusion-preview");
-
-  if (btnRule) btnRule.disabled = !excl.canExcludeRule;
-  if (btnGroup) btnGroup.disabled = !excl.canExcludeGroup;
-  if (btnPath) btnPath.disabled = !excl.canExcludePath;
-
-  const setPreview = (msg) => {
-    if (!preview) return;
-    preview.textContent = msg || "";
-    preview.hidden = !msg;
+  // Always show the effective scope before opening the editor, including
+  // on touch screens where a hover preview is unavailable.
+  const path = excl.prefillPath;
+  const target = path ? pickL("路径前缀 " + path, "Path prefix " + path) : pickL("全部路径", "All paths");
+  const showOption = (selector, allowed, description) => {
+    const button = $(selector);
+    button.hidden = !allowed;
+    $("small", button).textContent = allowed ? description : "";
   };
-  setPreview(
-    excl.legacyMissingRule
-      ? pickL("旧版节点未上报规则 ID，可使用“排除此路径”放行误报。", "Legacy Agent omitted Rule ID; use Exclude Path instead.")
-      : "",
-  );
-
-  if (btnRule) {
-    btnRule.onmouseenter = btnRule.onfocus = () =>
-      excl.canExcludeRule &&
-      setPreview(
-        pickL(
-          `影响范围：仅跳过规则 ${ev.rule_id}${excl.prefillPath ? ` 在路径前缀 ${excl.prefillPath} 下的检查` : ""}。`,
-          `Scope: skip rule ${ev.rule_id}${excl.prefillPath ? ` under path ${excl.prefillPath}` : ""}.`,
-        ),
-      );
-  }
-  if (btnGroup) {
-    btnGroup.onmouseenter = btnGroup.onfocus = () =>
-      excl.canExcludeGroup &&
-      setPreview(
-        pickL(
-          `影响范围：跳过规则组 ${categoryLabel(ev.category)}${excl.prefillPath ? ` 在路径前缀 ${excl.prefillPath} 下的检查` : ""}。`,
-          `Scope: skip group ${categoryLabel(ev.category)}${excl.prefillPath ? ` under path ${excl.prefillPath}` : ""}.`,
-        ),
-      );
-  }
-  if (btnPath) {
-    btnPath.onmouseenter = btnPath.onfocus = () =>
-      excl.canExcludePath &&
-      setPreview(
-        pickL(
-          `影响范围：对路径前缀 ${excl.prefillPath} 跳过全部 WAF 检查（范围较宽，建议谨慎）。`,
-          `Scope: skip all WAF checks under path prefix ${excl.prefillPath} (broad scope).`,
-        ),
-      );
-  }
-
+  showOption("#event-create-exclusion", excl.canExcludeRule, `${ev.rule_id} · ${target}`);
+  showOption("#event-exclude-group", excl.canExcludeGroup, `${categoryLabel(ev.category)} · ${target}`);
+  showOption("#event-exclude-path", excl.canExcludePath, pickL(
+    `跳过全部 Web 检查 · 路径前缀 ${path}`, `Skip all Web checks · Path prefix ${path}`));
+  $("#event-exclusion-toggle").hidden = !(excl.canExcludeRule || excl.canExcludeGroup || excl.canExcludePath);
+  setEventExclusionsOpen(false);
   openModal($("#event-dialog"));
 };
 
@@ -4594,6 +4559,15 @@ const bindEvents = () => {
     showStatus("已将事件请求载入模拟调试器。", "info");
   });
 
+  $("#event-exclusion-toggle")?.addEventListener("click", () => {
+    setEventExclusionsOpen($("#event-exclusion-options").hidden);
+  });
+  $("#event-dialog")?.addEventListener("cancel", (event) => {
+    if ($("#event-exclusion-options").hidden) return;
+    event.preventDefault();
+    setEventExclusionsOpen(false);
+    $("#event-exclusion-toggle").focus();
+  });
   const openExclusionFromEvent = (scope) => {
     const ev = appState.currentEvent;
     if (!ev) return;

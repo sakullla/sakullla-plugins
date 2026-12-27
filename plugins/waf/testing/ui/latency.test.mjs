@@ -92,11 +92,16 @@ exercise("a lost settings response is reconciled once and a stale overview canno
   await driver.click("#confirm-accept");
   await wait("Boolean(window.resumeVerification)");
   assert.equal(await page.evaluate("window.oldOverview.aborted && document.querySelector('#web-switch').disabled"), true);
+  // Navigation stays available, but a second save cannot overtake the
+  // read which determines whether the first one took effect.
+  assert.equal(await page.evaluate("appState.writePending && document.querySelector('#save-global-settings').disabled"), true);
+  assert.equal(await page.evaluate(`apiJSON("api/settings", {method:"PUT",body:{ip_enabled:false}}).then(()=>false,()=>true)`), true);
   await page.evaluate("window.resumeOverview();window.firstOverview");
   await page.evaluate("window.resumeVerification();true");
   await wait("!appState.switchPending && !document.querySelector('#web-switch').disabled");
   assert.equal(await page.evaluate("document.querySelector('#web-switch').getAttribute('aria-checked')"), "false");
   assert.equal(await page.evaluate("document.querySelector('#ip-switch').getAttribute('aria-checked')"), "true");
+  assert.equal(await page.evaluate("appState.writePending"), false);
   assert.deepEqual(await page.evaluate("window.updates"), [{ web_enabled: false }]);
   assert.equal(await page.evaluate("window.reads"), 2);
 });
@@ -458,7 +463,7 @@ exercise("late permissions and rebuilt event actions cannot enable a read-only c
   await driver.waitFor("#event-list button");
   await driver.click("#event-list button");
   await driver.waitFor("#event-dialog[open]");
-  assert.equal(await locked("#event-create-exclusion,#event-exclude-path,#event-exclude-group,#event-to-ip"), true);
+  assert.equal(await locked("#event-exclusion-toggle,#event-create-exclusion,#event-exclude-path,#event-exclude-group,#event-to-ip"), true);
   await page.evaluate("closeModal(document.querySelector('#event-dialog'))");
   await driver.click("#tab-scope");
   await driver.waitFor("#entry-list [data-overlay-edit]");

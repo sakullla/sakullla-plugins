@@ -785,6 +785,14 @@ try {
   await page.waitVisible("#event-list tr");
   await page.click("#event-list tr:nth-child(2) button");
   await page.waitVisible("#event-dialog[open]");
+  assert.equal(await page.evaluate("document.querySelector('#event-exclusion-options').hidden"), true);
+  await page.click("#event-exclusion-toggle");
+  await page.waitVisible("#event-exclude-path");
+  assert.equal(await page.evaluate("document.querySelector('#event-create-exclusion').hidden"), true);
+  assert.match(await page.evaluate("document.querySelector('#event-exclude-path small').textContent"), /跳过全部 Web 检查.*Images/);
+  await page.key("Escape");
+  await eventually(() => page.evaluate("document.querySelector('#event-dialog').open && document.activeElement.id === 'event-exclusion-toggle' && document.querySelector('#event-exclusion-options').hidden"), "Escape returns to the event");
+  await page.click("#event-exclusion-toggle");
   await page.click("#event-exclude-path");
   await page.waitVisible("#exclusion-dialog[open]");
   assert.equal(await page.evaluate("document.querySelector('#excl-path').value"), "/emby/Items/101/Images");

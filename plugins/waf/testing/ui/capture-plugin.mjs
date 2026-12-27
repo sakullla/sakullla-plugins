@@ -349,17 +349,23 @@ export const scenes = [
       await ui.waitFor("#event-list tr");
     },
   },
-  {
-    name: "event-detail",
-    title: "事件详情",
+  ...[
+    ["event-detail", "事件详情"],
+    ["event-exclusion", "事件放行范围"],
+  ].map(([name, title]) => ({
+    name, title,
     run: async (ui) => {
       await ui.waitFor('#waf-app[data-ready="true"] #tab-events');
       await ui.click("#tab-events");
       await ui.waitFor("#event-list tr button");
       await ui.click("#event-list tr button");
       await ui.waitFor("#event-dialog[open]");
+      if (name === "event-exclusion") {
+        await ui.click("#event-exclusion-toggle");
+        await ui.waitFor("#event-create-exclusion");
+      }
     },
-  },
+  })),
   {
     name: "rules",
     title: "规则与频控",
