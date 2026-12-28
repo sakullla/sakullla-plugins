@@ -14,9 +14,16 @@ raising the limit on a busy node.
 
 ## Choose the protection you need
 
-Open the WAF overview. **Web protection** and **IP access control** each have
-an independent switch. Confirm the change, then check the node's applied
-revision. An offline node keeps its last applied configuration until it syncs.
+Open the WAF overview. **Global Web protection** and **Global IP access control**
+each have an independent switch. Both apply across nodes. The node selector
+changes the displayed activity. To disable Web checks on just one HTTP site,
+choose **Sites** and set that site to **Off**.
+
+If the reply to a switch change is lost, the console reads back the current
+settings once without repeating the write. Version 0.5.3 shows the progress
+and the verified state. If the result is unknown, both switches stay disabled
+until a successful refresh. Check the node's applied revision after saving.
+An offline node keeps its last applied configuration until it syncs.
 
 | Web | IP | HTTP requests | TCP, UDP and managed listeners |
 | --- | --- | --- | --- |

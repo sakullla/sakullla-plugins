@@ -215,18 +215,18 @@
           <div class="waf-protection" role="group" aria-label="全局防护开关">
             <div class="waf-stage" data-stage="web">
               <div>
-                <h2>Web 防护</h2>
+                <h2>全局 Web 防护</h2>
                 <p id="web-stage-summary">HTTP 站点</p>
               </div>
-              <button id="web-switch" class="waf-switch" type="button" role="switch" aria-label="Web 防护"
+              <button id="web-switch" class="waf-switch" type="button" role="switch" aria-label="全局 Web 防护"
                 aria-checked="false" aria-describedby="web-stage-summary" disabled></button>
             </div>
             <div class="waf-stage" data-stage="ip">
               <div>
-                <h2>IP 访问控制</h2>
+                <h2>全局 IP 访问控制</h2>
                 <p id="ip-stage-summary">HTTP、TCP、UDP 和受管入口</p>
               </div>
-              <button id="ip-switch" class="waf-switch" type="button" role="switch" aria-label="IP 访问控制"
+              <button id="ip-switch" class="waf-switch" type="button" role="switch" aria-label="全局 IP 访问控制"
                 aria-checked="false" aria-describedby="ip-stage-summary" disabled></button>
             </div>
           </div>
@@ -1400,7 +1400,7 @@
           </form>
         </dialog>
 
-        <dialog id="ip-confirm-dialog" class="ui-dialog" data-ui-dialog aria-labelledby="ip-confirm-title">
+        <dialog id="ip-confirm-dialog" class="ui-dialog" data-ui-dialog aria-labelledby="ip-confirm-title" aria-describedby="confirm-message">
           <div class="ui-dialog__head">
             <div>
               <h2 class="ui-dialog__title" id="ip-confirm-title">确认修改</h2>
@@ -1685,7 +1685,7 @@
       <!-- ==================== DIALOGS & DRAWERS ==================== -->
 
       <!-- 1. Standard Confirmation & Preset Diff Modal (first dialog.ui-dialog in DOM) -->
-      <dialog id="confirm-dialog" class="ui-dialog" data-ui-dialog aria-labelledby="confirm-title">
+      <dialog id="confirm-dialog" class="ui-dialog" data-ui-dialog aria-labelledby="confirm-title" aria-describedby="confirm-desc">
         <div class="ui-dialog__head">
           <div>
             <h2 id="confirm-title" class="ui-dialog__title">确认操作</h2>

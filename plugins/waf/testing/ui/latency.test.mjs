@@ -92,6 +92,8 @@ exercise("a lost settings response is reconciled once and a stale overview canno
   await driver.click("#confirm-accept");
   await wait("Boolean(window.resumeVerification)");
   assert.equal(await page.evaluate("window.oldOverview.aborted && document.querySelector('#web-switch').disabled"), true);
+  assert.equal(await page.evaluate("!document.querySelector('#app-loading').hidden && document.querySelector('#app-loading').textContent.includes('正在核对 Web 防护')"), true);
+  assert.equal(await page.evaluate("document.querySelector('#app-status').hidden && document.querySelector('#refresh-state').disabled"), true);
   // Navigation stays available, but a second save cannot overtake the
   // read which determines whether the first one took effect.
   assert.equal(await page.evaluate("appState.writePending && document.querySelector('#save-global-settings').disabled"), true);
@@ -102,8 +104,103 @@ exercise("a lost settings response is reconciled once and a stale overview canno
   assert.equal(await page.evaluate("document.querySelector('#web-switch').getAttribute('aria-checked')"), "false");
   assert.equal(await page.evaluate("document.querySelector('#ip-switch').getAttribute('aria-checked')"), "true");
   assert.equal(await page.evaluate("appState.writePending"), false);
+  assert.equal(await page.evaluate("document.querySelector('#app-loading').hidden && !document.querySelector('#refresh-state').disabled"), true);
+  assert.equal(await page.evaluate("document.querySelector('#app-status').dataset.tone"), "success");
+  assert.match(await page.evaluate("document.querySelector('#app-status').textContent"), /已核对.*Web 防护已关闭/);
   assert.deepEqual(await page.evaluate("window.updates"), [{ web_enabled: false }]);
   assert.equal(await page.evaluate("window.reads"), 2);
+});
+
+exercise("slow switches report the verified state, keep uncertain controls locked and recover on refresh", "overview", async ({page, driver, wait}) => {
+  await page.evaluate(`(() => {
+    const real = window.fetch.bind(window);
+    const base = { ...appState.overview, web_enabled:true, ip_enabled:true };
+    window.writes = [];
+    window.reads = 0;
+    window.fetch = async (path,opts) => {
+      const url = new URL(path,location.href);
+      if (url.pathname.endsWith("/overview") && url.searchParams.get("section")==="controls") {
+        const n = ++window.reads;
+        if (n===2) throw new TypeError("offline");
+        return Response.json({...base,ip_enabled:n<3});
+      }
+      if (url.pathname.endsWith("/settings") && opts.method==="PUT") {
+        window.writes.push(JSON.parse(opts.body));
+        if (window.writes.length===1) await new Promise(resolve=>window.finishSave=resolve);
+        return new Response("", {status:504});
+      }
+      return real(path,opts);
+    };
+  })()`);
+  await driver.click("#ip-switch");
+  await driver.click("#confirm-accept");
+  await wait("Boolean(window.finishSave)");
+  assert.equal(await page.evaluate("!document.querySelector('#app-loading').hidden && document.querySelector('#app-loading').textContent.includes('正在关闭 IP 访问控制')"), true);
+  await page.evaluate("setLoading(false); document.querySelector('#web-switch').click()");
+  assert.equal(await page.evaluate("document.querySelector('#app-loading').hidden"), false);
+  await page.evaluate("window.finishSave();true");
+  await wait("!appState.switchPending && window.reads===1");
+  assert.equal(await page.evaluate("document.querySelector('#app-status').dataset.tone"), "warning");
+  assert.match(await page.evaluate("document.querySelector('#app-status').textContent"), /IP 访问控制仍开启/);
+  assert.equal(await page.evaluate("stageEnabled('ip') && stageEnabled('web')"), true);
+
+  await driver.click("#ip-switch");
+  await driver.click("#confirm-accept");
+  await wait("!appState.switchPending && appState.staleOverview");
+  assert.equal(await page.evaluate("document.querySelector('#ip-switch').disabled && document.querySelector('#web-switch').disabled && !document.querySelector('#refresh-state').disabled"), true);
+  assert.match(await page.evaluate("document.querySelector('#ip-stage-summary').textContent"), /未确认.*刷新/);
+  await driver.click("#refresh-state");
+  await wait("!appState.staleOverview && !document.querySelector('#ip-switch').disabled");
+  assert.equal(await page.evaluate("!stageEnabled('ip') && stageEnabled('web') && document.querySelector('#app-status').hidden"), true);
+  assert.deepEqual(await page.evaluate("window.writes"), [{ip_enabled:false},{ip_enabled:false}]);
+  assert.equal(await page.evaluate("window.reads"),3);
+});
+
+exercise("confirmation fits the message and stays usable on a short phone screen", "overview", async ({page, driver}) => {
+  for (const [width,height] of [[390,844],[280,568],[568,200]]) {
+    await page.send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
+    await driver.click("#web-switch");
+    await settle(page);
+    const dialog = await page.evaluate(`(() => {
+      const prompt = document.querySelector('#confirm-dialog');
+      const button = document.querySelector('#confirm-accept');
+      button.scrollIntoView({block:'nearest'});
+      const box = prompt.getBoundingClientRect();
+      const action = button.getBoundingClientRect();
+      return { height:box.height, fits:box.left>=0 && box.right<=innerWidth && prompt.scrollWidth<=prompt.clientWidth,
+        usable:action.top>=0 && action.bottom<=innerHeight, scope:prompt.innerText.includes("所有节点") };
+    })()`);
+    assert.ok(dialog.fits && dialog.usable && dialog.scope, JSON.stringify(dialog));
+    if (height>500) assert.ok(dialog.height < height * 0.6, JSON.stringify(dialog));
+    await driver.click("#confirm-cancel");
+  }
+  assert.equal(await page.evaluate("stageEnabled('web') && !appState.switchPending"), true);
+});
+
+exercise("a refused switch cannot turn a matching read into write success", "overview", async ({page,driver,wait}) => {
+  await page.evaluate(`(() => {
+    const real=window.fetch.bind(window);
+    const base={...appState.overview};
+    window.saveAttempts=0;
+    window.fetch=async (path,opts) => {
+      const url = new URL(path,location.href);
+      if (url.pathname.endsWith("/settings") && opts.method==="PUT") {
+        window.saveAttempts++;
+        return new Response("",{status:403});
+      }
+      if (url.pathname.endsWith("/overview") && url.searchParams.get("section")==="controls") {
+        return Response.json({...base,web_enabled:false,access:{can_write:false}});
+      }
+      return real(path,opts);
+    };
+  })()`);
+  await driver.click("#web-switch");
+  await driver.click("#confirm-accept");
+  await wait("window.saveAttempts && !appState.switchPending");
+  assert.equal(await page.evaluate("window.saveAttempts"),1);
+  assert.equal(await page.evaluate("document.querySelector('#app-status').dataset.tone"),"danger");
+  assert.match(await page.evaluate("document.querySelector('#app-status').textContent"),/无权/);
+  assert.equal(await page.evaluate("!stageEnabled('web') && document.querySelector('#web-switch').disabled && document.querySelector('#ip-switch').disabled"),true);
 });
 
 exercise("an IP editor can write only after both the selected entry and its own rules arrive", "ip-entry", async ({ driver, page, wait }) => {

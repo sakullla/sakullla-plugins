@@ -262,10 +262,7 @@
 
 .waf-loading-bar {
   margin-bottom: var(--ui-space-4);
-  padding: var(--ui-space-3) var(--ui-space-4);
-  border: 1px solid var(--ui-border-subtle);
-  border-radius: var(--ui-radius-xl);
-  background: var(--ui-surface);
+  padding: var(--ui-space-2) 0;
 }
 
 .waf-state-card {
@@ -275,13 +272,11 @@
 .waf-status-banner {
   margin-bottom: var(--ui-space-4);
   padding: var(--ui-space-2) var(--ui-space-4);
-  border: 1px solid var(--ui-border-subtle);
   border-left: 3px solid var(--ui-primary);
-  border-radius: var(--ui-radius-lg);
+  border-radius: var(--ui-radius-md);
   background: var(--ui-surface);
   color: var(--ui-text);
   font-size: var(--ui-text-sm);
-  box-shadow: var(--ui-shadow-xs);
 }
 
 .waf-status-banner[data-tone="success"] {
@@ -295,6 +290,30 @@
 
 .waf-status-banner[data-tone="warning"] {
   border-left-color: var(--ui-warning);
+}
+
+/* Short confirmations should fit the message, even on a phone. Keep the
+   wider layout for change previews with a comparison in the dialog body. */
+:is(#confirm-dialog:has(#confirm-body[hidden]), #ip-confirm-dialog) {
+  width: min(28rem, 100vw - 2rem);
+  height: fit-content;
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  margin: auto;
+  border: 0;
+  border-radius: var(--ui-radius-2xl);
+  overflow-wrap: anywhere;
+}
+
+:is(#confirm-dialog:has(#confirm-body[hidden]), #ip-confirm-dialog) .ui-dialog__head {
+  border: 0;
+  padding-bottom: var(--ui-space-2);
+}
+
+:is(#confirm-dialog:has(#confirm-body[hidden]), #ip-confirm-dialog) .ui-dialog__footer {
+  border: 0;
+  flex-wrap: wrap;
+  padding-bottom: var(--ui-space-5);
 }
 
 .waf-callout {

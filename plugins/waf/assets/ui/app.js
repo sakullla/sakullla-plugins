@@ -16,8 +16,10 @@ if (window.NREUI && window.NREUI.i18n && typeof window.NREUI.i18n.registerPhrase
       "事件": "Events",
       "模拟": "Test",
       "Web 防护": "Web protection",
+      "全局 Web 防护": "Global Web protection",
       "Web 规则": "Web rules",
       "IP 访问控制": "IP access control",
+      "全局 IP 访问控制": "Global IP access control",
       "全局防护开关": "Global protection switches",
       "未保存": "Unsaved",
       "重新开启": "Enable",
@@ -1676,6 +1678,7 @@ const appState = {
   activity: null,
   banCount: null,
   staleOverview: false,
+  switchPending: false,
   writePending: false,
   settings: null,
   presets: [],
@@ -1809,6 +1812,8 @@ const showStatus = (message, tone = "info") => {
 };
 
 const setLoading = (busy, message) => {
+  // An earlier refresh can finish while a switch still awaits confirmation.
+  if (!busy && appState.switchPending) return;
   const el = $("#app-loading");
   const txt = $("#app-loading [data-loading-text]");
   if (el) el.hidden = !busy;
@@ -1994,13 +1999,15 @@ const openIPPanel = async (options = {}) => {
 const stageEnabled = (kind) => appState.overview?.[kind + "_enabled"] === true;
 const stageName = (kind) => kind === "web" ? pickL("Web 防护", "Web protection") : pickL("IP 访问控制", "IP access control");
 const stageForView = () => appState.view === "ip" ? "ip" : "web";
+const unverifiedStage = () => pickL("防护状态未确认，请刷新", "Protection status unknown. Refresh to check.");
 const renderStageNotice = () => {
   const notice = $("#stage-notice");
   if (!notice) return;
   const kind = stageForView();
-  notice.hidden = appState.view === "overview" || !appState.overview || stageEnabled(kind);
+  notice.hidden = appState.view === "overview" || !appState.overview || (!appState.staleOverview && stageEnabled(kind));
   if (!notice.hidden) {
-    $("#stage-notice-text").textContent = pickL(
+    $("#stage-reenable").hidden = appState.staleOverview;
+    $("#stage-notice-text").textContent = appState.staleOverview ? unverifiedStage() : pickL(
       stageName(kind) + "已关闭，不检测或记录新事件。保存的设置将在重新开启后生效。",
       stageName(kind) + " is off. No new checks or events. Saved settings apply when enabled.",
     );
@@ -2076,7 +2083,7 @@ const renderSwitches = () => {
         ? pickL(`当前节点 · ${cov.deny || 0} 个站点拦截，${cov.observe || 0} 个观察`, `This node · ${cov.deny || 0} blocking, ${cov.observe || 0} observing`)
         : pickL("当前节点暂无 HTTP 站点", "No HTTP sites on this node")
       : pickL("HTTP、TCP、UDP 和受管入口", "HTTP, TCP, UDP and managed listeners");
-    $("#" + kind + "-stage-summary").textContent = enabled ? description : off;
+    $("#" + kind + "-stage-summary").textContent = appState.staleOverview ? unverifiedStage() : enabled ? description : off;
   }
   renderStageNotice();
   syncWriteControls();
@@ -2090,17 +2097,21 @@ const toggleStage = async (kind) => {
   const scope = kind === "ip" ? pickL("所有节点的 HTTP、TCP、UDP 和受管入口", "HTTP, TCP, UDP and managed listeners on all nodes")
     : pickL("所有节点的 HTTP 站点", "HTTP sites on all nodes");
   const confirmed = await confirmAction({
-    title: enable ? pickL("开启" + name + "？", "Enable " + name + "?") : pickL("关闭" + name + "？", "Turn off " + name + "?"),
+    title: enable ? pickL("开启 " + name + "？", "Enable " + name + "?") : pickL("关闭 " + name + "？", "Turn off " + name + "?"),
     desc: enable
       ? pickL(scope + "将恢复已保存的模式和规则，拦截设置也会生效。", "Restore saved rules and blocking settings for " + scope + ".")
-      : pickL(scope + "将跳过此项检测和观察。已有规则和历史事件会保留。", "Stop checks and observation for " + scope + ". Rules and past events are kept."),
+      : pickL(scope + "将停止此项检测和观察。保留规则和历史事件。", "Stop checks and observation for " + scope + ". Rules and past events are kept."),
     acceptLabel: enable ? pickL("开启", "Enable") : pickL("确认关闭", "Turn off"),
     danger: !enable,
   });
-  if (!confirmed || ov !== appState.overview) return;
+  if (!confirmed || ov !== appState.overview || appState.staleOverview || appState.writePending || window.WAFIPPanel?.busy) return;
   cancelRead("overview");
   appState.switchPending = true;
+  showStatus("");
+  setLoading(true, enable ? pickL("正在开启 " + name + "…", "Enabling " + name + "…")
+    : pickL("正在关闭 " + name + "…", "Turning off " + name + "…"));
   renderSwitches();
+  const result = name + (enable ? pickL("已开启", " enabled") : pickL("已关闭", " disabled"));
   try {
     const key = kind + "_enabled";
     const saved = await apiJSON("api/settings", { method: "PUT", body: { [key]: enable } });
@@ -2111,14 +2122,25 @@ const toggleStage = async (kind) => {
     }
     if (kind === "web") loadBanCount();
     renderOverview();
-    showStatus(name + (enable ? pickL("已开启", " enabled") : pickL("已关闭", " disabled")), "success");
+    showStatus(result, "success");
   } catch (err) {
-    showStatus(err.message, "danger");
-    // Never replay a settings change. Re-read the server after a conflict
-    // or a lost write response before making the switches interactive again.
-    if (ov === appState.overview) await loadOverview({ reconcile: true });
+    // A gateway error can follow a committed change. Read once, never replay
+    // the write, and report the observed setting without claiming who set it.
+    if (ov !== appState.overview) return;
+    setLoading(true, pickL("正在核对 " + name + "状态…", "Checking " + name + "…"));
+    if (!await loadOverview({ reconcile: true })) return;
+    if (err.denied) {
+      showStatus(failureCopy(err).title, "danger");
+    } else if (stageEnabled(kind) === enable) {
+      showStatus(pickL("已核对，" + result, result + " (verified)"), "success");
+    } else {
+      const unchanged = name + (enable ? pickL("仍关闭", " is still off") : pickL("仍开启", " is still on"));
+      const reason = err.isUserMessage && err.status < 500 ? err.message : pickL("请稍后刷新核对。", "Refresh again shortly.");
+      showStatus(unchanged + pickL("。", ". ") + reason, "warning");
+    }
   } finally {
     appState.switchPending = false;
+    setLoading(false);
     setWritePending(false);
   }
 };
@@ -2281,6 +2303,7 @@ const loadBanCount = () => {
 const loadOverview = async ({ reconcile = false } = {}) => {
   if (!selectedAgentID || (appState.switchPending && !reconcile)) return false;
   const controls = readLatest("overview", overviewURL("controls"), (data) => {
+    if (appState.staleOverview) showStatus("");
     appState.staleOverview = false;
     appState.overview = data;
     appState.settings = {

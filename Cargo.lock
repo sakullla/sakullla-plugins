@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "sakullla-waf"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "nre-policy-guest",
 ]
