@@ -53,6 +53,21 @@
 
 两项各启用一个实例时，线性内存合计从 6,160,384 B 降至 3,801,088 B。只用 IP 时多用一个 64 KiB 内存页。短无请求体的 Web 放行样本中位数从 20.2 μs 变为 21.1 μs。流式传输减少了主动刷新和内存分配，内存接收器基准中每 MiB 耗时从 29.7 μs 变为 39.1 μs。实际链路上的收益与延迟、带宽和浏览器调度有关。
 
+## WAF 0.5.1 的请求体检查
+
+上一节的 Wasm 基准用于对照早期版本。下面的测试另行启用 Agent 使用的 wazero 取消检查，覆盖解码、规则匹配和实例重置。通过本地测试加载 0.5.0 发布包和 0.5.1 候选包中的 Wasm，沿用相同请求和宿主函数。每个场景串行执行 135 次，共三轮。表中取三轮单次平均耗时的中位数。
+
+| 请求体 | 0.5.0 | 0.5.1 |
+| --- | ---: | ---: |
+| 8 KiB 逐行 JSON | 1.04 ms | 0.37 ms |
+| 8 KiB 表单 | 4.48 ms | 1.19 ms |
+| 8 KiB 链接列表 | 3.33 ms | 1.23 ms |
+| 64 KiB 逐行 JSON | 10.30 ms | 2.61 ms |
+| 64 KiB 表单 | 97.99 ms | 10.63 ms |
+| 64 KiB 链接列表 | 50.97 ms | 13.63 ms |
+
+基准允许慢样本运行至结束。真实 Web 检查仍有 20 ms 执行预算。64 KiB 表单在 0.5.1 的三轮平均耗时分别为 10.63、9.99、26.96 ms。机器负载和调度会影响结果，尤其是大请求体。默认窗口为 8 KiB，调大前应在目标节点验证。两版样本的 Web 实例线性内存均为 2,424,832 B，Wasm 文件由 204,010 B 增至 209,494 B。
+
 ## 复查方法
 
 下面的命令从插件仓库运行。浏览器用例覆盖重复操作、取消、响应乱序和错误恢复。截图用于检查布局。
@@ -67,6 +82,7 @@ go test -run '^$' -bench 'Benchmark(MemoryCacheFull|DoHSlowBurst)' -benchmem -co
 go test -run '^$' -bench 'Benchmark(LayerPullSession|Stream)$' -benchmem -count=3 ./plugins/accelerator-sources/internal/imagetar ./plugins/accelerator-sources/internal/streaming
 cargo build -p sakullla-waf --target wasm32-unknown-unknown --release --locked
 go test -run TestWAFLinearMemory -bench 'Benchmark(WAFWasmEval(AllowClean|64KiBBodyClean)|IPPolicyWasmEvalCIDRAllow)$' -cpu=2 -benchmem -count=3 ./testing/hostfixture
+go test -run '^$' -bench '^BenchmarkWAFWasmBodyWithCancellationChecks$' -cpu=2 -benchtime=135x -benchmem -count=3 ./testing/hostfixture
 ```
 
 主应用基准从 `nginx-reverse-emby` 根目录运行。

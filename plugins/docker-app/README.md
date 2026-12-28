@@ -2,7 +2,7 @@
 
 ## Working with a fleet
 
-In 0.7.0 the cards, table and topology share the same search and selection.
+The cards, table and topology share the same search and selection.
 Only the active view is rendered. Use the application menu for infrequent
 actions. Select a node to narrow the list before making a batch change.
 
@@ -11,6 +11,22 @@ different nodes proceeds independently. A temporary failure keeps previous
 rows available for inspection. Write controls require current access and a
 verified node. Losing access clears the rows. Read deadlines include response
 body transfer. A lost write response never triggers an automatic resubmission.
+
+Search the node menu by name or address. Use the arrow keys to move through
+the results, Enter to select and Escape to return to the trigger. Closing
+the menu cancels its pending engine checks. Workspace reads continue.
+
+## Editing Compose
+
+Version 0.7.1 keeps the application and tabs visible above the editor. Open
+**More** to clone the application, save a template or export files. High-risk
+settings appear first. Expand the summary to review other suggestions.
+
+Saved `.env` files with recognized sensitive names open in the key-value
+view with those values masked. Review files before sharing your screen.
+Raw text, inline YAML and exported files can still show secrets.
+
+## Runtime and storage
 
 This package owns bounded compose-application configuration, discovery
 projections, risk previews, rollout state, redacted audit records, and cleanup
