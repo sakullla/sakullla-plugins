@@ -663,17 +663,25 @@ func buildPluginArtifact(ctx context.Context, repositoryRoot, pluginID string, s
 	return buildWASMArtifact(ctx, repositoryRoot, pluginID, spec)
 }
 
+func wasmBuildCommand(ctx context.Context, cargo, root, packageName string) (*exec.Cmd, string) {
+	// A user-level Cargo config can redirect builds outside the checkout.
+	// Pin the directory we read so a prior local artifact cannot be packaged.
+	const target = "wasm32-unknown-unknown"
+	dir := cargoTargetDirectory(root)
+	command := exec.CommandContext(ctx, cargo, "build", "-p", packageName, "--target", target, "--target-dir", dir, "--release", "--locked")
+	command.Dir = root
+	return command, filepath.Join(dir, target, "release", strings.ReplaceAll(packageName, "-", "_")+".wasm")
+}
+
 func buildWASMArtifact(ctx context.Context, repositoryRoot, pluginID string, spec pluginArtifactSpec) (string, error) {
 	cargo, err := cargoExecutable()
 	if err != nil {
 		return "", err
 	}
-	command := exec.CommandContext(ctx, cargo, "build", "-p", spec.packageName, "--target", "wasm32-unknown-unknown", "--release", "--locked")
-	command.Dir = repositoryRoot
+	command, artifactPath := wasmBuildCommand(ctx, cargo, repositoryRoot, spec.packageName)
 	if output, err := command.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("build %s: %w\n%s", pluginID, err, output)
 	}
-	artifactPath := filepath.Join(cargoTargetDirectory(repositoryRoot), "wasm32-unknown-unknown", "release", strings.ReplaceAll(spec.packageName, "-", "_")+".wasm")
 	artifact, err := os.ReadFile(artifactPath)
 	if err != nil {
 		return "", err

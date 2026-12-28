@@ -12,6 +12,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -510,20 +511,25 @@ func TestPluginRateLimitAllowlistRequiresControlPlaneRPCWithNestedWASM(t *testin
 	}
 }
 
-func TestCargoTargetDirectoryFollowsCargoEnvironment(t *testing.T) {
+func TestWASMBuildAndReadUseSameCargoTarget(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("CARGO_TARGET_DIR", "")
-	if got, want := cargoTargetDirectory(root), filepath.Join(root, "target"); got != want {
-		t.Fatalf("default Cargo target = %q, want %q", got, want)
-	}
-	absolute := filepath.Join(t.TempDir(), "cargo-output")
-	t.Setenv("CARGO_TARGET_DIR", absolute)
-	if got := cargoTargetDirectory(root); got != absolute {
-		t.Fatalf("absolute Cargo target = %q, want %q", got, absolute)
-	}
-	t.Setenv("CARGO_TARGET_DIR", "cache/cargo")
-	if got, want := cargoTargetDirectory(root), filepath.Join(root, "cache", "cargo"); got != want {
-		t.Fatalf("relative Cargo target = %q, want %q", got, want)
+	absolute := filepath.Join(t.TempDir(), "cargo output")
+	for _, tc := range []struct{ name, env, want string }{
+		{"default", "", filepath.Join(root, "target")},
+		{"absolute", absolute, absolute},
+		{"relative", "cache/cargo", filepath.Join(root, "cache", "cargo")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CARGO_TARGET_DIR", tc.env)
+			cmd, path := wasmBuildCommand(t.Context(), "cargo", root, "sakullla-waf")
+			idx := slices.Index(cmd.Args, "--target-dir")
+			if idx < 0 || idx+1 >= len(cmd.Args) || cmd.Args[idx+1] != tc.want {
+				t.Fatalf("Cargo invocation %q must write to %q", cmd.Args, tc.want)
+			}
+			if want := filepath.Join(tc.want, "wasm32-unknown-unknown", "release", "sakullla_waf.wasm"); path != want {
+				t.Fatalf("WASM path = %q, want %q", path, want)
+			}
+		})
 	}
 }
 
