@@ -3278,6 +3278,14 @@ fn find_stem(view: ViewSlice<'_>, stem: &[u8], next: Option<&regex::CharClass>) 
     if mask & (1_u64 << (first & 63)) == 0 {
         return None;
     }
+    // On long inputs, checking the rest of this short stem against the
+    // existing mask costs less than scanning the view for each alternative.
+    if view.bytes.len() >= 128 && stem.len() > 1 {
+        let (lo, hi) = ascii_mask(stem);
+        if view.mask_lo & lo != lo || view.mask_hi & hi != hi {
+            return None;
+        }
+    }
     let mut offset = 0;
     loop {
         let remaining = view.bytes.get(offset..)?;
@@ -3995,113 +4003,100 @@ pub(crate) fn ascii_mask(bytes: &[u8]) -> (u64, u64) {
 }
 
 #[inline]
-fn byte_rarity_rank(b: u8) -> u8 {
-    if !b.is_ascii_alphanumeric() && b != b' ' {
-        0
-    } else if matches!(
-        b,
-        b'q' | b'x'
-            | b'z'
-            | b'j'
-            | b'k'
-            | b'v'
-            | b'w'
-            | b'y'
-            | b'f'
-            | b'b'
-            | b'g'
-            | b'h'
-            | b'p'
-            | b'm'
-            | b'u'
-    ) {
-        1
-    } else if b.is_ascii_digit() {
-        2
-    } else {
-        3
-    }
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    find_literal::<false>(haystack, needle)
 }
 
 #[inline]
-fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    let nlen = needle.len();
-    if nlen == 0 || nlen > haystack.len() {
-        return None;
-    }
-    let first = needle.first().copied()?;
-    if nlen == 1 {
-        return regex::find_byte_swar(haystack, first);
-    }
-    let mut anchor_idx = 0_usize;
-    let mut anchor_byte = first;
-    let mut best_rank = byte_rarity_rank(first);
-    for (i, &b) in needle.iter().enumerate().skip(1) {
-        let r = byte_rarity_rank(b);
-        if r < best_rank {
-            best_rank = r;
-            anchor_idx = i;
-            anchor_byte = b;
-            if r == 0 {
-                break;
-            }
-        }
-    }
-    let last_idx = nlen - 1;
-    let last = needle.get(last_idx).copied()?;
-    let limit = haystack.len() - nlen;
-    let mut pos = 0_usize;
-    while pos <= limit {
-        let search_slice = haystack.get(pos + anchor_idx..=limit + anchor_idx)?;
-        let rel = regex::find_byte_swar(search_slice, anchor_byte)?;
-        let idx = pos + rel;
-        if haystack.get(idx) == Some(&first)
-            && haystack.get(idx + last_idx) == Some(&last)
-            && haystack.get(idx..idx + nlen) == Some(needle)
-        {
-            return Some(idx);
-        }
-        pos = idx + 1;
-    }
-    None
+fn find_bytes_ascii_fold(haystack: &[u8], lower_needle: &[u8]) -> Option<usize> {
+    find_literal::<true>(haystack, lower_needle)
 }
 
-fn find_bytes_ascii_fold(haystack: &[u8], lower_needle: &[u8]) -> Option<usize> {
-    let nlen = lower_needle.len();
-    if nlen == 0 || nlen > haystack.len() {
-        return None;
-    }
-    // If the needle contains a case-invariant byte (punctuation/digit/space), anchor SWAR scan on it.
-    let mut non_alpha_anchor: Option<(usize, u8)> = None;
-    for (i, &b) in lower_needle.iter().enumerate() {
-        if !b.is_ascii_alphabetic() {
-            non_alpha_anchor = Some((i, b));
-            if !b.is_ascii_alphanumeric() && b != b' ' {
-                break;
-            }
-        }
-    }
-    let limit = haystack.len() - nlen;
-    let (anchor_idx, anchor_byte) = non_alpha_anchor.unwrap_or((0, *lower_needle.first()?));
-    let mut pos = 0;
-    while pos <= limit {
-        let search_slice = haystack.get(pos + anchor_idx..=limit + anchor_idx)?;
-        let rel = if non_alpha_anchor.is_some() {
-            regex::find_byte_swar(search_slice, anchor_byte)?
+// Check the first and last bytes of 32 possible starts together. Both slices
+// have exactly one byte per valid start, including matches ending at EOF.
+// Filtering can admit false positives (ASCII case bits and cross-byte
+// borrows). Always check the whole candidate, in original byte order.
+fn find_literal<const FOLD: bool>(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let first = *needle.first()?;
+    let starts = haystack.len().checked_sub(needle.len())? + 1;
+    if needle.len() == 1 {
+        return if FOLD && first.is_ascii_lowercase() {
+            regex::find_byte2_swar(haystack, first, first.to_ascii_uppercase())
+        } else if FOLD && first.is_ascii_uppercase() {
+            None
         } else {
-            regex::find_byte2_swar(search_slice, anchor_byte, anchor_byte.to_ascii_uppercase())?
+            regex::find_byte_swar(haystack, first)
         };
-        let idx = pos + rel;
-        if haystack.get(idx..idx + nlen).is_some_and(|cand| {
-            cand.iter()
-                .zip(lower_needle)
-                .all(|(l, r)| l.to_ascii_lowercase() == *r)
-        }) {
-            return Some(idx);
-        }
-        pos = idx + 1;
     }
-    None
+    let last = *needle.last()?;
+    let first_word = u64::from_le_bytes([first; 8]);
+    let last_word = u64::from_le_bytes([last; 8]);
+    let matches = |word: &[u8; 8], repeated: u64| {
+        let mut x = u64::from_le_bytes(*word) ^ repeated;
+        if FOLD {
+            x &= !0x2020_2020_2020_2020;
+        }
+        regex::zero_byte_candidates(x)
+    };
+    let verify = |i: usize| {
+        haystack.get(i..i + needle.len()).is_some_and(|candidate| {
+            if FOLD {
+                candidate
+                    .iter()
+                    .zip(needle)
+                    .all(|(byte, expected)| byte.to_ascii_lowercase() == *expected)
+            } else {
+                candidate == needle
+            }
+        })
+    };
+    let (left, tail) = haystack.get(..starts)?.as_chunks::<8>();
+    let (right, _) = haystack.get(needle.len() - 1..)?.as_chunks::<8>();
+    let (blocks, rest) = left.as_chunks::<4>();
+    let (shifted, right_rest) = right.as_chunks::<4>();
+    let first_match = |mut lane: u64, offset: usize| {
+        while lane != 0 {
+            let i = offset + (lane.trailing_zeros() >> 3) as usize;
+            if verify(i) {
+                return Some(i);
+            }
+            lane &= lane - 1;
+        }
+        None
+    };
+    let mut offset = 0;
+    for ([l0, l1, l2, l3], [r0, r1, r2, r3]) in blocks.iter().zip(shifted) {
+        let lanes = [
+            matches(l0, first_word) & matches(r0, last_word),
+            matches(l1, first_word) & matches(r1, last_word),
+            matches(l2, first_word) & matches(r2, last_word),
+            matches(l3, first_word) & matches(r3, last_word),
+        ];
+        if let [0, 0, 0, 0] = lanes {
+            offset += 32;
+            continue;
+        }
+        for lane in lanes {
+            if let Some(i) = first_match(lane, offset) {
+                return Some(i);
+            }
+            offset += 8;
+        }
+    }
+    for (l, r) in rest.iter().zip(right_rest) {
+        if let Some(i) = first_match(matches(l, first_word) & matches(r, last_word), offset) {
+            return Some(i);
+        }
+        offset += 8;
+    }
+    tail.iter().enumerate().find_map(|(j, &byte)| {
+        let leading = if FOLD {
+            byte.to_ascii_lowercase()
+        } else {
+            byte
+        };
+        (leading == first && verify(offset + j)).then_some(offset + j)
+    })
 }
 
 fn source_digest(source: &[u8]) -> u64 {
@@ -4199,6 +4194,72 @@ include!(concat!(env!("OUT_DIR"), "/managed_rules.rs"));
 #[cfg(test)]
 mod body_view_tests {
     use super::*;
+
+    fn check_literal_offsets(haystack: &[u8], needle: &[u8]) {
+        let reference = |fold: bool| {
+            if needle.is_empty() {
+                return None;
+            }
+            haystack.windows(needle.len()).position(|window| {
+                window.iter().zip(needle).all(|(&byte, &wanted)| {
+                    (if fold {
+                        byte.to_ascii_lowercase()
+                    } else {
+                        byte
+                    }) == wanted
+                })
+            })
+        };
+        assert_eq!(find_bytes(haystack, needle), reference(false));
+        assert_eq!(find_bytes_ascii_fold(haystack, needle), reference(true));
+    }
+
+    #[test]
+    fn literal_search_preserves_leftmost_offset_across_blocks_and_tails() {
+        for needle in [
+            &b""[..],
+            b"x",
+            b"xy",
+            b"aaab",
+            b"abcda",
+            b"file.txt",
+            b"/images/thumbnail",
+            b"\x00\xff\x01",
+            &[b'a'; 256],
+        ] {
+            let mut input = vec![b'_'; 129 + needle.len()];
+            check_literal_offsets(&input[..needle.len().saturating_sub(1)], needle);
+            for start in 0..=128 {
+                let end = start + needle.len();
+                input.fill(b'_');
+                input[start..end].copy_from_slice(needle);
+                check_literal_offsets(&input, needle);
+                check_literal_offsets(&input[..end], needle);
+                input[start..end].make_ascii_uppercase();
+                check_literal_offsets(&input, needle);
+            }
+        }
+        let mut input = vec![b'a'; 65_536];
+        input[65_535] = b'b';
+        check_literal_offsets(&input, b"aaab");
+        check_literal_offsets(&input, b"aaba");
+        input[31..35].copy_from_slice(b"AaaB");
+        check_literal_offsets(&input, b"aaab");
+    }
+
+    #[test]
+    fn literal_search_verifies_folded_bytes_and_borrow_candidates() {
+        let mut input = [0_u8; 73];
+        for a in 0..=u8::MAX {
+            for b in 0..=u8::MAX {
+                input.fill(a ^ 1);
+                input[7..10].copy_from_slice(&[a ^ 0x20, 2, b ^ 0x20]);
+                input[29..32].copy_from_slice(&[a, 3, b]);
+                input[63..66].copy_from_slice(&[a, 2, b]);
+                check_literal_offsets(&input, &[a.to_ascii_lowercase(), 2, b.to_ascii_lowercase()]);
+            }
+        }
+    }
 
     fn reference_mask(bytes: &[u8]) -> (u64, u64) {
         let mut bits = 0_u128;

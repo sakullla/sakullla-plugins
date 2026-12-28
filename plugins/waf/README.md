@@ -5,7 +5,8 @@ one console and one Agent artifact, `artifacts/waf.wasm`. The control plane
 projects two independently configured stages. The Agent loads only the stages
 enabled for that entry.
 
-Version 0.5.1 speeds up body normalization and managed rule matching.
+Version 0.5.2 checks both ends of candidate literals in batches, then verifies
+each possible match in order. This reduces repeated scans on forms and URLs.
 The Web check retains its 20 ms budget. The default inspection window is
 8 KiB. Larger windows require more work, especially on form submissions.
 See the [benchmarks](../../docs/performance/plugin-experience.md) before

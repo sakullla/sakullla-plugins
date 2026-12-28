@@ -1207,6 +1207,13 @@ pub(crate) fn find_byte_swar(haystack: &[u8], needle: u8) -> Option<usize> {
     find_byte2_swar(haystack, needle, needle)
 }
 
+// Every zero byte sets its high bit. A borrow can also mark a later lane,
+// so users taking more than the first hit must verify each candidate.
+#[inline]
+pub(crate) fn zero_byte_candidates(x: u64) -> u64 {
+    x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080
+}
+
 // Scan four words per loop to reduce Wasm cancellation checks on large
 // windows. Little-endian lanes ensure the first set bit is the first hit,
 // even when subtraction also marks a later byte via a borrow.
@@ -1215,9 +1222,8 @@ pub(crate) fn find_byte2_swar(haystack: &[u8], b1: u8, b2: u8) -> Option<usize> 
     let m1 = u64::from_le_bytes([b1; 8]);
     let m2 = u64::from_le_bytes([b2; 8]);
     let matches = |word: &[u8; 8]| {
-        let test = |x: u64| x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080;
         let bytes = u64::from_le_bytes(*word);
-        test(bytes ^ m1) | test(bytes ^ m2)
+        zero_byte_candidates(bytes ^ m1) | zero_byte_candidates(bytes ^ m2)
     };
     let (words, tail) = haystack.as_chunks::<8>();
     let (blocks, rest) = words.as_chunks::<4>();
