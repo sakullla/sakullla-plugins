@@ -669,7 +669,8 @@ html:lang(en) .console-sidebar .nav-short { display: inline; }
   padding-top: 0;
   border: 0;
   border-radius: 0;
-  background: transparent;
+  /* The title and tabs pin above the editor as the document scrolls. */
+  background: var(--ui-bg);
   box-shadow: none;
 }
 .console-main-wrap #app-detail .detail-nav {
@@ -783,6 +784,7 @@ html:lang(en) .console-sidebar .nav-short { display: inline; }
     color: var(--ui-text-secondary);
   }
   .console-main-wrap #app-detail .detail-app-switcher {
+    appearance: none;
     width: var(--app-touch);
     height: var(--app-touch);
     min-width: 0;
@@ -1146,7 +1148,7 @@ html:lang(en) .console-sidebar .nav-short { display: inline; }
   #tab-files, #tab-logs, #detail-update-badge, #detail-http form, .overview-danger,
   [data-service-action], [data-service-more], .overview-service-diag__cta,
   [data-topology-action="bind"], #compose-form .form-footer, #compose-form .editor-card__action,
-  #detail-compose .section-copy, #compose-form .editor-card__hint, #compose-form .env-mode-switch,
+  #detail-compose .section-copy, #compose-form .editor-card__hint, #compose-form .env-kv-footer,
   #compose-form input[type="file"], #compose-form > .hint, #compose-env-vars button,
   #compose-find-btn, #compose-quick-config, #compose-save-template, #compose-clone-app,
   #compose-export-bundle, #compose-revisions-btn, [data-diag-action],

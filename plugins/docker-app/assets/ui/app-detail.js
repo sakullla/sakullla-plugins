@@ -946,9 +946,10 @@ const fillCompose = (app, revision = composeDraft.revision) => {
     paintCodeEditor(detailEnvInput);
   }
   if (detailAutoUpdateInput) detailAutoUpdateInput.checked = app.auto_update === true;
+  if (composeDraftOwner !== owner) showComposeActions(false);
   composeFilledFor = app.id;
   composeDraftOwner = owner;
-  envEditors.compose.syncFromTextarea();
+  envEditors.compose.syncFromTextarea({ initial: true });
   clearPreflight("compose");
   composeDraft.capture();
   updateDraftIndicators();

@@ -60,6 +60,86 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
       message: error ? error.textContent : "", adjacent: Boolean(error && box && error.previousElementSibling === box) };
   })()`);
 
+  await test("scrolling Compose keeps the application title and tabs clear of editor text", async () => {
+    try {
+      for (const width of [1440, 1025, 1024, 390]) {
+        await page.send("Emulation.setDeviceMetricsOverride", {width, height:720, deviceScaleFactor:1, mobile:false});
+        await navigate("?agent_id=node-a&app=alpha&section=compose");
+        await page.waitVisible('#compose-form textarea[name="compose"]');
+        const layout = await page.evaluate(`(async () => {
+          const head = document.querySelector('#app-detail .detail-head');
+          const bar = document.querySelector('.app-commandbar');
+          const editor = document.querySelector('#compose-form textarea[name="compose"]');
+          window.scrollBy({top:editor.getBoundingClientRect().top - 64, behavior:'instant'});
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const box = head.getBoundingClientRect();
+          const code = editor.getBoundingClientRect();
+          const tab = document.querySelector('#tab-compose');
+          const rect = tab.getBoundingClientRect();
+          return {scroll:scrollY, top:box.top, barBottom:bar.getBoundingClientRect().bottom,
+            overlaps:box.bottom > code.top && code.bottom > box.top,
+            background:getComputedStyle(head).backgroundColor, canvas:getComputedStyle(bar).backgroundColor,
+            clickable:tab.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))};
+        })()`);
+        assert.ok(layout.scroll > 0, "the editor must be scrolled");
+        if (width > 1024) {
+          const shot = await page.send("Page.captureScreenshot", {format:"png", captureBeyondViewport:false});
+          await mkdir(outputDir, {recursive:true});
+          await writeFile(join(outputDir, `compose-scroll-${width}.png`), Buffer.from(shot.data, "base64"));
+          assert.ok(layout.overlaps && layout.top >= layout.barBottom - 1 && layout.clickable, `sticky tabs remain usable: ${JSON.stringify(layout)}`);
+          assert.equal(layout.background, layout.canvas, "pinned header must cover the scrolling editor with the page canvas");
+        } else {
+          assert.equal(layout.overlaps, false, "the narrow header scrolls away with the page");
+        }
+      }
+    } finally {
+      await page.send("Emulation.setDeviceMetricsOverride", {width:1440, height:1000, deviceScaleFactor:1, mobile:false});
+    }
+  });
+
+  await test("saved secrets open masked and advice stays compact while high risk is visible", async () => {
+    const saved = "# retained comment\nPUBLIC_NAME=example\nAPP_TOKEN=fixture-only\n";
+    state.savedEnv = saved;
+    state.engineCheck = { supported:true, valid:true };
+    state.findings = [{code:"missing_restart", severity:"warning", service:"web", message:"服务 web 未设置重启策略", fixable:true, fix_action:"add_restart_policy"}];
+    try {
+      await reset(); await detail();
+      const input = '#compose-form [data-env-key="APP_TOKEN"] .env-kv-value-wrap input';
+      assert.equal(await page.visible(input), true, "protected table is visible on first load");
+      assert.equal(await page.evaluate(`document.querySelector('${input}').type`), "password");
+      assert.equal(await page.visible('#compose-form textarea[name="env"]'), false);
+      await page.click('[data-env-mode-group="compose"] [data-env-mode="raw"]');
+      assert.equal(await value('#compose-form textarea[name="env"]'), saved);
+      await page.click("#detail-back"); await page.waitVisible("#app-list");
+      assert.equal(await page.visible("#confirm-dialog"), false, "viewing a value must not dirty the draft");
+      await detail();
+      assert.equal(await page.visible(input), true, "reopening remasks the value");
+      await fill('#compose-form textarea[name="compose"]', draftYAML);
+      await page.waitVisible('#compose-preflight [data-kind="engine-check-ok"]');
+      const collapsed = await page.evaluate(`(() => {
+        const panel = document.querySelector("#compose-preflight .lint-panel");
+        return !panel.open && panel.offsetHeight === panel.querySelector("summary").offsetHeight;
+      })()`);
+      assert.ok(collapsed, "advisory findings take up just the summary row");
+      await capture("compose-advice", 1440);
+      await page.click("#compose-preflight summary");
+      await page.waitVisible('#compose-preflight details[open] [data-lint-fix]');
+      assert.equal((await text("#compose-preflight .lint-item")).match(/web/g)?.length, 1);
+      await page.click("#compose-preflight summary");
+      state.findings.push({code:"privileged", severity:"high", service:"web", message:"服务 web 开启特权模式"});
+      await fill('#compose-form textarea[name="compose"]', yaml);
+      await page.waitVisible('#compose-preflight details[open] .lint-item[data-severity="high"]');
+      assert.equal(await page.evaluate('document.querySelector("#compose-preflight .lint-item").dataset.severity'), "high");
+      await capture("compose-risk", 390);
+      assert.equal(await page.evaluate('getComputedStyle(document.querySelector("#detail-app-switcher")).appearance'), "none");
+      assert.equal(await value('#compose-form textarea[name="env"]'), saved);
+    } finally {
+      delete state.savedEnv;
+      delete state.findings;
+      delete state.engineCheck;
+    }
+  });
+
   await test("complete deployment editor, template protection and node context", async () => {
     await reset(); await create();
     assert.match(await text("#create-context"), /节点 A/);
@@ -604,7 +684,12 @@ export async function runCompose({ page, test, navigate, hold, requests, state, 
 
     // Clone app from detail Compose tab onto node-b, rejecting duplicate ID.
     await detail();
-    // Export buttons trigger without error.
+    assert.equal(await page.visible("#compose-export-yaml"), false);
+    await page.click("#compose-more");
+    await page.waitVisible("#compose-export-yaml");
+    await page.key("Escape");
+    assert.ok(await page.evaluate('document.activeElement.id === "compose-more" && document.querySelector("#compose-more-actions").hidden'));
+    await page.key("Enter");
     await page.click("#compose-export-yaml");
     await page.click("#compose-clone-app");
     await page.waitVisible("#create-form");

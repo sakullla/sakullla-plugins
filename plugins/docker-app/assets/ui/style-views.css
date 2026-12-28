@@ -3718,11 +3718,10 @@
     max-width: 100%;
   }
 
-  .console-main-wrap .agent-search-select__dropdown {
-    left: auto;
-    right: 0;
-    width: min(26rem, calc(100vw - 1.5rem));
-    max-width: calc(100vw - 1.5rem);
+  /* Leave room for the fixed bottom navigation, including in landscape. */
+  .agent-search-select__dropdown {
+    max-height: min(34rem, calc(100vh - 9rem));
+    max-height: min(34rem, calc(100dvh - 9rem - env(safe-area-inset-bottom, 0px)));
   }
 
   .console-main-wrap .node-refresh,
@@ -3777,11 +3776,6 @@
   .console-main-wrap .agent-search-select,
   .console-main-wrap .agent-search-select__trigger {
     width: 100%;
-  }
-
-  .console-main-wrap .agent-search-select__dropdown {
-    left: 0;
-    right: auto;
   }
 }
 
@@ -5002,36 +4996,31 @@ button.app-update-trigger:disabled {
 
 /* Compose Lint & Engine Check (R4) */
 .preflight-alert--ok {
-  border-color: color-mix(in srgb, var(--ui-success) 40%, var(--ui-border));
-  background: var(--ui-success-soft);
+  margin: 0;
+  font-size: var(--ui-text-sm);
   color: var(--ui-success-text);
 }
 
 .lint-panel {
-  border: 1px solid var(--ui-border);
-  border-radius: var(--ui-radius-lg);
-  background: var(--ui-sunken);
-  padding: 0.75rem 0.9rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
+  min-width: 0;
+  font-size: var(--ui-text-sm);
 }
 
 .lint-panel__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 0.5rem;
+  cursor: pointer;
+  padding-block: .4rem;
+  font-weight: 600;
+  color: var(--ui-text-secondary);
 }
+.lint-panel__head:hover { color: var(--ui-primary); }
+.lint-panel:has([data-severity="high"]) .lint-panel__head,
+.lint-item[data-severity="high"] strong { color: var(--ui-danger-text); }
+.lint-item[data-severity="info"] { color: var(--ui-text-secondary); }
 
 .lint-panel__list {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
 }
 
 .lint-item {
@@ -5040,10 +5029,8 @@ button.app-update-trigger:disabled {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 0.5rem;
-  padding: 0.45rem 0.65rem;
-  border-radius: var(--ui-radius-md);
-  background: var(--ui-surface);
-  border: 1px solid var(--ui-border-subtle);
+  padding: 0.4rem 0;
+  overflow-wrap: anywhere;
 }
 
 .lint-item__copy {
@@ -5059,9 +5046,6 @@ button.app-update-trigger:disabled {
 .lint-item__svc {
   font-family: var(--app-mono);
   font-size: 0.76rem;
-  padding: 0.08rem 0.36rem;
-  border-radius: var(--ui-radius-sm);
-  background: var(--ui-sunken);
 }
 
 /* Quick Config & Revisions & URL Import & Release Notes (R4) */

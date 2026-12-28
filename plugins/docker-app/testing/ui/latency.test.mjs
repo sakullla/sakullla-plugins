@@ -208,6 +208,59 @@ test("slow engines never block the fleet or leak old stats across node changes",
   });
 });
 
+test("node menu shows fast results immediately, skips offline and busy nodes and cancels only its own reads", { timeout: 60000 }, async () => {
+  await withBrowser(async (browser) => {
+    const { driver, page, close } = await openScene(browser, plugin, "apps");
+    const wait = (condition) => waitFor(page, condition, condition, 5000);
+    const trigger = ".agent-search-select__trigger";
+    try {
+      await wait("!statsInFlight && !engineProbes.size");
+      await page.evaluate(`(() => {
+        const realFetch = window.fetch.bind(window);
+        agentsCache = ["primary", "slow", "fast", "offline"].map(id => ({ id, name: id, online: id !== "offline" }));
+        engineCache.clear();
+        rememberEngine("offline", { ready:true, state:"ready" });
+        window.probeCalls = [];
+        window.fetch = async (path, opts) => {
+          const url = new URL(path, location.href);
+          if (!url.pathname.endsWith("/engine")) return realFetch(path, opts);
+          const id = url.searchParams.get("agent_id");
+          window.probeCalls.push(id);
+          if (id === "primary") {
+            window.primarySignal = opts.signal;
+            await new Promise(done => { window.releasePrimary = done; });
+          }
+          if (id === "slow" && !window.releaseSlow) {
+            window.slowSignal = opts.signal;
+            await new Promise(done => { window.releaseSlow = done; });
+            return Response.json({ engine:{ ready:false, state:"obsolete" } });
+          }
+          return Response.json({ engine:{ ready:true, state:"ready" } });
+        };
+        window.primaryRead = requestEngine("primary", { signal: new AbortController().signal });
+      })()`);
+      await wait("Boolean(window.releasePrimary)");
+      await driver.click(trigger);
+      await wait(`Boolean(window.releaseSlow) && document.querySelector('[data-agent-id="fast"] [data-ready="true"]')`);
+      assert.deepEqual(await page.evaluate("window.probeCalls.slice().sort()"), ["fast", "primary", "slow"]);
+      assert.equal(await page.evaluate(`document.querySelector('[data-agent-id="offline"] [data-ready]') === null`), true);
+      await driver.click(trigger);
+      await wait("window.slowSignal.aborted && !agentPicker.open");
+      assert.equal(await page.evaluate("window.primarySignal.aborted"), false);
+      assert.equal(await page.evaluate("document.querySelector('.agent-search-select__list').childElementCount"), 0);
+      // The first fetch ignores cancellation until its body arrives. Reopening
+      // can retry immediately without waiting for that obsolete response.
+      await driver.click(trigger);
+      await wait(`document.querySelector('[data-agent-id="slow"] [data-ready="true"]')`);
+      await page.evaluate("window.releaseSlow(); window.releasePrimary(); window.primaryRead");
+      await settle(page);
+      assert.equal(await page.evaluate("cachedEngine('slow')?.ready"), true);
+      assert.equal(await page.evaluate("cachedEngine('primary')?.ready"), true);
+      assert.deepEqual(await page.evaluate("window.probeCalls.slice().sort()"), ["fast", "primary", "slow", "slow"]);
+    } finally { await close(); }
+  });
+});
+
 test("transient engine failures retain read-only inventory but revoked access clears it", { timeout: 60000 }, async () => {
   await withBrowser(async (browser) => {
     const { page, close } = await openScene(browser, plugin, "apps");
@@ -406,6 +459,16 @@ test("host read-only projection survives a late admin response and keeps read to
       await driver.waitFor("#compose-form");
       assert.equal(await page.evaluate("document.querySelector('#compose-form textarea').readOnly"), true);
       assert.equal(await visible("#compose-submit, #compose-import-compose, #compose-clone-app"), false);
+      await page.evaluate(`(() => {
+        detailEnvInput.value = "APP_TOKEN=fixture-only";
+        envEditors.compose.syncFromTextarea({ initial: true });
+      })()`);
+      const envRow = '#compose-form [data-env-key="APP_TOKEN"]';
+      assert.equal(await visible(envRow + ' input[type="password"]'), true);
+      assert.equal(await visible(envRow + ' input:not([readonly]), #compose-form [data-env-add]'), false);
+      await driver.click('[data-env-mode-group="compose"] [data-env-mode="raw"]');
+      assert.equal(await page.evaluate("detailEnvInput.readOnly && detailEnvInput.value === 'APP_TOKEN=fixture-only'"), true);
+      await page.evaluate("detailEnvInput.value = detailApp.env || ''; envEditors.compose.syncFromTextarea({ initial: true })");
       await page.evaluate("document.querySelector('#compose-form').requestSubmit()");
       await page.evaluate('setDetailSection("logs")');
       assert.equal(await page.evaluate("detailSection"), "overview");

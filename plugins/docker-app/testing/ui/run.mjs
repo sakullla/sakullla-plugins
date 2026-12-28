@@ -117,7 +117,9 @@ class Page {
     const code = key === " " ? "Space" : /^[a-zA-Z]$/.test(key) ? `Key${key.toUpperCase()}` : key;
     const keyCode = {Escape:27,Enter:13,Tab:9,ArrowLeft:37,ArrowUp:38,ArrowRight:39,ArrowDown:40," ":32,s:83,S:83,f:70,F:70}[key] || 0;
     const modifiers = (ctrl ? 2 : 0) | (meta ? 4 : 0) | (shift ? 8 : 0);
-    await this.send("Input.dispatchKeyEvent", {type:"keyDown",key,code,windowsVirtualKeyCode:keyCode,modifiers});
+    // Chromium needs the carriage return to dispatch a native button click.
+    const text = key === "Enter" ? "\r" : "";
+    await this.send("Input.dispatchKeyEvent", {type:"keyDown",key,code,windowsVirtualKeyCode:keyCode,modifiers,text});
     await this.send("Input.dispatchKeyEvent", {type:"keyUp",key,code,windowsVirtualKeyCode:keyCode,modifiers});
   }
   visible(selector) { return this.evaluate(`!!document.querySelector(${JSON.stringify(selector)})?.getClientRects().length`); }
@@ -196,7 +198,8 @@ const server = createServer(async (request, response) => {
         const riskItems = composeState.risk
           ? (Array.isArray(composeState.riskItems) ? composeState.riskItems : [{ kind: "privileged", target: "web" }])
           : [];
-        return json({ preview: { digest: "fixture-digest", items: riskItems }, port_conflicts: portConflicts });
+        return json({ preview: { digest: "fixture-digest", items: riskItems }, port_conflicts: portConflicts,
+          lint_findings: composeState.findings, compose_engine_check: composeState.engineCheck });
       }
       if (url.pathname === "/api/apps" || url.pathname === "/api/deploy-jobs") {
         if (url.pathname === "/api/deploy-jobs" && body.action === "status") {
@@ -338,6 +341,9 @@ const server = createServer(async (request, response) => {
       const id = decodeURIComponent(url.pathname.split("/").pop());
       const app = apps.find((item) => item.id === id);
       if (!app) return json({ app: null }, 404);
+      if (suite === "compose" && id === "alpha" && composeState.savedEnv !== undefined) {
+        return json({ app: { ...app, env: composeState.savedEnv } });
+      }
       if (suite === "experience") {
         const center = projectBackupCenter(operationsState);
         const resApp = resourcesState.apps.find((item) => item.id === id);
@@ -736,26 +742,64 @@ try {
     await page.click("#detail-back"); await page.waitVisible("#app-list");
     const cleared = await page.evaluate(`location.search`);
     assert.ok(!/[?&]app=/.test(cleared), `returning to the list drops the detail target: ${cleared}`);
-  });  await test("node menu reserves readable names and stays inside the viewport", async () => {
+  });
+  await test("node menu keeps search, filters and names visible beside the navigation", async () => {
     const original = agents.map(agent=>({...agent}));
     Object.assign(agents[0], {name:"debian-jnp12",last_seen_at:new Date().toISOString()});
     Object.assign(agents[1], {name:"zouter-hk",last_seen_at:new Date().toISOString()});
     try {
-      for (const width of [1440, 721, 375]) {
+      for (const width of [1440, 961, 960, 721, 375]) {
         await page.send("Emulation.setDeviceMetricsOverride", {width,height:1000,deviceScaleFactor:1,mobile:false});
         await navigate("?agent_id=node-a"); await page.click('.agent-search-select__trigger');
         await eventually(()=>page.visible('[data-agent-id="node-a"] .agent-search-select__engine'), "node engine badges loaded");
-        const layout = await page.evaluate(`(() => {
-          const menu = document.querySelector('.agent-search-select__dropdown').getBoundingClientRect();
+        const layout = await page.evaluate(`(async () => {
+          const dropdown = document.querySelector('.agent-search-select__dropdown');
+          await Promise.all(dropdown.getAnimations().map(animation => animation.finished));
+          const menu = dropdown.getBoundingClientRect();
+          const pane = document.querySelector('.console-main-wrap').getBoundingClientRect();
+          const trigger = document.querySelector('.agent-search-select__trigger').getBoundingClientRect();
           const name = document.querySelector('[data-agent-id="node-a"] .agent-search-select__option-name');
-          return {left:menu.left,right:menu.right,width:menu.width,client:document.documentElement.clientWidth,nameHeight:name.getBoundingClientRect().height,lineHeight:parseFloat(getComputedStyle(name).lineHeight),nameWidth:name.clientWidth,nameScroll:name.scrollWidth};
+          const hits = [dropdown.querySelector('input'), dropdown.querySelector('[data-status]'), name, dropdown.querySelector('[data-sort]')].every(el => {
+            const rect = el.getBoundingClientRect();
+            return el.contains(document.elementFromPoint(rect.left + 5, rect.top + rect.height / 2));
+          });
+          return {left:menu.left,right:menu.right,width:menu.width,client:document.documentElement.clientWidth,paneLeft:pane.left,triggerLeft:trigger.left,hits,nameHeight:name.getBoundingClientRect().height,lineHeight:parseFloat(getComputedStyle(name).lineHeight),nameWidth:name.clientWidth,nameScroll:name.scrollWidth};
         })()`);
         assert.ok(layout.left >= 0 && layout.right <= layout.client, `menu stays within viewport: ${JSON.stringify(layout)}`);
+        assert.ok(layout.left >= layout.paneLeft && layout.hits, `sidebar must not clip menu controls at ${width}: ${JSON.stringify(layout)}`);
+        assert.ok(Math.abs(layout.left - layout.triggerLeft) <= 1, "menu opens from the same edge as the node selector");
         if (width >= 721) assert.ok(layout.width >= 400, "desktop dropdown is wider than the compact trigger");
         assert.ok(layout.nameHeight <= layout.lineHeight + 1 && layout.nameScroll <= layout.nameWidth, `ordinary node names fit on one line at ${width}: ${JSON.stringify(layout)}`);
         await capture("node-menu", width);
       }
-    } finally { agents.splice(0, agents.length, ...original); }
+      await page.send("Emulation.setDeviceMetricsOverride", {width:740,height:320,deviceScaleFactor:1,mobile:false});
+      const landscape = await page.evaluate(`(() => {
+        const menu = document.querySelector('.agent-search-select__dropdown');
+        menu.scrollTop = menu.scrollHeight;
+        const sort = menu.querySelector('[data-sort]');
+        const rect = sort.getBoundingClientRect();
+        return {
+          bottom: menu.getBoundingClientRect().bottom,
+          navTop: document.querySelector('.console-sidebar').getBoundingClientRect().top,
+          reachable: sort.contains(document.elementFromPoint(rect.left + 5, rect.top + rect.height / 2))
+        };
+      })()`);
+      assert.ok(landscape.bottom <= landscape.navTop && landscape.reachable, `bottom navigation must not cover sorting: ${JSON.stringify(landscape)}`);
+      await page.click('.agent-search-select__sort [data-sort="name"]');
+      await page.key("Escape");
+      assert.ok(await page.evaluate(`document.activeElement.matches('.agent-search-select__trigger[aria-expanded="false"]')`));
+      await page.key("Enter");
+      await page.waitVisible('.agent-search-select__search-input');
+      await page.send("Input.insertText", {text:"zouter"});
+      await page.key("ArrowDown");
+      assert.equal(await page.evaluate("document.activeElement.dataset.agentId"), "node-b");
+      await page.key("Enter");
+      await page.waitVisible('[data-id="bravo"]');
+      assert.equal(await page.evaluate("document.querySelector('#agent-select').value"), "node-b");
+    } finally {
+      agents.splice(0, agents.length, ...original);
+      await page.send("Emulation.setDeviceMetricsOverride", {width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+    }
   });
   await test("background image checks update the card without reloading the page", async () => {
     const original = apps;

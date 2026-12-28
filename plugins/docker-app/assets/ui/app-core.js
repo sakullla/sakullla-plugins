@@ -423,7 +423,7 @@ function applyAppAccess(access) {
   appReadOnly = true;
   document.documentElement.setAttribute("data-app-readonly", "");
   document.querySelector("#app-readonly").hidden = false;
-  envEditors.compose?.setMode("raw");
+  envEditors.compose?.syncFromTextarea({ initial: true });
   document.querySelectorAll("#compose-form textarea").forEach((field) => { field.readOnly = true; });
   document.querySelectorAll("#backup-center-view .auto-form input, #backup-center-view .auto-form select")
     .forEach((field) => { field.disabled = true; });
@@ -1514,7 +1514,7 @@ const rememberEngine = (agentID, engine) => {
 // Only the latest probe for each node can publish readiness.
 const engineProbes = new Map();
 const requestEngine = async (agentID, { signal, force = false } = {}) => {
-  const token = {};
+  const token = { signal };
   engineProbes.set(agentID, token);
   try {
     const url = `api/engine?agent_id=${encodeURIComponent(agentID)}${force ? "&refresh=1" : ""}`;
@@ -1533,6 +1533,8 @@ const probeEngine = async (agentID, options = {}) => {
   if (!agentID || options.signal?.aborted) return null;
   const cached = cachedEngine(agentID);
   if (cached && !options.force) return cached;
+  const active = engineProbes.get(agentID);
+  if (options.skipInFlight && active && !active.signal?.aborted) return null;
   try {
     return await requestEngine(agentID, options);
   } catch {
@@ -1557,6 +1559,7 @@ const probeEngines = async (agentIDs, onDone, options = {}) => {
 const engineMark = (state) => {
   const node = document.createElement("span");
   node.className = "agent-search-select__engine";
+  node.dataset.state = state.state;
   node.dataset.ready = state.ready ? "true" : "false";
   node.textContent = state.state === "detection-failed" ? "检测失败" : state.ready ? "引擎就绪" : "引擎未就绪";
   return node;
@@ -1584,7 +1587,7 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
   const trigger = document.createElement("button");
   trigger.type = "button";
   trigger.className = "agent-search-select__trigger";
-  trigger.setAttribute("aria-haspopup", "listbox");
+  trigger.setAttribute("aria-haspopup", "dialog");
   trigger.setAttribute("aria-expanded", "false");
   const statusDot = document.createElement("span");
   statusDot.className = "agent-search-select__status";
@@ -1602,7 +1605,11 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
   const dropdown = document.createElement("div");
   dropdown.className = "agent-search-select__dropdown";
   dropdown.hidden = true;
-  dropdown.setAttribute("role", "listbox");
+  dropdown.id = "workspace-node-menu";
+  dropdown.setAttribute("role", "dialog");
+  dropdown.setAttribute("aria-label", placeholder);
+  trigger.setAttribute("aria-controls", dropdown.id);
+  let probes = null;
 
   const searchWrap = document.createElement("div");
   searchWrap.className = "agent-search-select__search";
@@ -1639,6 +1646,8 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
 
   const list = document.createElement("div");
   list.className = "agent-search-select__list";
+  list.setAttribute("role", "listbox");
+  list.setAttribute("aria-label", placeholder);
 
   const sortBar = document.createElement("div");
   sortBar.className = "agent-search-select__sort";
@@ -1680,7 +1689,7 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
       return;
     }
     const agent = currentAgent();
-    const engine = picker.selected ? cachedEngine(picker.selected) : null;
+    const engine = isAgentOnline(agent) ? cachedEngine(agent.id) : null;
     if (agent) {
       label.textContent = agentDisplayName(agent);
       label.dataset.empty = "false";
@@ -1728,6 +1737,7 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
   const emitChange = (value) => {
     picker.setValue(value);
     picker.close();
+    trigger.focus({ preventScroll: true });
     if (typeof picker.onChange === "function") picker.onChange(value);
   };
 
@@ -1740,6 +1750,7 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
     });
     const items = filteredAgents();
     list.replaceChildren();
+    list.scrollTop = 0;
     if (!picker.search.trim() && !picker.statusFilter && agentsCache.length >= 2) {
       const allOption = document.createElement("button");
       allOption.type = "button";
@@ -1769,7 +1780,7 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
       const name = document.createElement("span");
       name.className = "agent-search-select__option-name";
       name.dataset.empty = "true";
-      name.textContent = placeholder;
+      name.textContent = "清除选择";
       clear.append(name);
       clear.addEventListener("click", () => emitChange(""));
       list.append(clear);
@@ -1796,9 +1807,9 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
       name.title = agentDisplayName(agent);
       const meta = document.createElement("span");
       meta.className = "agent-search-select__option-meta";
-      meta.textContent = timeAgo(agent.last_seen_at) || (isAgentOnline(agent) ? "在线" : "离线");
+      meta.textContent = isAgentOnline(agent) ? timeAgo(agent.last_seen_at) || "在线" : "离线";
       option.append(dot, name, meta);
-      const engine = cachedEngine(agent.id);
+      const engine = isAgentOnline(agent) ? cachedEngine(agent.id) : null;
       if (engine) option.append(engineMark(engine));
       option.addEventListener("click", () => emitChange(agent.id));
       list.append(option);
@@ -1806,12 +1817,15 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
   };
 
   picker.close = () => {
+    probes?.abort();
+    probes = null;
     picker.open = false;
     picker.search = "";
     picker.statusFilter = "";
     picker.sortBy = "last_seen";
     searchInput.value = "";
     dropdown.hidden = true;
+    list.replaceChildren();
     trigger.setAttribute("aria-expanded", "false");
   };
 
@@ -1834,12 +1848,17 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
 
   // Probe completion must not replace an option between pointer down and click.
   const refreshEngineMarks = () => {
+    const online = new Set(agentsCache.filter(isAgentOnline).map((agent) => agent.id));
     list.querySelectorAll("[data-agent-id]").forEach((option) => {
       option.setAttribute("aria-selected", option.dataset.agentId === picker.selected ? "true" : "false");
       if (option.dataset.agentId === ALL_NODES_ID) return;
-      const engine = cachedEngine(option.dataset.agentId);
-      if (!engine) return;
+      const engine = online.has(option.dataset.agentId) && cachedEngine(option.dataset.agentId);
       const previous = option.querySelector(".agent-search-select__engine");
+      if (!engine) {
+        previous?.remove();
+        return;
+      }
+      if (previous?.dataset.ready === String(engine.ready) && previous.dataset.state === engine.state) return;
       if (previous) previous.replaceWith(engineMark(engine));
       else option.append(engineMark(engine));
     });
@@ -1856,10 +1875,10 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
     trigger.setAttribute("aria-expanded", "true");
     renderList();
     searchInput.focus();
-    probeEngines(filteredAgents().slice(0, 12).map((agent) => agent.id), () => {
-      if (picker.open) refreshEngineMarks();
-      syncTrigger();
-    });
+    probes = new AbortController();
+    const targets = filteredAgents().filter(isAgentOnline).slice(0, 12)
+      .map((agent) => agent.id);
+    void probeEngines(targets, null, { signal: probes.signal, skipInFlight: true, onProgress: () => picker.refresh() });
   });
 
   searchInput.addEventListener("input", () => {
@@ -1867,12 +1886,34 @@ const mountAgentSearchSelect = (root, hiddenInput, placeholder) => {
     renderList();
   });
 
-  searchInput.addEventListener("keydown", (event) => {
+  dropdown.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
     if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       picker.close();
       trigger.focus();
+      return;
     }
+    if (event.target !== searchInput && !list.contains(event.target)) return;
+    if (event.key === "Enter" && event.target === searchInput && list.childElementCount === 1) {
+      event.preventDefault();
+      list.querySelector('[role="option"]')?.click();
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const down = event.key === "ArrowDown";
+      const target = event.target === searchInput
+        ? (down ? list.firstElementChild : list.lastElementChild)
+        : (down ? event.target.nextElementSibling : event.target.previousElementSibling);
+      if (target?.matches('[role="option"]')) target.focus();
+      else searchInput.focus();
+    }
+  });
+
+  root.addEventListener("focusout", (event) => {
+    if (picker.open && event.relatedTarget && !root.contains(event.relatedTarget)) picker.close();
   });
 
   document.addEventListener("mousedown", (event) => {

@@ -630,21 +630,26 @@
                   <button id="compose-revisions-btn" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
                     <svg class="ui-icon" aria-hidden="true"><use href="#i-pulse"></use></svg><span>版本历史</span>
                   </button>
-                  <button id="compose-save-template" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
-                    <svg class="ui-icon" aria-hidden="true"><use href="#i-tag"></use></svg><span>保存为模板</span>
+                  <button id="compose-more" class="ui-btn ui-btn--ghost ui-btn--sm" type="button" aria-expanded="false" aria-controls="compose-more-actions">
+                    <svg class="ui-icon" aria-hidden="true"><use href="#i-more"></use></svg><span>更多</span>
                   </button>
-                  <button id="compose-clone-app" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
-                    <svg class="ui-icon" aria-hidden="true"><use href="#i-copy"></use></svg><span>克隆应用</span>
-                  </button>
-                  <button id="compose-export-yaml" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
-                    <svg class="ui-icon" aria-hidden="true"><use href="#i-download"></use></svg><span>导出 compose.yaml</span>
-                  </button>
-                  <button id="compose-export-env" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
-                    <svg class="ui-icon" aria-hidden="true"><use href="#i-download"></use></svg><span>导出 .env</span>
-                  </button>
-                  <button id="compose-export-bundle" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
-                    <svg class="ui-icon" aria-hidden="true"><use href="#i-download"></use></svg><span>导出配置包</span>
-                  </button>
+                  <div id="compose-more-actions" hidden>
+                    <button id="compose-save-template" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+                      <svg class="ui-icon" aria-hidden="true"><use href="#i-tag"></use></svg><span>保存为模板</span>
+                    </button>
+                    <button id="compose-clone-app" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+                      <svg class="ui-icon" aria-hidden="true"><use href="#i-copy"></use></svg><span>克隆应用</span>
+                    </button>
+                    <button id="compose-export-yaml" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+                      <svg class="ui-icon" aria-hidden="true"><use href="#i-download"></use></svg><span>导出 compose.yaml</span>
+                    </button>
+                    <button id="compose-export-env" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+                      <svg class="ui-icon" aria-hidden="true"><use href="#i-download"></use></svg><span>导出 .env</span>
+                    </button>
+                    <button id="compose-export-bundle" class="ui-btn ui-btn--secondary ui-btn--sm" type="button">
+                      <svg class="ui-icon" aria-hidden="true"><use href="#i-download"></use></svg><span>导出配置包</span>
+                    </button>
+                  </div>
                 </div>
               </div>
               <form id="compose-form" method="post" aria-describedby="compose-feedback">

@@ -137,6 +137,7 @@ const renderPreflight = (scope, { yamlError = null, portConflicts = null, lintFi
     if (scope === "create" && typeof renderTemplateAssistant === "function") renderTemplateAssistant();
     return;
   }
+  const expanded = node.querySelector("details.lint-panel")?.open;
   node.replaceChildren();
   const hasEngineCheck = Boolean(engineCheck);
   if (!yamlError && !conflicts.length && !findings.length && !hasEngineCheck) {
@@ -187,7 +188,7 @@ const renderPreflight = (scope, { yamlError = null, portConflicts = null, lintFi
     node.append(alert);
   }
   if (typeof renderComposeLintAndEngine === "function") {
-    renderComposeLintAndEngine(scope, { lintFindings: findings, engineCheck, container: node });
+    renderComposeLintAndEngine(scope, { lintFindings: findings, engineCheck, container: node, expanded });
   }
   node.hidden = node.childElementCount === 0;
   if (scope === "create" && typeof renderTemplateAssistant === "function") {
@@ -347,6 +348,7 @@ const createEnvEditorController = (scope, form, composeField, envField, varsNode
     valInput.className = "ui-input";
     valInput.type = sensitive ? "password" : "text";
     valInput.autocomplete = sensitive ? "new-password" : "off";
+    valInput.readOnly = appReadOnly;
     valInput.spellcheck = false;
     valInput.value = entry.value;
     valInput.placeholder = sensitive ? "敏感值（默认掩码）" : "变量值";
@@ -392,6 +394,7 @@ const createEnvEditorController = (scope, form, composeField, envField, varsNode
       keyInput.type = "text";
       keyInput.spellcheck = false;
       keyInput.autocomplete = "off";
+      keyInput.readOnly = appReadOnly;
       keyInput.value = entry.key;
       keyInput.placeholder = "VARIABLE_NAME";
       keyInput.setAttribute("aria-label", "变量名");
@@ -424,21 +427,26 @@ const createEnvEditorController = (scope, form, composeField, envField, varsNode
         renderKVRows();
         commitEntriesToTextarea();
       });
-      row.append(keyInput, valueCell.wrap, removeBtn);
+      row.append(keyInput, valueCell.wrap);
+      if (!appReadOnly) row.append(removeBtn);
       kvList.append(row);
     });
     if (focusTarget) focusTarget.focus();
   };
 
-  const syncFromTextarea = ({ focusKey = "" } = {}) => {
+  const syncFromTextarea = ({ focusKey = "", initial = false } = {}) => {
     const parsed = parseDotEnvEntries(envField.value || "");
     entries = parsed.entries;
     trailingNewline = parsed.trailingNewline;
+    if (initial) {
+      const sensitive = entries.some((entry) => entry.kind === "kv" && entry.value && isSensitiveEnvName(entry.key));
+      showPane(sensitive ? "kv" : "raw");
+    }
     if (mode === "kv") renderKVRows({ focusKey });
     renderVariables();
   };
 
-  const setMode = (nextMode) => {
+  const showPane = (nextMode) => {
     const target = nextMode === "kv" ? "kv" : "raw";
     mode = target;
     modeButtons.forEach((button) => {
@@ -446,7 +454,12 @@ const createEnvEditorController = (scope, form, composeField, envField, varsNode
     });
     if (rawPane) rawPane.hidden = target !== "raw";
     if (kvPane) kvPane.hidden = target !== "kv";
-    if (target === "kv") {
+    if (target === "raw") kvList?.replaceChildren();
+  };
+
+  const setMode = (nextMode) => {
+    showPane(nextMode);
+    if (mode === "kv") {
       syncFromTextarea();
     } else {
       paintCodeEditor(envField);
@@ -530,7 +543,7 @@ const createEnvEditorController = (scope, form, composeField, envField, varsNode
       stateNode.textContent = stateLabel[item.status] || item.status;
       chipNode.append(label, stateNode);
       if (item.message) chipNode.title = item.message;
-      else if (item.default) chipNode.title = `默认值：${item.default}`;
+      else if (item.default && !item.sensitive && !isSensitiveEnvName(item.name)) chipNode.title = `默认值：${item.default}`;
       chipWrap.append(chipNode);
     });
     varsNode.append(head, chipWrap);
@@ -1209,6 +1222,22 @@ if (composeCloneApp) {
     if (detailApp && !busy) openCloneApp(detailApp);
   });
 }
+const composeMore = document.querySelector("#compose-more");
+const composeMoreActions = document.querySelector("#compose-more-actions");
+const showComposeActions = (open) => {
+  composeMoreActions.hidden = !open;
+  composeMore.setAttribute("aria-expanded", String(open));
+  composeMore.querySelector("span").textContent = open ? "收起" : "更多";
+};
+composeMore.addEventListener("click", () => showComposeActions(composeMoreActions.hidden));
+composeMore.parentElement.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || composeMoreActions.hidden) return;
+  event.preventDefault();
+  event.stopPropagation();
+  showComposeActions(false);
+  composeMore.focus();
+});
+
 if (composeExportYaml) {
   composeExportYaml.addEventListener("click", () => {
     if (detailApp && !busy) exportAppCompose(detailApp, detailComposeInput ? detailComposeInput.value : detailApp.compose);

@@ -647,10 +647,11 @@ button { font-family: inherit; }
 .agent-search-select__dropdown {
   position: absolute;
   top: calc(100% + 0.5rem);
-  right: 0;
+  left: 0;
   z-index: 70;
-  width: min(27rem, calc(100vw - 1.5rem));
+  width: min(27rem, calc(100vw - 2rem));
   max-height: min(34rem, calc(100vh - 6rem));
+  max-height: min(34rem, calc(100dvh - 6rem));
   padding: 0.6rem;
   border: 1px solid var(--app-line-strong);
   border-radius: var(--app-radius-xl);
@@ -659,6 +660,12 @@ button { font-family: inherit; }
   overflow: auto;
   overscroll-behavior: contain;
   animation: deck-pop-in 160ms var(--ui-ease-out);
+}
+
+.agent-search-select__dropdown:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(3rem, 1fr) auto;
 }
 
 .agent-search-select__search { margin-bottom: 0.55rem; }
@@ -731,7 +738,12 @@ button { font-family: inherit; }
   color: var(--ui-primary);
 }
 
-.agent-search-select__list { display: flex; flex-direction: column; gap: 0.15rem; }
+.agent-search-select__list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  overflow-y: auto;
+}
 
 .agent-search-select__option {
   display: grid;

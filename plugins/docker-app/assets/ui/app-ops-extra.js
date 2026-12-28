@@ -309,12 +309,6 @@ quickLogsOpenFull?.addEventListener("click", async () => {
 });
 
 // ── 2. Static Security Lint & Engine Check + One-Click Fix (R4) ───────────
-const LINT_SEVERITY_LABELS = {
-  high: "高危",
-  warning: "建议",
-  info: "提示",
-};
-
 const applyComposeLintFixAction = async (scope, action, service = "") => {
   const composeField = scope === "create" ? composeInput : detailComposeInput;
   const envField = scope === "create" ? envInput : detailEnvInput;
@@ -351,7 +345,7 @@ const applyComposeLintFixAction = async (scope, action, service = "") => {
   }
 };
 
-const renderComposeLintAndEngine = (scope, { lintFindings = [], engineCheck = null, container = null } = {}) => {
+const renderComposeLintAndEngine = (scope, { lintFindings = [], engineCheck = null, container = null, expanded = false } = {}) => {
   if (!container) return false;
   let appended = false;
 
@@ -380,31 +374,30 @@ const renderComposeLintAndEngine = (scope, { lintFindings = [], engineCheck = nu
       container.append(alert);
       appended = true;
     } else if (engineCheck.supported && engineCheck.valid === true) {
-      const okBar = document.createElement("div");
-      okBar.className = "preflight-alert preflight-alert--ok";
+      const okBar = document.createElement("p");
+      okBar.className = "preflight-alert--ok";
       okBar.dataset.tone = "success";
       okBar.dataset.kind = "engine-check-ok";
-      const strong = document.createElement("strong");
-      strong.textContent = "Docker Compose 引擎静默校验通过";
-      okBar.append(strong);
+      okBar.textContent = "Compose 引擎校验通过";
       container.append(okBar);
       appended = true;
     }
   }
 
-  const findings = Array.isArray(lintFindings) ? lintFindings : [];
+  const findings = Array.isArray(lintFindings) ? lintFindings.filter(Boolean) : [];
   if (findings.length) {
-    const box = document.createElement("section");
+    const box = document.createElement("details");
     box.className = "lint-panel";
     box.dataset.scope = scope;
-    const head = document.createElement("div");
+    const high = findings.filter((finding) => finding.severity === "high").length;
+    if (high) findings.sort((a, b) => Number(b.severity === "high") - Number(a.severity === "high"));
+    box.open = high > 0 || expanded;
+    const head = document.createElement("summary");
     head.className = "lint-panel__head";
-    const titleWrap = document.createElement("div");
-    titleWrap.className = "lint-panel__title";
-    const strong = document.createElement("strong");
-    strong.textContent = `Compose 安全与最佳实践体检（${findings.length} 项）`;
-    titleWrap.append(strong);
-    head.append(titleWrap);
+    head.textContent = high
+      ? `配置检查（${findings.length} 项，${high} 项高危）`
+      : `配置建议（${findings.length} 项）`;
+    box.append(head);
 
     const fixableCount = findings.filter((f) => f && f.fixable && f.fix_action).length;
     if (fixableCount >= 2) {
@@ -414,9 +407,8 @@ const renderComposeLintAndEngine = (scope, { lintFindings = [], engineCheck = nu
       fixAllBtn.dataset.lintFixAll = scope;
       fixAllBtn.textContent = `一键修复全部（${fixableCount}）`;
       fixAllBtn.addEventListener("click", () => applyComposeLintFixAction(scope, "all", ""));
-      head.append(fixAllBtn);
+      box.append(fixAllBtn);
     }
-    box.append(head);
 
     const list = document.createElement("ul");
     list.className = "lint-panel__list";
@@ -428,15 +420,12 @@ const renderComposeLintAndEngine = (scope, { lintFindings = [], engineCheck = nu
 
       const meta = document.createElement("div");
       meta.className = "lint-item__copy";
-      const badge = document.createElement("span");
-      badge.className = finding.severity === "high"
-        ? "ui-badge ui-badge--danger"
-        : finding.severity === "warning"
-          ? "ui-badge ui-badge--warning"
-          : "ui-badge";
-      badge.textContent = LINT_SEVERITY_LABELS[finding.severity] || "提示";
-      meta.append(badge);
-      if (finding.service) {
+      if (finding.severity === "high") {
+        const label = document.createElement("strong");
+        label.textContent = "高危";
+        meta.append(label);
+      }
+      if (finding.service && !finding.message?.startsWith(`服务 ${finding.service} `)) {
         const svc = document.createElement("code");
         svc.className = "lint-item__svc";
         svc.textContent = finding.service;
