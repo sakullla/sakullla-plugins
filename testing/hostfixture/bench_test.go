@@ -143,11 +143,11 @@ type benchPolicySession struct {
 	totalHostCalls int64
 }
 
-func startBenchPolicySession(tb testing.TB, artifact []byte, options wafArtifactOptions, omitInlineHTTP bool) *benchPolicySession {
+func startBenchPolicySession(tb testing.TB, artifact []byte, options wafArtifactOptions, omitInlineHTTP bool, config wazero.RuntimeConfig) *benchPolicySession {
 	tb.Helper()
 	desc := getBenchDescriptors(tb)
 	ctx := context.Background()
-	rt := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithCoreFeatures(api.CoreFeaturesV2))
+	rt := wazero.NewRuntimeWithConfig(ctx, config.WithCoreFeatures(api.CoreFeaturesV2))
 	session := &benchPolicySession{
 		tb:      tb,
 		ctx:     ctx,
@@ -529,7 +529,12 @@ func benchValueTypes(tb testing.TB, values []pluginsdk.WASMValueType) []api.Valu
 
 func runWasmEvalBenchmark(b *testing.B, artifact []byte, options wafArtifactOptions, omitInlineHTTP bool, wantAction pluginsdk.PolicyAction, step func()) {
 	b.Helper()
-	session := startBenchPolicySession(b, artifact, options, omitInlineHTTP)
+	session := startBenchPolicySession(b, artifact, options, omitInlineHTTP, wazero.NewRuntimeConfig())
+	measureWasmSession(b, session, len(artifact), wantAction, step)
+}
+
+func measureWasmSession(b *testing.B, session *benchPolicySession, artifactBytes int, wantAction pluginsdk.PolicyAction, step func()) {
+	b.Helper()
 	defer session.Close()
 
 	// Warmup once and verify expected action before timing.
@@ -553,7 +558,7 @@ func runWasmEvalBenchmark(b *testing.B, artifact []byte, options wafArtifactOpti
 	}
 	b.StopTimer()
 	b.ReportMetric(float64(session.totalHostCalls)/float64(b.N), "host-calls/op")
-	b.ReportMetric(float64(len(artifact)), "wasm-bytes")
+	b.ReportMetric(float64(artifactBytes), "wasm-bytes")
 	if mem := session.guest.Memory(); mem != nil {
 		b.ReportMetric(float64(mem.Size()), "wasm-mem-bytes")
 	}
@@ -684,6 +689,39 @@ func BenchmarkWAFWasmEvalThousandRulesHit(b *testing.B) {
 	runWasmEvalBenchmark(b, artifact, opts, false, pluginsdk.PolicyActionDeny, nil)
 }
 
+// Use the Agent's cancellation checks. Unlike a production request the
+// benchmark has no 20 ms cutoff, so slower samples remain measurable.
+func BenchmarkWAFWasmBodyWithCancellationChecks(b *testing.B) {
+	artifact := benchWAFArtifact(b)
+	config := wazero.NewRuntimeConfigCompiler().
+		WithMemoryLimitPages(512).
+		WithCloseOnContextDone(true).
+		WithDebugInfoEnabled(false)
+	for _, sample := range []struct {
+		name, contentType, row string
+	}{
+		{"json-lines", "application/x-ndjson", `{"Name": "Alice Sun", "Location": "Shanghai", "itemId": 245, "page": true}` + "\n"},
+		{"form", "application/x-www-form-urlencoded", "name=John+Doe&city=New%20York&url=https%3A%2F%2Fexample.com%2Faccount&item=128&"},
+		{"links", "text/plain", "https://images.example.net/media/item-id?view=thumbnail&quality=medium#section\n"},
+	} {
+		for _, size := range []int{8192, 65536} {
+			b.Run(fmt.Sprintf("%s/%dKiB", sample.name, size/1024), func(b *testing.B) {
+				body := bytes.Repeat([]byte(sample.row), size/len(sample.row))
+				body = append(body, bytes.Repeat([]byte(" "), size-len(body))...)
+				opts := wafArtifactOptions{
+					config: []byte(fmt.Sprintf(`{"default_mode":"deny","profile":"balanced","body_inspect_max_bytes":%d}`, size)),
+					method: "POST", path: "/api/items", headers: []byte("host: app.example.com\ncontent-type: " + sample.contentType),
+					body: body, complete: true,
+				}
+				session := startBenchPolicySession(b, artifact, opts, false, config)
+				session.ctx = b.Context()
+				b.SetBytes(int64(size))
+				measureWasmSession(b, session, len(artifact), pluginsdk.PolicyActionAllow, nil)
+			})
+		}
+	}
+}
+
 func BenchmarkWAFWasmEval8KiBBodyClean(b *testing.B) {
 	artifact := benchWAFArtifact(b)
 	body := bytes.Repeat([]byte(`{"color":"#ffffff","flag":"--verbose","item":"episode","ok":true}`), 126)
@@ -806,7 +844,7 @@ func BenchmarkRateLimitWasmEvalHTTPDualBucketDeny(b *testing.B) {
 	now := uint64(1_000_000_000)
 	sharedState := make(map[string][]byte)
 	opts := rateLimitOptions(config, &now, sharedState)
-	session := startBenchPolicySession(b, artifact, opts, false)
+	session := startBenchPolicySession(b, artifact, opts, false, wazero.NewRuntimeConfig())
 	defer session.Close()
 
 	// Exhaust burst=1 so all timed evaluations hit steady-state Deny.

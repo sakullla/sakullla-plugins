@@ -37,6 +37,7 @@ enum ParsedMatcher {
         start_mask_hi: u64,
         prefilter_any: Vec<String>,
         prefilter_is_prefix: bool,
+        prefilter_next: Option<[u64; 4]>,
     },
 }
 
@@ -193,8 +194,8 @@ fn main() {
                 let (req_lo, req_hi) = compute_required_ascii_mask(insts, classes);
                 let (start_mask_lo, start_mask_hi) =
                     compute_start_ascii_mask(&start_bytes, empty_match_possible);
-                let (prefilter_any, prefilter_is_prefix) =
-                    extract_sound_prefilter(insts, empty_match_possible);
+                let (prefilter_any, prefilter_is_prefix, prefilter_next) =
+                    extract_sound_prefilter(insts, classes, empty_match_possible);
                 let inst_start = all_insts.len();
                 let inst_len = insts.len();
                 all_insts.extend_from_slice(insts);
@@ -214,6 +215,7 @@ fn main() {
                         start_mask_hi,
                         prefilter_any,
                         prefilter_is_prefix,
+                        prefilter_next,
                     },
                     req_lo,
                     req_hi,
@@ -313,13 +315,20 @@ fn main() {
                 start_mask_hi,
                 prefilter_any,
                 prefilter_is_prefix,
+                prefilter_next,
             } => {
+                let next = match prefilter_next {
+                    Some(bits) => {
+                        format!("Some(&crate::engine::regex::CharClass {{ bits: {bits:?} }})")
+                    }
+                    None => "None".into(),
+                };
                 let pf_items: Vec<String> = prefilter_any
                     .iter()
                     .map(|p| format!("{:?}.as_bytes()", p))
                     .collect();
                 format!(
-                    "ManagedMatcher::Regex {{ inst_start: {inst_start}, inst_len: {inst_len}, class_start: {class_start}, class_len: {class_len}, start_anchored: {start_anchored}, start_bytes: crate::engine::regex::CharClass {{ bits: [{:#018x}, {:#018x}, {:#018x}, {:#018x}] }}, empty_match_possible: {empty_match_possible}, start_mask_lo: {start_mask_lo:#018x}, start_mask_hi: {start_mask_hi:#018x}, prefilter_any: &[{}], prefilter_is_prefix: {prefilter_is_prefix} }}",
+                    "ManagedMatcher::Regex {{ inst_start: {inst_start}, inst_len: {inst_len}, class_start: {class_start}, class_len: {class_len}, start_anchored: {start_anchored}, start_bytes: crate::engine::regex::CharClass {{ bits: [{:#018x}, {:#018x}, {:#018x}, {:#018x}] }}, empty_match_possible: {empty_match_possible}, start_mask_lo: {start_mask_lo:#018x}, start_mask_hi: {start_mask_hi:#018x}, prefilter_any: &[{}], prefilter_is_prefix: {prefilter_is_prefix}, prefilter_next: {next} }}",
                     start_bytes[0],
                     start_bytes[1],
                     start_bytes[2],
@@ -579,17 +588,19 @@ fn extract_byte_chain_lower(insts: &[regex::Inst], start_pc: usize) -> Option<St
 }
 
 /// Extract a 100% mathematically sound literal prefilter directly from the compiled NFA.
-/// Returns `(prefilter_any, prefilter_is_prefix)`:
+/// Returns the required stems, whether the stem is a prefix, and an optional
+/// set of bytes that must follow a mandatory stem.
 /// - If non-empty, EVERY match of the NFA MUST contain at least one literal in `prefilter_any`
 ///   (matched ASCII case-insensitively).
 /// - If `prefilter_is_prefix` is true, `prefilter_any.len() == 1` and NO match can begin before
 ///   the first occurrence of `prefilter_any[0]`.
 fn extract_sound_prefilter(
     insts: &[regex::Inst],
+    classes: &[regex::CharClass],
     empty_match_possible: bool,
-) -> (Vec<String>, bool) {
+) -> (Vec<String>, bool, Option<[u64; 4]>) {
     if empty_match_possible || insts.is_empty() {
-        return (Vec::new(), false);
+        return (Vec::new(), false, None);
     }
 
     let initial_heads = collect_initial_consuming_pcs(insts);
@@ -625,11 +636,18 @@ fn extract_sound_prefilter(
     }
     if let Some((best_pc, chain, _)) = best_dom {
         let is_prefix = initial_heads.len() == 1 && initial_heads[0] == best_pc;
-        return (vec![chain], is_prefix);
+        // A mandatory straight-line byte chain has exactly one successor.
+        // Follow its zero-width branches without rebasing instruction offsets.
+        // If any branch can finish without another byte, no lookahead is safe.
+        let (next, nullable) =
+            regex::compute_start_bytes_from(insts, classes, best_pc + chain.len());
+        let required = (!nullable && next != regex::CharClass::EMPTY).then_some(next.bits);
+        return (vec![chain], is_prefix, required);
     }
 
-    // Strategy B: If all initial consuming branch heads (<= 8) begin with Op::Byte chains >= 2B
-    // and blocking all of them disconnects Match, emit the exact disjunction of branch stems.
+    // A multi-byte branch can share its first byte with common input such as
+    // form delimiters. Include single-byte alternatives as well, but only if
+    // the set covers every initial branch and improves upon the start mask.
     if !initial_heads.is_empty()
         && initial_heads.len() <= 8
         && !can_reach_match_without(insts, |p| initial_heads.contains(&p))
@@ -639,17 +657,19 @@ fn extract_sound_prefilter(
         for &head_pc in &initial_heads {
             if let Some(chain) = extract_byte_chain_lower(insts, head_pc) {
                 stems.push(chain);
+            } else if insts[head_pc].op == regex::Op::Byte && insts[head_pc].a.is_ascii() {
+                stems.push(char::from(insts[head_pc].a.to_ascii_lowercase()).to_string());
             } else {
                 all_valid = false;
                 break;
             }
         }
-        if all_valid && !stems.is_empty() {
+        if all_valid && stems.iter().any(|stem| stem.len() >= 2) {
             stems.sort();
             stems.dedup();
-            return (stems, false);
+            return (stems, false, None);
         }
     }
 
-    (Vec::new(), false)
+    (Vec::new(), false, None)
 }

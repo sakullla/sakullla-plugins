@@ -1,6 +1,6 @@
 schema_version: 1
 id: waf
-version: 0.5.0
+version: 0.5.1
 name: WAF 与 IP 访问控制
 description: 管理 Web 防护、IP 与地区访问规则，查看 HTTP、TCP、UDP 和受管入口的安全事件
 compatibility:

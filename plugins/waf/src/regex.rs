@@ -255,15 +255,23 @@ impl Regex {
 /// Compute a 100% sound 256-bit bitmap of all bytes that can start a match from `pc = 0`,
 /// plus a boolean indicating whether `Op::Match` is reachable via zero-width transitions alone.
 pub fn compute_start_bytes(insts: &[Inst], classes: &[CharClass]) -> (CharClass, bool) {
-    if insts.is_empty() || insts.len() > MAX_REGEX_STATES {
+    compute_start_bytes_from(insts, classes, 0)
+}
+
+pub(crate) fn compute_start_bytes_from(
+    insts: &[Inst],
+    classes: &[CharClass],
+    start: usize,
+) -> (CharClass, bool) {
+    if start >= insts.len() || insts.len() > MAX_REGEX_STATES {
         return (CharClass::EMPTY, false);
     }
     let mut start_bytes = CharClass::EMPTY;
     let mut empty_match_possible = false;
     let mut visited = [0_u64; 4];
     let mut stack = [0_u8; MAX_REGEX_STATES];
-    bit_set(&mut visited, 0);
-    stack[0] = 0;
+    bit_set(&mut visited, start);
+    stack[0] = start as u8;
     let mut sp = 1_usize;
 
     while sp > 0 {
@@ -1167,10 +1175,26 @@ impl StartScanner {
                 None => haystack.len(),
             },
             Self::Bitmap => {
-                for (i, &b) in slice.iter().enumerate() {
-                    if cls.contains(b) {
-                        return from + i;
+                let (chunks, tail) = slice.as_chunks::<8>();
+                let mut offset = from;
+                for chunk @ &[a, b, c, d, e, f, g, h] in chunks {
+                    if cls.contains(a)
+                        | cls.contains(b)
+                        | cls.contains(c)
+                        | cls.contains(d)
+                        | cls.contains(e)
+                        | cls.contains(f)
+                        | cls.contains(g)
+                        | cls.contains(h)
+                    {
+                        if let Some(i) = chunk.iter().position(|&b| cls.contains(b)) {
+                            return offset + i;
+                        }
                     }
+                    offset += 8;
+                }
+                if let Some(i) = tail.iter().position(|&b| cls.contains(b)) {
+                    return offset + i;
                 }
                 haystack.len()
             }
@@ -1180,62 +1204,47 @@ impl StartScanner {
 
 #[inline]
 pub(crate) fn find_byte_swar(haystack: &[u8], needle: u8) -> Option<usize> {
-    let broadcast = u64::from_ne_bytes([needle; 8]);
-    let mut chunks = haystack.chunks_exact(8);
-    let mut offset = 0_usize;
-    for chunk in chunks.by_ref() {
-        if let Ok(arr) = <[u8; 8]>::try_from(chunk) {
-            let word = u64::from_ne_bytes(arr);
-            let x = word ^ broadcast;
-            let has_zero = x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080;
-            if has_zero != 0 {
-                #[cfg(target_endian = "little")]
-                let lane = (has_zero.trailing_zeros() >> 3) as usize;
-                #[cfg(target_endian = "big")]
-                let lane = (has_zero.leading_zeros() >> 3) as usize;
-                return Some(offset + lane);
-            }
-        }
-        offset += 8;
-    }
-    for (i, &b) in chunks.remainder().iter().enumerate() {
-        if b == needle {
-            return Some(offset + i);
-        }
-    }
-    None
+    find_byte2_swar(haystack, needle, needle)
 }
 
-#[inline]
-fn find_byte2_swar(haystack: &[u8], b1: u8, b2: u8) -> Option<usize> {
-    let m1 = u64::from_ne_bytes([b1; 8]);
-    let m2 = u64::from_ne_bytes([b2; 8]);
-    let mut chunks = haystack.chunks_exact(8);
-    let mut offset = 0_usize;
-    for chunk in chunks.by_ref() {
-        if let Ok(arr) = <[u8; 8]>::try_from(chunk) {
-            let word = u64::from_ne_bytes(arr);
-            let x1 = word ^ m1;
-            let z1 = x1.wrapping_sub(0x0101_0101_0101_0101) & !x1 & 0x8080_8080_8080_8080;
-            let x2 = word ^ m2;
-            let z2 = x2.wrapping_sub(0x0101_0101_0101_0101) & !x2 & 0x8080_8080_8080_8080;
-            let has = z1 | z2;
-            if has != 0 {
-                #[cfg(target_endian = "little")]
-                let lane = (has.trailing_zeros() >> 3) as usize;
-                #[cfg(target_endian = "big")]
-                let lane = (has.leading_zeros() >> 3) as usize;
-                return Some(offset + lane);
+// Scan four words per loop to reduce Wasm cancellation checks on large
+// windows. Little-endian lanes ensure the first set bit is the first hit,
+// even when subtraction also marks a later byte via a borrow.
+#[inline(always)]
+pub(crate) fn find_byte2_swar(haystack: &[u8], b1: u8, b2: u8) -> Option<usize> {
+    let m1 = u64::from_le_bytes([b1; 8]);
+    let m2 = u64::from_le_bytes([b2; 8]);
+    let matches = |word: &[u8; 8]| {
+        let test = |x: u64| x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080;
+        let bytes = u64::from_le_bytes(*word);
+        test(bytes ^ m1) | test(bytes ^ m2)
+    };
+    let (words, tail) = haystack.as_chunks::<8>();
+    let (blocks, rest) = words.as_chunks::<4>();
+    let mut offset = 0;
+    for [a, b, c, d] in blocks {
+        let lanes = [matches(a), matches(b), matches(c), matches(d)];
+        if let [0, 0, 0, 0] = lanes {
+            offset += 32;
+            continue;
+        }
+        for marked in lanes {
+            if marked != 0 {
+                return Some(offset + (marked.trailing_zeros() >> 3) as usize);
             }
+            offset += 8;
+        }
+    }
+    for word in rest {
+        let marked = matches(word);
+        if marked != 0 {
+            return Some(offset + (marked.trailing_zeros() >> 3) as usize);
         }
         offset += 8;
     }
-    for (i, &b) in chunks.remainder().iter().enumerate() {
-        if b == b1 || b == b2 {
-            return Some(offset + i);
-        }
-    }
-    None
+    tail.iter()
+        .position(|&byte| byte == b1 || byte == b2)
+        .map(|i| offset + i)
 }
 
 /// Linear-time Thompson NFA boolean match (zero recursion, zero heap allocation).
@@ -1921,6 +1930,45 @@ mod tests {
         let scoped = Regex::compile(br"(?:(?i)foo|bar)baz").unwrap();
         assert!(scoped.is_match(b"BARbaz"));
         assert!(!scoped.is_match(b"BARBAZ"));
+    }
+
+    #[test]
+    fn scanners_find_first_byte_in_unaligned_blocks_and_tails() {
+        for needle in 0..=u8::MAX {
+            let alternate = needle.wrapping_add(3);
+            let mut data = [needle ^ 1; 104];
+            for i in 0..100 {
+                data[i] = if i % 2 == 0 { needle } else { alternate };
+                data[i + 1] = needle;
+                for start in 0..=i.min(7) {
+                    let bytes = &data[start..];
+                    let want = bytes.iter().position(|&b| b == needle);
+                    assert_eq!(find_byte_swar(bytes, needle), want);
+                    assert_eq!(find_byte2_swar(bytes, needle, alternate), Some(i - start));
+                    assert_eq!(find_byte2_swar(&data[start..i], needle, alternate), None);
+                }
+                data[i] = needle ^ 1;
+                data[i + 1] = needle ^ 1;
+            }
+        }
+    }
+
+    #[test]
+    fn bitmap_scan_matches_linear_search_at_every_offset() {
+        let mut cls = CharClass::EMPTY;
+        for b in [0, 17, b'D', b'k', b'~', 255] {
+            cls.set(b);
+        }
+        let scanner = StartScanner::from_class(&cls);
+        let mut bytes = [b'a'; 128];
+        for hit in 0..bytes.len() {
+            bytes[hit] = b'k';
+            for from in 0..=bytes.len() {
+                let want = if hit >= from { hit } else { bytes.len() };
+                assert_eq!(scanner.next_pos(&bytes, from, &cls), want);
+            }
+            bytes[hit] = b'a';
+        }
     }
 
     #[test]

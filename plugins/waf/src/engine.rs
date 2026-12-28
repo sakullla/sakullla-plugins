@@ -3267,6 +3267,37 @@ fn match_managed_on_target<'a>(
     }
 }
 
+fn find_stem(view: ViewSlice<'_>, stem: &[u8], next: Option<&regex::CharClass>) -> Option<usize> {
+    // Stems are lowercase ASCII by construction, as is the view's presence mask.
+    let first = *stem.first()?;
+    let mask = if first < 64 {
+        view.mask_lo
+    } else {
+        view.mask_hi
+    };
+    if mask & (1_u64 << (first & 63)) == 0 {
+        return None;
+    }
+    let mut offset = 0;
+    loop {
+        let remaining = view.bytes.get(offset..)?;
+        let pos = offset
+            + if view.lowered {
+                find_bytes(remaining, stem)?
+            } else {
+                find_bytes_ascii_fold(remaining, stem)?
+            };
+        let Some(required) = next else {
+            return Some(pos);
+        };
+        if required.contains(*view.bytes.get(pos + stem.len())?) {
+            return Some(pos);
+        }
+        // Later candidates can overlap the rejected one.
+        offset = pos + 1;
+    }
+}
+
 #[inline]
 fn run_managed_matcher(rule: &ManagedRule, view: ViewSlice<'_>) -> Option<(usize, usize)> {
     if view.bytes.is_empty() {
@@ -3290,6 +3321,7 @@ fn run_managed_matcher(rule: &ManagedRule, view: ViewSlice<'_>) -> Option<(usize
             start_mask_hi,
             prefilter_any,
             prefilter_is_prefix,
+            prefilter_next,
         } => {
             // 1. O(1) required ASCII character mask check (provably required by every match).
             if (view.mask_lo & rule.mask_lo) != rule.mask_lo
@@ -3307,19 +3339,9 @@ fn run_managed_matcher(rule: &ManagedRule, view: ViewSlice<'_>) -> Option<(usize
             // 3. Fast SWAR literal prefilter (100% sound: every match must contain one stem).
             let mut initial_pos = 0_usize;
             if !prefilter_any.is_empty() {
-                let mut found_hit: Option<usize> = None;
-                for &stem in prefilter_any {
-                    let hit = if view.lowered {
-                        find_bytes(view.bytes, stem)
-                    } else {
-                        find_bytes_ascii_fold(view.bytes, stem)
-                    };
-                    if let Some(pos) = hit {
-                        found_hit = Some(pos);
-                        break;
-                    }
-                }
-                let hit_pos = found_hit?;
+                let hit_pos = prefilter_any
+                    .iter()
+                    .find_map(|stem| find_stem(view, stem, prefilter_next))?;
                 if prefilter_is_prefix && prefilter_any.len() == 1 {
                     initial_pos = hit_pos;
                 }
@@ -3942,12 +3964,27 @@ fn fold_ascii_mask(hi: u64) -> u64 {
 fn ascii_presence(bytes: &[u8]) -> (u64, u64) {
     let mut lo = 0_u64;
     let mut hi = 0_u64;
-    for &b in bytes {
+    let mut add = |b: u8| {
         if b < 64 {
             lo |= 1_u64 << b;
         } else if b < 128 {
             hi |= 1_u64 << (b - 64);
         }
+    };
+    // Batch the hot loop without introducing a second pass or scratch space.
+    let (chunks, tail) = bytes.as_chunks::<8>();
+    for &[a, b, c, d, e, f, g, h] in chunks {
+        add(a);
+        add(b);
+        add(c);
+        add(d);
+        add(e);
+        add(f);
+        add(g);
+        add(h);
+    }
+    for &b in tail {
+        add(b);
     }
     (lo, hi)
 }
@@ -4045,38 +4082,24 @@ fn find_bytes_ascii_fold(haystack: &[u8], lower_needle: &[u8]) -> Option<usize> 
         }
     }
     let limit = haystack.len() - nlen;
-    if let Some((anchor_idx, anchor_byte)) = non_alpha_anchor {
-        let mut pos = 0_usize;
-        while pos <= limit {
-            let search_slice = haystack.get(pos + anchor_idx..=limit + anchor_idx)?;
-            let rel = regex::find_byte_swar(search_slice, anchor_byte)?;
-            let idx = pos + rel;
-            if haystack.get(idx..idx + nlen).is_some_and(|cand| {
-                cand.iter()
-                    .zip(lower_needle.iter())
-                    .all(|(l, r)| l.to_ascii_lowercase() == *r)
-            }) {
-                return Some(idx);
-            }
-            pos = idx + 1;
+    let (anchor_idx, anchor_byte) = non_alpha_anchor.unwrap_or((0, *lower_needle.first()?));
+    let mut pos = 0;
+    while pos <= limit {
+        let search_slice = haystack.get(pos + anchor_idx..=limit + anchor_idx)?;
+        let rel = if non_alpha_anchor.is_some() {
+            regex::find_byte_swar(search_slice, anchor_byte)?
+        } else {
+            regex::find_byte2_swar(search_slice, anchor_byte, anchor_byte.to_ascii_uppercase())?
+        };
+        let idx = pos + rel;
+        if haystack.get(idx..idx + nlen).is_some_and(|cand| {
+            cand.iter()
+                .zip(lower_needle)
+                .all(|(l, r)| l.to_ascii_lowercase() == *r)
+        }) {
+            return Some(idx);
         }
-        return None;
-    }
-    let (&first, rest) = lower_needle.split_first()?;
-    let mut offset = 0;
-    while offset <= limit {
-        if haystack
-            .get(offset)
-            .is_some_and(|b| b.to_ascii_lowercase() == first)
-            && haystack.get(offset + 1..offset + nlen).is_some_and(|tail| {
-                tail.iter()
-                    .zip(rest.iter())
-                    .all(|(l, r)| l.to_ascii_lowercase() == *r)
-            })
-        {
-            return Some(offset);
-        }
-        offset += 1;
+        pos = idx + 1;
     }
     None
 }
@@ -4155,6 +4178,7 @@ pub(crate) enum ManagedMatcher {
         start_mask_hi: u64,
         prefilter_any: &'static [&'static [u8]],
         prefilter_is_prefix: bool,
+        prefilter_next: Option<&'static regex::CharClass>,
     },
 }
 
@@ -4220,6 +4244,89 @@ mod body_view_tests {
         ] {
             for n in 0..=bytes.len() + 1 {
                 check(bytes, n);
+            }
+        }
+    }
+
+    #[test]
+    fn body_masks_cover_every_block_lane_and_partial_tail() {
+        let mut bytes = [b'a'; 41];
+        for index in 0..bytes.len() {
+            for value in 0..=u8::MAX {
+                bytes[index] = value;
+                check(&bytes, bytes.len());
+                check(&bytes[..=index], index);
+            }
+            bytes[index] = b'a';
+        }
+    }
+
+    #[test]
+    fn stem_lookahead_keeps_overlapping_matches_and_handles_eof() {
+        let mut next = regex::CharClass::EMPTY;
+        next.set(b'b');
+        for view in [
+            ViewSlice::from_raw(b"aAAb"),
+            ViewSlice::from_normalized(b"aaab"),
+        ] {
+            assert_eq!(find_stem(view, b"aa", Some(&next)), Some(1));
+        }
+        let end = ViewSlice::from_raw(b"abAa");
+        assert_eq!(find_stem(end, b"aa", Some(&next)), None);
+        assert_eq!(find_stem(end, b"aa", None), Some(2));
+    }
+
+    #[test]
+    fn managed_prefilters_preserve_unfiltered_match_ranges() {
+        // The cross-language suite checks full requests. Here we compare byte
+        // offsets directly, including repeated and terminal stem occurrences.
+        let corpus = include_bytes!("../../../testing/corpus/waf/parity-cases.json");
+        for rule in MANAGED_RULES {
+            let ManagedMatcher::Regex {
+                inst_start,
+                inst_len,
+                class_start,
+                class_len,
+                start_anchored,
+                prefilter_any,
+                ..
+            } = rule.matcher
+            else {
+                continue;
+            };
+            let insts = &MANAGED_REGEX_INSTS[inst_start..inst_start + inst_len];
+            let classes = &MANAGED_REGEX_CLASSES[class_start..class_start + class_len];
+            let compare = |sample: &[u8]| {
+                let lower = sample.to_ascii_lowercase();
+                for view in [
+                    ViewSlice::from_raw(sample),
+                    ViewSlice::from_normalized(&lower),
+                ] {
+                    let expected =
+                        regex::eval_find_first(insts, classes, start_anchored, view.bytes);
+                    assert_eq!(
+                        run_managed_matcher(rule, view),
+                        expected,
+                        "rule {} on {:?}",
+                        rule.id,
+                        sample
+                    );
+                }
+            };
+            for line in corpus
+                .split(|b| *b == b'\n')
+                .filter(|line| !line.is_empty())
+            {
+                compare(line);
+            }
+            for &stem in prefilter_any {
+                compare(stem);
+                for byte in 0..=u8::MAX {
+                    let mut sample = stem.repeat(2);
+                    sample.push(byte);
+                    sample.extend_from_slice(stem);
+                    compare(&sample);
+                }
             }
         }
     }

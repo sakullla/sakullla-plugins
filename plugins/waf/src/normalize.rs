@@ -4,6 +4,8 @@
 //! guaranteeing immunity to encoding bombs and exponential expansion without heap allocation
 //! or panicking slice indexing.
 
+use super::regex::{find_byte_swar, find_byte2_swar};
+
 /// Normalization options controlling which decoding layers run on a view.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NormalizeOptions {
@@ -157,84 +159,41 @@ pub fn normalize_into(input: &[u8], out: &mut [u8], options: NormalizeOptions) -
         input.len()
     };
 
-    // Fast single-pass path when no path-segment resolution is requested and the input
-    // contains no URL-encoding, HTML-entity, or SQL-comment triggers.
-    if !options.collapse_path_dots && !options.resolve_parent_segments {
-        if let (Some(src), Some(dst)) = (input.get(..copy_len), out.get_mut(..copy_len)) {
-            if let Some((fast_len, saw_null)) = try_normalize_single_pass(src, dst, options) {
-                result.len = fast_len;
-                result.had_null_byte = saw_null;
-                return result;
-            }
-        }
-    }
-
-    let mut has_pct = false;
-    let mut has_plus = false;
-    let mut has_amp = false;
-    let mut has_slash_star = false;
     if let (Some(dst), Some(src)) = (out.get_mut(..copy_len), input.get(..copy_len)) {
-        let mut prev = 0_u8;
-        for (d, &s) in dst.iter_mut().zip(src.iter()) {
-            *d = s;
-            if s == b'%' {
-                has_pct = true;
-            } else if s == b'+' {
-                has_plus = true;
-            } else if s == b'&' {
-                has_amp = true;
-            } else if s == b'*' && prev == b'/' {
-                has_slash_star = true;
-            }
-            prev = s;
-        }
+        dst.copy_from_slice(src);
     }
     let mut len = copy_len;
 
-    // 1. Bounded URL percent-decoding (up to 2 passes) + optional '+' -> ' '.
-    let max_passes = if options.max_url_passes > 2 {
-        2
-    } else {
-        options.max_url_passes
-    };
-    let mut pass = 0_u8;
-    if has_pct || (options.plus_to_space && has_plus) {
-        while pass < max_passes {
-            let Some(slice) = out.get_mut(..len) else {
-                break;
-            };
-            let (new_len, changed) = url_decode_in_place(slice, options.plus_to_space && pass == 0);
-            len = new_len;
-            if changed {
-                result.url_decode_passes += 1;
-            } else {
-                break;
-            }
-            pass += 1;
+    // Each decoding pass can produce delimiters for the next one. Search
+    // the current prefix, never the original input or the discarded tail.
+    for pass in 0..options.max_url_passes.min(2) {
+        let Some(slice) = out.get_mut(..len) else {
+            break;
+        };
+        let plus_to_space = options.plus_to_space && pass == 0;
+        let (new_len, changed) = url_decode_in_place(slice, plus_to_space);
+        len = new_len;
+        if !changed {
+            break;
         }
+        result.url_decode_passes += 1;
     }
 
-    // 2. HTML entity decoding (strictly shrinking, in-place).
-    let mut html_ran = false;
-    if options.decode_html_entities && (has_amp || result.url_decode_passes > 0) {
-        html_ran = true;
+    if options.decode_html_entities {
         if let Some(slice) = out.get_mut(..len) {
             let (new_len, saw_null) = decode_html_entities_in_place(slice);
             len = new_len;
-            if saw_null {
-                result.had_null_byte = true;
-            }
+            result.had_null_byte = saw_null;
         }
     }
 
-    // 3. SQL inline comment stripping (strictly shrinking, in-place).
-    if options.strip_sql_comments && (has_slash_star || result.url_decode_passes > 0 || html_ran) {
+    if options.strip_sql_comments {
         if let Some(slice) = out.get_mut(..len) {
             len = strip_sql_comments_in_place(slice);
         }
     }
 
-    // 4. Null-byte removal, optional backslash->slash, ASCII lowercase, whitespace collapsing.
+    // Null-byte removal, optional backslash->slash, ASCII lowercase, whitespace collapsing.
     if let Some(slice) = out.get_mut(..len) {
         let (new_len, saw_null) = fold_and_clean_in_place(
             slice,
@@ -248,7 +207,7 @@ pub fn normalize_into(input: &[u8], out: &mut [u8], options: NormalizeOptions) -
         }
     }
 
-    // 5. Path normalization (`//`, `/./`, and optional `/../` resolution).
+    // Path normalization (`//`, `/./`, and optional `/../` resolution).
     if options.collapse_path_dots || options.resolve_parent_segments {
         if let Some(slice) = out.get_mut(..len) {
             let (new_len, had_traversal) =
@@ -260,75 +219,6 @@ pub fn normalize_into(input: &[u8], out: &mut [u8], options: NormalizeOptions) -
 
     result.len = len;
     result
-}
-
-/// Fast single-pass normalization for inputs without `%`, `+` (when enabled), `&` (when enabled),
-/// or `/*` (when enabled). Returns `None` to fall back to the multi-pass pipeline on any trigger.
-fn try_normalize_single_pass(
-    src: &[u8],
-    dst: &mut [u8],
-    options: NormalizeOptions,
-) -> Option<(usize, bool)> {
-    let check_pct = options.max_url_passes > 0;
-    let check_plus = options.plus_to_space && options.max_url_passes > 0;
-    let check_amp = options.decode_html_entities;
-    let check_comment = options.strip_sql_comments;
-    let norm_bs = options.normalize_backslashes;
-    let collapse_ws = options.collapse_whitespace;
-    let preserve_nl = options.preserve_newlines;
-
-    let mut write = 0_usize;
-    let mut saw_null = false;
-    let mut prev_space = false;
-    let mut prev_slash = false;
-
-    for &raw in src {
-        if (check_pct && raw == b'%')
-            || (check_plus && raw == b'+')
-            || (check_amp && raw == b'&')
-            || (check_comment && prev_slash && raw == b'*')
-        {
-            return None;
-        }
-        prev_slash = raw == b'/';
-
-        if raw == 0 {
-            saw_null = true;
-            continue;
-        }
-        let b = if norm_bs && raw == b'\\' {
-            b'/'
-        } else {
-            raw.to_ascii_lowercase()
-        };
-        if collapse_ws {
-            if preserve_nl && b == b'\n' {
-                if let Some(slot) = dst.get_mut(write) {
-                    *slot = b'\n';
-                    write += 1;
-                }
-                prev_space = false;
-                continue;
-            }
-            if is_ascii_ws(b) {
-                if !prev_space {
-                    if let Some(slot) = dst.get_mut(write) {
-                        *slot = b' ';
-                        write += 1;
-                    }
-                    prev_space = true;
-                }
-                continue;
-            }
-            prev_space = false;
-        }
-        if let Some(slot) = dst.get_mut(write) {
-            *slot = b;
-            write += 1;
-        }
-    }
-
-    Some((write, saw_null))
 }
 
 /// Convenience wrapper for canonical path normalization (`//`, `\`, `/./`, `/../`).
@@ -355,6 +245,22 @@ pub fn normalize_headers(input: &[u8], out: &mut [u8]) -> NormalizeResult {
     normalize_into(input, out, NormalizeOptions::HEADERS)
 }
 
+// The transformed prefix never grows. Move only the unchanged bytes up to
+// the next delimiter, allowing source and destination to overlap.
+#[inline]
+fn copy_run(buf: &mut [u8], read: &mut usize, write: &mut usize, count: usize) {
+    if count != 0 && *write < *read {
+        let gap = *read - *write;
+        if let Some(range) = buf.get_mut(*write..*read + count) {
+            if gap <= range.len() {
+                range.copy_within(gap.., 0);
+            }
+        }
+    }
+    *read += count;
+    *write += count;
+}
+
 /// Perform one pass of URL percent-decoding in place.
 /// Malformed `%` sequences are preserved literally without panicking.
 fn url_decode_in_place(buf: &mut [u8], plus_to_space: bool) -> (usize, bool) {
@@ -363,7 +269,17 @@ fn url_decode_in_place(buf: &mut [u8], plus_to_space: bool) -> (usize, bool) {
     let mut write = 0_usize;
     let mut changed = false;
 
-    while read < len {
+    while let Some(rest) = buf.get(read..) {
+        let skip = if plus_to_space {
+            find_byte2_swar(rest, b'%', b'+')
+        } else {
+            find_byte_swar(rest, b'%')
+        }
+        .unwrap_or(rest.len());
+        copy_run(buf, &mut read, &mut write, skip);
+        if read == len {
+            break;
+        }
         let b = at(buf, read);
         if b == b'%' && read + 2 < len {
             if let (Some(hi), Some(lo)) = (hex_val(at(buf, read + 1)), hex_val(at(buf, read + 2))) {
@@ -390,7 +306,7 @@ fn url_decode_in_place(buf: &mut [u8], plus_to_space: bool) -> (usize, bool) {
 /// Decode common HTML named entities (`&lt;`, `&gt;`, `&quot;`, `&apos;`, `&amp;`, etc.)
 /// as well as decimal (`&#NNN;`) and hex (`&#xHHH;`) entities in place.
 fn decode_html_entities_in_place(buf: &mut [u8]) -> (usize, bool) {
-    if !buf.contains(&b'&') {
+    if find_byte_swar(buf, b';').is_none() {
         return (buf.len(), false);
     }
     let len = buf.len();
@@ -398,27 +314,29 @@ fn decode_html_entities_in_place(buf: &mut [u8]) -> (usize, bool) {
     let mut write = 0_usize;
     let mut saw_null = false;
 
-    while read < len {
-        let b = at(buf, read);
-        if b == b'&' {
-            if let Some((decoded, consumed)) = parse_html_entity(buf.get(read..).unwrap_or(&[])) {
-                if decoded == 0 {
-                    saw_null = true;
-                } else {
-                    let mut utf8 = [0_u8; 4];
-                    let encoded = encode_codepoint(decoded, &mut utf8);
-                    if write + encoded.len() <= read + consumed {
-                        for &eb in encoded {
-                            set(buf, write, eb);
-                            write += 1;
-                        }
+    while let Some(rest) = buf.get(read..) {
+        let skip = find_byte_swar(rest, b'&').unwrap_or(rest.len());
+        copy_run(buf, &mut read, &mut write, skip);
+        if read == len {
+            break;
+        }
+        if let Some((decoded, consumed)) = parse_html_entity(buf.get(read..).unwrap_or(&[])) {
+            if decoded == 0 {
+                saw_null = true;
+            } else {
+                let mut utf8 = [0_u8; 4];
+                let encoded = encode_codepoint(decoded, &mut utf8);
+                if write + encoded.len() <= read + consumed {
+                    for &eb in encoded {
+                        set(buf, write, eb);
+                        write += 1;
                     }
                 }
-                read += consumed;
-                continue;
             }
+            read += consumed;
+            continue;
         }
-        set(buf, write, b);
+        set(buf, write, b'&');
         write += 1;
         read += 1;
     }
@@ -551,16 +469,7 @@ fn strip_sql_comments_in_place(buf: &mut [u8]) -> usize {
     if len < 4 {
         return len;
     }
-    let mut has_comment = false;
-    let mut i = 0;
-    while i + 1 < len {
-        if at(buf, i) == b'/' && at(buf, i + 1) == b'*' {
-            has_comment = true;
-            break;
-        }
-        i += 1;
-    }
-    if !has_comment {
+    if find_byte_swar(buf, b'*').is_none() {
         return len;
     }
 
@@ -629,18 +538,14 @@ fn fold_and_clean_in_place(
     collapse_whitespace: bool,
     preserve_newlines: bool,
 ) -> (usize, bool) {
-    let len = buf.len();
-    let mut read = 0_usize;
-    let mut write = 0_usize;
+    let mut read = 0;
+    let mut write = 0;
     let mut saw_null = false;
     let mut prev_space = false;
-
-    while read < len {
-        let mut b = at(buf, read);
-        read += 1;
+    let mut fold = |buf: &mut [u8], mut b: u8| {
         if b == 0 {
             saw_null = true;
-            continue;
+            return;
         }
         if normalize_backslashes && b == b'\\' {
             b = b'/';
@@ -652,7 +557,7 @@ fn fold_and_clean_in_place(
                 set(buf, write, b'\n');
                 write += 1;
                 prev_space = false;
-                continue;
+                return;
             }
             if is_ascii_ws(b) {
                 if !prev_space {
@@ -660,14 +565,30 @@ fn fold_and_clean_in_place(
                     write += 1;
                     prev_space = true;
                 }
-                continue;
+                return;
             }
             prev_space = false;
         }
         set(buf, write, b);
         write += 1;
+    };
+    // The output never grows. Read each block before writing so compacted
+    // whitespace and removed nulls cannot change later input in the block.
+    while let Some(&[a, b, c, d, e, f, g, h]) = buf.get(read..).and_then(|s| s.first_chunk::<8>()) {
+        fold(buf, a);
+        fold(buf, b);
+        fold(buf, c);
+        fold(buf, d);
+        fold(buf, e);
+        fold(buf, f);
+        fold(buf, g);
+        fold(buf, h);
+        read += 8;
     }
-
+    while let Some(&b) = buf.get(read) {
+        fold(buf, b);
+        read += 1;
+    }
     (write, saw_null)
 }
 
@@ -881,7 +802,23 @@ mod tests {
     }
 
     #[test]
-    fn single_pass_fast_path_matches_multi_pass_on_clean_and_mixed_inputs() {
+    fn consecutive_decoding_layers_work_across_word_boundaries() {
+        for prefix in 0..=65 {
+            let mut input = vec![b'X'; prefix];
+            input.extend_from_slice(b"%2520+%26amp%3B%20Hi%20%2F%2Acomment%2A%2F&#0;OK%2B%");
+            let mut buf = [0xff; 160];
+            let result = normalize_body(&input, &mut buf);
+            let mut want = vec![b'x'; prefix];
+            want.extend_from_slice(b" & hi ok+%");
+            assert_eq!(&buf[..result.len], want);
+            assert_eq!(result.url_decode_passes, 2);
+            assert!(result.had_null_byte);
+            assert!(!result.truncated);
+        }
+    }
+
+    #[test]
+    fn clean_and_mixed_inputs_keep_expected_bytes_and_null_flags() {
         let cases: &[(&[u8], NormalizeOptions, &[u8], bool)] = &[
             (
                 br#"{"User":"Alice","Msg":"Hello   World\t\nLine2"}"#,

@@ -1,9 +1,15 @@
 # WAF and IP access control
 
-Version 0.5.0 combines the Web firewall and the former `ip-policy` plugin in
+Since 0.5.0, the Web firewall and the former `ip-policy` plugin share
 one console and one Agent artifact, `artifacts/waf.wasm`. The control plane
 projects two independently configured stages. The Agent loads only the stages
 enabled for that entry.
+
+Version 0.5.1 speeds up body normalization and managed rule matching.
+The Web check retains its 20 ms budget. The default inspection window is
+8 KiB. Larger windows require more work, especially on form submissions.
+See the [benchmarks](../../docs/performance/plugin-experience.md) before
+raising the limit on a busy node.
 
 ## Choose the protection you need
 
