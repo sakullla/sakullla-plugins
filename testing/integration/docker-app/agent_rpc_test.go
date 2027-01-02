@@ -64,9 +64,9 @@ func TestAgentExecutionFacePreparesWithoutServingUI(t *testing.T) {
 		GrantedScopes: []string{
 			"event.emit", "http.outbound", "http.rule", "service.revocable-resource-handle",
 			"storage.read", "storage.write", "ui.dynamic",
-			"secret.scoped.read", "secret.scoped.write",
+			"runtime.identity", "secret.scoped.read", "secret.scoped.write",
 		},
-		Generation: "generation-463-32417e6a4a9bc886", RequiredFeatures: []string{pluginsdk.RPCFeatureDurableActionsV1},
+		Generation: "generation-463-32417e6a4a9bc886", RequiredFeatures: []string{pluginsdk.RPCFeatureDurableActionsV1, pluginsdk.RPCFeatureScopedSecretsV1, pluginsdk.RPCFeatureRuntimeIdentityV1},
 	}
 	if _, err := client.handshake(t.Context(), request); err != nil {
 		t.Fatalf("agent execution face handshake: %v", err)
@@ -190,9 +190,9 @@ func TestAgentExecutionFacePluginCallVolumeOps(t *testing.T) {
 		GrantedScopes: []string{
 			"event.emit", "http.outbound", "http.rule", "service.revocable-resource-handle",
 			"storage.read", "storage.write", "ui.dynamic",
-			"secret.scoped.read", "secret.scoped.write",
+			"runtime.identity", "secret.scoped.read", "secret.scoped.write",
 		},
-		Generation: generation, RequiredFeatures: []string{pluginsdk.RPCFeatureDurableActionsV1},
+		Generation: generation, RequiredFeatures: []string{pluginsdk.RPCFeatureDurableActionsV1, pluginsdk.RPCFeatureScopedSecretsV1, pluginsdk.RPCFeatureRuntimeIdentityV1},
 	}
 	if _, err := client.handshake(t.Context(), request); err != nil {
 		t.Fatalf("agent execution face handshake: %v", err)

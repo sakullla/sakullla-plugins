@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -98,6 +99,32 @@ func TestPluginYAMLDeclaresImplicitRemoteAgentExecution(t *testing.T) {
 	}
 	if manifest.Metadata[pluginsdk.RPCFeatureExecutionScopeV1] != pluginsdk.HostScopeAgent {
 		t.Fatalf("docker-app execution scope metadata = %q, want %q", manifest.Metadata[pluginsdk.RPCFeatureExecutionScopeV1], pluginsdk.HostScopeAgent)
+	}
+}
+
+func TestBackupCredentialsRequireHostInstanceIdentity(t *testing.T) {
+	raw, err := os.ReadFile("plugin.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest pluginsdk.Manifest
+	if err := yaml.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	var scopes []string
+	for _, permission := range manifest.Permissions {
+		scopes = append(scopes, permission.Name)
+	}
+	// The host only sets NRE_PLUGIN_INSTANCE_ID for packages that negotiate
+	// runtime identity. The backup form needs it before creating a probe secret.
+	if !slices.Contains(pluginsdk.RequiredRPCFeatures(scopes), pluginsdk.RPCFeatureRuntimeIdentityV1) {
+		t.Error("manifest does not request host instance identity for backup credentials")
+	}
+	if !slices.Contains(requiredGrants(), pluginsdk.PermissionRuntimeIdentity) {
+		t.Error("handshake must require the runtime identity grant")
+	}
+	if !slices.Contains(supportedFeatures(), pluginsdk.RPCFeatureRuntimeIdentityV1) {
+		t.Error("entrypoint must support the runtime identity feature")
 	}
 }
 

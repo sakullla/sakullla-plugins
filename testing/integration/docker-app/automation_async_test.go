@@ -206,7 +206,7 @@ func TestIntegrationAsyncJobsSchedulerAndV050Endpoints(t *testing.T) {
 	handshake := pluginsdk.RPCHandshakeRequest{
 		ABI: pluginsdk.RPCABIV1, PluginID: dockerapp.PluginID, PluginVersion: dockerapp.PluginVersion,
 		PackageDigest: "pkg", ArtifactDigest: "art",
-		GrantedScopes: []string{"http.rule", "ui.dynamic", "service.revocable-resource-handle", "storage.read", "storage.write", "secret.scoped.read", "secret.scoped.write"},
+		GrantedScopes: []string{"http.rule", "ui.dynamic", "service.revocable-resource-handle", "storage.read", "storage.write", "runtime.identity", "secret.scoped.read", "secret.scoped.write"},
 		Generation:    "gen-1",
 	}
 	if _, err := controller.Handshake(context.Background(), handshake); err != nil {

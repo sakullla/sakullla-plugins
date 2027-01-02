@@ -232,7 +232,7 @@ func newMigrateTestController(t *testing.T, backup *migrateTestBackupRuntime, ru
 	if _, err := controller.Handshake(context.Background(), pluginsdk.RPCHandshakeRequest{
 		ABI: pluginsdk.RPCABIV1, PluginID: PluginID, PluginVersion: PluginVersion,
 		PackageDigest: "pkg", ArtifactDigest: "art",
-		GrantedScopes: []string{"http.rule", "ui.dynamic", "service.revocable-resource-handle", "storage.read", "storage.write", "secret.scoped.read", "secret.scoped.write"},
+		GrantedScopes: []string{"http.rule", "ui.dynamic", "service.revocable-resource-handle", "storage.read", "storage.write", "runtime.identity", "secret.scoped.read", "secret.scoped.write"},
 		Generation:    "gen-1",
 	}); err != nil {
 		t.Fatal(err)

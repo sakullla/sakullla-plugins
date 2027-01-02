@@ -115,7 +115,7 @@ func startIntegrationController(t *testing.T, cfg dockerapp.ControllerConfig, in
 		PackageDigest: cfg.PackageDigest, ArtifactDigest: cfg.ArtifactDigest,
 		GrantedScopes: []string{
 			"http.rule", "ui.dynamic", "service.revocable-resource-handle",
-			"storage.read", "storage.write", "secret.scoped.read", "secret.scoped.write",
+			"storage.read", "storage.write", "runtime.identity", "secret.scoped.read", "secret.scoped.write",
 		},
 		Generation: "gen-1",
 	}

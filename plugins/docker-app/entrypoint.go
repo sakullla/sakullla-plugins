@@ -78,6 +78,7 @@ func supportedFeatures() []string {
 	return pluginsdk.RPCFeaturesWithExecutionScope([]string{
 		pluginsdk.RPCFeatureDurableActionsV1,
 		pluginsdk.RPCFeatureScopedSecretsV1,
+		pluginsdk.RPCFeatureRuntimeIdentityV1,
 	})
 }
 
