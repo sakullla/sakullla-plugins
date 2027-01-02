@@ -1,0 +1,95 @@
+{
+  "schema_version": 2,
+  "repository_commit": "eacff8ce3549bab2a9a0b37cf98f07263cbf42b6",
+  "market_sha256": "1b36f548d565381851150d3efc427ca69a05636ba4f640fa0f12de9466f6cc09",
+  "sdk_repository_commit": "e1b0ac8181825369f3dc102c99b3a4f5bcd11f42",
+  "sdk_descriptor_sha256": "a061bbbb691d0b9f378194afd06a6e5666a875a1a4056d765a8c041a78a4543f",
+  "sdk_abis": [
+    "nre:policy/v1",
+    "nre:rpc/v1"
+  ],
+  "signer_identity": "sakullla-official-mldsa65-2026",
+  "packages": [
+    {
+      "id": "accelerator-sources",
+      "version": "0.3.0",
+      "package_sha256": "a0953c9d41541a1e60cf3f2fd128010735d9af98b5337e02c824a6a62358991b",
+      "package_url": "https://github.com/sakullla/sakullla-plugins/releases/download/official-eacff8ce3549bab2a9a0b37cf98f07263cbf42b6/accelerator-sources-0.3.0-e43a41d432e0aef4127cb3bfa18d64bb48bada866de5be0b9e30c2649164f2d9.nrepkg",
+      "blob_sha256": "e43a41d432e0aef4127cb3bfa18d64bb48bada866de5be0b9e30c2649164f2d9",
+      "blob_size": 12091058,
+      "blob_format": "tar+gzip-v1"
+    },
+    {
+      "id": "cloudflare-dns",
+      "version": "0.3.0",
+      "package_sha256": "2ea3cced0c5af97ef1bc3dea8189fa4674e197f317bffcaa7f250fc61f3fe716",
+      "package_url": "https://github.com/sakullla/sakullla-plugins/releases/download/official-eacff8ce3549bab2a9a0b37cf98f07263cbf42b6/cloudflare-dns-0.3.0-ed34d43d9dc0e65bfb3fbf49326d983baed83c9c8980fa905d8702f88c897b11.nrepkg",
+      "blob_sha256": "ed34d43d9dc0e65bfb3fbf49326d983baed83c9c8980fa905d8702f88c897b11",
+      "blob_size": 11782962,
+      "blob_format": "tar+gzip-v1"
+    },
+    {
+      "id": "docker-app",
+      "version": "0.8.2",
+      "package_sha256": "514169ed6c73f8ee41ec60808d4eb7abe3e5af8425b2cbbe346909abed5f34c2",
+      "package_url": "https://github.com/sakullla/sakullla-plugins/releases/download/official-eacff8ce3549bab2a9a0b37cf98f07263cbf42b6/docker-app-0.8.2-dde4087c5a263a735cdad506532879859555a432fcda86f9cc49b0ce2e3a2415.nrepkg",
+      "blob_sha256": "dde4087c5a263a735cdad506532879859555a432fcda86f9cc49b0ce2e3a2415",
+      "blob_size": 17099072,
+      "blob_format": "tar+gzip-v1"
+    },
+    {
+      "id": "doh",
+      "version": "0.4.0",
+      "package_sha256": "5735a19a667d8ff3f5b1d22c2eca3014718f982f7fffc7b6fbba5269a3956b27",
+      "package_url": "https://github.com/sakullla/sakullla-plugins/releases/download/official-eacff8ce3549bab2a9a0b37cf98f07263cbf42b6/doh-0.4.0-d7fa2d81516f90730b1b9bef63f9a7e9419e04e313355d17b16c5bb8b9eb918a.nrepkg",
+      "blob_sha256": "d7fa2d81516f90730b1b9bef63f9a7e9419e04e313355d17b16c5bb8b9eb918a",
+      "blob_size": 13079654,
+      "blob_format": "tar+gzip-v1"
+    },
+    {
+      "id": "rate-limit",
+      "version": "0.3.2",
+      "package_sha256": "5aea679c47564d00fd085e0ad9ce48a043c32680e435bb34a8fcaf6df723357a",
+      "package_url": "https://github.com/sakullla/sakullla-plugins/releases/download/official-eacff8ce3549bab2a9a0b37cf98f07263cbf42b6/rate-limit-0.3.2-1702ea878e23b9a6a5304ca13c99e11396319cd232cc6e4512b320f632f0ae5f.nrepkg",
+      "blob_sha256": "1702ea878e23b9a6a5304ca13c99e11396319cd232cc6e4512b320f632f0ae5f",
+      "blob_size": 11440791,
+      "blob_format": "tar+gzip-v1"
+    },
+    {
+      "id": "reverse-l4",
+      "version": "0.4.1",
+      "package_sha256": "a2f96ab7a82880a3f8463cc7e428c61ef8b991a63ceabca1bc33de765df6d4a0",
+      "package_url": "https://github.com/sakullla/sakullla-plugins/releases/download/official-eacff8ce3549bab2a9a0b37cf98f07263cbf42b6/reverse-l4-0.4.1-d10cea79fb833f0ea7d334a48f7fdced1affc6f27098f890484675a1498e1fa9.nrepkg",
+      "blob_sha256": "d10cea79fb833f0ea7d334a48f7fdced1affc6f27098f890484675a1498e1fa9",
+      "blob_size": 11548575,
+      "blob_format": "tar+gzip-v1"
+    },
+    {
+      "id": "shadowsocks-server",
+      "version": "0.1.40",
+      "package_sha256": "7f97892752a04ce4e5c0678221594f31ee4a58a5c6df4ba3a1c503da6699fa53",
+      "package_url": "https://github.com/sakullla/sakullla-plugins/releases/download/official-eacff8ce3549bab2a9a0b37cf98f07263cbf42b6/shadowsocks-server-0.1.40-0d9b1d7bf09ec43e783613478df47eae19274cffd47bd86b0e6d472ecf0d9da1.nrepkg",
+      "blob_sha256": "0d9b1d7bf09ec43e783613478df47eae19274cffd47bd86b0e6d472ecf0d9da1",
+      "blob_size": 12518414,
+      "blob_format": "tar+gzip-v1"
+    },
+    {
+      "id": "waf",
+      "version": "0.5.3",
+      "package_sha256": "3360db2b44921234f47d8852fbf9f7f2c438802431b71e0bf14475e63283d770",
+      "package_url": "https://github.com/sakullla/sakullla-plugins/releases/download/official-eacff8ce3549bab2a9a0b37cf98f07263cbf42b6/waf-0.5.3-bfa45f748b4f9365d940b470210dc8c6ab938c4abbe7c5e8f4e09c9a1decc36c.nrepkg",
+      "blob_sha256": "bfa45f748b4f9365d940b470210dc8c6ab938c4abbe7c5e8f4e09c9a1decc36c",
+      "blob_size": 12269078,
+      "blob_format": "tar+gzip-v1"
+    },
+    {
+      "id": "webdav",
+      "version": "0.1.17",
+      "package_sha256": "189090f1ff6a9b0b33af6158aa704953787fd4f80594463bbe30e120c5c8c3ae",
+      "package_url": "https://github.com/sakullla/sakullla-plugins/releases/download/official-eacff8ce3549bab2a9a0b37cf98f07263cbf42b6/webdav-0.1.17-6f2ba91a757822e0f7ada8cfc163199166914b51f5826d805deef90b9a447b53.nrepkg",
+      "blob_sha256": "6f2ba91a757822e0f7ada8cfc163199166914b51f5826d805deef90b9a447b53",
+      "blob_size": 11093520,
+      "blob_format": "tar+gzip-v1"
+    }
+  ]
+}
