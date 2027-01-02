@@ -6956,6 +6956,50 @@ func TestAppUIBackupCenterRepositoriesCRUDTestAndSync(t *testing.T) {
 	}
 }
 
+func TestBackupRepositoryWritesForwardHostOperationID(t *testing.T) {
+	t.Setenv(pluginsdk.EnvPluginInstanceID, "instance-a")
+	var keys []string
+	runtime := newHostCapabilityRuntime(hostCallFunc(func(_ context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+		if call.Operation == "state.get" {
+			return copyHostResult(map[string]any{"found": false}, target)
+		}
+		if call.Operation != pluginsdk.HostRuntimeInstanceConfig || call.OperationID == "" {
+			return errors.New("expected instance.config with an operation ID")
+		}
+		if bytes.Contains(call.Payload, []byte("private-test-value")) {
+			t.Fatal("configuration includes raw repository credentials")
+		}
+		keys = append(keys, call.OperationID)
+		return copyHostResult(pluginsdk.InstanceConfigResponse{Stored: true}, target)
+	}))
+	controller := newUIControllerWithOptions(t, uiControllerOptions{backup: runtime, backupSecrets: &fakeBackupSecretWriter{}})
+	const path = "/api/backup/repositories"
+	for _, tc := range []struct {
+		key, method, suffix, body string
+	}{
+		{"operation/ui/create", http.MethodPost, "", `{"id":"primary","name":"Main","endpoint":"https://s3.example.test","bucket":"backups","access_key_id":"test","secret_access_key":"private-test-value"}`},
+		{"operation/ui/edit", http.MethodPost, "", `{"id":"primary","name":"Renamed","endpoint":"https://s3.example.test","bucket":"backups"}`},
+		{"operation/ui/delete", http.MethodDelete, "/primary", ""},
+	} {
+		req := uiJSONRequest(tc.method, path+tc.suffix, tc.body)
+		req.Header.Set(appOperationHeader, tc.key)
+		recorder := httptest.NewRecorder()
+		controller.ServeHTTP(recorder, req)
+		if recorder.Code != http.StatusOK || len(keys) != 1 || keys[0] != tc.key {
+			t.Fatalf("%s: status %d, instance.config keys %v", tc.key, recorder.Code, keys)
+		}
+		keys = nil
+	}
+	for range 2 {
+		if err := runtime.StoreInstanceConfig(t.Context(), json.RawMessage(`{"apps":[]}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(keys) != 2 || keys[0] == keys[1] {
+		t.Fatalf("expected distinct write IDs without a UI header, got %v", keys)
+	}
+}
+
 func TestAppUIBackupTestWithRealHostRuntimeReturnsStaged502Error(t *testing.T) {
 	t.Setenv(pluginsdk.EnvPluginInstanceID, "instance-a")
 	secrets := &fakeBackupSecretWriter{}

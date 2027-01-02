@@ -41,7 +41,16 @@ func (runtime *hostCapabilityRuntime) StoreInstanceConfig(ctx context.Context, c
 		return ErrOperationFailed
 	}
 	var response pluginsdk.InstanceConfigResponse
-	if err := callHost(ctx, runtime.client, pluginsdk.HostRuntimeInstanceConfig, request, &response); err != nil {
+	operationID := hostOperationKeyFromContext(ctx)
+	if operationID == "" {
+		// Clients without the management UI header still need a distinct write ID.
+		suffix, err := backupS3RandomHex(16)
+		if err != nil {
+			return ErrOperationFailed
+		}
+		operationID = "docker-app.backup." + suffix
+	}
+	if err := callHostWithOperation(ctx, runtime.client, pluginsdk.HostRuntimeInstanceConfig, operationID, request, &response); err != nil {
 		return safeFailure(ErrOperationFailed, err)
 	}
 	if !response.Stored {
