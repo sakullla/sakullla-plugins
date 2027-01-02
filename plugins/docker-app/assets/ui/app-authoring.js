@@ -1500,7 +1500,30 @@ const copyIconButton = (value, label, className = "ui-btn ui-btn--ghost ui-btn--
 const postAppAction = async (app, action, body = {}) => {
   const path = `api/apps/${encodeURIComponent(app.id)}/${action}`;
   const updateImages = action === "rollback" || (action === "update" && body.services?.length > 0);
-  let payload = await sendPluginJSON(updateImages ? `${path}?async=1` : path, body);
+  const lifecycle = ["start", "stop", "restart", "delete"].includes(action);
+  let payload = await sendPluginJSON(updateImages || lifecycle ? `${path}?async=1` : path, body);
+  if (lifecycle && payload.task?.id) {
+    const id = payload.task.id;
+    trackAsyncTask(payload.task);
+    const deadline = Date.now() + 250_000;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      try {
+        payload = await panelJSON(`api/tasks/${encodeURIComponent(id)}`);
+      } catch (error) {
+        if (error instanceof TypeError || [502, 503, 504].includes(error.status)) continue;
+        throw error;
+      }
+      if (payload.task?.id !== id) break;
+      if (payload.task.status === "succeeded") break;
+      if (["failed", "canceled", "skipped"].includes(payload.task.status)) {
+        throw new Error(payload.task.error || "操作未完成，请查看活动与任务。");
+      }
+    }
+    if (payload.task?.id !== id || payload.task.status !== "succeeded") {
+      throw new Error("暂未收到节点确认，请到活动与任务查看结果，避免重复提交。");
+    }
+  }
   if (updateImages && payload.update_job) {
     const statusPath = `${path}?job=${encodeURIComponent(payload.update_job)}`;
     const deadline = Date.now() + 210_000;

@@ -57,6 +57,9 @@ func safeFailure(class error, err error) error {
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, errAgentJobUnconfirmed) {
+		return errors.Join(class, errAgentJobUnconfirmed)
+	}
 	message := class.Error()
 	if cause := publicCause(err); cause != "" && cause != class.Error() && cause != ErrOperationFailed.Error() && cause != ErrTypedHandlesUnavailable.Error() {
 		message = class.Error() + ": " + cause

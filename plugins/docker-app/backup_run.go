@@ -289,7 +289,7 @@ func (controller *Controller) callBackupPack(ctx context.Context, payload []byte
 	}
 	switch strings.TrimSpace(request.Action) {
 	case backupPackActionPack:
-		return controller.backupPackArtifact(request)
+		return controller.backupPackArtifact(ctx, request)
 	case backupPackActionClean:
 		return controller.backupPackClean(request)
 	case backupPackActionDiscard:
@@ -302,7 +302,7 @@ func (controller *Controller) callBackupPack(ctx context.Context, payload []byte
 // backupPackArtifact packs one artifact from the staged volume archives and
 // the workspace. Staged archives are consumed and removed whether the run
 // succeeds or fails, and the artifact library guarantees no partial product.
-func (controller *Controller) backupPackArtifact(request backupPackRequest) ([]byte, error) {
+func (controller *Controller) backupPackArtifact(ctx context.Context, request backupPackRequest) ([]byte, error) {
 	if !boundedCompose(request.Compose, MaxConfigBytes) {
 		return nil, backupPackFailure(backupPackStageInvalid)
 	}
@@ -370,7 +370,7 @@ func (controller *Controller) backupPackArtifact(request backupPackRequest) ([]b
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return nil, backupPackFailure(backupPackStageUnavailable)
 	}
-	info, err := CreateBackupArtifact(destDir, BackupSource{
+	info, err := createBackupArtifact(ctx, destDir, BackupSource{
 		AppID: request.AppID, Compose: request.Compose, Workdir: workdir,
 		Volumes: volumes, CreatedAt: created, ManagedBinds: managed,
 	})

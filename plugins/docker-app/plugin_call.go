@@ -128,7 +128,22 @@ func (controller *Controller) Call(ctx context.Context, generation, name string,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	_ = generation
+	if name == agentJobReady {
+		return json.Marshal(map[string]bool{"ready": true})
+	}
+	var job agentJobRequest
+	if name == agentJobQuery || name == agentJobCancel || bytes.Contains(payload, []byte(`"agent_job_id"`)) {
+		if json.Unmarshal(payload, &job) != nil {
+			return nil, ErrTypedHandlesUnavailable
+		}
+		if job.Ticket != "" || name == agentJobQuery || name == agentJobCancel {
+			return controller.callAgentJob(ctx, generation, name, payload, job)
+		}
+	}
+	return controller.callDirect(ctx, name, payload)
+}
+
+func (controller *Controller) callDirect(ctx context.Context, name string, payload []byte) ([]byte, error) {
 	switch strings.TrimSpace(name) {
 	case pluginCallEngineName:
 		return controller.callEngineReport(ctx, payload)

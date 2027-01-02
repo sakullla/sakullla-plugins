@@ -39,8 +39,9 @@ type hostRuntimeCaller interface {
 }
 
 type hostCapabilityRuntime struct {
-	client  hostRuntimeCaller
-	backups *persistedBackupStore
+	agentJobs bool
+	client    hostRuntimeCaller
+	backups   *persistedBackupStore
 }
 
 type hostOperationKeyContextKey struct{}
@@ -1631,6 +1632,16 @@ func decodeFilesCallResult(result any) {
 }
 
 func (runtime *hostCapabilityRuntime) pluginCall(ctx context.Context, agentID, name string, inner any, result any) error {
+	if body, ok := inner.(map[string]any); ok && runtime != nil && runtime.agentJobs {
+		action, _ := body["action"].(string)
+		if agentJobAction(name, action) {
+			return runtime.runAgentJob(ctx, agentID, name, body, result)
+		}
+	}
+	return runtime.directPluginCall(ctx, agentID, name, inner, result)
+}
+
+func (runtime *hostCapabilityRuntime) directPluginCall(ctx context.Context, agentID, name string, inner any, result any) error {
 	if runtime == nil || runtime.client == nil {
 		return ErrTypedHandlesUnavailable
 	}
@@ -1792,6 +1803,7 @@ func bindHostCapabilityClient(config ControllerConfig, factory func() (hostRunti
 		return config
 	}
 	runtime := newHostCapabilityRuntime(client)
+	runtime.agentJobs = true
 	if source, ok := client.(ScopedSecretSource); ok {
 		config.BackupSecrets = source
 	}

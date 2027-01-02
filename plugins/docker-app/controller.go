@@ -124,6 +124,7 @@ type ControllerConfig struct {
 
 type Controller struct {
 	*rpcplugin.Adapter
+	agentJobs                 agentJobTable
 	mu                        sync.Mutex
 	apps                      []App
 	registryMirror            string
@@ -595,6 +596,7 @@ func (controller *Controller) activate(ctx context.Context, generation *rpcplugi
 	})
 }
 func (controller *Controller) stop(context.Context, *rpcplugin.Generation) error {
+	controller.agentJobs.reset()
 	controller.mu.Lock()
 	controller.stopRuntimeWarmupLocked()
 	controller.stopSchedulerLocked()

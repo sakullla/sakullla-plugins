@@ -3,6 +3,7 @@ package dockerapp
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -117,6 +118,22 @@ type stagedBackupMember struct {
 // artifact is renamed into place, and any failure removes the whole staging
 // directory so no partial product remains.
 func CreateBackupArtifact(destDir string, source BackupSource) (BackupArtifactInfo, error) {
+	return createBackupArtifact(context.Background(), destDir, source)
+}
+
+type backupContextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r backupContextReader) Read(buf []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(buf)
+}
+
+func createBackupArtifact(ctx context.Context, destDir string, source BackupSource) (BackupArtifactInfo, error) {
 	if strings.TrimSpace(destDir) == "" {
 		return BackupArtifactInfo{}, errors.New("backup destination is invalid")
 	}
@@ -155,19 +172,19 @@ func CreateBackupArtifact(destDir string, source BackupSource) (BackupArtifactIn
 			_ = os.RemoveAll(staging)
 		}
 	}()
-	staged, err := stageBackupMembers(staging, source)
+	staged, err := stageBackupMembers(ctx, staging, source)
 	if err != nil {
 		return BackupArtifactInfo{}, err
 	}
-	manifest, err := hashStagedBackupMembers(staged, source.AppID, created)
+	manifest, err := hashStagedBackupMembers(ctx, staged, source.AppID, created)
 	if err != nil {
 		return BackupArtifactInfo{}, err
 	}
 	partPath := filepath.Join(staging, "artifact.tar.zst.part")
-	if err := writeBackupArtifact(partPath, manifest, staged, created); err != nil {
+	if err := writeBackupArtifact(ctx, partPath, manifest, staged, created); err != nil {
 		return BackupArtifactInfo{}, err
 	}
-	artifactSHA, artifactSize, err := hashFileContents(partPath)
+	artifactSHA, artifactSize, err := hashFileContentsContext(ctx, partPath)
 	if err != nil {
 		return BackupArtifactInfo{}, err
 	}
@@ -175,6 +192,9 @@ func CreateBackupArtifact(destDir string, source BackupSource) (BackupArtifactIn
 	if _, err := os.Lstat(finalPath); err == nil {
 		return BackupArtifactInfo{}, fmt.Errorf("backup artifact %s already exists", filepath.Base(finalPath))
 	} else if !errors.Is(err, os.ErrNotExist) {
+		return BackupArtifactInfo{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return BackupArtifactInfo{}, err
 	}
 	if err := os.Rename(partPath, finalPath); err != nil {
@@ -192,7 +212,7 @@ func CreateBackupArtifact(destDir string, source BackupSource) (BackupArtifactIn
 
 // stageBackupMembers snapshots every member into staging so hashing and
 // packing read one consistent copy.
-func stageBackupMembers(staging string, source BackupSource) ([]stagedBackupMember, error) {
+func stageBackupMembers(ctx context.Context, staging string, source BackupSource) ([]stagedBackupMember, error) {
 	var staged []stagedBackupMember
 	stage := func(name string, content io.Reader) error {
 		target := filepath.Join(staging, fmt.Sprintf("member-%04d.bin", len(staged)))
@@ -200,7 +220,7 @@ func stageBackupMembers(staging string, source BackupSource) ([]stagedBackupMemb
 		if err != nil {
 			return err
 		}
-		if _, err := io.Copy(file, content); err != nil {
+		if _, err := io.Copy(file, backupContextReader{ctx, content}); err != nil {
 			file.Close()
 			return err
 		}
@@ -270,12 +290,12 @@ func stageBackupMembers(staging string, source BackupSource) ([]stagedBackupMemb
 }
 
 // hashStagedBackupMembers builds the manifest from the staged members.
-func hashStagedBackupMembers(staged []stagedBackupMember, appID string, created time.Time) (BackupManifest, error) {
+func hashStagedBackupMembers(ctx context.Context, staged []stagedBackupMember, appID string, created time.Time) (BackupManifest, error) {
 	members := make([]BackupMemberDigest, 0, len(staged))
 	payload := sha256.New()
 	var payloadSize int64
 	for _, member := range staged {
-		digest, size, err := hashBackupMemberFile(member.path, payload)
+		digest, size, err := hashBackupMemberFile(ctx, member.path, payload)
 		if err != nil {
 			return BackupManifest{}, err
 		}
@@ -293,7 +313,7 @@ func hashStagedBackupMembers(staged []stagedBackupMember, appID string, created 
 	}, nil
 }
 
-func writeBackupArtifact(target string, manifest BackupManifest, staged []stagedBackupMember, created time.Time) error {
+func writeBackupArtifact(ctx context.Context, target string, manifest BackupManifest, staged []stagedBackupMember, created time.Time) error {
 	file, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
@@ -324,7 +344,7 @@ func writeBackupArtifact(target string, manifest BackupManifest, staged []staged
 			file.Close()
 			return err
 		}
-		err = writeBackupTarMember(tarWriter, member.name, info.Size(), created, content)
+		err = writeBackupTarMember(tarWriter, member.name, info.Size(), created, backupContextReader{ctx, content})
 		content.Close()
 		if err != nil {
 			file.Close()
@@ -813,14 +833,14 @@ func sha256Hex(value string) bool {
 	return true
 }
 
-func hashBackupMemberFile(path string, payload hash.Hash) (string, int64, error) {
+func hashBackupMemberFile(ctx context.Context, path string, payload hash.Hash) (string, int64, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", 0, err
 	}
 	defer file.Close()
 	digest := sha256.New()
-	size, err := io.Copy(io.MultiWriter(digest, payload), file)
+	size, err := io.Copy(io.MultiWriter(digest, payload), backupContextReader{ctx, file})
 	if err != nil {
 		return "", 0, err
 	}
@@ -828,13 +848,16 @@ func hashBackupMemberFile(path string, payload hash.Hash) (string, int64, error)
 }
 
 func hashFileContents(path string) (string, int64, error) {
+	return hashFileContentsContext(context.Background(), path)
+}
+func hashFileContentsContext(ctx context.Context, path string) (string, int64, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", 0, err
 	}
 	defer file.Close()
 	digest := sha256.New()
-	size, err := io.Copy(digest, file)
+	size, err := io.Copy(digest, backupContextReader{ctx, file})
 	if err != nil {
 		return "", 0, err
 	}

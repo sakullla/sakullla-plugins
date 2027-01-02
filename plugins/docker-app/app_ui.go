@@ -1418,6 +1418,10 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
 		return
 	}
+	if _, ok := lifecycleActions[action]; ok {
+		controller.serveLifecycleAction(writer, request, app, action)
+		return
+	}
 	if action != "get" && action != "http-rule" && action != "http-rule-delete" && action != "meta" &&
 		action != "diagnostics" && action != "quick-config" && action != "quick-config/apply-draft" && action != "revisions" &&
 		action != "migrate/preview" && action != "bundle/export" {
@@ -1446,139 +1450,6 @@ func (controller *Controller) serveAppItem(writer http.ResponseWriter, request *
 		controller.decorateBackupPanel(request.Context(), app, &view)
 		controller.decorateSingleAppMeta(request.Context(), &view)
 		writeAppJSON(writer, http.StatusOK, appAPIResponse{App: &view})
-	case "delete":
-		releaseLock, locked := controller.tryLockAppExclusive(appID, "delete:"+appID)
-		if !locked {
-			writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
-			return
-		}
-		defer releaseLock()
-		body, _ := decodeAppWrite(request)
-		if body.Confirm != appID {
-			writeAppJSON(writer, appStatus(ErrDeleteUnconfirmed), appAPIResponse{Error: publicAppActionError(ErrDeleteUnconfirmed, "delete")})
-			return
-		}
-		startedAt := controller.activityClock()
-		operationCtx := withHostOperationKey(request.Context(), request.Header.Get(appOperationHeader))
-		droppedRules, err := controller.deleteListedAppHTTPRules(operationCtx, app)
-		if err != nil {
-			errMsg := publicAppActionError(err, "http-rule-delete")
-			controller.recordSyncActivity(request.Context(), TaskKindAppDelete, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "删除应用 "+app.ID+" 失败", errMsg, startedAt)
-			response := controller.appCollectionResponse(request.Context(), app.AgentID)
-			response.Error = errMsg
-			writeAppJSON(writer, appStatus(err), response)
-			return
-		}
-		controller.invalidateObservation(appID)
-		if _, err := DeleteManagedApp(request.Context(), controller.Apps(), appID, true, controller.uiRemove, controller.uiAuditor); err != nil {
-			controller.allowImageObservation(appID)
-			stage := "delete"
-			if droppedRules {
-				stage = "delete-after-rules"
-			}
-			errMsg := publicAppActionError(err, stage)
-			controller.recordSyncActivity(request.Context(), TaskKindAppDelete, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "删除应用 "+app.ID+" 失败", errMsg, startedAt)
-			response := controller.appCollectionResponse(request.Context(), app.AgentID)
-			response.Error = errMsg
-			writeAppJSON(writer, appStatus(err), response)
-			return
-		}
-		if err := controller.deleteAppFromState(request.Context(), appID); err != nil {
-			errMsg := publicAppActionError(err, "persist")
-			controller.recordSyncActivity(request.Context(), TaskKindAppDelete, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "删除应用 "+app.ID+" 失败", errMsg, startedAt)
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
-			return
-		}
-		if err := controller.clearAppRuntime(request.Context(), appID); err != nil {
-			errMsg := publicAppActionError(err, "persist")
-			controller.recordSyncActivity(request.Context(), TaskKindAppDelete, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "删除应用 "+app.ID+" 失败", errMsg, startedAt)
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
-			return
-		}
-		if err := controller.clearAppDeployment(request.Context(), appID); err != nil {
-			errMsg := publicAppActionError(err, "persist")
-			controller.recordSyncActivity(request.Context(), TaskKindAppDelete, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "删除应用 "+app.ID+" 失败", errMsg, startedAt)
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
-			return
-		}
-		if controller.appMetaStore != nil {
-			_ = controller.appMetaStore.Delete(request.Context(), appID)
-		}
-		if controller.revisionStore != nil {
-			_ = controller.revisionStore.DeleteApp(request.Context(), appID)
-		}
-		controller.publishHTTPBackendOffers(request.Context())
-		controller.recordSyncActivity(request.Context(), TaskKindAppDelete, ActivitySourceManual, ActivityStatusSucceeded, app.ID, app.AgentID, "删除应用 "+app.ID+" 完成", "", startedAt)
-		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(request.Context(), app.AgentID))
-	case "start":
-		releaseLock, locked := controller.tryLockAppExclusive(appID, "start:"+appID)
-		if !locked {
-			writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
-			return
-		}
-		defer releaseLock()
-		startedAt := controller.activityClock()
-		if err := StartManaged(request.Context(), app, controller.uiStart, controller.uiAuditor); err != nil {
-			errMsg := publicAppActionError(err, "start")
-			controller.recordSyncActivity(request.Context(), TaskKindAppStart, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "启动应用 "+app.ID+" 失败", errMsg, startedAt)
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
-			return
-		}
-		if err := controller.setAppRunning(request.Context(), appID, true); err != nil {
-			errMsg := publicAppActionError(err, "persist")
-			controller.recordSyncActivity(request.Context(), TaskKindAppStart, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "启动应用 "+app.ID+" 失败", errMsg, startedAt)
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
-			return
-		}
-		controller.publishHTTPBackendOffers(request.Context())
-		controller.recordSyncActivity(request.Context(), TaskKindAppStart, ActivitySourceManual, ActivityStatusSucceeded, app.ID, app.AgentID, "启动应用 "+app.ID+" 完成", "", startedAt)
-		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(request.Context(), app.AgentID))
-	case "stop":
-		releaseLock, locked := controller.tryLockAppExclusive(appID, "stop:"+appID)
-		if !locked {
-			writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
-			return
-		}
-		defer releaseLock()
-		startedAt := controller.activityClock()
-		if err := StopManaged(request.Context(), app, controller.uiStop, controller.uiAuditor); err != nil {
-			errMsg := publicAppActionError(err, "stop")
-			controller.recordSyncActivity(request.Context(), TaskKindAppStop, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "停止应用 "+app.ID+" 失败", errMsg, startedAt)
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
-			return
-		}
-		if err := controller.setAppRunning(request.Context(), appID, false); err != nil {
-			errMsg := publicAppActionError(err, "persist")
-			controller.recordSyncActivity(request.Context(), TaskKindAppStop, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "停止应用 "+app.ID+" 失败", errMsg, startedAt)
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
-			return
-		}
-		controller.publishHTTPBackendOffers(request.Context())
-		controller.recordSyncActivity(request.Context(), TaskKindAppStop, ActivitySourceManual, ActivityStatusSucceeded, app.ID, app.AgentID, "停止应用 "+app.ID+" 完成", "", startedAt)
-		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(request.Context(), app.AgentID))
-	case "restart":
-		releaseLock, locked := controller.tryLockAppExclusive(appID, "restart:"+appID)
-		if !locked {
-			writeAppJSON(writer, http.StatusConflict, appAPIResponse{Error: "应用已有操作正在执行，请等待完成。"})
-			return
-		}
-		defer releaseLock()
-		startedAt := controller.activityClock()
-		if err := RestartManaged(request.Context(), app, controller.uiRestart, controller.uiAuditor); err != nil {
-			errMsg := publicAppActionError(err, "restart")
-			controller.recordSyncActivity(request.Context(), TaskKindAppRestart, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "重启应用 "+app.ID+" 失败", errMsg, startedAt)
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
-			return
-		}
-		if err := controller.setAppRunning(request.Context(), appID, true); err != nil {
-			errMsg := publicAppActionError(err, "persist")
-			controller.recordSyncActivity(request.Context(), TaskKindAppRestart, ActivitySourceManual, ActivityStatusFailed, app.ID, app.AgentID, "重启应用 "+app.ID+" 失败", errMsg, startedAt)
-			writeAppJSON(writer, appStatus(err), appAPIResponse{Error: errMsg})
-			return
-		}
-		controller.publishHTTPBackendOffers(request.Context())
-		controller.recordSyncActivity(request.Context(), TaskKindAppRestart, ActivitySourceManual, ActivityStatusSucceeded, app.ID, app.AgentID, "重启应用 "+app.ID+" 完成", "", startedAt)
-		writeAppJSON(writer, http.StatusOK, controller.appCollectionResponse(request.Context(), app.AgentID))
 	case "service-action":
 		controller.serveAppServiceAction(writer, request, app)
 	case "inspect":
@@ -5531,6 +5402,9 @@ func publicAppError(err error) string {
 }
 
 func backupPublicMessage(err error, action string) string {
+	if errors.Is(err, errAgentJobUnconfirmed) {
+		return "节点任务通道中断，备份结果待核实，请检查节点并同步仓库"
+	}
 	if err == nil {
 		return ""
 	}
@@ -5646,6 +5520,12 @@ func backupPublicMessage(err error, action string) string {
 }
 
 func publicAppActionError(err error, action string) string {
+	if errors.Is(err, errAgentJobUnconfirmed) {
+		if action == "delete-after-rules" {
+			return "入口规则已按宿主结果删除，节点未确认应用删除结果，请刷新核对"
+		}
+		return "节点任务通道中断，暂未确认执行结果，请刷新核对，避免重复提交"
+	}
 	if errors.Is(err, ErrHTTPRuleListFailed) {
 		return appendPublicCause("HTTP 规则列表对账失败，请刷新页面后重试", err)
 	}
