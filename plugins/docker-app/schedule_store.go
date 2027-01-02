@@ -31,15 +31,16 @@ var (
 
 // BackupSchedulePolicy defines a global default or per-app scheduled backup policy.
 type BackupSchedulePolicy struct {
-	Enabled            bool   `json:"enabled"`
-	Cron               string `json:"cron,omitempty"`
-	RepositoryID       string `json:"repository_id,omitempty"`
-	KeepLast           int    `json:"keep_last,omitempty"`
-	MaxAgeDays         int    `json:"max_age_days,omitempty"`
-	StopForConsistency bool   `json:"stop_for_consistency,omitempty"`
-	LastRunAt          string `json:"last_run_at,omitempty"`
-	LastStatus         string `json:"last_status,omitempty"`
-	LastError          string `json:"last_error,omitempty"`
+	HostBinds          []string `json:"host_binds,omitempty"`
+	Enabled            bool     `json:"enabled"`
+	Cron               string   `json:"cron,omitempty"`
+	RepositoryID       string   `json:"repository_id,omitempty"`
+	KeepLast           int      `json:"keep_last,omitempty"`
+	MaxAgeDays         int      `json:"max_age_days,omitempty"`
+	StopForConsistency bool     `json:"stop_for_consistency,omitempty"`
+	LastRunAt          string   `json:"last_run_at,omitempty"`
+	LastStatus         string   `json:"last_status,omitempty"`
+	LastError          string   `json:"last_error,omitempty"`
 }
 
 // AutoUpdateSchedulePolicy defines global or effective background auto-update rules.
@@ -119,6 +120,7 @@ func cloneScheduleState(state ScheduleState) ScheduleState {
 	out := emptyScheduleState()
 	out.BackupDefault = state.BackupDefault
 	for id, policy := range state.BackupApps {
+		policy.HostBinds = append([]string(nil), policy.HostBinds...)
 		out.BackupApps[id] = policy
 	}
 	for id, run := range state.BackupLastRuns {
@@ -145,6 +147,10 @@ func validScheduleStatus(status string) bool {
 
 func normalizeBackupSchedulePolicy(raw BackupSchedulePolicy) (BackupSchedulePolicy, error) {
 	out := raw
+	if !validHostSelection(raw.HostBinds) {
+		return BackupSchedulePolicy{}, ErrScheduleInvalid
+	}
+	out.HostBinds = append([]string(nil), raw.HostBinds...)
 	out.Cron = strings.TrimSpace(out.Cron)
 	out.RepositoryID = strings.TrimSpace(out.RepositoryID)
 	out.LastRunAt = strings.TrimSpace(out.LastRunAt)
@@ -306,6 +312,9 @@ func normalizeBackupRunStatus(raw BackupRunStatus) (BackupRunStatus, error) {
 
 func normalizeScheduleState(raw ScheduleState) (ScheduleState, error) {
 	out := emptyScheduleState()
+	if len(raw.BackupDefault.HostBinds) > 0 {
+		return ScheduleState{}, ErrScheduleInvalid
+	}
 	backupDefault, err := normalizeBackupSchedulePolicy(raw.BackupDefault)
 	if err != nil {
 		return ScheduleState{}, err
@@ -561,6 +570,9 @@ func (s *persistedScheduleStore) Save(ctx context.Context, raw ScheduleState) (S
 
 // SetBackupDefault updates the global default backup schedule policy.
 func (s *persistedScheduleStore) SetBackupDefault(ctx context.Context, policy BackupSchedulePolicy) (ScheduleState, error) {
+	if len(policy.HostBinds) > 0 {
+		return ScheduleState{}, ErrScheduleInvalid
+	}
 	if s == nil {
 		return ScheduleState{}, ErrTypedHandlesUnavailable
 	}

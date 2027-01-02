@@ -334,6 +334,7 @@ func (controller *Controller) backupPackArtifact(request backupPackRequest) ([]b
 	}()
 	stagedSeen := make(map[string]struct{}, len(request.Volumes))
 	memberSeen := make(map[string]struct{}, len(request.Volumes))
+	managed := map[string]bool{}
 	volumes := make([]BackupVolumeSource, 0, len(request.Volumes))
 	for _, volume := range request.Volumes {
 		staged := strings.TrimSpace(volume.Staged)
@@ -346,6 +347,9 @@ func (controller *Controller) backupPackArtifact(request backupPackRequest) ([]b
 		}
 		if _, duplicate := memberSeen[member]; duplicate {
 			return nil, backupPackFailure(backupPackStageInvalid)
+		}
+		if member == bindArchiveID(volume.Spec) && staged == member && classifyBindSource(volume.Spec) == bindRelative {
+			managed[path.Clean(volume.Spec)] = true
 		}
 		stagedSeen[staged] = struct{}{}
 		memberSeen[member] = struct{}{}
@@ -368,7 +372,7 @@ func (controller *Controller) backupPackArtifact(request backupPackRequest) ([]b
 	}
 	info, err := CreateBackupArtifact(destDir, BackupSource{
 		AppID: request.AppID, Compose: request.Compose, Workdir: workdir,
-		Volumes: volumes, CreatedAt: created,
+		Volumes: volumes, CreatedAt: created, ManagedBinds: managed,
 	})
 	if err != nil {
 		return nil, backupPackFailure(backupPackStageArtifactFailed)
@@ -425,6 +429,7 @@ type packedBackupArtifact struct {
 // BackupRunOptions configures optional consistency and progress reporting for
 // one backup execution.
 type BackupRunOptions struct {
+	HostBinds          []string
 	StopForConsistency bool
 	OnStage            func(stage string, progress int, summary string)
 	OnRestartError     func(err error)
@@ -522,17 +527,23 @@ func (runtime *hostCapabilityRuntime) RunBackupWithOptions(ctx context.Context, 
 	if !validAgentID(app.AgentID) {
 		return BackupRecord{}, ErrAgentOffline
 	}
-	plans, err := planBackupVolumes(app.Compose)
+	plans, err := selectedBindPlans(app.Compose, opts.HostBinds)
 	if err != nil {
 		return BackupRecord{}, err
 	}
 	stoppedForConsistency := false
-	if opts.StopForConsistency && runtime.isAppRunningForBackup(ctx, app) {
-		reportStage("stopping", 15, "正在暂停应用以保证备份一致性")
-		if err := runtime.Stop(ctx, app); err != nil {
-			return BackupRecord{}, fmt.Errorf("backup run failed at consistency stop: %w", err)
+	if opts.StopForConsistency {
+		running, err := runtime.isAppRunningForBackup(ctx, app)
+		if err != nil {
+			return BackupRecord{}, fmt.Errorf("backup run failed at consistency probe: %w", err)
 		}
-		stoppedForConsistency = true
+		if running {
+			reportStage("stopping", 15, "正在暂停应用以保证备份一致性")
+			if err := runtime.Stop(ctx, app); err != nil {
+				return BackupRecord{}, fmt.Errorf("backup run failed at consistency stop: %w", err)
+			}
+			stoppedForConsistency = true
+		}
 	}
 	defer func() {
 		if !stoppedForConsistency {
@@ -557,9 +568,22 @@ func (runtime *hostCapabilityRuntime) RunBackupWithOptions(ctx context.Context, 
 			pct := 25 + (25*(index+1))/len(plans)
 			reportStage("archiving", pct, fmt.Sprintf("正在归档数据卷 %s (%d/%d)", plan.Spec, index+1, len(plans)))
 		}
-		archivePath, err := runtime.VolumeArchive(ctx, app, plan.Spec)
+		var archivePath string
+		if classifyBindSource(plan.Spec) == bindHost {
+			archivePath, err = runtime.volumeOp(ctx, volumeActionBindArchive, app, plan.Spec)
+		} else {
+			archivePath, err = runtime.VolumeArchive(ctx, app, plan.Spec)
+		}
+		if err == nil && classifyBindSource(plan.Spec) == bindRelative && archivePath == volumeArchiveDisplayPath(app.ID, bindArchiveID(plan.Spec)) {
+			plan.Staged = bindArchiveID(plan.Spec)
+			plan.Member = plan.Staged
+			plans[index] = plan
+		}
 		if err != nil {
 			runtime.cleanBackupStaging(ctx, app)
+			if classifyBindSource(plan.Spec) != bindNamed {
+				return BackupRecord{}, fmt.Errorf("backup run failed at managed bind archive: %w", err)
+			}
 			return BackupRecord{}, fmt.Errorf("backup run failed at volume archive (%s): %w", plan.Spec, err)
 		}
 		if want := path.Join(app.ID, pluginsdk.DockerVolumeStagingDir, plan.Staged+".tar"); archivePath != want {
@@ -620,23 +644,26 @@ func (runtime *hostCapabilityRuntime) RunBackupWithOptions(ctx context.Context, 
 	return record, nil
 }
 
-func (runtime *hostCapabilityRuntime) isAppRunningForBackup(ctx context.Context, app App) bool {
-	if runtimeMap, found, err := runtime.LoadRuntime(ctx); err == nil && found {
-		if running, ok := runtimeMap[app.ID]; ok {
-			return running
-		}
-	}
+func (runtime *hostCapabilityRuntime) isAppRunningForBackup(ctx context.Context, app App) (bool, error) {
+	// Persisted lifecycle state may be stale after an external start or stop.
 	obs, err := runtime.ObserveAppRuntime(ctx, app)
 	if err != nil {
-		return false
+		return false, err
 	}
+	if len(obs.Services) == 0 {
+		return false, ErrTypedHandlesUnavailable
+	}
+	running := false
 	for _, svc := range obs.Services {
-		switch strings.ToLower(strings.TrimSpace(svc.State)) {
+		switch svc.State {
 		case RuntimeStateRunning, RuntimeStateStarting, RuntimeStateUnhealthy, RuntimeStateRestarting:
-			return true
+			running = true
+		case RuntimeStateExited, RuntimeStateCreated, RuntimeStateDead, RuntimeStateMissing:
+		default:
+			return false, ErrTypedHandlesUnavailable
 		}
 	}
-	return false
+	return running, nil
 }
 
 // SelectExpiredBackups selects stored snapshots for appID that exceed policy's

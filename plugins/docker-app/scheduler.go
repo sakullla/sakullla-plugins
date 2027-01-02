@@ -307,7 +307,7 @@ func (controller *Controller) runScheduledBackups(ctx context.Context, state Sch
 		if err := controller.scheduleStore.RecordBackupRun(ctx, app.ID, now, ActivityStatusRunning, ""); err != nil {
 			continue
 		}
-		_, submitErr := controller.submitBackupRunTask(app, repo, "定时自动备份", ActivitySourceSchedule, policy.StopForConsistency, BackupRetentionPolicy{
+		_, submitErr := controller.submitBackupRunTask(app, repo, "定时自动备份", ActivitySourceSchedule, policy.StopForConsistency, policy.HostBinds, BackupRetentionPolicy{
 			KeepLast:   policy.KeepLast,
 			MaxAgeDays: policy.MaxAgeDays,
 		})
@@ -369,6 +369,9 @@ func (controller *Controller) executeBackupWithOptions(ctx context.Context, app 
 	if optRuntime, ok := controller.uiBackup.(backupRunOptionsRuntime); ok {
 		return optRuntime.RunBackupWithOptions(ctx, app.ID, repo, note, opts)
 	}
+	if len(opts.HostBinds) > 0 {
+		return BackupRecord{}, errHostSelection
+	}
 	reportStage := func(stage string, progress int, summary string) {
 		if opts.OnStage != nil {
 			opts.OnStage(stage, progress, summary)
@@ -402,7 +405,7 @@ func (controller *Controller) executeBackupWithOptions(ctx context.Context, app 
 // submitBackupRunTask enqueues an asynchronous backup task (manual or scheduled)
 // enforcing per-app write locking, optional stop-for-consistency, post-backup
 // S3 retention pruning, and scheduled failure host event emission.
-func (controller *Controller) submitBackupRunTask(app App, repo BackupS3Repository, note, source string, stopForConsistency bool, retention BackupRetentionPolicy) (ActivityRecord, error) {
+func (controller *Controller) submitBackupRunTask(app App, repo BackupS3Repository, note, source string, stopForConsistency bool, hostBinds []string, retention BackupRetentionPolicy) (ActivityRecord, error) {
 	if controller == nil || controller.asyncJobs == nil || controller.uiBackup == nil {
 		return ActivityRecord{}, ErrTypedHandlesUnavailable
 	}
@@ -425,6 +428,7 @@ func (controller *Controller) submitBackupRunTask(app App, repo BackupS3Reposito
 		var restartErr error
 		record, err := controller.executeBackupWithOptions(taskCtx, app, repo, note, BackupRunOptions{
 			StopForConsistency: stopForConsistency,
+			HostBinds:          hostBinds,
 			OnStage: func(stage string, progress int, msg string) {
 				rep.Update(stage, progress, msg)
 			},

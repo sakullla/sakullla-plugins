@@ -18,6 +18,17 @@ the menu cancels its pending engine checks. Workspace reads continue.
 
 ## Editing Compose
 
+Version 0.8.0 adds per-run and per-app scheduled host mount selection.
+Absolute bind sources are excluded by default and cannot be enabled globally.
+The Linux Agent must support bind-archive and openat2. It verifies each source
+against the app's Docker mounts, including stopped containers. It also handles
+permission-denied workspace mounts without changing the source owner or mode.
+For database files, enable stop for consistency. Use a database-native backup
+when other writers share the data. Restored Agent archives use private
+workspace paths and retain permission bits under the plugin identity. Check
+the service UID/GID before use. Original absolute paths are never overwritten.
+Special files, root mounts, nested filesystems and escaping links are rejected.
+
 Version 0.7.1 keeps the application and tabs visible above the editor. Open
 **More** to clone the application, save a template or export files. High-risk
 settings appear first. Expand the summary to review other suggestions.
@@ -431,7 +442,7 @@ The top-level **Backup Center** (`#backup-center-view`) provides two tabs:
 
 The **App Detail Backup Tab** projects the application's **Compose Backup Scope**
 (included `compose.yaml`, relative workspace binds, and named volumes vs.
-skipped host bind mounts), lets the operator choose a target S3 repository with
+optional host bind mounts), lets the operator choose a target S3 repository with
 an optional note (or follow the empty-repository onboarding CTA to the Backup
 Center), cleans up temporary local `.tar.zst` archives after S3 upload, and
 lists this application's newest-first snapshots. Restoring any snapshot —

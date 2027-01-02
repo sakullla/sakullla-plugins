@@ -9374,8 +9374,8 @@ func TestConcurrentBatchStartStopPreservesRuntimeStateAndFinalItems(t *testing.T
 
 func TestAppUIV050ModularAssetsAndWorkbenchContract(t *testing.T) {
 	t.Parallel()
-	if !strings.HasPrefix(PluginVersion, "0.7.") {
-		t.Fatalf("PluginVersion = %q, want 0.7.x", PluginVersion)
+	if !strings.HasPrefix(PluginVersion, "0.8.") {
+		t.Fatalf("PluginVersion = %q, want 0.8.x", PluginVersion)
 	}
 	manifestBytes, err := os.ReadFile("plugin.yaml")
 	if err != nil {

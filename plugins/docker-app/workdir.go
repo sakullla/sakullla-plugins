@@ -432,6 +432,11 @@ func parseHostID(value string) (int, bool) {
 }
 
 func applyRelativeBindOwner(bind VolumeBind) error {
+	// Extracted backups retain their archived modes, including private database
+	// directories. Never apply the legacy world-writable fallback to restored data.
+	if strings.HasPrefix(path.Clean(bind.Source), "nre-restored-") {
+		return nil
+	}
 	if !bind.applyOwner {
 		return nil
 	}
@@ -477,6 +482,9 @@ func walkRelativeBind(hostPath string, info os.FileInfo, visit func(path string,
 }
 
 func ensureBindHostPath(hostPath, containerPath string) error {
+	if info, err := os.Lstat(hostPath); err == nil && info.Mode().IsRegular() {
+		return nil
+	}
 	if looksLikeFileBind(hostPath, containerPath) {
 		return ensureBindFilePath(hostPath)
 	}

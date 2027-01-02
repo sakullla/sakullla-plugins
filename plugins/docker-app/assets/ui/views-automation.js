@@ -666,6 +666,22 @@
       updateCronPreviewEl(cronPreview, cronInput);
 
       schedGrid.append(presetField, cronField, cronPreview, repoField, keepField, ageField, stopWrap);
+      const sources = [...new Set((app.mounts || []).filter((bind) => bind.kind === "host")
+        .map((bind) => bind.source).filter((source) => source?.startsWith("/") && !/^\/+$/u.test(source)))];
+      const hostInputs = sources.map((source) => {
+        const { wrap, input } = makeSwitch({
+          name: "host_binds", checked: Boolean(ov?.host_binds?.includes(source)), label: source,
+        });
+        input.value = source;
+        wrap.classList.add("ui-field--full");
+        return { wrap, input };
+      });
+      if (hostInputs.length) {
+        const hint = document.createElement("p");
+        hint.className = "hint ui-field--full";
+        hint.textContent = "仅本应用定时备份包含勾选的宿主机挂载，恢复到独立工作区。";
+        schedGrid.append(hint, ...hostInputs.map(({ wrap }) => wrap));
+      }
       bodyWrap.append(schedGrid);
       overrideFields.append(enWrap);
       if (!repos.length) {
@@ -701,6 +717,7 @@
               keep_last: keepCheck.value,
               max_age_days: ageCheck.value,
               stop_for_consistency: stopInput.checked,
+              host_binds: hostInputs.filter(({ input }) => input.checked).map(({ input }) => input.value),
             },
           };
         },

@@ -252,12 +252,13 @@ type backupSyncRequest struct {
 }
 
 type backupRunRequest struct {
-	AppID              string `json:"app_id"`
-	RepositoryID       string `json:"repository_id"`
-	Note               string `json:"note"`
-	StopForConsistency bool   `json:"stop_for_consistency,omitempty"`
-	KeepLast           int    `json:"keep_last,omitempty"`
-	MaxAgeDays         int    `json:"max_age_days,omitempty"`
+	HostBinds          []string `json:"host_binds,omitempty"`
+	AppID              string   `json:"app_id"`
+	RepositoryID       string   `json:"repository_id"`
+	Note               string   `json:"note"`
+	StopForConsistency bool     `json:"stop_for_consistency,omitempty"`
+	KeepLast           int      `json:"keep_last,omitempty"`
+	MaxAgeDays         int      `json:"max_age_days,omitempty"`
 }
 
 type serviceActionRequest struct {
@@ -4595,7 +4596,11 @@ func (controller *Controller) serveBackupRun(writer http.ResponseWriter, request
 		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "backup-run")})
 		return
 	}
-	task, err := controller.submitBackupRunTask(app, repo, note, ActivitySourceManual, body.StopForConsistency, BackupRetentionPolicy{
+	if _, err := selectedBindPlans(app.Compose, body.HostBinds); err != nil {
+		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "宿主机挂载选择无效，请刷新应用后重试"})
+		return
+	}
+	task, err := controller.submitBackupRunTask(app, repo, note, ActivitySourceManual, body.StopForConsistency, body.HostBinds, BackupRetentionPolicy{
 		KeepLast:   body.KeepLast,
 		MaxAgeDays: body.MaxAgeDays,
 	})
@@ -5581,6 +5586,12 @@ func backupPublicMessage(err error, action string) string {
 		return "Compose 备份卷数量超过上限"
 	case strings.Contains(text, backupRunStageVolumeInvalid), strings.Contains(text, backupRunStageUnmanagedBind):
 		return "Compose 卷定义不支持备份"
+	case strings.Contains(text, "consistency probe"):
+		return "无法确认应用运行状态，已中止停服备份，请检查节点连接及容器状态"
+	case strings.Contains(text, "managed bind archive"):
+		return "挂载归档失败，请核对应用的实际挂载、节点版本和磁盘空间"
+	case strings.Contains(text, "host mount selection"):
+		return "宿主机挂载已变化，请重新选择备份范围"
 	case strings.Contains(text, "volume archive"):
 		return "卷归档失败，请检查目标节点的 Docker 与命名卷状态"
 	case strings.Contains(text, backupPackStageArchiveMissing):
@@ -5652,7 +5663,12 @@ func publicAppActionError(err error, action string) string {
 	switch action {
 	case "engine":
 		staged = "读取目标 Agent 的 Docker 状态失败，请确认 Agent 在线并重试"
+	case "image-remove":
+		staged = "节点未确认镜像移除结果，请检查 Agent 任务通道并刷新镜像列表"
 	case "deploy":
+		if errors.Is(err, ErrTypedHandlesUnavailable) && publicCause(err) == "" {
+			return "Docker Compose 部署未获节点确认，请检查 Agent 任务通道与部署进度，避免重复提交"
+		}
 		staged = "Docker Compose 部署失败，请检查镜像、.env 必填变量和目标 Agent 的 Docker 状态"
 	case "persist":
 		staged = "Docker 操作已完成，但应用状态保存失败，请刷新页面后重试"
@@ -6921,6 +6937,13 @@ func (controller *Controller) serveSchedulesAPI(writer http.ResponseWriter, requ
 			if decErr != nil {
 				writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: ErrScheduleInvalid.Error()})
 				return
+			}
+			if len(body.HostBinds) > 0 {
+				app, found := controller.appByID(appID)
+				if _, err := selectedBindPlans(app.Compose, body.HostBinds); !found || err != nil {
+					writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "定时备份挂载与应用不匹配，请重新选择"})
+					return
+				}
 			}
 			saved, saveErr := controller.scheduleStore.SetAppBackupSchedule(request.Context(), appID, body)
 			if saveErr != nil {

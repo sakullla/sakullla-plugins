@@ -16,16 +16,13 @@ import (
 	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 )
 
-// Agent execution-face volume archive/restore. Two bind classes are operable:
-// named volumes run through the host docker command proxy as the controlled
-// volume-archive/volume-restore operations (the SDK arg builders are the only
-// request shape), and workspace-relative binds never leave the app workspace,
-// so they are archived in place into the same staging directory. Host binds
-// are rejected before any request is built and never reach the proxy.
+// Ordinary volume operations reject host paths. Explicit bind archives use
+// a separate proxy action that only accepts a mounted source selector.
 
 const (
-	volumeActionArchive = "archive"
-	volumeActionRestore = "restore"
+	volumeActionBindArchive = "bind-archive"
+	volumeActionArchive     = "archive"
+	volumeActionRestore     = "restore"
 )
 
 const (
@@ -67,6 +64,11 @@ func (controller *Controller) callVolume(ctx context.Context, payload []byte) ([
 	}
 	action := strings.TrimSpace(request.Action)
 	switch action {
+	case volumeActionBindArchive:
+		if !validHostSelection([]string{request.Volume}) {
+			return nil, volumeCallFailure(action, volumeStageBindInvalid)
+		}
+		return controller.archiveManagedBind(ctx, request)
 	case volumeActionArchive, volumeActionRestore:
 		return controller.runVolumeOp(ctx, action, request)
 	default:
@@ -85,7 +87,7 @@ func (controller *Controller) runVolumeOp(ctx context.Context, action string, re
 	if named != "" {
 		return controller.runNamedVolumeOp(ctx, action, request, root, named)
 	}
-	return controller.runRelativeBindOp(action, request, root, volumeSource(spec))
+	return controller.runRelativeBindOp(ctx, action, request, root, volumeSource(spec))
 }
 
 // runNamedVolumeOp executes one host-mediated volume operation through the
@@ -128,7 +130,7 @@ func (controller *Controller) runNamedVolumeOp(ctx context.Context, action strin
 // runRelativeBindOp archives or restores one workspace-relative bind inside
 // the app workspace. The staged tar follows the same staging convention as
 // host-mediated named volume archives.
-func (controller *Controller) runRelativeBindOp(action string, request volumeCallRequest, root, source string) ([]byte, error) {
+func (controller *Controller) runRelativeBindOp(ctx context.Context, action string, request volumeCallRequest, root, source string) ([]byte, error) {
 	source = strings.TrimSpace(source)
 	if source == "" {
 		return nil, volumeCallFailure(action, volumeStageVolumeInvalid)
@@ -150,7 +152,13 @@ func (controller *Controller) runRelativeBindOp(action string, request volumeCal
 	}
 	staged := volumeStagedArchivePath(root, request.AppID, stagedName)
 	if action == volumeActionArchive {
+		if info, err := os.Lstat(bindDir); err == nil && info.Mode().IsRegular() {
+			return controller.archiveManagedBind(ctx, request)
+		}
 		if err := archiveDirToVolumeTar(bindDir, staged); err != nil {
+			if errors.Is(err, fs.ErrPermission) {
+				return controller.archiveManagedBind(ctx, request)
+			}
 			return nil, volumeRelativeFailure(action, err)
 		}
 	} else if err := restoreDirFromVolumeTar(staged, bindDir); err != nil {

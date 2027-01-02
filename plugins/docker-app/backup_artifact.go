@@ -65,11 +65,12 @@ type BackupVolumeSource struct {
 // BackupSource describes one app backup: the compose document, the app
 // workspace directory, and per-volume tar streams.
 type BackupSource struct {
-	AppID     string
-	Compose   string
-	Workdir   string
-	Volumes   []BackupVolumeSource
-	CreatedAt time.Time
+	ManagedBinds map[string]bool
+	AppID        string
+	Compose      string
+	Workdir      string
+	Volumes      []BackupVolumeSource
+	CreatedAt    time.Time
 }
 
 // BackupMemberDigest is one artifact member with the SHA-256 of its
@@ -222,6 +223,12 @@ func stageBackupMembers(staging string, source BackupSource) ([]stagedBackupMemb
 				return err
 			}
 			if rel == "." {
+				return nil
+			}
+			if source.ManagedBinds[filepath.ToSlash(rel)] {
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
 				return nil
 			}
 			if entry.Type()&os.ModeSymlink != 0 {

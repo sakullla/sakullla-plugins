@@ -462,9 +462,13 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     assert.deepEqual(backupCalls("backup-run")[0].body, { app_id: "alpha", repository_id: "lan-minio", note: "发布前全量快照" });
     await eventually(() => page.evaluate(`document.querySelectorAll('.backup-list tbody tr').length === 2`), "backup list refreshed after run");
     assert.match(await text('.backup-list tbody tr:first-child'), /发布前全量快照.*2\.0 MiB.*内网 MinIO/, "newest snapshot appears first");
+    await page.click('#backup-scope-card input[name="host_binds"]');
+    assert.equal(await page.evaluate(`document.querySelectorAll('#backup-scope-card [data-skipped="true"]').length`), 0);
+    await capture("backup-host-mount", 1440);
     state.backupActionError = "发起备份失败，请检查 S3 备份仓库配置与目标节点状态";
     await page.click("#backup-run"); await status("failed"); await idle();
     assert.equal(backupCalls("backup-run").length, 2);
+    assert.deepEqual(backupCalls("backup-run")[1].body.host_binds, ["/var/log/nginx"]);
     state.backupActionError = "";
     // Empty S3 repository pool shows onboarding CTA to Backup Center.
     state.backupRepos = [];
@@ -837,12 +841,13 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
       const form = document.querySelector('#schedule-override-form');
       form.querySelector('input[name="cron"]').value = '30 2 * * *';
       form.querySelector('input[name="cron"]').dispatchEvent(new Event('input', { bubbles: true }));
+      form.querySelector('input[name="host_binds"]').click();
       form.querySelector('input[name="keep_last"]').value = '5';
       form.querySelector('input[name="stop_for_consistency"]').checked = false;
     })()`);
     await page.click("#schedule-override-submit");
     await eventually(async () => !(await page.visible("#schedule-app-override-dialog[open]")), "override dialog closed");
-    assert.ok(v050.calls.some((c) => c.action === "schedule-backup-app" && c.id === "alpha" && c.body.cron === "30 2 * * *" && c.body.keep_last === 5), "PUT /api/schedules/backup/apps/alpha saved");
+    assert.ok(v050.calls.some((c) => c.action === "schedule-backup-app" && c.id === "alpha" && c.body.cron === "30 2 * * *" && c.body.keep_last === 5 && c.body.host_binds?.[0] === "/var/log/nginx"), "PUT /api/schedules/backup/apps/alpha saved");
     assert.match(await policyRow('[data-schedule-edit-backup="alpha"]'), /自定义策略.*每天 02:30 执行.*不停机备份/);
     assert.match(await policyRow('[data-schedule-edit-backup="single"]'), /继承全局策略.*每天 04:00 执行.*备份前暂停应用/);
 

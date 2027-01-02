@@ -241,6 +241,10 @@ func (controller *Controller) rebuildFromBackupArtifact(ctx context.Context, roo
 	if err != nil {
 		return "", backupRestoreFaceFailure(backupRestoreFaceStageCorrupt)
 	}
+	compose, err = restoreManagedBinds(reader, root, targetAppID, compose)
+	if err != nil {
+		return "", backupRestoreFaceFailure(backupRestoreFaceStageVolume)
+	}
 	workspace, err := PrepareAppWorkspace(root, targetAppID, compose)
 	if err != nil {
 		return "", backupRestoreFaceFailure(backupRestoreFaceStageWorkspace)

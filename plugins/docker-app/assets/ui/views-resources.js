@@ -733,9 +733,9 @@
 
       try {
         let cursor = 0;
-        const workerCount = Math.min(4, list.length);
+        let interrupted = false;
         const worker = async () => {
-          while (!unsupported) {
+          while (!unsupported && !interrupted) {
             const idx = cursor;
             if (idx >= list.length) break;
             cursor += 1;
@@ -760,6 +760,8 @@
             } catch (err) {
               failed += 1;
               lastErr = err?.message || "移除失败";
+              // A lost reply may follow a successful delete. Never replay that request.
+              interrupted = !err?.status || err.status >= 500 || [401, 403, 408, 429].includes(err.status);
             } finally {
               if (!unsupported) {
                 done += 1;
@@ -775,7 +777,7 @@
             }
           }
         };
-        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+        await worker();
       } finally {
         imageRemoveRunning = false;
         imageRemoveAgentID = "";
@@ -794,7 +796,7 @@
         return;
       }
       if (failed > 0) {
-        const msg = `移除完成：成功 ${removed}，失败 ${failed}（${lastErr}）`;
+        const msg = `移除完成：成功 ${removed}，失败 ${failed}（${lastErr}）` + (done < list.length ? `，已暂停，剩余 ${list.length - done} 项未执行` : "");
         if (isSameContext()) setError(msg);
         showStatus(msg, true, removed > 0 ? "partial" : "failed");
       } else {

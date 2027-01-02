@@ -388,6 +388,7 @@ const runBackup = async (app, form) => {
   const repositoryID = repoSelect ? String(repoSelect.value || "").trim() : "";
   const note = noteInput ? String(noteInput.value || "").trim() : "";
   const stopForConsistency = Boolean(stopToggle && stopToggle.checked);
+  const hostBinds = [...new Set(Array.from(document.querySelectorAll("#backup-scope-card input[name=host_binds]:checked"), (box) => box.value))];
   if (!repositoryID) {
     showStatus("请先选择一个 S3 备份仓库。", true);
     return;
@@ -401,6 +402,7 @@ const runBackup = async (app, form) => {
       repository_id: repositoryID,
       note,
       ...(stopForConsistency ? { stop_for_consistency: true } : {}),
+      ...(hostBinds.length ? { host_binds: hostBinds } : {}),
     });
     if (noteInput) noteInput.value = "";
     if (payload.task) {
@@ -489,6 +491,7 @@ const renderBackupScopeCard = (scope) => {
     tagNode.textContent = tag;
     li.append(mark, copy, tagNode);
     list.append(li);
+    return { li, mark, tagNode };
   };
 
   addScopeItem({
@@ -516,8 +519,9 @@ const renderBackupScopeCard = (scope) => {
       tagClass: "ui-badge--info",
     });
   });
+  const hostRows = [];
   skippedHostBinds.forEach((bind) => {
-    addScopeItem({
+    const { li, mark, tagNode } = addScopeItem({
       icon: "alert",
       text: bind.service ? `${bind.service}` : "",
       code: bind.target ? `${bind.source} → ${bind.target}` : bind.source,
@@ -525,8 +529,34 @@ const renderBackupScopeCard = (scope) => {
       tagClass: "ui-badge--warning",
       skipped: true,
     });
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.name = "host_binds";
+    box.value = bind.source;
+    box.disabled = !bind.source?.startsWith("/") || /^\/+$/u.test(bind.source);
+    box.setAttribute("aria-label", "备份宿主机挂载 " + bind.source);
+    mark.replaceWith(box);
+    hostRows.push({ li, box, tagNode });
+    box.addEventListener("change", () => {
+      for (const row of hostRows) {
+        if (row.box.value !== box.value) continue;
+        row.box.checked = box.checked;
+        row.li.dataset.skipped = String(!box.checked);
+        row.tagNode.textContent = box.checked ? "宿主机挂载" : "已跳过宿主机挂载";
+        row.tagNode.classList.toggle("ui-badge--warning", !box.checked);
+        row.tagNode.classList.toggle("ui-badge--success", box.checked);
+      }
+      if (!scope?.error) badge.textContent = `包含 ${includedCount + hostRows.filter((row) => row.box.checked).length} 项`;
+    });
   });
   card.append(list);
+  if (hostRows.length || relativeBinds.length || namedVolumes.length) {
+    const hint = document.createElement("p");
+    hint.className = "hint";
+    if (hostRows.length) hint.append("宿主机挂载默认跳过。勾选后将上传到所选仓库，恢复到独立工作区。");
+    hint.append("备份数据库文件前，请勾选停服以保证一致性。");
+    card.append(hint);
+  }
 
   if (!relativeBinds.length && !namedVolumes.length && !skippedHostBinds.length && !scope?.error) {
     const note = document.createElement("p");
@@ -656,7 +686,7 @@ const renderBackup = (app) => {
   title.textContent = "应用备份";
   const headCopyLine = document.createElement("p");
   headCopyLine.className = "section-copy";
-  headCopyLine.textContent = "使用全局 S3 备份仓库打包工作区、Compose 与命名卷；运行中的应用无需停机。";
+  headCopyLine.textContent = "将工作区、Compose 和数据卷备份到 S3 仓库，可按需勾选宿主机挂载。";
   headCopy.append(kicker, title, headCopyLine);
 
   const headActions = document.createElement("div");

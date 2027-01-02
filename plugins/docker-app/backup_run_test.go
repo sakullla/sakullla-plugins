@@ -122,7 +122,15 @@ func (stub *backupRunStub) call(_ context.Context, call pluginsdk.HostRuntimeCal
 			if spec == stub.failVolume {
 				return errors.New("volume archive failed: volume was not found (appdata)")
 			}
-			staged := stagedSpecName(stub.t, spec)
+			var staged string
+			if payload["action"] == volumeActionBindArchive {
+				if classifyBindSource(spec) != bindHost {
+					stub.t.Fatal("unexpected bind action")
+				}
+				staged = bindArchiveID(spec)
+			} else {
+				staged = stagedSpecName(stub.t, spec)
+			}
 			return copyHostResult(map[string]any{
 				"accepted":     true,
 				"archive_path": path.Join("media", pluginsdk.DockerVolumeStagingDir, staged+".tar"),
@@ -1120,14 +1128,16 @@ func TestRunBackupSameAppConcurrentSecondRunFailsFast(t *testing.T) {
 
 func TestRunBackupWithOptionsStopForConsistencyRestartsOnSuccessAndFailure(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		failUpload bool
-		running    bool
-		wantStop   int
-		wantStart  int
+		name        string
+		failUpload  bool
+		probeFailed bool
+		running     bool
+		wantStop    int
+		wantStart   int
 	}{
 		{name: "running app stops and restarts on success", running: true, wantStop: 1, wantStart: 1},
 		{name: "running app restarts via defer even when upload fails", running: true, failUpload: true, wantStop: 1, wantStart: 1},
+		{name: "unknown live state cancels backup", probeFailed: true},
 		{name: "already stopped app is never stopped or started", running: false, wantStop: 0, wantStart: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1156,6 +1166,15 @@ func TestRunBackupWithOptionsStopForConsistencyRestartsOnSuccessAndFailure(t *te
 					if req.Name == pluginCallComposeName {
 						payload := decodePluginCallInner(t, req)
 						switch payload["action"] {
+						case "runtime-status":
+							if tc.probeFailed {
+								return errors.New("disconnected")
+							}
+							state := RuntimeStateExited
+							if tc.running {
+								state = RuntimeStateRunning
+							}
+							return copyHostResult(AppRuntimeObservation{Services: []ServiceRuntimeStatus{{Service: "app", State: state}}}, target)
 						case "stop":
 							mu.Lock()
 							stopCalls++
@@ -1178,6 +1197,12 @@ func TestRunBackupWithOptionsStopForConsistencyRestartsOnSuccessAndFailure(t *te
 					stages = append(stages, stage)
 				},
 			})
+			if tc.probeFailed {
+				if err == nil || len(stub.volumeSpecs) != 0 || len(stub.uploadPayloads) != 0 {
+					t.Fatal("backup continued without live state")
+				}
+				return
+			}
 			if tc.failUpload && err == nil {
 				t.Fatal("expected upload failure error")
 			}
