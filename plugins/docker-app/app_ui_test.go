@@ -6845,7 +6845,7 @@ func TestAppUIBackupCenterRepositoriesCRUDTestAndSync(t *testing.T) {
 	// 3. Edit repository without re-entering credentials keeps existing secret and switches default.
 	recorder = httptest.NewRecorder()
 	controller.ServeHTTP(recorder, uiJSONRequest(http.MethodPost, "/api/backup/repositories",
-		`{"id":"lan","name":"内网 MinIO-新","endpoint":"http://192.168.1.20:9000","bucket":"lan-backups","prefix":"lan","is_default":true}`))
+		`{"id":"lan","name":"内网 MinIO-新","endpoint":"http://192.168.1.20:9000","bucket":"lan-backups","prefix":"lan","test_agent_id":"agent-1","is_default":true}`))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("edit lan status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -6871,7 +6871,7 @@ func TestAppUIBackupCenterRepositoriesCRUDTestAndSync(t *testing.T) {
 	}
 	settings := controller.BackupSettingsSnapshot()
 	def, ok := settings.DefaultRepository()
-	if !ok || def.ID != "lan" || def.Name != "内网 MinIO-新" || !def.IsPlaintextHTTP() {
+	if !ok || def.TestAgentID != "agent-1" || def.ID != "lan" || def.Name != "内网 MinIO-新" || !def.IsPlaintextHTTP() {
 		t.Fatalf("default repo = %#v ok=%v", def, ok)
 	}
 	primaryRepo, _ := settings.RepositoryByID("primary")

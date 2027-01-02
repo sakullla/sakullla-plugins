@@ -747,7 +747,7 @@
           const sumWrap = document.createElement("div");
           sumWrap.className = "activity-summary-cell";
           const sumText = document.createElement("span");
-          sumText.textContent = localizeActivitySummary(rec.summary, rec, resolveAppDisplayName);
+          sumText.textContent = (rec.status === "failed" && rec.error) || localizeActivitySummary(rec.summary, rec, resolveAppDisplayName);
           sumWrap.append(sumText);
 
           const hasDetails = Boolean(rec.error || rec.log_tail || (Array.isArray(rec.items) && rec.items.length));

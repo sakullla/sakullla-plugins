@@ -142,6 +142,16 @@ func TestControllerCallVolumeArchiveRelativeBind(t *testing.T) {
 		t.Fatalf("archive members = %#v", entries)
 	}
 
+	// Compose accepts a trailing slash in relative bind sources.
+	plans, err := planBackupVolumes("services:\n  app:\n    volumes:\n      - ./data/:/data/\n")
+	if err != nil || len(plans) != 1 {
+		t.Fatalf("relative bind plan = %v, error %v", plans, err)
+	}
+	raw, err = callVolumeAction(t, controller, "archive", "media", plans[0].Spec)
+	if err != nil || json.Unmarshal(raw, &result) != nil || result.ArchivePath != volumeArchiveDisplayPath("media", plans[0].Staged) {
+		t.Fatalf("relative bind archive = %s, error %v", raw, err)
+	}
+
 	// Round-trip: restoring after deleting the bind recreates its content.
 	if err := os.RemoveAll(bindDir); err != nil {
 		t.Fatal(err)

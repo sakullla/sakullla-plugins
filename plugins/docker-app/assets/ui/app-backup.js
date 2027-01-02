@@ -884,7 +884,7 @@ const showRepoTestResult = (message, tone = "info") => {
   backupRepoTestResult.dataset.tone = tone;
 };
 
-const populateRepoTestAgentSelect = () => {
+const populateRepoTestAgentSelect = (preferred = "") => {
   const online = onlineBackupAgents();
   const hasOnline = online.length > 0;
   if (backupRepoOfflineNotice) backupRepoOfflineNotice.hidden = hasOnline;
@@ -900,9 +900,11 @@ const populateRepoTestAgentSelect = () => {
     option.textContent = `${agentDisplayName(agent)}（${agent.id}）`;
     backupRepoTestAgent.append(option);
   });
-  const active = pickBackupExecutionAgent();
-  if (active) backupRepoTestAgent.value = active;
-  backupRepoTestAgentWrap.hidden = online.length <= 1;
+  if (preferred && !online.some((agent) => agent.id === preferred)) {
+    backupRepoTestAgent.append(new Option(backupAgentName(preferred) + "（离线）", preferred));
+  }
+  backupRepoTestAgent.value = preferred || pickBackupExecutionAgent();
+  backupRepoTestAgentWrap.hidden = backupRepoTestAgent.options.length <= 1;
 };
 
 const openBackupRepoDialog = (repo = null) => {
@@ -936,9 +938,12 @@ const openBackupRepoDialog = (repo = null) => {
       : "凭证写入宿主受管 Secret 存储，绝不明文落盘或回显。";
   }
   if (backupRepoDefault) {
-    backupRepoDefault.checked = repo ? repo.is_default === true : (backupCenterState.repositories || []).length === 0;
+    const onlyRepo = (backupCenterState.repositories || []).length === (repo ? 1 : 0);
+    backupRepoDefault.checked = onlyRepo || repo?.is_default === true;
+    backupRepoDefault.disabled = onlyRepo;
+    backupRepoDefault.closest("label").title = onlyRepo ? "只有一个仓库时自动设为默认仓库" : "";
   }
-  populateRepoTestAgentSelect();
+  populateRepoTestAgentSelect(repo?.test_agent_id);
   syncRepoHttpWarning();
   backupRepoDialog.hidden = false;
   openDialog(backupRepoDialog, backupRepoName);
@@ -957,6 +962,7 @@ const readRepoFormPayload = () => ({
   region: String(backupRepoRegion?.value || "").trim(),
   bucket: String(backupRepoBucket?.value || "").trim(),
   prefix: String(backupRepoPrefix?.value || "").trim(),
+  test_agent_id: backupRepoTestAgent?.value || "",
   is_default: Boolean(backupRepoDefault?.checked),
   access_key_id: String(backupRepoAK?.value || "").trim(),
   secret_access_key: String(backupRepoSK?.value || "").trim(),
@@ -979,8 +985,8 @@ const testBackupRepositoryForm = async () => {
     showRepoTestResult("新建仓库测试连接前，请先填写 Access Key 与 Secret Key。", "error");
     return;
   }
-  const agentID = (backupRepoTestAgent && !backupRepoTestAgentWrap?.hidden ? backupRepoTestAgent.value : "")
-    || pickBackupExecutionAgent();
+  const agentID = onlineBackupAgents().some((agent) => agent.id === payload.test_agent_id)
+    ? payload.test_agent_id : pickBackupExecutionAgent();
   if (!agentID) {
     showRepoTestResult("当前没有在线节点可用于测试 S3 连通性，请等待节点上线后重试。", "error");
     return;
@@ -1045,6 +1051,7 @@ const saveBackupRepositoryForm = async () => {
   try {
     const response = await sendPluginJSON("api/backup/repositories", payload);
     if (response.backup_center) backupCenterState = response.backup_center;
+    backupRepoInlineStatus.delete(payload.id);
     closeBackupRepoDialog();
     renderBackupCenter();
     showStatus(`已保存 S3 仓库「${payload.name}」。`, false);
@@ -1057,7 +1064,7 @@ const saveBackupRepositoryForm = async () => {
 
 const testSavedBackupRepository = async (repo) => {
   if (busy || !repo) return;
-  const agentID = pickBackupExecutionAgent();
+  const agentID = pickBackupExecutionAgent(repo.test_agent_id);
   if (!agentID) {
     showStatus("当前没有在线节点可用于测试 S3 连接。", true);
     return;
@@ -1087,7 +1094,7 @@ const testSavedBackupRepository = async (repo) => {
 
 const syncBackupRepository = async (repo) => {
   if (busy || !repo) return;
-  const agentID = pickBackupExecutionAgent();
+  const agentID = pickBackupExecutionAgent(repo.test_agent_id);
   if (!agentID) {
     showStatus("当前没有在线节点可用于同步远端 S3 备份。", true);
     return;
@@ -1128,8 +1135,7 @@ const syncFilteredOrAllRepositories = async () => {
     ? repos.filter((repo) => repo.id === backupCenterFilters.repo)
     : repos;
   if (!targets.length) return;
-  const agentID = pickBackupExecutionAgent();
-  if (!agentID) {
+  if (!onlineBackupAgents().length) {
     showStatus("当前没有在线节点可用于同步远端 S3 备份。", true);
     return;
   }
@@ -1144,6 +1150,7 @@ const syncFilteredOrAllRepositories = async () => {
     showStatus(`正在同步 ${targets.length} 个 S3 仓库…`, false, "running");
     for (const repo of targets) {
       try {
+        const agentID = pickBackupExecutionAgent(repo.test_agent_id);
         const payload = await sendPluginJSON(`api/backup/repositories/${encodeURIComponent(repo.id)}/sync`, {
           agent_id: agentID,
         });
@@ -1472,6 +1479,7 @@ const renderBackupCenterRepos = () => {
     addMeta("端点", repo.endpoint || "—", true);
     addMeta("存储路径", `${repo.bucket || ""}${repo.prefix ? `/${repo.prefix}` : ""}`, true);
     addMeta("Region", repo.region || "自动 / 留空");
+    if (repo.test_agent_id) addMeta("测试连接节点", backupAgentName(repo.test_agent_id));
     addMeta("快照数", `${repo.record_count || 0} 条`);
 
     card.append(head, meta);

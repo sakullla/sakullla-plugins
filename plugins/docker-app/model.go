@@ -19,7 +19,7 @@ import (
 
 const (
 	PluginID                 = "docker-app"
-	PluginVersion            = "0.7.3"
+	PluginVersion            = "0.7.4"
 	DeclaredResourceGroupRef = "resource-group/docker-app"
 	MaxApps                  = 128
 	MaxBackupRepositories    = 16
@@ -144,6 +144,7 @@ type BackupS3Repository struct {
 	Region            string `json:"region,omitempty"`
 	Bucket            string `json:"bucket"`
 	Prefix            string `json:"prefix,omitempty"`
+	TestAgentID       string `json:"test_agent_id,omitempty"`
 	CredentialsSecret string `json:"credentials_secret,omitempty"`
 	IsDefault         bool   `json:"is_default,omitempty"`
 }
@@ -176,6 +177,7 @@ func (repo BackupS3Repository) Normalized() BackupS3Repository {
 	repo.Region = strings.TrimSpace(repo.Region)
 	repo.Bucket = strings.TrimSpace(repo.Bucket)
 	repo.Prefix = strings.Trim(strings.TrimSpace(repo.Prefix), "/")
+	repo.TestAgentID = strings.TrimSpace(repo.TestAgentID)
 	repo.CredentialsSecret = strings.TrimSpace(repo.CredentialsSecret)
 	return repo
 }
@@ -446,6 +448,9 @@ func validateBackupS3Repository(raw BackupS3Repository) error {
 	}
 	if err := validateBackupS3Prefix(repo.Prefix); err != nil {
 		return err
+	}
+	if repo.TestAgentID != "" && !validAgentID(repo.TestAgentID) {
+		return errors.New("backup s3 test agent is invalid")
 	}
 	if repo.CredentialsSecret != "" && (len(repo.CredentialsSecret) > 512 || !strings.HasPrefix(repo.CredentialsSecret, "{") ||
 		!strings.HasSuffix(repo.CredentialsSecret, "}") || strings.ContainsAny(repo.CredentialsSecret, "\x00\r\n")) {

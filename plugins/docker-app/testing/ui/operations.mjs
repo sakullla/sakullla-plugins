@@ -556,7 +556,7 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     assert.equal(backupCalls("backup-repo-save").length, 1);
     assert.deepEqual(backupCalls("backup-repo-save")[0].body, {
       id: "intranet-s3", name: "内网备库", endpoint: "http://10.0.0.8:9000", region: "",
-      bucket: "offsite", prefix: "homelab", is_default: false,
+      bucket: "offsite", prefix: "homelab", is_default: false, test_agent_id: "node-a",
       access_key_id: "FIXTUREKEY", secret_access_key: "fixture-secret",
     });
     await page.waitVisible('[data-repo-id="intranet-s3"]');
@@ -572,10 +572,21 @@ export async function runOperations({page,test,navigate,hold,state,v050,capture,
     await page.waitVisible("#backup-repo-dialog");
     assert.equal(await page.evaluate(`document.querySelector('#backup-repo-id').readOnly`), true);
     assert.equal(await page.evaluate(`document.querySelector('#backup-repo-ak').value`), "");
+    await choose("#backup-repo-test-agent", "node-b");
     await fill("#backup-repo-name", "内网备库 V2");
     await page.click("#backup-repo-submit");
     await eventually(async () => !(await page.visible("#backup-repo-dialog")), "repo edit saved");
     assert.match(await text('[data-repo-id="intranet-s3"]'), /内网备库 V2.*凭证已配置/);
+    assert.equal(backupCalls("backup-repo-save").at(-1).body.test_agent_id, "node-b");
+    await page.click('[data-repo-id="intranet-s3"] [data-repo-action="test"]');
+    await eventually(() => backupCalls("backup-repo-test").at(-1).body.agent_id === "node-b", "saved node used for test");
+    await page.click('[data-repo-id="intranet-s3"] [data-repo-action="sync"]');
+    await eventually(() => backupCalls("backup-repo-sync").at(-1)?.body.agent_id === "node-b", "saved node used for sync");
+    await idle();
+    await page.click('[data-repo-id="intranet-s3"] [data-repo-action="edit"]');
+    await page.waitVisible("#backup-repo-dialog");
+    assert.equal(await page.evaluate("document.querySelector('#backup-repo-test-agent').value"), "node-b");
+    await page.click("#backup-repo-cancel");
     // Delete repo confirms before sending DELETE.
     await page.click('[data-repo-id="intranet-s3"] [data-repo-action="delete"]'); await dialog();
     await close(false); await idle();

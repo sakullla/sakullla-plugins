@@ -334,6 +334,7 @@ export async function handleOperationsRequest({url,request,json,state,record,v05
       region: body.region || "",
       bucket: body.bucket || "",
       prefix: body.prefix || "",
+      test_agent_id: body.test_agent_id ?? existing?.test_agent_id ?? "",
       is_default: body.is_default !== undefined ? Boolean(body.is_default) : (existing ? existing.is_default : state.backupRepos.length === 0),
       credentials_configured: hasNewCreds || Boolean(existing?.credentials_configured),
     });

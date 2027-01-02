@@ -110,6 +110,7 @@ type appMountView struct {
 // backupRepositoryView projects one named S3 repository for the management
 // UI. Credentials never travel; only a write-only configured flag.
 type backupRepositoryView struct {
+	TestAgentID           string `json:"test_agent_id,omitempty"`
 	ID                    string `json:"id"`
 	Name                  string `json:"name"`
 	Endpoint              string `json:"endpoint"`
@@ -223,15 +224,16 @@ type workspaceReadChunkResult struct {
 }
 
 type backupRepositoryWriteRequest struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Endpoint        string `json:"endpoint"`
-	Region          string `json:"region"`
-	Bucket          string `json:"bucket"`
-	Prefix          string `json:"prefix"`
-	IsDefault       *bool  `json:"is_default"`
-	AccessKeyID     string `json:"access_key_id"`
-	SecretAccessKey string `json:"secret_access_key"`
+	TestAgentID     *string `json:"test_agent_id"`
+	ID              string  `json:"id"`
+	Name            string  `json:"name"`
+	Endpoint        string  `json:"endpoint"`
+	Region          string  `json:"region"`
+	Bucket          string  `json:"bucket"`
+	Prefix          string  `json:"prefix"`
+	IsDefault       *bool   `json:"is_default"`
+	AccessKeyID     string  `json:"access_key_id"`
+	SecretAccessKey string  `json:"secret_access_key"`
 }
 
 type backupRepositoryTestRequest struct {
@@ -1751,6 +1753,7 @@ func (controller *Controller) projectBackupCenter(ctx context.Context) backupCen
 func projectBackupRepositoryView(repo BackupS3Repository, recordCount int) backupRepositoryView {
 	normalized := repo.Normalized()
 	return backupRepositoryView{
+		TestAgentID:           normalized.TestAgentID,
 		ID:                    normalized.ID,
 		Name:                  normalized.Name,
 		Endpoint:              normalized.Endpoint,
@@ -4222,6 +4225,10 @@ func (controller *Controller) serveBackupRepositories(writer http.ResponseWriter
 	if existingIndex < 0 && len(settings.S3Repositories) >= MaxBackupRepositories {
 		writeAppJSON(writer, http.StatusBadRequest, appAPIResponse{Error: "S3 备份仓库数量已达上限（最多 16 个）"})
 		return
+	}
+	repo.TestAgentID = existing.TestAgentID
+	if body.TestAgentID != nil {
+		repo.TestAgentID = strings.TrimSpace(*body.TestAgentID)
 	}
 	repo.CredentialsSecret = existing.CredentialsSecret
 	if err := validateBackupS3Repository(repo); err != nil {

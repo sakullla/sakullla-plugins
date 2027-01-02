@@ -133,6 +133,12 @@
                 "hostInjected": true,
                 "description": "可选对象键前缀。"
               },
+              "test_agent_id": {
+                "type": "string",
+                "maxLength": 128,
+                "hostInjected": true,
+                "description": "测试连接及同步远端备份的首选节点。"
+              },
               "credentials_secret": {
                 "type": "string",
                 "maxLength": 512,
