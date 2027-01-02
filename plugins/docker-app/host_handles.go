@@ -416,11 +416,10 @@ func (runtime *hostCapabilityRuntime) CheckComposeConfig(ctx context.Context, ag
 	}
 	var result ComposeEngineCheckResult
 	if err := runtime.pluginCallDetectLegacy(ctx, agentID, pluginCallComposeName, payload, &result); err != nil {
-		if errors.Is(err, ErrAgentOffline) || errors.Is(err, context.DeadlineExceeded) || (ctx != nil && ctx.Err() != nil) {
+		// Only an explicit unsupported action identifies an older Agent.
+		if !errors.Is(err, ErrAgentUnsupported) {
 			return ComposeEngineCheckResult{}, err
 		}
-		// Control-plane host RPC scrubs unknown plugin.call action errors, so
-		// degrade gracefully when talking to older Agents that lack config-check.
 		return ComposeEngineCheckResult{
 			Supported:         false,
 			Valid:             true,

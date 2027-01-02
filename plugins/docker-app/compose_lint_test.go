@@ -3,11 +3,53 @@ package dockerapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	pluginsdk "github.com/sakullla/nginx-reverse-emby/plugin-sdk/go"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestPreviewRetriesOnlyTransientNodeChecks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		failure error
+		want    int
+		reason  string
+	}{
+		{"recovered", errors.New("task stream closed"), 2, ""},
+		{"denied", errors.New("permission denied"), 1, "check_unavailable"},
+		{"unsupported", errors.New("unknown action"), 1, "legacy_agent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			count := 0
+			runtime := newHostCapabilityRuntime(hostCallFunc(func(ctx context.Context, call pluginsdk.HostRuntimeCall, target any) error {
+				count++
+				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) <= 5*time.Second {
+					t.Fatal("short node check budget")
+				}
+				req := decodePluginCallRequest(t, call)
+				if decodePluginCallInner(t, req)["action"] != "config-check" {
+					t.Fatal("preview attempted a write")
+				}
+				if count == 1 {
+					return tc.failure
+				}
+				return copyHostResult(ComposeEngineCheckResult{Supported: true, Valid: true}, target)
+			}))
+			ctrl := newTestUIController(t, ControllerConfig{UIComposeConfigCheck: runtime})
+			rec := httptest.NewRecorder()
+			ctrl.ServeHTTP(rec, newJSONUIRequest(t, http.MethodPost, "/api/apps/preview", map[string]any{"id": "demo", "agent_id": "agent-1", "compose": "services: {demo: {image: nginx}}"}))
+			var v appAPIResponse
+			if json.Unmarshal(rec.Body.Bytes(), &v) != nil || count != tc.want || v.ComposeEngineCheck == nil || v.ComposeEngineCheck.UnsupportedReason != tc.reason || v.ComposeEngineCheck.Supported != (tc.reason == "") {
+				t.Fatalf("count=%d body=%s", count, rec.Body.String())
+			}
+		})
+	}
+}
 
 func TestComposeLintAndOneClickFixPreservesAdvancedFields(t *testing.T) {
 	t.Parallel()

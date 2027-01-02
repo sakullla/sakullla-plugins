@@ -1330,7 +1330,9 @@ func (controller *Controller) acceptDeployBody(writer http.ResponseWriter, reque
 			return deployAcceptance{}, false
 		}
 	}
-	report, err := controller.observeAgent(request.Context(), agentID)
+	// A cached engine report can outlive the node task stream. Probe before
+	// the single deployment write, so only the read can be retried.
+	report, err := controller.observeAgentWithOptions(request.Context(), agentID, true)
 	if err != nil {
 		writeAppJSON(writer, appStatus(err), appAPIResponse{Error: publicAppActionError(err, "engine")})
 		return deployAcceptance{}, false
@@ -5018,8 +5020,12 @@ func (controller *Controller) serveComposePreview(writer http.ResponseWriter, re
 		if agentID != "" {
 			conflicts = controller.detectPortConflicts(request.Context(), agentID, body.ID, compose, environment)
 			if controller.uiComposeConfigCheck != nil {
-				checkCtx, cancel := context.WithTimeout(request.Context(), 5*time.Second)
-				res, checkErr := controller.uiComposeConfigCheck.CheckComposeConfig(checkCtx, agentID, compose, environment)
+				checkCtx, cancel := context.WithTimeout(request.Context(), defaultEngineProbeTimeout)
+				res, checkErr := callReadWithBoundedRetry(checkCtx, defaultEngineRetryDelay, defaultEngineRetryMinBudget, func(ctx context.Context) (ComposeEngineCheckResult, error) {
+					attempt, cancelAttempt := context.WithTimeout(ctx, 9*time.Second)
+					defer cancelAttempt()
+					return controller.uiComposeConfigCheck.CheckComposeConfig(attempt, agentID, compose, environment)
+				})
 				cancel()
 				if checkErr == nil {
 					engineCheck = &res
